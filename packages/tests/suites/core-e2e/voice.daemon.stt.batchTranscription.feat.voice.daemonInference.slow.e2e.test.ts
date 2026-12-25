@@ -21,8 +21,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { ensureCliSharedDepsBuilt } from '../../src/testkit/process/cliDist';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { createSession, fetchAllMessages } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
@@ -187,196 +186,184 @@ describe('core e2e: daemon STT batch transcription', () => {
             env: daemonEnv,
         });
 
-        const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
+        const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-        try {
-            await waitFor(() => ui.isConnected(), {
-                timeoutMs: 20_000,
-                context: 'user-scoped socket for daemon STT core e2e',
-            });
-
-            const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
-
-            await waitFor(async () => {
-                const raw = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`, {}, 30_000);
-                const parsed = DaemonVoiceInferenceStatusResponseSchema.parse(
-                    unwrapDataKeyRpcResult(raw, 'daemon voice inference status'),
-                );
-                return parsed.ok === true;
-            }, {
-                timeoutMs: 60_000,
-                context: 'daemon voice inference status ready',
-            });
-
-            const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
-                        {
-                            packId: sttPackId,
-                        },
-                        120_000,
-                    ),
-                    'daemon voice inference model install',
-                ),
+        await waitFor(async () => {
+            const raw = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`, {}, 30_000);
+            const parsed = DaemonVoiceInferenceStatusResponseSchema.parse(
+                unwrapDataKeyRpcResult(raw, 'daemon voice inference status'),
             );
-            expect(install).toMatchObject({ ok: true });
-            if (install.ok !== true) {
-                throw new Error('daemon voice inference model install failed');
-            }
-            expect(install.model.packId).toBe(sttPackId);
-            expect(install.model.installState).toBe('installed');
+            return parsed.ok === true;
+        }, {
+            timeoutMs: 60_000,
+            context: 'daemon voice inference status ready',
+        });
 
-            const uploadInit = DaemonVoiceInferenceSttUploadInitResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT}`,
-                        {
-                            requestId: 'stt-upload-1',
-                            sizeBytes: wavBytes.byteLength,
-                            inputMimeType: 'audio/wav',
-                        },
-                        30_000,
-                    ),
-                    'daemon STT upload init',
+        const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
+                    {
+                        packId: sttPackId,
+                    },
+                    120_000,
                 ),
-            );
-            expect(uploadInit.success).toBe(true);
-            if (uploadInit.success !== true) {
-                throw new Error('daemon STT upload init failed');
-            }
-
-            let chunkIndex = 0;
-            for (let offset = 0; offset < wavBytes.byteLength; offset += uploadInit.chunkSizeBytes) {
-                const chunkBytes = wavBytes.subarray(offset, Math.min(offset + uploadInit.chunkSizeBytes, wavBytes.byteLength));
-                const encryptedChunk = createEncryptedTransferChunkEnvelope({
-                    transferId: uploadInit.uploadId,
-                    sequence: chunkIndex,
-                    payload: chunkBytes,
-                    recipientPublicKeyBase64: uploadInit.recipientPublicKeyBase64,
-                });
-                const uploadChunk = unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK}`,
-                        {
-                            uploadId: uploadInit.uploadId,
-                            index: chunkIndex,
-                            payloadBase64: encryptedChunk.payloadBase64,
-                            encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-                        },
-                        30_000,
-                    ),
-                    `daemon STT upload chunk ${chunkIndex}`,
-                ) as { success?: boolean; error?: string };
-                expect(uploadChunk.success).toBe(true);
-                chunkIndex += 1;
-            }
-
-            const uploadFinalize = DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE}`,
-                        {
-                            uploadId: uploadInit.uploadId,
-                        },
-                        30_000,
-                    ),
-                    'daemon STT upload finalize',
-                ),
-            );
-            expect(uploadFinalize.success).toBe(true);
-            if (uploadFinalize.success !== true) {
-                throw new Error('daemon STT upload finalize failed');
-            }
-            expect(uploadFinalize.sizeBytes).toBe(wavBytes.byteLength);
-
-            const transcription = DaemonVoiceInferenceSttTranscribeResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE}`,
-                        {
-                            requestId: 'stt-request-1',
-                            uploadId: uploadInit.uploadId,
-                            packId: sttPackId,
-                            language: 'en',
-                            normalization: {
-                                inputTransport: 'upload_transfer',
-                                strategy: 'daemon_decode',
-                                systemFfmpegAllowed: false,
-                            },
-                        },
-                        30_000,
-                    ),
-                    'daemon STT transcribe',
-                ),
-            );
-            if (transcription.ok !== true) {
-                const statusAfterFailure = DaemonVoiceInferenceStatusResponseSchema.parse(
-                    unwrapDataKeyRpcResult(
-                        await machineRpc.call(
-                            `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`,
-                            {},
-                            30_000,
-                        ),
-                        'daemon voice inference status after STT failure',
-                    ),
-                );
-                throw new Error(
-                    `daemon STT transcribe failed: ${JSON.stringify({ transcription, statusAfterFailure })}`,
-                );
-            }
-            expect(transcription).toMatchObject({ ok: true });
-            expect(transcription.modelPackId).toBe(sttPackId);
-            expect(transcription.language).toBe('en');
-            expect(transcription.text).toBe(`${expectedTranscriptionText}:${wavBytes.byteLength}:audio/wav`);
-
-            const startedServer = server;
-            if (!startedServer) {
-                throw new Error('server did not start');
-            }
-
-            const { sessionId } = await createSession(startedServer.baseUrl, auth.token);
-            const baselineMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
-            expect(baselineMessages).toHaveLength(0);
-
-            const afterTranscribeMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
-            expect(afterTranscribeMessages).toHaveLength(0);
-
-            const localId = `voice-daemon-stt-${randomUUID()}`;
-            const commitSecret = Uint8Array.from(randomBytes(32));
-            const ciphertext = encryptLegacyBase64({
-                role: 'user',
-                content: { type: 'text', text: transcription.text },
-                localId,
-                meta: { source: 'ui', sentFrom: 'voice-daemon-stt-e2e' },
-            }, commitSecret);
-            const commit = await fetchJson<any>(`${startedServer.baseUrl}/v2/sessions/${sessionId}/messages`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${auth.token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ ciphertext, localId }),
-                timeoutMs: 30_000,
-            });
-            expect(commit.status).toBe(200);
-            expect(commit.data?.didWrite).toBe(true);
-            expect(commit.data?.message?.localId).toBe(localId);
-
-            await waitFor(async () => {
-                const rows = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
-                return rows.filter((row) => row.localId === localId).length === 1;
-            }, {
-                timeoutMs: 20_000,
-                context: 'voice daemon STT canonical transcript commit',
-            });
-
-            const finalMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
-            expect(finalMessages.filter((row) => row.localId === localId)).toHaveLength(1);
-            expect(finalMessages).toHaveLength(1);
-        } finally {
-            ui.close();
+                'daemon voice inference model install',
+            ),
+        );
+        expect(install).toMatchObject({ ok: true });
+        if (install.ok !== true) {
+            throw new Error('daemon voice inference model install failed');
         }
+        expect(install.model.packId).toBe(sttPackId);
+        expect(install.model.installState).toBe('installed');
+
+        const uploadInit = DaemonVoiceInferenceSttUploadInitResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT}`,
+                    {
+                        requestId: 'stt-upload-1',
+                        sizeBytes: wavBytes.byteLength,
+                        inputMimeType: 'audio/wav',
+                    },
+                    30_000,
+                ),
+                'daemon STT upload init',
+            ),
+        );
+        expect(uploadInit.success).toBe(true);
+        if (uploadInit.success !== true) {
+            throw new Error('daemon STT upload init failed');
+        }
+
+        let chunkIndex = 0;
+        for (let offset = 0; offset < wavBytes.byteLength; offset += uploadInit.chunkSizeBytes) {
+            const chunkBytes = wavBytes.subarray(offset, Math.min(offset + uploadInit.chunkSizeBytes, wavBytes.byteLength));
+            const encryptedChunk = createEncryptedTransferChunkEnvelope({
+                transferId: uploadInit.uploadId,
+                sequence: chunkIndex,
+                payload: chunkBytes,
+                recipientPublicKeyBase64: uploadInit.recipientPublicKeyBase64,
+            });
+            const uploadChunk = unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK}`,
+                    {
+                        uploadId: uploadInit.uploadId,
+                        index: chunkIndex,
+                        payloadBase64: encryptedChunk.payloadBase64,
+                        encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+                    },
+                    30_000,
+                ),
+                `daemon STT upload chunk ${chunkIndex}`,
+            ) as { success?: boolean; error?: string };
+            expect(uploadChunk.success).toBe(true);
+            chunkIndex += 1;
+        }
+
+        const uploadFinalize = DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE}`,
+                    {
+                        uploadId: uploadInit.uploadId,
+                    },
+                    30_000,
+                ),
+                'daemon STT upload finalize',
+            ),
+        );
+        expect(uploadFinalize.success).toBe(true);
+        if (uploadFinalize.success !== true) {
+            throw new Error('daemon STT upload finalize failed');
+        }
+        expect(uploadFinalize.sizeBytes).toBe(wavBytes.byteLength);
+
+        const transcription = DaemonVoiceInferenceSttTranscribeResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE}`,
+                    {
+                        requestId: 'stt-request-1',
+                        uploadId: uploadInit.uploadId,
+                        packId: sttPackId,
+                        language: 'en',
+                        normalization: {
+                            inputTransport: 'upload_transfer',
+                            strategy: 'daemon_decode',
+                            systemFfmpegAllowed: false,
+                        },
+                    },
+                    30_000,
+                ),
+                'daemon STT transcribe',
+            ),
+        );
+        if (transcription.ok !== true) {
+            const statusAfterFailure = DaemonVoiceInferenceStatusResponseSchema.parse(
+                unwrapDataKeyRpcResult(
+                    await machineRpc.call(
+                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`,
+                        {},
+                        30_000,
+                    ),
+                    'daemon voice inference status after STT failure',
+                ),
+            );
+            throw new Error(
+                `daemon STT transcribe failed: ${JSON.stringify({ transcription, statusAfterFailure })}`,
+            );
+        }
+        expect(transcription).toMatchObject({ ok: true });
+        expect(transcription.modelPackId).toBe(sttPackId);
+        expect(transcription.language).toBe('en');
+        expect(transcription.text).toBe(`${expectedTranscriptionText}:${wavBytes.byteLength}:audio/wav`);
+
+        const startedServer = server;
+        if (!startedServer) {
+            throw new Error('server did not start');
+        }
+
+        const { sessionId } = await createSession(startedServer.baseUrl, auth.token);
+        const baselineMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
+        expect(baselineMessages).toHaveLength(0);
+
+        const afterTranscribeMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
+        expect(afterTranscribeMessages).toHaveLength(0);
+
+        const localId = `voice-daemon-stt-${randomUUID()}`;
+        const commitSecret = Uint8Array.from(randomBytes(32));
+        const ciphertext = encryptLegacyBase64({
+            role: 'user',
+            content: { type: 'text', text: transcription.text },
+            localId,
+            meta: { source: 'ui', sentFrom: 'voice-daemon-stt-e2e' },
+        }, commitSecret);
+        const commit = await fetchJson<any>(`${startedServer.baseUrl}/v2/sessions/${sessionId}/messages`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${auth.token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ciphertext, localId }),
+            timeoutMs: 30_000,
+        });
+        expect(commit.status).toBe(200);
+        expect(commit.data?.didWrite).toBe(true);
+        expect(commit.data?.message?.localId).toBe(localId);
+
+        await waitFor(async () => {
+            const rows = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
+            return rows.filter((row) => row.localId === localId).length === 1;
+        }, {
+            timeoutMs: 20_000,
+            context: 'voice daemon STT canonical transcript commit',
+        });
+
+        const finalMessages = await fetchAllMessages(startedServer.baseUrl, auth.token, sessionId);
+        expect(finalMessages.filter((row) => row.localId === localId)).toHaveLength(1);
+        expect(finalMessages).toHaveLength(1);
     }, 420_000);
 });

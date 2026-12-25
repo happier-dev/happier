@@ -45,6 +45,7 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 
 /**
  * QA-E-01 / QA-E-02 / QA-E-04 — the same-Session cross-Agent transition proven
@@ -743,7 +744,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const workspaceDir = resolve(join(testDir, 'workspace'));
         await mkdir(daemonHomeDir, { recursive: true });
         await mkdir(workspaceDir, { recursive: true });
-        await seedCliAuthForTestAccount({
+        const seeded = await seedCliAuthForTestAccount({
             cliHome: daemonHomeDir,
             serverUrl: server.baseUrl,
             auth,
@@ -842,14 +843,14 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         });
         expect(machineIds.length).toBeGreaterThan(0);
         const machineId = machineIds[0]!;
-        ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
+        const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
 
         const toClaudeLocalId = `transition-to-claude-${randomUUID()}`;
         const toClaudeText = `AGENT_TRANSITION_TO_CLAUDE_${randomUUID()}`;
         const toClaude = await callEncryptedMachineRpc({
-            ui,
+            rpc,
             machineId,
+            sessionId,
             method: RPC_METHODS.SESSION_AGENT_TRANSITION,
             req: {
                 v: 1,
@@ -858,7 +859,6 @@ describe('core e2e: same-Session cross-Agent transition', () => {
                 selection: { v: 1, agentId: 'claude' },
                 input: { text: toClaudeText, localId: toClaudeLocalId, meta: {} },
             },
-            secret,
             schema: SessionAgentTransitionResultV1Schema,
             timeoutMs: 300_000,
         });
@@ -918,11 +918,11 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             input: { text: toCodexText, localId: toCodexLocalId, meta: {} },
         };
         const toCodex = await callEncryptedMachineRpc({
-            ui,
+            rpc,
             machineId,
+            sessionId,
             method: RPC_METHODS.SESSION_AGENT_TRANSITION,
             req: toCodexRequest,
-            secret,
             schema: SessionAgentTransitionResultV1Schema,
             timeoutMs: 300_000,
         });
@@ -997,11 +997,11 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             && readCodexThreadId(request.params) === initialCodexThreadId
             && readCodexTurnInputText(request.params).includes(toCodexText)).length;
         const retry = await callEncryptedMachineRpc({
-            ui,
+            rpc,
             machineId,
+            sessionId,
             method: RPC_METHODS.SESSION_AGENT_TRANSITION,
             req: toCodexRequest,
-            secret,
             schema: SessionAgentTransitionResultV1Schema,
             timeoutMs: 300_000,
         });

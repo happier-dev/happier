@@ -9,8 +9,7 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -122,193 +121,185 @@ describe('core e2e: direct Codex app-server sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for app-server direct Codex sessions e2e' });
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-      const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    let candidatesResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
+          machineId: seeded.machineId,
+          providerId: 'codex',
+          source: { kind: 'codexHome', home: 'user' },
+          limit: 20,
+        });
+        if (!res.ok) return false;
+        candidatesResult = res.result;
+        if ((candidatesResult as { ok?: unknown })?.ok === false) {
+          throw new Error(`direct Codex app-server candidates rpc returned ${JSON.stringify(candidatesResult)}`);
+        }
+        return Array.isArray((candidatesResult as any)?.candidates)
+          && (candidatesResult as any).candidates.some((candidate: any) => candidate?.remoteSessionId === remoteSessionId);
+      },
+      { timeoutMs: 30_000, context: 'direct Codex app-server candidates available' },
+    );
 
-      let candidatesResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
-            machineId: seeded.machineId,
-            providerId: 'codex',
-            source: { kind: 'codexHome', home: 'user' },
-            limit: 20,
-          });
-          if (!res.ok) return false;
-          candidatesResult = res.result;
-          if ((candidatesResult as { ok?: unknown })?.ok === false) {
-            throw new Error(`direct Codex app-server candidates rpc returned ${JSON.stringify(candidatesResult)}`);
-          }
-          return Array.isArray((candidatesResult as any)?.candidates)
-            && (candidatesResult as any).candidates.some((candidate: any) => candidate?.remoteSessionId === remoteSessionId);
-        },
-        { timeoutMs: 30_000, context: 'direct Codex app-server candidates available' },
-      );
-
-      expect(candidatesResult).toEqual(expect.objectContaining({
-        ok: true,
-        candidates: expect.arrayContaining([
-          expect.objectContaining({
-            remoteSessionId,
-            title: appServerTitle,
-            details: expect.objectContaining({
-              cwd: appServerCwd,
-              codexBackendMode: 'appServer',
-            }),
+    expect(candidatesResult).toEqual(expect.objectContaining({
+      ok: true,
+      candidates: expect.arrayContaining([
+        expect.objectContaining({
+          remoteSessionId,
+          title: appServerTitle,
+          details: expect.objectContaining({
+            cwd: appServerCwd,
+            codexBackendMode: 'appServer',
           }),
-        ]),
-      }));
-
-      const firstLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'codex',
-        remoteSessionId,
-        source: { kind: 'codexHome', home: 'user' },
-      });
-      const firstLinkResult = unwrapDataKeyRpcResult(firstLink, 'direct Codex app-server first link');
-      expect(firstLinkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: true,
-      }));
-
-      const secondLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'codex',
-        remoteSessionId,
-        source: { kind: 'codexHome', home: 'user' },
-      });
-      const secondLinkResult = unwrapDataKeyRpcResult(secondLink, 'direct Codex app-server second link');
-      expect((secondLinkResult as any)?.sessionId).toBe((firstLinkResult as any)?.sessionId);
-      expect(secondLinkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: false,
-      }));
-
-      const page = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`, {
-        machineId: seeded.machineId,
-        providerId: 'codex',
-        remoteSessionId,
-        source: { kind: 'codexHome', home: 'user' },
-        direction: 'older',
-      });
-      const pageResult = unwrapDataKeyRpcResult(page, 'direct Codex app-server transcript page');
-      expect(pageResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: expect.arrayContaining([
-          expect.objectContaining({
-            raw: expect.objectContaining({
-              role: 'agent',
-              content: expect.objectContaining({
-                data: expect.objectContaining({
-                  message: appServerTitle,
-                }),
-              }),
-            }),
-          }),
-        ]),
-      }));
-
-      const tailStart = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-        machineId: seeded.machineId,
-        providerId: 'codex',
-        remoteSessionId,
-        source: { kind: 'codexHome', home: 'user' },
-        cursor: 'tail',
-      });
-      const tailStartResult = unwrapDataKeyRpcResult(tailStart, 'direct Codex app-server transcript tail start');
-      expect(tailStartResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: [],
-      }));
-      expect((tailStartResult as any)?.nextCursor).toEqual(expect.any(String));
-
-      const rolloutDir = resolve(join(codexHomeDir, 'sessions', '2026', '03', '11'));
-      const rolloutFile = resolve(join(rolloutDir, `rollout-2026-03-11T00-00-00-${remoteSessionId}.jsonl`));
-      await mkdir(rolloutDir, { recursive: true });
-      await writeFile(
-        rolloutFile,
-        [
-          jsonlLine({
-            type: 'session_meta',
-            payload: {
-              id: remoteSessionId,
-              timestamp: '2026-03-11T00:00:00.000Z',
-              cwd: appServerCwd,
-            },
-          }),
-        ].join(''),
-        'utf8',
-      );
-
-      let refreshTailResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-            machineId: seeded.machineId,
-            providerId: 'codex',
-            remoteSessionId,
-            source: { kind: 'codexHome', home: 'user' },
-            cursor: (tailStartResult as any)?.nextCursor,
-          });
-          if (!res.ok) return false;
-          refreshTailResult = unwrapDataKeyRpcResult(res, 'direct Codex app-server transcript refresh after rollout appears');
-          return (refreshTailResult as any)?.truncated === true && typeof (refreshTailResult as any)?.nextCursor === 'string';
-        },
-        { timeoutMs: 20_000, context: 'direct Codex app-server tail refreshes cursor after rollout appears' },
-      );
-
-      expect(refreshTailResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: [],
-        truncated: true,
-      }));
-
-      await writeFile(
-        rolloutFile,
-        responseItemLine({
-          timestamp: '2026-03-11T00:00:01.000Z',
-          payload: { type: 'message', role: 'user', content: [{ type: 'text', text: 'rollout arrives after app-server fallback' }] },
         }),
-        { encoding: 'utf8', flag: 'a' },
-      );
+      ]),
+    }));
 
-      let tailResult: any = null;
-      await waitFor(
-        async () => {
-          const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-            machineId: seeded.machineId,
-            providerId: 'codex',
-            remoteSessionId,
-            source: { kind: 'codexHome', home: 'user' },
-            cursor: (refreshTailResult as any)?.nextCursor,
-          });
-          if (!res.ok) return false;
-          tailResult = unwrapDataKeyRpcResult(res, 'direct Codex app-server transcript tail read_after');
-          return Array.isArray((tailResult as any)?.items)
-            && (tailResult as any).items.some((item: any) => item?.raw?.content?.text === 'rollout arrives after app-server fallback');
-        },
-        { timeoutMs: 20_000, context: 'direct Codex app-server tail catches rollout after refreshed cursor' },
-      );
+    const firstLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'codex',
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user' },
+    });
+    const firstLinkResult = unwrapDataKeyRpcResult(firstLink, 'direct Codex app-server first link');
+    expect(firstLinkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: true,
+    }));
 
-      expect(tailResult).toEqual(expect.objectContaining({
-        ok: true,
-        items: expect.arrayContaining([
-          expect.objectContaining({
-            raw: expect.objectContaining({
-              role: 'user',
-              content: expect.objectContaining({
-                text: 'rollout arrives after app-server fallback',
+    const secondLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'codex',
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user' },
+    });
+    const secondLinkResult = unwrapDataKeyRpcResult(secondLink, 'direct Codex app-server second link');
+    expect((secondLinkResult as any)?.sessionId).toBe((firstLinkResult as any)?.sessionId);
+    expect(secondLinkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: false,
+    }));
+
+    const page = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`, {
+      machineId: seeded.machineId,
+      providerId: 'codex',
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user' },
+      direction: 'older',
+    });
+    const pageResult = unwrapDataKeyRpcResult(page, 'direct Codex app-server transcript page');
+    expect(pageResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          raw: expect.objectContaining({
+            role: 'agent',
+            content: expect.objectContaining({
+              data: expect.objectContaining({
+                message: appServerTitle,
               }),
             }),
           }),
-        ]),
-      }));
-    } finally {
-      ui.close();
-    }
+        }),
+      ]),
+    }));
+
+    const tailStart = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
+      machineId: seeded.machineId,
+      providerId: 'codex',
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user' },
+      cursor: 'tail',
+    });
+    const tailStartResult = unwrapDataKeyRpcResult(tailStart, 'direct Codex app-server transcript tail start');
+    expect(tailStartResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: [],
+    }));
+    expect((tailStartResult as any)?.nextCursor).toEqual(expect.any(String));
+
+    const rolloutDir = resolve(join(codexHomeDir, 'sessions', '2026', '03', '11'));
+    const rolloutFile = resolve(join(rolloutDir, `rollout-2026-03-11T00-00-00-${remoteSessionId}.jsonl`));
+    await mkdir(rolloutDir, { recursive: true });
+    await writeFile(
+      rolloutFile,
+      [
+        jsonlLine({
+          type: 'session_meta',
+          payload: {
+            id: remoteSessionId,
+            timestamp: '2026-03-11T00:00:00.000Z',
+            cwd: appServerCwd,
+          },
+        }),
+      ].join(''),
+      'utf8',
+    );
+
+    let refreshTailResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
+          machineId: seeded.machineId,
+          providerId: 'codex',
+          remoteSessionId,
+          source: { kind: 'codexHome', home: 'user' },
+          cursor: (tailStartResult as any)?.nextCursor,
+        });
+        if (!res.ok) return false;
+        refreshTailResult = unwrapDataKeyRpcResult(res, 'direct Codex app-server transcript refresh after rollout appears');
+        return (refreshTailResult as any)?.truncated === true && typeof (refreshTailResult as any)?.nextCursor === 'string';
+      },
+      { timeoutMs: 20_000, context: 'direct Codex app-server tail refreshes cursor after rollout appears' },
+    );
+
+    expect(refreshTailResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: [],
+      truncated: true,
+    }));
+
+    await writeFile(
+      rolloutFile,
+      responseItemLine({
+        timestamp: '2026-03-11T00:00:01.000Z',
+        payload: { type: 'message', role: 'user', content: [{ type: 'text', text: 'rollout arrives after app-server fallback' }] },
+      }),
+      { encoding: 'utf8', flag: 'a' },
+    );
+
+    let tailResult: any = null;
+    await waitFor(
+      async () => {
+        const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
+          machineId: seeded.machineId,
+          providerId: 'codex',
+          remoteSessionId,
+          source: { kind: 'codexHome', home: 'user' },
+          cursor: (refreshTailResult as any)?.nextCursor,
+        });
+        if (!res.ok) return false;
+        tailResult = unwrapDataKeyRpcResult(res, 'direct Codex app-server transcript tail read_after');
+        return Array.isArray((tailResult as any)?.items)
+          && (tailResult as any).items.some((item: any) => item?.raw?.content?.text === 'rollout arrives after app-server fallback');
+      },
+      { timeoutMs: 20_000, context: 'direct Codex app-server tail catches rollout after refreshed cursor' },
+    );
+
+    expect(tailResult).toEqual(expect.objectContaining({
+      ok: true,
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          raw: expect.objectContaining({
+            role: 'user',
+            content: expect.objectContaining({
+              text: 'rollout arrives after app-server fallback',
+            }),
+          }),
+        }),
+      ]),
+    }));
   }, 360_000);
 });

@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type {
@@ -13,6 +14,7 @@ import type {
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import tweetnacl from 'tweetnacl';
 
+import { fetchJson } from './http';
 import { createTestTerminalAuth, type TestAuth, type TestSigningAuth } from './auth';
 
 const CLI_HOME_DIR_MODE = 0o700;
@@ -229,6 +231,14 @@ export function buildTestAccountCliAuthCredentials(params: TestAccountCliAuthInp
   }
 
   return { token: params.auth.token };
+}
+
+/** The Home's own id. A computer's profile name (`serverId` of a seed) is only its local name for it. */
+export async function readTestHomeServerIdentityId(serverUrl: string): Promise<string> {
+  const features = await fetchJson<unknown>(`${serverUrl}/v1/features`);
+  const id = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+  if (!id) throw new Error('The test Home has no identity');
+  return id;
 }
 
 export async function seedCliAuthForTestAccount(params: TestAccountCliAuthInput & {

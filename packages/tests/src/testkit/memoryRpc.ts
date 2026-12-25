@@ -1,6 +1,6 @@
 import { encryptLegacyBase64 } from './messageCrypto';
 import { encryptDataKeyBase64 } from './rpcCrypto';
-import { createLegacyRpcClient, type RpcSocket } from './syntheticAgent/rpcClient';
+import { createLegacyRpcClient, type createCliMachineRpcClient, type RpcSocket } from './syntheticAgent/rpcClient';
 import { waitFor } from './timing';
 
 type RpcAck = { ok?: boolean; result?: string; error?: string; errorCode?: string };
@@ -61,23 +61,28 @@ function describeInvalidResponseShape(value: unknown): string {
 }
 
 export async function callEncryptedMachineRpc<TReq, TRes>(params: {
-  ui: RpcSocket;
   machineId: string;
   method: string;
   req: TReq;
-  secret: Uint8Array;
   schema: MemoryRpcSchema<TRes>;
   timeoutMs?: number;
-}): Promise<TRes> {
+} & (
+  | { rpc: ReturnType<typeof createCliMachineRpcClient>; sessionId?: string }
+  | { ui: RpcSocket; secret: Uint8Array }
+)): Promise<TRes> {
   let out: TRes | null = null;
   let lastSchemaError: unknown = null;
   let lastInvalidResponseShape: string | null = null;
-  const client = createLegacyRpcClient(params.ui, params.secret);
+  const method = `${params.machineId}:${params.method}`;
+  const legacy = 'rpc' in params ? null : createLegacyRpcClient(params.ui, params.secret);
+  const call = async () => 'rpc' in params
+    ? await params.rpc.call(method, params.req, undefined, params.sessionId)
+    : await legacy!.call(method, params.req);
 
   try {
     await waitFor(
       async () => {
-        const res = await client.call(`${params.machineId}:${params.method}`, params.req);
+        const res = await call();
         if (res.ok === false) {
           throw new ExplicitMachineRpcError({
             method: params.method,

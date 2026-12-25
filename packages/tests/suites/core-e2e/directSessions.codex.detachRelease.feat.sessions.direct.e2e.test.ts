@@ -9,9 +9,7 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
-import { waitFor } from '../../src/testkit/timing';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -106,81 +104,72 @@ describe('core e2e: direct Codex session detach watcher release', () => {
             },
         });
 
-        const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
+        const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-        try {
-            await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for direct Codex detach release e2e' });
+        const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+            machineId: seeded.machineId,
+            providerId: 'codex',
+            remoteSessionId,
+            titleHint: 'Detached Codex view lease release fixture',
+            directoryHint: '/tmp/direct-codex-detach-project',
+            source: { kind: 'codexHome', home: 'user' },
+        });
+        const linkResult = unwrapDataKeyRpcResult(link, 'direct Codex detach release link');
+        expect(linkResult).toEqual(expect.objectContaining({
+            ok: true,
+            created: true,
+        }));
+        const sessionId = (linkResult as { sessionId: string }).sessionId;
 
-            const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+        const attach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
+            machineId: seeded.machineId,
+            sessionId,
+            providerId: 'codex',
+            remoteSessionId,
+            source: { kind: 'codexHome', home: 'user' },
+            ttlMs: 30_000,
+        });
+        const attachResult = unwrapDataKeyRpcResult(attach, 'direct Codex attach before detach release');
+        expect(attachResult).toEqual(expect.objectContaining({
+            ok: true,
+            renewed: false,
+        }));
 
-            const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-                machineId: seeded.machineId,
-                providerId: 'codex',
-                remoteSessionId,
-                titleHint: 'Detached Codex view lease release fixture',
-                directoryHint: '/tmp/direct-codex-detach-project',
-                source: { kind: 'codexHome', home: 'user' },
-            });
-            const linkResult = unwrapDataKeyRpcResult(link, 'direct Codex detach release link');
-            expect(linkResult).toEqual(expect.objectContaining({
-                ok: true,
-                created: true,
-            }));
-            const sessionId = (linkResult as { sessionId: string }).sessionId;
+        const detach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH}`, {
+            machineId: seeded.machineId,
+            sessionId,
+            leaseId: (attachResult as { leaseId: string }).leaseId,
+        });
+        const detachResult = unwrapDataKeyRpcResult(detach, 'direct Codex detach before watcher release assertion');
+        expect(detachResult).toEqual(expect.objectContaining({
+            ok: true,
+            detached: true,
+        }));
 
-            const attach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
-                machineId: seeded.machineId,
-                sessionId,
-                providerId: 'codex',
-                remoteSessionId,
-                source: { kind: 'codexHome', home: 'user' },
-                ttlMs: 30_000,
-            });
-            const attachResult = unwrapDataKeyRpcResult(attach, 'direct Codex attach before detach release');
-            expect(attachResult).toEqual(expect.objectContaining({
-                ok: true,
-                renewed: false,
-            }));
+        await appendFile(
+            rolloutFile,
+            responseItemLine({
+                timestamp: '2026-03-06T00:00:02.000Z',
+                payload: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'detached attached-only codex delta' }] },
+            }),
+            'utf8',
+        );
 
-            const detach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH}`, {
-                machineId: seeded.machineId,
-                sessionId,
-                leaseId: (attachResult as { leaseId: string }).leaseId,
-            });
-            const detachResult = unwrapDataKeyRpcResult(detach, 'direct Codex detach before watcher release assertion');
-            expect(detachResult).toEqual(expect.objectContaining({
-                ok: true,
-                detached: true,
-            }));
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000));
 
-            await appendFile(
-                rolloutFile,
-                responseItemLine({
-                    timestamp: '2026-03-06T00:00:02.000Z',
-                    payload: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'detached attached-only codex delta' }] },
-                }),
-                'utf8',
-            );
-
-            await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000));
-
-            const metadataAfterDetach = await fetchSessionMetadataV2({
-                baseUrl: server.baseUrl,
-                token: auth.token,
-                sessionId,
-                machineKeys: [auth.accountMachineKey],
-            });
-            const externalSession = isRecord(metadataAfterDetach.externalSessionV1) ? metadataAfterDetach.externalSessionV1 : null;
-            expect(externalSession).toEqual(expect.objectContaining({
-                v: 1,
-                providerId: 'codex',
-                remoteSessionId,
-            }));
-            expect(externalSession).not.toHaveProperty('lastKnownActivityAtMs');
-            expect(metadataAfterDetach).not.toHaveProperty('externalSessionAttentionV1');
-        } finally {
-            ui.close();
-        }
+        const metadataAfterDetach = await fetchSessionMetadataV2({
+            baseUrl: server.baseUrl,
+            token: auth.token,
+            sessionId,
+            machineKeys: [auth.accountMachineKey],
+        });
+        const externalSession = isRecord(metadataAfterDetach.externalSessionV1) ? metadataAfterDetach.externalSessionV1 : null;
+        expect(externalSession).toEqual(expect.objectContaining({
+            v: 1,
+            providerId: 'codex',
+            remoteSessionId,
+        }));
+        expect(externalSession).not.toHaveProperty('lastKnownActivityAtMs');
+        expect(metadataAfterDetach).not.toHaveProperty('externalSessionAttentionV1');
     }, 240_000);
 });

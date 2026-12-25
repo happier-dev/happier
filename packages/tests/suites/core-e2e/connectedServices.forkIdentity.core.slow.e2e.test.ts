@@ -18,10 +18,8 @@ import { fetchJson } from '../../src/testkit/http';
 import { type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
-import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { createDataKeyRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
-import { waitFor } from '../../src/testkit/timing';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -127,14 +125,11 @@ describe('core e2e: connected-services fork materialization identity', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
   let fakeTokenServer: Awaited<ReturnType<typeof startFakeTokenServer>> | null = null;
-  let ui: SocketCollector | null = null;
 
   afterEach(async () => {
-    ui?.close();
     await daemon?.stop().catch(() => {});
     await server?.stop();
     await fakeTokenServer?.stop().catch(() => {});
-    ui = null;
     daemon = null;
     server = null;
     fakeTokenServer = null;
@@ -215,11 +210,7 @@ describe('core e2e: connected-services fork materialization identity', () => {
     });
     const parentIdentityId = readMaterializationIdentityId(parentMetadata);
 
-    ui = createUserScopedSocketCollector(fixture.serverBaseUrl, fixture.auth.token);
-    ui.connect();
-    await waitFor(() => ui!.isConnected(), { timeoutMs: 20_000 });
-
-    const machineRpc = createDataKeyRpcClient(ui, machineKey);
+    const machineRpc = createTestAccountMachineRpcClient({ auth: fixture.auth, token: fixture.terminalToken, serverUrl: fixture.serverBaseUrl });
     const forkResponse = await machineRpc.call(
       `${fixture.machineId}:${RPC_METHODS.SESSION_FORK}`,
       {
@@ -229,6 +220,7 @@ describe('core e2e: connected-services fork materialization identity', () => {
         strategy: 'replay',
       },
       120_000,
+      parentSessionId,
     );
 
     if (!forkResponse.ok) {

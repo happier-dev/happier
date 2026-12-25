@@ -11,7 +11,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
@@ -304,119 +304,110 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for detached background-follow e2e' });
+    const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background',
+      titleHint: 'Detached background follow fixture',
+      directoryHint: '/tmp/direct-background-project',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background' },
+    });
+    const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude detached background-follow link');
+    expect(linkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: true,
+    }));
+    const sessionId = (linkResult as { sessionId: string }).sessionId;
 
-      const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const follow = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET}`, {
+      machineId: seeded.machineId,
+      sessionId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background' },
+      enabled: true,
+    });
+    const followResult = unwrapDataKeyRpcResult(follow, 'direct Claude detached background-follow policy set');
+    expect(followResult).toEqual(expect.objectContaining({
+      ok: true,
+      enabled: true,
+    }));
 
-      const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background',
-        titleHint: 'Detached background follow fixture',
-        directoryHint: '/tmp/direct-background-project',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background' },
-      });
-      const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude detached background-follow link');
-      expect(linkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: true,
-      }));
-      const sessionId = (linkResult as { sessionId: string }).sessionId;
+    await waitFor(
+      async () => {
+        const metadata = await fetchSessionMetadataV2({
+          baseUrl: server!.baseUrl,
+          token: auth.token,
+          sessionId,
+          machineKeys: [auth.accountMachineKey],
+        });
+        return isRecord(metadata.directSessionV1)
+          && isRecord(metadata.directSessionV1.followPolicyV1)
+          && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
+      },
+      { timeoutMs: 30_000, context: 'background-follow policy persisted on linked direct session' },
+    );
 
-      const follow = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET}`, {
-        machineId: seeded.machineId,
-        sessionId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background' },
-        enabled: true,
-      });
-      const followResult = unwrapDataKeyRpcResult(follow, 'direct Claude detached background-follow policy set');
-      expect(followResult).toEqual(expect.objectContaining({
-        ok: true,
-        enabled: true,
-      }));
+    await appendFile(
+      claudeSessionFile,
+      jsonlLine({
+        type: 'assistant',
+        uuid: 'bg-a2',
+        cwd: '/tmp/direct-background-project',
+        message: { model: 'claude-test', content: [{ type: 'text', text: 'detached background follow delta' }] },
+      }),
+      'utf8',
+    );
 
-      await waitFor(
-        async () => {
-          const metadata = await fetchSessionMetadataV2({
-            baseUrl: server!.baseUrl,
-            token: auth.token,
-            sessionId,
-            machineKeys: [auth.accountMachineKey],
-          });
-          return isRecord(metadata.directSessionV1)
-            && isRecord(metadata.directSessionV1.followPolicyV1)
-            && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
-        },
-        { timeoutMs: 30_000, context: 'background-follow policy persisted on linked direct session' },
-      );
+    await waitFor(
+      async () => {
+        const metadata = await fetchSessionMetadataV2({
+          baseUrl: server!.baseUrl,
+          token: auth.token,
+          sessionId,
+          machineKeys: [auth.accountMachineKey],
+        });
+        const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
+        const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
+        return Boolean(
+          directSession
+            && typeof directSession.lastKnownActivityAtMs === 'number'
+            && attention
+            && typeof attention.observedProgressToken === 'string'
+            && attention.observedProgressToken.length > 0
+            && typeof attention.observedAtMs === 'number'
+            && attention.viewedProgressToken === undefined,
+        );
+      },
+      { timeoutMs: 30_000, context: 'detached background-follow metadata advances after external transcript activity' },
+    );
 
-      await appendFile(
-        claudeSessionFile,
-        jsonlLine({
-          type: 'assistant',
-          uuid: 'bg-a2',
-          cwd: '/tmp/direct-background-project',
-          message: { model: 'claude-test', content: [{ type: 'text', text: 'detached background follow delta' }] },
-        }),
-        'utf8',
-      );
-
-      await waitFor(
-        async () => {
-          const metadata = await fetchSessionMetadataV2({
-            baseUrl: server!.baseUrl,
-            token: auth.token,
-            sessionId,
-            machineKeys: [auth.accountMachineKey],
-          });
-          const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
-          const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
-          return Boolean(
-            directSession
-              && typeof directSession.lastKnownActivityAtMs === 'number'
-              && attention
-              && typeof attention.observedProgressToken === 'string'
-              && attention.observedProgressToken.length > 0
-              && typeof attention.observedAtMs === 'number'
-              && attention.viewedProgressToken === undefined,
-          );
-        },
-        { timeoutMs: 30_000, context: 'detached background-follow metadata advances after external transcript activity' },
-      );
-
-      const metadataAfter = await fetchSessionMetadataV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        machineKeys: [auth.accountMachineKey],
-      });
-      expect(metadataAfter.directSessionV1).toEqual(expect.objectContaining({
+    const metadataAfter = await fetchSessionMetadataV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      machineKeys: [auth.accountMachineKey],
+    });
+    expect(metadataAfter.directSessionV1).toEqual(expect.objectContaining({
+      v: 1,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background',
+      followPolicyV1: expect.objectContaining({
         v: 1,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background',
-        followPolicyV1: expect.objectContaining({
-          v: 1,
-          policy: 'background_follow',
-        }),
-        lastKnownActivityAtMs: expect.any(Number),
-      }));
-      expect(metadataAfter.directSessionAttentionV1).toEqual(expect.objectContaining({
-        v: 1,
-        observedProgressToken: expect.any(String),
-        observedAtMs: expect.any(Number),
-      }));
+        policy: 'background_follow',
+      }),
+      lastKnownActivityAtMs: expect.any(Number),
+    }));
+    expect(metadataAfter.directSessionAttentionV1).toEqual(expect.objectContaining({
+      v: 1,
+      observedProgressToken: expect.any(String),
+      observedAtMs: expect.any(Number),
+    }));
 
-      const storedMessages = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
-      expect(storedMessages).toEqual([]);
-    } finally {
-      ui.close();
-    }
+    const storedMessages = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
+    expect(storedMessages).toEqual([]);
   }, 240_000);
 
   it('keeps detached background-follow metadata fresh after an attached lease expires without an explicit detach', async () => {
@@ -468,110 +459,101 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for attached-expiry background-follow e2e' });
+    const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
+      machineId: seeded.machineId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background-expiry',
+      titleHint: 'Attached expiry background follow fixture',
+      directoryHint: '/tmp/direct-background-expiry-project',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
+    });
+    const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude attached-expiry background-follow link');
+    expect(linkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: true,
+    }));
+    const sessionId = (linkResult as { sessionId: string }).sessionId;
 
-      const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const attach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
+      machineId: seeded.machineId,
+      sessionId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background-expiry',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
+      ttlMs: 1_000,
+    });
+    const attachResult = unwrapDataKeyRpcResult(attach, 'direct Claude attach before background-follow expiry');
+    expect(attachResult).toEqual(expect.objectContaining({
+      ok: true,
+      renewed: false,
+    }));
 
-      const link = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
-        machineId: seeded.machineId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background-expiry',
-        titleHint: 'Attached expiry background follow fixture',
-        directoryHint: '/tmp/direct-background-expiry-project',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
-      });
-      const linkResult = unwrapDataKeyRpcResult(link, 'direct Claude attached-expiry background-follow link');
-      expect(linkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: true,
-      }));
-      const sessionId = (linkResult as { sessionId: string }).sessionId;
+    const follow = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET}`, {
+      machineId: seeded.machineId,
+      sessionId,
+      providerId: 'claude',
+      remoteSessionId: 'sess-direct-background-expiry',
+      source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
+      enabled: true,
+    });
+    const followResult = unwrapDataKeyRpcResult(follow, 'direct Claude attached-expiry background-follow policy set');
+    expect(followResult).toEqual(expect.objectContaining({
+      ok: true,
+      enabled: true,
+    }));
 
-      const attach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
-        machineId: seeded.machineId,
-        sessionId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background-expiry',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
-        ttlMs: 1_000,
-      });
-      const attachResult = unwrapDataKeyRpcResult(attach, 'direct Claude attach before background-follow expiry');
-      expect(attachResult).toEqual(expect.objectContaining({
-        ok: true,
-        renewed: false,
-      }));
+    await waitFor(
+      async () => {
+        const metadata = await fetchSessionMetadataV2({
+          baseUrl: server!.baseUrl,
+          token: auth.token,
+          sessionId,
+          machineKeys: [auth.accountMachineKey],
+        });
+        return isRecord(metadata.directSessionV1)
+          && isRecord(metadata.directSessionV1.followPolicyV1)
+          && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
+      },
+      { timeoutMs: 30_000, context: 'attached-expiry background-follow policy persisted on linked direct session' },
+    );
 
-      const follow = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET}`, {
-        machineId: seeded.machineId,
-        sessionId,
-        providerId: 'claude',
-        remoteSessionId: 'sess-direct-background-expiry',
-        source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: 'proj-direct-background-expiry' },
-        enabled: true,
-      });
-      const followResult = unwrapDataKeyRpcResult(follow, 'direct Claude attached-expiry background-follow policy set');
-      expect(followResult).toEqual(expect.objectContaining({
-        ok: true,
-        enabled: true,
-      }));
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000));
 
-      await waitFor(
-        async () => {
-          const metadata = await fetchSessionMetadataV2({
-            baseUrl: server!.baseUrl,
-            token: auth.token,
-            sessionId,
-            machineKeys: [auth.accountMachineKey],
-          });
-          return isRecord(metadata.directSessionV1)
-            && isRecord(metadata.directSessionV1.followPolicyV1)
-            && metadata.directSessionV1.followPolicyV1.policy === 'background_follow';
-        },
-        { timeoutMs: 30_000, context: 'attached-expiry background-follow policy persisted on linked direct session' },
-      );
+    await appendFile(
+      claudeSessionFile,
+      jsonlLine({
+        type: 'assistant',
+        uuid: 'bgx-a2',
+        cwd: '/tmp/direct-background-expiry-project',
+        message: { model: 'claude-test', content: [{ type: 'text', text: 'attached expiry detached delta' }] },
+      }),
+      'utf8',
+    );
 
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000));
-
-      await appendFile(
-        claudeSessionFile,
-        jsonlLine({
-          type: 'assistant',
-          uuid: 'bgx-a2',
-          cwd: '/tmp/direct-background-expiry-project',
-          message: { model: 'claude-test', content: [{ type: 'text', text: 'attached expiry detached delta' }] },
-        }),
-        'utf8',
-      );
-
-      await waitFor(
-        async () => {
-          const metadata = await fetchSessionMetadataV2({
-            baseUrl: server!.baseUrl,
-            token: auth.token,
-            sessionId,
-            machineKeys: [auth.accountMachineKey],
-          });
-          const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
-          const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
-          return Boolean(
-            directSession
-              && typeof directSession.lastKnownActivityAtMs === 'number'
-              && attention
-              && typeof attention.observedProgressToken === 'string'
-              && attention.observedProgressToken.length > 0
-              && typeof attention.observedAtMs === 'number'
-              && attention.viewedProgressToken === undefined,
-          );
-        },
-        { timeoutMs: 30_000, context: 'attached-expiry background-follow metadata advances after external transcript activity' },
-      );
-    } finally {
-      ui.close();
-    }
+    await waitFor(
+      async () => {
+        const metadata = await fetchSessionMetadataV2({
+          baseUrl: server!.baseUrl,
+          token: auth.token,
+          sessionId,
+          machineKeys: [auth.accountMachineKey],
+        });
+        const directSession = isRecord(metadata.directSessionV1) ? metadata.directSessionV1 : null;
+        const attention = isRecord(metadata.directSessionAttentionV1) ? metadata.directSessionAttentionV1 : null;
+        return Boolean(
+          directSession
+            && typeof directSession.lastKnownActivityAtMs === 'number'
+            && attention
+            && typeof attention.observedProgressToken === 'string'
+            && attention.observedProgressToken.length > 0
+            && typeof attention.observedAtMs === 'number'
+            && attention.viewedProgressToken === undefined,
+        );
+      },
+      { timeoutMs: 30_000, context: 'attached-expiry background-follow metadata advances after external transcript activity' },
+    );
   }, 240_000);
 
   it('converts a linked direct Claude session to persisted mode and resumes it through the persisted runner', async () => {

@@ -57,8 +57,8 @@ import {
 } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -499,181 +499,168 @@ describe('core e2e: encrypted legacy profile migration', () => {
     expect(stable.version).toBe(finalVersion);
     expect(stable.settings).toEqual(finalSettings);
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    try {
-      await waitFor(async () => ui.isConnected(), {
-        timeoutMs: 20_000,
-        context: 'provider migration UI socket connection',
-      });
-      const companyConnectionId = ProviderConnectionIdSchema.parse('pc_company_guided');
-      const reviewedMapping = {
-        connection: {
-          v: 1 as const,
-          id: companyConnectionId,
-          source: {
-            kind: 'custom' as const,
-            template: normalizeCustomProviderTemplateV1({
-              name: 'Company gateway',
-              protocol: 'openai-responses',
-              baseUrl: 'https://gateway.example.test/v1',
-              credentialStyle: 'bearer',
-              catalog: 'manual',
-            }),
-          },
-          role: 'named' as const,
-          displayName: 'Company gateway',
-          displayNameMode: 'custom' as const,
-          revision: 0,
-          createdAt: 20,
-          updatedAt: 20,
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seededMachines[0]!.token, serverUrl: server.baseUrl, mode: 'legacy' });
+    const companyConnectionId = ProviderConnectionIdSchema.parse('pc_company_guided');
+    const reviewedMapping = {
+      connection: {
+        v: 1 as const,
+        id: companyConnectionId,
+        source: {
+          kind: 'custom' as const,
+          template: normalizeCustomProviderTemplateV1({
+            name: 'Company gateway',
+            protocol: 'openai-responses',
+            baseUrl: 'https://gateway.example.test/v1',
+            credentialStyle: 'bearer',
+            catalog: 'manual',
+          }),
         },
-        credentialMoves: [{
-          legacyEnvVarName: 'COMPANY_API_KEY',
-          credentialSlotId: 'apiKey',
-          credentialStyle: 'bearer' as const,
-        }],
-        routingEnvironmentVariableNames: ['OPENAI_BASE_URL'],
-        manualModelIds: ['company-model'],
-        selectedModel: { agentTargetKey: 'agent:codex', modelId: 'company-model' },
-      };
-      const migrationMachineId = seededMachines[0]!.machineId;
-      const preview = await callEncryptedMachineRpc({
-        ui,
+        role: 'named' as const,
+        displayName: 'Company gateway',
+        displayNameMode: 'custom' as const,
+        revision: 0,
+        createdAt: 20,
+        updatedAt: 20,
+      },
+      credentialMoves: [{
+        legacyEnvVarName: 'COMPANY_API_KEY',
+        credentialSlotId: 'apiKey',
+        credentialStyle: 'bearer' as const,
+      }],
+      routingEnvironmentVariableNames: ['OPENAI_BASE_URL'],
+      manualModelIds: ['company-model'],
+      selectedModel: { agentTargetKey: 'agent:codex', modelId: 'company-model' },
+    };
+    const migrationMachineId = seededMachines[0]!.machineId;
+    const preview = await callEncryptedMachineRpc({
+      rpc,
+      machineId: migrationMachineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
+      req: {
         machineId: migrationMachineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
-        req: {
-          machineId: migrationMachineId,
-          sourceProfileId: 'company-gateway',
-          reviewedMapping,
-        },
-        secret,
-        schema: DaemonProviderProfileMigrationPreviewResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(preview.status).toBe('success');
-      if (preview.status !== 'success') throw new Error('Expected guided migration preview');
-      const afterPreview = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
-      expect(afterPreview.version).toBe(finalVersion);
-      expect(afterPreview.settings).toEqual(finalSettings);
-
-      // Change the exact source after review. Confirmation must fail atomically,
-      // then a new preview of the changed source may be confirmed.
-      const changedCompany = {
-        ...company,
-        environmentVariables: company.environmentVariables.map((entry) =>
-          entry.name === 'COMPANY_TIMEOUT_MS'
-            ? { ...entry, value: '180000' }
-            : entry),
-        updatedAt: 11,
-      };
-      await upsertEncryptedAccountSettingsV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        secret,
-        settings: {
-          ...afterPreview.settings,
-          profiles: (afterPreview.settings.profiles as unknown[]).map((profile) =>
-            profile && typeof profile === 'object' && !Array.isArray(profile)
-              && (profile as JsonRecord).id === 'company-gateway'
-              ? changedCompany
-              : profile),
-        },
-      });
-      const staleConfirm = await callEncryptedMachineRpc({
-        ui,
-        machineId: migrationMachineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM,
-        req: {
-          machineId: migrationMachineId,
-          sourceProfileId: 'company-gateway',
-          reviewedMapping,
-          expectedSourceFingerprint: preview.sourceFingerprint,
-        },
-        secret,
-        schema: DaemonProviderProfileMigrationConfirmResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(staleConfirm).toMatchObject({
-        status: 'error',
-        error: { code: 'provider_profile_migration_source_changed' },
-      });
-      const afterRefusal = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
-      expect(afterRefusal.providerCatalog.connections)
-        .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: companyConnectionId })]));
-      expect((afterRefusal.settings.secretBindingsByProfileId as JsonRecord)['company-gateway'])
-        .toEqual({ COMPANY_API_KEY: 'secret-company' });
-
-      const freshPreview = await callEncryptedMachineRpc({
-        ui,
-        machineId: migrationMachineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
-        req: {
-          machineId: migrationMachineId,
-          sourceProfileId: 'company-gateway',
-          reviewedMapping,
-        },
-        secret,
-        schema: DaemonProviderProfileMigrationPreviewResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(freshPreview.status).toBe('success');
-      if (freshPreview.status !== 'success') throw new Error('Expected refreshed migration preview');
-      const confirmed = await callEncryptedMachineRpc({
-        ui,
-        machineId: migrationMachineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM,
-        req: {
-          machineId: migrationMachineId,
-          sourceProfileId: 'company-gateway',
-          reviewedMapping,
-          expectedSourceFingerprint: freshPreview.sourceFingerprint,
-        },
-        secret,
-        schema: DaemonProviderProfileMigrationConfirmResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(confirmed).toMatchObject({
-        status: 'success',
         sourceProfileId: 'company-gateway',
-        connectionId: companyConnectionId,
-      });
+        reviewedMapping,
+      },
+      schema: DaemonProviderProfileMigrationPreviewResponseV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(preview.status).toBe('success');
+    if (preview.status !== 'success') throw new Error('Expected guided migration preview');
+    const afterPreview = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
+    expect(afterPreview.version).toBe(finalVersion);
+    expect(afterPreview.settings).toEqual(finalSettings);
 
-      const guidedFinal = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
-      const guidedProviderSettings = guidedFinal.providerCatalog;
-      expect(guidedProviderSettings.connections).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: companyConnectionId, role: 'named' }),
-      ]));
-      expect(guidedProviderSettings.secretBindingsByConnectionId[companyConnectionId]).toEqual({
-        account: { apiKey: guidedFinal.importedSecretRef('secret-company') },
-      });
-      expect(guidedProviderSettings.manualModelsByConnectionId[companyConnectionId]).toEqual([
-        expect.objectContaining({ id: 'company-model' }),
-      ]);
-      expect(guidedProviderSettings.migration?.pendingCustomProfileIds).not.toContain('company-gateway');
-      expect(guidedProviderSettings.migration?.completedSources).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          sourceProfileId: 'company-gateway',
-          kind: 'connection',
-          connectionId: companyConnectionId,
-        }),
-      ]));
-      expect((guidedFinal.settings.secretBindingsByProfileId as JsonRecord)['company-gateway']).toBeUndefined();
-      expect(guidedFinal.settings.profiles).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          v: 2,
-          id: 'company-gateway',
-          extraEnvironmentVariables: [{ name: 'COMPANY_TIMEOUT_MS', value: '180000' }],
-        }),
-        azure,
-        RELEASED_CLI_V0_2_1_Q19_VECTOR.geminiApiKeyProfile,
-        opaqueFutureProfile,
-      ]));
-      expect(guidedFinal.settings.secrets).toEqual(savedSecrets);
-      expect(guidedFinal.settings.unknownFutureKey).toEqual(seedSettings.unknownFutureKey);
-    } finally {
-      ui.close();
-    }
+    // Change the exact source after review. Confirmation must fail atomically,
+    // then a new preview of the changed source may be confirmed.
+    const changedCompany = {
+      ...company,
+      environmentVariables: company.environmentVariables.map((entry) =>
+        entry.name === 'COMPANY_TIMEOUT_MS'
+          ? { ...entry, value: '180000' }
+          : entry),
+      updatedAt: 11,
+    };
+    await upsertEncryptedAccountSettingsV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      secret,
+      settings: {
+        ...afterPreview.settings,
+        profiles: (afterPreview.settings.profiles as unknown[]).map((profile) =>
+          profile && typeof profile === 'object' && !Array.isArray(profile)
+            && (profile as JsonRecord).id === 'company-gateway'
+            ? changedCompany
+            : profile),
+      },
+    });
+    const staleConfirm = await callEncryptedMachineRpc({
+      rpc,
+      machineId: migrationMachineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM,
+      req: {
+        machineId: migrationMachineId,
+        sourceProfileId: 'company-gateway',
+        reviewedMapping,
+        expectedSourceFingerprint: preview.sourceFingerprint,
+      },
+      schema: DaemonProviderProfileMigrationConfirmResponseV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(staleConfirm).toMatchObject({
+      status: 'error',
+      error: { code: 'provider_profile_migration_source_changed' },
+    });
+    const afterRefusal = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
+    expect(afterRefusal.providerCatalog.connections)
+      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: companyConnectionId })]));
+    expect((afterRefusal.settings.secretBindingsByProfileId as JsonRecord)['company-gateway'])
+      .toEqual({ COMPANY_API_KEY: 'secret-company' });
+
+    const freshPreview = await callEncryptedMachineRpc({
+      rpc,
+      machineId: migrationMachineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
+      req: {
+        machineId: migrationMachineId,
+        sourceProfileId: 'company-gateway',
+        reviewedMapping,
+      },
+      schema: DaemonProviderProfileMigrationPreviewResponseV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(freshPreview.status).toBe('success');
+    if (freshPreview.status !== 'success') throw new Error('Expected refreshed migration preview');
+    const confirmed = await callEncryptedMachineRpc({
+      rpc,
+      machineId: migrationMachineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM,
+      req: {
+        machineId: migrationMachineId,
+        sourceProfileId: 'company-gateway',
+        reviewedMapping,
+        expectedSourceFingerprint: freshPreview.sourceFingerprint,
+      },
+      schema: DaemonProviderProfileMigrationConfirmResponseV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(confirmed).toMatchObject({
+      status: 'success',
+      sourceProfileId: 'company-gateway',
+      connectionId: companyConnectionId,
+    });
+
+    const guidedFinal = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
+    const guidedProviderSettings = guidedFinal.providerCatalog;
+    expect(guidedProviderSettings.connections).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: companyConnectionId, role: 'named' }),
+    ]));
+    expect(guidedProviderSettings.secretBindingsByConnectionId[companyConnectionId]).toEqual({
+      account: { apiKey: guidedFinal.importedSecretRef('secret-company') },
+    });
+    expect(guidedProviderSettings.manualModelsByConnectionId[companyConnectionId]).toEqual([
+      expect.objectContaining({ id: 'company-model' }),
+    ]);
+    expect(guidedProviderSettings.migration?.pendingCustomProfileIds).not.toContain('company-gateway');
+    expect(guidedProviderSettings.migration?.completedSources).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        sourceProfileId: 'company-gateway',
+        kind: 'connection',
+        connectionId: companyConnectionId,
+      }),
+    ]));
+    expect((guidedFinal.settings.secretBindingsByProfileId as JsonRecord)['company-gateway']).toBeUndefined();
+    expect(guidedFinal.settings.profiles).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        v: 2,
+        id: 'company-gateway',
+        extraEnvironmentVariables: [{ name: 'COMPANY_TIMEOUT_MS', value: '180000' }],
+      }),
+      azure,
+      RELEASED_CLI_V0_2_1_Q19_VECTOR.geminiApiKeyProfile,
+      opaqueFutureProfile,
+    ]));
+    expect(guidedFinal.settings.secrets).toEqual(savedSecrets);
+    expect(guidedFinal.settings.unknownFutureKey).toEqual(seedSettings.unknownFutureKey);
   }, 360_000);
 
   it('restarts a migrated account and launches the exact Provider-bound Claude model without native fallback', async () => {
@@ -798,37 +785,27 @@ describe('core e2e: encrypted legacy profile migration', () => {
     ]));
 
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    try {
-      await waitFor(() => ui.isConnected(), {
-        timeoutMs: 20_000,
-        context: 'migrated Provider compatibility review UI socket connects',
-      });
-      const projection = await callEncryptedMachineRpc({
-        ui,
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
+    const projection = await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+      req: {
         machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
-        req: {
-          machineId: seeded.machineId,
-          agentTargetKey,
-          mode: 'picker',
-        },
-        secret,
-        schema: DaemonProviderModelProjectionResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(projection.status).toBe('success');
-      if (projection.status !== 'success') throw new Error('Expected migrated Provider model projection');
-      const group = projection.groups.find((candidate) => candidate.connectionId === migratedConnectionId);
-      const row = group?.rows.find((candidate) => candidate.ref.modelId === 'deepseek-v4-flash');
-      expect(group).toBeDefined();
-      expect(row?.compatibility).toMatchObject({
-        result: { status: 'experimental' },
-      });
-    } finally {
-      ui.close();
-    }
+        agentTargetKey,
+        mode: 'picker',
+      },
+      schema: DaemonProviderModelProjectionResponseV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(projection.status).toBe('success');
+    if (projection.status !== 'success') throw new Error('Expected migrated Provider model projection');
+    const group = projection.groups.find((candidate) => candidate.connectionId === migratedConnectionId);
+    const row = group?.rows.find((candidate) => candidate.ref.modelId === 'deepseek-v4-flash');
+    expect(group).toBeDefined();
+    expect(row?.compatibility).toMatchObject({
+      result: { status: 'experimental' },
+    });
     const migratedSettings = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
 
     const firstDaemonPid = firstDaemon.state.pid;
@@ -1106,35 +1083,25 @@ describe('core e2e: encrypted legacy profile migration', () => {
       return true;
     }, { timeoutMs: 180_000, context: 'legacy provider migration conflict persistence' });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    try {
-      await waitFor(async () => ui.isConnected(), {
-        timeoutMs: 20_000,
-        context: 'provider conflict UI socket connection',
-      });
-      const resolved = await callEncryptedMachineRpc({
-        ui,
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
+    const resolved = await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM,
+      req: {
         machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM,
-        req: {
-          machineId: seeded.machineId,
-          sourceProfileId: 'deepseek',
-          expectedCandidateFingerprint: conflictFingerprint,
-          decision: { kind: 'keep_existing', existingConnectionId },
-        },
-        secret,
-        schema: DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
-        timeoutMs: 120_000,
-      });
-      expect(resolved).toMatchObject({
-        status: 'success',
         sourceProfileId: 'deepseek',
-        connectionId: existingConnectionId,
-      });
-    } finally {
-      ui.close();
-    }
+        expectedCandidateFingerprint: conflictFingerprint,
+        decision: { kind: 'keep_existing', existingConnectionId },
+      },
+      schema: DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
+      timeoutMs: 120_000,
+    });
+    expect(resolved).toMatchObject({
+      status: 'success',
+      sourceProfileId: 'deepseek',
+      connectionId: existingConnectionId,
+    });
 
     const final = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
     const providerSettings = final.providerCatalog;

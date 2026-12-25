@@ -13,7 +13,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createTestAuth, createTestAuthMtls } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
+import { readTestHomeServerIdentityId, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
@@ -25,7 +25,7 @@ import {
     fetchSessionMetadataV2,
 } from '../../src/testkit/sessionHandoffMetadata';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { activateLinkedDirectSession } from '../../src/testkit/directSessions/activateLinkedDirectSession';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
@@ -53,7 +53,7 @@ const twoWayWorkspaceAction = {
 } as const;
 
 async function executeSessionHandoffAction(params: Readonly<{
-    machineRpc: ReturnType<typeof createDataKeyRpcClient>;
+    machineRpc: ReturnType<typeof createMachineRpcClient>;
     sourceMachineId: string;
     input: Record<string, unknown> & Readonly<{ accountServerId: string }>;
     context: string;
@@ -324,12 +324,12 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             context: 'user-scoped socket connected for server-routed handoff e2e',
         });
 
-        const sourceMachineRpc = createMachineRpcClient(ui, e2eeAuth
-            ? { mode: 'dataKey', dataKey: e2eeAuth.accountMachineKey }
-            : { mode: 'plain' });
-        const targetMachineRpc = createMachineRpcClient(ui, e2eeAuth
-            ? { mode: 'dataKey', dataKey: e2eeAuth.accountMachineKey }
-            : { mode: 'plain' });
+        const sourceMachineRpc = e2eeAuth
+            ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: sourceSeed.token, serverUrl: server.baseUrl })
+            : createMachineRpcClient(ui, { mode: 'plain' });
+        const targetMachineRpc = e2eeAuth
+            ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: targetSeed.token, serverUrl: server.baseUrl })
+            : createMachineRpcClient(ui, { mode: 'plain' });
 
         const machineIds = await waitForMachineIds({
             baseUrl: server.baseUrl,
@@ -371,7 +371,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 preferredTransportStrategies: ['server_routed_stream'],
                 negotiatedTransportStrategy: 'server_routed_stream',
                 workspaceAction: twoWayWorkspaceAction,
-                accountServerId: sourceSeed.serverId,
+                accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
             },
             context: 'source server-routed session handoff Action',
         });
@@ -470,7 +470,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                     relationshipId: started.workspace.relationshipId,
                     flushBeforeCommit: true,
                 },
-                accountServerId: targetSeed.serverId,
+                accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
             },
             context: 'target server-routed session handoff-back Action',
         });
@@ -628,14 +628,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             },
         });
 
-        ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
-        await waitFor(() => ui?.isConnected() === true, {
-            timeoutMs: 20_000,
-            context: 'user-scoped socket connected for server-routed handoff approval e2e',
-        });
-
-        const sourceMachineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+        const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: sourceSeed.token, serverUrl: server.baseUrl });
         const machineIds = await waitForMachineIds({
             baseUrl: server.baseUrl,
             token: auth.token,
@@ -926,7 +919,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 sessionStorageMode: 'direct',
                 preferredTransportStrategies: ['server_routed_stream'],
                 negotiatedTransportStrategy: 'server_routed_stream',
-                accountServerId: sourceSeed.serverId,
+                accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
             },
             context: 'source server-routed handoff Action for late cutover proof',
         });

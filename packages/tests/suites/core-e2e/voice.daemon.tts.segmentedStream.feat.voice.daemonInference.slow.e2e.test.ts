@@ -21,8 +21,7 @@ import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/da
 import { ensureCliSharedDepsBuilt } from '../../src/testkit/process/cliDist';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -166,157 +165,146 @@ describe('core e2e: daemon segmented TTS stream', () => {
             env: daemonEnv,
         });
 
-        const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
+        const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
-        try {
-            await waitFor(() => ui.isConnected(), {
-                timeoutMs: 20_000,
-                context: 'user-scoped socket for daemon segmented TTS core e2e',
-            });
-            const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
-
-            await waitFor(async () => {
-                const raw = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`, {}, 30_000);
-                const parsed = DaemonVoiceInferenceStatusResponseSchema.parse(
-                    unwrapDataKeyRpcResult(raw, 'daemon voice inference status'),
-                );
-                return parsed.ok === true;
-            }, {
-                timeoutMs: 60_000,
-                context: 'daemon voice inference status ready',
-            });
-
-            const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
-                        { packId: ttsPackId },
-                        120_000,
-                    ),
-                    'daemon voice inference TTS model install',
-                ),
+        await waitFor(async () => {
+            const raw = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`, {}, 30_000);
+            const parsed = DaemonVoiceInferenceStatusResponseSchema.parse(
+                unwrapDataKeyRpcResult(raw, 'daemon voice inference status'),
             );
-            expect(install.ok).toBe(true);
-            if (install.ok !== true) {
-                throw new Error('daemon voice inference TTS model install failed');
-            }
-            expect(install.model.packId).toBe(ttsPackId);
-            expect(install.model.installState).toBe('installed');
+            return parsed.ok === true;
+        }, {
+            timeoutMs: 60_000,
+            context: 'daemon voice inference status ready',
+        });
 
-            const started = DaemonVoiceInferenceTtsStreamStartResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START}`,
-                        {
-                            requestId: 'tts-stream-e2e',
-                            text: 'First sentence. Second sentence.',
-                            packId: ttsPackId,
-                            voiceId: 'af_heart',
-                            speed: 1,
-                            output: { codec: 'wav', mimeType: 'audio/wav' },
-                            prefetchDepth: 1,
-                        },
-                        30_000,
-                    ),
-                    'daemon segmented TTS stream start',
+        const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
+                    { packId: ttsPackId },
+                    120_000,
                 ),
-            );
-            expect(started).toMatchObject({
-                ok: true,
-                requestId: 'tts-stream-e2e',
-                segmentCount: 2,
-                output: { codec: 'wav', mimeType: 'audio/wav' },
-            });
-            if (started.ok !== true) {
-                throw new Error('daemon segmented TTS stream start failed');
-            }
-
-            const first = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
-                        { streamId: started.streamId, generation: started.generation },
-                        30_000,
-                    ),
-                    'daemon segmented TTS first next',
-                ),
-            );
-            expect(first.ok).toBe(true);
-            if (first.ok !== true || first.event.type !== 'segment') {
-                throw new Error('daemon segmented TTS first segment missing');
-            }
-            expect(first.event.segmentIndex).toBe(0);
-            expect(first.event.text).toBe('First sentence.');
-            expect(first.event.isLastSegment).toBe(false);
-            expect(Buffer.from(first.event.audio.contentBase64, 'base64').toString('utf8')).toBe('tts:First sentence.:af_heart:1');
-
-            const firstAck = DaemonVoiceInferenceTtsStreamAckResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK}`,
-                        {
-                            streamId: started.streamId,
-                            generation: started.generation,
-                            segmentId: first.event.segmentId,
-                            segmentIndex: first.event.segmentIndex,
-                        },
-                        30_000,
-                    ),
-                    'daemon segmented TTS first ack',
-                ),
-            );
-            expect(firstAck).toMatchObject({ ok: true, ackedSegmentIndex: 0, complete: false });
-
-            const second = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
-                        { streamId: started.streamId, generation: started.generation },
-                        30_000,
-                    ),
-                    'daemon segmented TTS second next',
-                ),
-            );
-            expect(second.ok).toBe(true);
-            if (second.ok !== true || second.event.type !== 'segment') {
-                throw new Error('daemon segmented TTS second segment missing');
-            }
-            expect(second.event.segmentIndex).toBe(1);
-            expect(second.event.text).toBe('Second sentence.');
-            expect(second.event.isLastSegment).toBe(true);
-            expect(Buffer.from(second.event.audio.contentBase64, 'base64').toString('utf8')).toBe('tts:Second sentence.:af_heart:1');
-
-            const finalAck = DaemonVoiceInferenceTtsStreamAckResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK}`,
-                        {
-                            streamId: started.streamId,
-                            generation: started.generation,
-                            segmentId: second.event.segmentId,
-                            segmentIndex: second.event.segmentIndex,
-                        },
-                        30_000,
-                    ),
-                    'daemon segmented TTS final ack',
-                ),
-            );
-            expect(finalAck).toMatchObject({ ok: true, ackedSegmentIndex: 1, complete: true });
-
-            const afterComplete = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
-                unwrapDataKeyRpcResult(
-                    await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
-                        { streamId: started.streamId, generation: started.generation },
-                        30_000,
-                    ),
-                    'daemon segmented TTS next after completion',
-                ),
-            );
-            expect(afterComplete).toMatchObject({ ok: false, errorCode: 'stream_not_found' });
-        } finally {
-            ui.close();
+                'daemon voice inference TTS model install',
+            ),
+        );
+        expect(install.ok).toBe(true);
+        if (install.ok !== true) {
+            throw new Error('daemon voice inference TTS model install failed');
         }
+        expect(install.model.packId).toBe(ttsPackId);
+        expect(install.model.installState).toBe('installed');
+
+        const started = DaemonVoiceInferenceTtsStreamStartResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START}`,
+                    {
+                        requestId: 'tts-stream-e2e',
+                        text: 'First sentence. Second sentence.',
+                        packId: ttsPackId,
+                        voiceId: 'af_heart',
+                        speed: 1,
+                        output: { codec: 'wav', mimeType: 'audio/wav' },
+                        prefetchDepth: 1,
+                    },
+                    30_000,
+                ),
+                'daemon segmented TTS stream start',
+            ),
+        );
+        expect(started).toMatchObject({
+            ok: true,
+            requestId: 'tts-stream-e2e',
+            segmentCount: 2,
+            output: { codec: 'wav', mimeType: 'audio/wav' },
+        });
+        if (started.ok !== true) {
+            throw new Error('daemon segmented TTS stream start failed');
+        }
+
+        const first = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
+                    { streamId: started.streamId, generation: started.generation },
+                    30_000,
+                ),
+                'daemon segmented TTS first next',
+            ),
+        );
+        expect(first.ok).toBe(true);
+        if (first.ok !== true || first.event.type !== 'segment') {
+            throw new Error('daemon segmented TTS first segment missing');
+        }
+        expect(first.event.segmentIndex).toBe(0);
+        expect(first.event.text).toBe('First sentence.');
+        expect(first.event.isLastSegment).toBe(false);
+        expect(Buffer.from(first.event.audio.contentBase64, 'base64').toString('utf8')).toBe('tts:First sentence.:af_heart:1');
+
+        const firstAck = DaemonVoiceInferenceTtsStreamAckResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK}`,
+                    {
+                        streamId: started.streamId,
+                        generation: started.generation,
+                        segmentId: first.event.segmentId,
+                        segmentIndex: first.event.segmentIndex,
+                    },
+                    30_000,
+                ),
+                'daemon segmented TTS first ack',
+            ),
+        );
+        expect(firstAck).toMatchObject({ ok: true, ackedSegmentIndex: 0, complete: false });
+
+        const second = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
+                    { streamId: started.streamId, generation: started.generation },
+                    30_000,
+                ),
+                'daemon segmented TTS second next',
+            ),
+        );
+        expect(second.ok).toBe(true);
+        if (second.ok !== true || second.event.type !== 'segment') {
+            throw new Error('daemon segmented TTS second segment missing');
+        }
+        expect(second.event.segmentIndex).toBe(1);
+        expect(second.event.text).toBe('Second sentence.');
+        expect(second.event.isLastSegment).toBe(true);
+        expect(Buffer.from(second.event.audio.contentBase64, 'base64').toString('utf8')).toBe('tts:Second sentence.:af_heart:1');
+
+        const finalAck = DaemonVoiceInferenceTtsStreamAckResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK}`,
+                    {
+                        streamId: started.streamId,
+                        generation: started.generation,
+                        segmentId: second.event.segmentId,
+                        segmentIndex: second.event.segmentIndex,
+                    },
+                    30_000,
+                ),
+                'daemon segmented TTS final ack',
+            ),
+        );
+        expect(finalAck).toMatchObject({ ok: true, ackedSegmentIndex: 1, complete: true });
+
+        const afterComplete = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(
+            unwrapDataKeyRpcResult(
+                await machineRpc.call(
+                    `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT}`,
+                    { streamId: started.streamId, generation: started.generation },
+                    30_000,
+                ),
+                'daemon segmented TTS next after completion',
+            ),
+        );
+        expect(afterComplete).toMatchObject({ ok: false, errorCode: 'stream_not_found' });
     }, 420_000);
 });

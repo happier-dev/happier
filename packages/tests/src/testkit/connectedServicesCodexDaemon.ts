@@ -70,6 +70,8 @@ export type StartedConnectedServicesCodexDaemonFixture = Readonly<{
   serverBaseUrl: string;
   daemonServerBaseUrl: string;
   auth: TestAuth;
+  /** The sign-in of this computer. */
+  terminalToken: string;
   accountSecret: Uint8Array;
   machineId: string;
   machineKey: Uint8Array | null;
@@ -226,6 +228,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     serverBaseUrl,
     daemonServerBaseUrl,
     auth,
+    terminalToken: seeded.token,
     accountSecret: secret,
     machineId,
     machineKey,

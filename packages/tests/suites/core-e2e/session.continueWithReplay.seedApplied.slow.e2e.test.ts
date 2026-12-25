@@ -18,12 +18,11 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
-import { createSession, fetchAllMessages } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts, fetchAllMessages } from '../../src/testkit/sessions';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
@@ -178,7 +177,7 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    await seedCliAuthForTestAccount({
+    const seeded = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,
       auth,
@@ -193,7 +192,10 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       recipientPublicKey: deriveBoxPublicKeyFromSeed(auth.accountMachineKey),
       randomBytes: (length) => Uint8Array.from(randomBytes(length)),
     });
-    const { sessionId: previousSessionId } = await createSession(server.baseUrl, auth.token, {
+    const { sessionId: previousSessionId } = await createSessionWithCiphertexts({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      metadataCiphertextBase64: encryptDataKeyBase64({ path: workspaceDir, host: 'e2e' }, sessionDekPlain),
       dataEncryptionKeyBase64: Buffer.from(sealedDek).toString('base64'),
     });
 
@@ -293,10 +295,7 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
 
     const daemonMachineId = await waitForDaemonMachineId({ cliHomeDir: daemonHomeDir });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
-    const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
     let replayResult: unknown = null;
     await waitFor(async () => {
@@ -310,7 +309,7 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
           recentMessagesCount: 16,
           seedMode: 'draft',
         },
-      });
+      }, undefined, previousSessionId);
       if (!replay.ok) return false;
       replayResult = replay.result;
       const parsed = SessionContinueWithReplayRpcResultSchema.safeParse(replay.result);
@@ -386,7 +385,7 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
         recentMessagesCount: 16,
         seedMode: 'draft',
       },
-    });
+    }, undefined, previousSessionId);
     expect(replay2.ok).toBe(true);
     if (!replay2.ok) throw new Error(replay2.error ?? 'continueWithReplay failed');
     const parsed2 = SessionContinueWithReplayRpcResultSchema.safeParse(replay2.result);
@@ -449,7 +448,5 @@ describe('core e2e: replaySeedV1 is applied to the first provider prompt but not
       if (seed.appliedToLocalId !== firstUi2.localId) return false;
       return true;
     }, { timeoutMs: 60_000 });
-
-    ui.close();
   }, 240_000);
 });

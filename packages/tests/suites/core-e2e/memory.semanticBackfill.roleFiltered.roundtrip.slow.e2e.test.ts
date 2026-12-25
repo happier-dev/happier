@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -26,8 +26,9 @@ import {
 } from '../../src/testkit/memoryRpc';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
+import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -169,33 +170,29 @@ async function seedShortTranscript(params: MemoryTestContext & Readonly<{
 }
 
 async function searchMemory(params: Readonly<{
-  ui: ReturnType<typeof createUserScopedSocketCollector>;
+  rpc: ReturnType<typeof createTestAccountMachineRpcClient>;
   machineId: string;
-  secret: Uint8Array;
   query: string;
 }>): Promise<MemorySearchResultV1> {
   return await callEncryptedMachineRpc({
-    ui: params.ui,
+    rpc: params.rpc,
     machineId: params.machineId,
     method: RPC_METHODS.DAEMON_MEMORY_SEARCH,
     req: { v: 1, query: params.query, scope: { type: 'global' }, mode: 'auto', maxResults: 5 },
-    secret: params.secret,
     schema: MemorySearchResultV1Schema,
     timeoutMs: 90_000,
   });
 }
 
 async function fetchMemoryStatus(params: Readonly<{
-  ui: ReturnType<typeof createUserScopedSocketCollector>;
+  rpc: ReturnType<typeof createTestAccountMachineRpcClient>;
   machineId: string;
-  secret: Uint8Array;
 }>): Promise<MemoryStatusV1> {
   return await callEncryptedMachineRpc({
-    ui: params.ui,
+    rpc: params.rpc,
     machineId: params.machineId,
     method: RPC_METHODS.DAEMON_MEMORY_STATUS,
     req: { v: 1 },
-    secret: params.secret,
     schema: MemoryStatusV1Schema,
     timeoutMs: 60_000,
   });
@@ -251,7 +248,7 @@ describe('core e2e: memory semantic backfill role-filtered roundtrip', () => {
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     await mkdir(daemonHomeDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
+    const secret = auth.accountSigningSeed;
     const seeded = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
@@ -275,8 +272,12 @@ describe('core e2e: memory semantic backfill role-filtered roundtrip', () => {
       },
     });
 
-    const eventHeavy = await createSession(server.baseUrl, auth.token);
-    const short = await createSession(server.baseUrl, auth.token);
+    const eventHeavy = await createSessionWithCiphertexts({
+      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+    });
+    const short = await createSessionWithCiphertexts({
+      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+    });
     const eventHeavySentinel = randomMemorySentinel('SEMANTIC');
     const legacyNullRoleSentinel = randomMemorySentinel('LEGACY_NULL_ROLE');
     const claudeOutputSentinel = randomMemorySentinel('CLAUDE_OUTPUT');
@@ -295,157 +296,140 @@ describe('core e2e: memory semantic backfill role-filtered roundtrip', () => {
     });
     await seedShortTranscript({ ...testContext, sessionId: short.sessionId, sentinel: shortSentinel });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-
-    try {
-      const settings = await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
-        req: {
-          v: 1,
-          enabled: true,
-          indexMode: 'hints',
-          backfillPolicy: 'all_history',
-          hints: {
-            updateMode: 'continuous',
-            idleDelayMs: 0,
-            windowSizeMessages: 16,
-            targetShardMessages: 16,
-            minShardMessages: 1,
-          },
-          worker: { maxSessionsPerTick: 10 },
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
+    const settings = await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+      req: {
+        v: 1,
+        enabled: true,
+        indexMode: 'hints',
+        backfillPolicy: 'all_history',
+        hints: {
+          updateMode: 'continuous',
+          idleDelayMs: 0,
+          windowSizeMessages: 16,
+          targetShardMessages: 16,
+          minShardMessages: 1,
         },
-        secret,
-        schema: MemorySettingsV1Schema,
-        timeoutMs: 60_000,
-      });
-      expect(settings.enabled).toBe(true);
+        worker: { maxSessionsPerTick: 10 },
+      },
+      schema: MemorySettingsV1Schema,
+      timeoutMs: 60_000,
+    });
+    expect(settings.enabled).toBe(true);
 
-      await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
-        req: {},
-        secret,
-        schema: MemoryEnsureUpToDateAckSchema,
-        timeoutMs: 90_000,
-      });
+    await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
+      req: {},
+      schema: MemoryEnsureUpToDateAckSchema,
+      timeoutMs: 90_000,
+    });
 
-      const eventHeavySearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: eventHeavySentinel,
-      });
-      const eventHeavyHit = expectFirstHitForSession(eventHeavySearch, eventHeavy.sessionId);
+    const eventHeavySearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: eventHeavySentinel,
+    });
+    const eventHeavyHit = expectFirstHitForSession(eventHeavySearch, eventHeavy.sessionId);
 
-      const legacyNullRoleSearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: legacyNullRoleSentinel,
-      });
-      expectFirstHitForSession(legacyNullRoleSearch, eventHeavy.sessionId);
+    const legacyNullRoleSearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: legacyNullRoleSentinel,
+    });
+    expectFirstHitForSession(legacyNullRoleSearch, eventHeavy.sessionId);
 
-      const claudeOutputSearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: claudeOutputSentinel,
-      });
-      const claudeOutputHit = expectFirstHitForSession(claudeOutputSearch, eventHeavy.sessionId);
+    const claudeOutputSearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: claudeOutputSentinel,
+    });
+    const claudeOutputHit = expectFirstHitForSession(claudeOutputSearch, eventHeavy.sessionId);
 
-      const excludedToolSearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: excludedToolSentinel,
-      });
-      expectNoHitsForSession(excludedToolSearch, eventHeavy.sessionId);
+    const excludedToolSearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: excludedToolSentinel,
+    });
+    expectNoHitsForSession(excludedToolSearch, eventHeavy.sessionId);
 
-      const shortSearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: shortSentinel,
-      });
-      expectFirstHitForSession(shortSearch, short.sessionId);
+    const shortSearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: shortSentinel,
+    });
+    expectFirstHitForSession(shortSearch, short.sessionId);
 
-      const windowRes = await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
-        req: {
-          v: 1,
-          sessionId: eventHeavy.sessionId,
-          seqFrom: eventHeavyHit.seqFrom,
-          seqTo: eventHeavyHit.seqTo,
-        },
-        secret,
-        schema: MemoryWindowV1Schema,
-        timeoutMs: 90_000,
-      });
-      const windowText = windowRes.snippets.map((snippet) => snippet.text).join('\n');
-      expect(windowText).toContain(eventHeavySentinel);
-      expect(windowText).not.toContain(excludedToolSentinel);
-
-      const claudeWindowRes = await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
-        req: {
-          v: 1,
-          sessionId: eventHeavy.sessionId,
-          seqFrom: claudeOutputHit.seqFrom,
-          seqTo: claudeOutputHit.seqTo,
-        },
-        secret,
-        schema: MemoryWindowV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(claudeWindowRes.snippets.map((snippet) => snippet.text).join('\n')).toContain(claudeOutputSentinel);
-
-      const status = await fetchMemoryStatus({ ui, machineId: seeded.machineId, secret });
-      const indexContent = readRequiredIndexContent(status);
-      expect(status.activeIndexSearchable).toBe(true);
-      expect(indexContent.lightShardCount).toBeGreaterThan(0);
-      expect(indexContent.searchableSessionCount).toBeGreaterThanOrEqual(2);
-      expect(status.activeIndexSearchable).toBe(indexContent.lightShardCount > 0);
-
-      await postEncryptedSessionMessage({
-        baseUrl: server.baseUrl,
-        token: auth.token,
+    const windowRes = await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
+      req: {
+        v: 1,
         sessionId: eventHeavy.sessionId,
-        secret,
-        localId: 'semantic-incremental-user-1',
-        messageRole: 'user',
-        payload: {
-          role: 'user',
-          content: { type: 'text', text: `Incremental memory update ${incrementalSentinel}.` },
-        },
-      });
+        seqFrom: eventHeavyHit.seqFrom,
+        seqTo: eventHeavyHit.seqTo,
+      },
+      schema: MemoryWindowV1Schema,
+      timeoutMs: 90_000,
+    });
+    const windowText = windowRes.snippets.map((snippet) => snippet.text).join('\n');
+    expect(windowText).toContain(eventHeavySentinel);
+    expect(windowText).not.toContain(excludedToolSentinel);
 
-      await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
-        req: { sessionId: eventHeavy.sessionId },
-        secret,
-        schema: MemoryEnsureUpToDateAckSchema,
-        timeoutMs: 90_000,
-      });
+    const claudeWindowRes = await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
+      req: {
+        v: 1,
+        sessionId: eventHeavy.sessionId,
+        seqFrom: claudeOutputHit.seqFrom,
+        seqTo: claudeOutputHit.seqTo,
+      },
+      schema: MemoryWindowV1Schema,
+      timeoutMs: 90_000,
+    });
+    expect(claudeWindowRes.snippets.map((snippet) => snippet.text).join('\n')).toContain(claudeOutputSentinel);
 
-      const incrementalSearch = await searchMemory({
-        ui,
-        machineId: seeded.machineId,
-        secret,
-        query: incrementalSentinel,
-      });
-      expectFirstHitForSession(incrementalSearch, eventHeavy.sessionId);
-    } finally {
-      ui.disconnect();
-    }
+    const status = await fetchMemoryStatus({ rpc, machineId: seeded.machineId });
+    const indexContent = readRequiredIndexContent(status);
+    expect(status.activeIndexSearchable).toBe(true);
+    expect(indexContent.lightShardCount).toBeGreaterThan(0);
+    expect(indexContent.searchableSessionCount).toBeGreaterThanOrEqual(2);
+    expect(status.activeIndexSearchable).toBe(indexContent.lightShardCount > 0);
+
+    await postEncryptedSessionMessage({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId: eventHeavy.sessionId,
+      secret,
+      localId: 'semantic-incremental-user-1',
+      messageRole: 'user',
+      payload: {
+        role: 'user',
+        content: { type: 'text', text: `Incremental memory update ${incrementalSentinel}.` },
+      },
+    });
+
+    await callEncryptedMachineRpc({
+      rpc,
+      machineId: seeded.machineId,
+      method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
+      req: { sessionId: eventHeavy.sessionId },
+      schema: MemoryEnsureUpToDateAckSchema,
+      timeoutMs: 90_000,
+    });
+
+    const incrementalSearch = await searchMemory({
+      rpc,
+      machineId: seeded.machineId,
+      query: incrementalSentinel,
+    });
+    expectFirstHitForSession(incrementalSearch, eventHeavy.sessionId);
   }, 300_000);
 });

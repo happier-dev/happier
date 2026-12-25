@@ -15,8 +15,7 @@ import {
   type StartedDaemon,
 } from '../../src/testkit/daemon/daemon';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -200,11 +199,7 @@ describe('core e2e: direct OpenCode sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(appServer.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for direct OpenCode sessions e2e' });
-
-    const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: appServer.baseUrl });
 
     let candidatesResult: any = null;
     await waitFor(
@@ -336,8 +331,6 @@ describe('core e2e: direct OpenCode sessions browse/link/tail', () => {
         }),
       ]),
     }));
-
-    ui.close();
   }, 300_000);
 
   it('drops an in-flight pre-restart observation read and restores one current OpenCode demand before applying a bounded refresh', async () => {
@@ -443,131 +436,123 @@ describe('core e2e: direct OpenCode sessions browse/link/tail', () => {
       env: daemonEnv,
     });
     const originalDaemonPid = daemon.state.pid;
-    const ui = createUserScopedSocketCollector(appServer.baseUrl, auth.token);
-    ui.connect();
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: appServer.baseUrl });
+    const route = (method: string) => `${seeded.machineId}:${method}`;
+    const source = { kind: 'opencodeServer', baseUrl: null, directory: null } as const;
+    const link = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE), {
+      machineId: seeded.machineId,
+      providerId: 'opencode',
+      remoteSessionId,
+      titleHint: 'OpenCode observation restart fixture',
+      directoryHint: directory,
+      source,
+    }), 'OpenCode observation restart link') as { ok: boolean; sessionId: string };
+    expect(link).toEqual(expect.objectContaining({ ok: true }));
 
-    try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'OpenCode observation socket connected' });
-      const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
-      const route = (method: string) => `${seeded.machineId}:${method}`;
-      const source = { kind: 'opencodeServer', baseUrl: null, directory: null } as const;
-      const link = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE), {
+    const attach = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH), {
+      machineId: seeded.machineId,
+      sessionId: link.sessionId,
+      providerId: 'opencode',
+      remoteSessionId,
+      source,
+      ttlMs: 60_000,
+    }), 'OpenCode observation restart attach') as { ok: boolean; leaseId: string };
+    expect(attach).toEqual(expect.objectContaining({ ok: true }));
+    await waitFor(() => openCodeSseClients.size === 1, { timeoutMs: 20_000, context: 'one pooled OpenCode observer acquired' });
+
+    const enableBackground = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET), {
+      machineId: seeded.machineId,
+      sessionId: link.sessionId,
+      providerId: 'opencode',
+      remoteSessionId,
+      source,
+      enabled: true,
+    }), 'OpenCode observation restart background demand') as { ok: boolean; enabled: boolean };
+    expect(enableBackground).toEqual(expect.objectContaining({ ok: true, enabled: true }));
+
+    const readCountAfterBaseline = openCodeMessageReadCount;
+    let releaseOldRead: (() => void) | undefined;
+    holdNextOpenCodeMessageRead = new Promise<void>((resolveHold) => { releaseOldRead = resolveHold; });
+    openCodeMessages.push({
+      id: 'oc-observe-stale',
+      role: 'assistant',
+      content: 'must not apply after restart',
+      createdAt: '2026-07-25T10:00:01.000Z',
+    });
+    emitOpenCodeEvent({
+      directory,
+      payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } },
+    });
+    await waitFor(() => openCodeMessageReadCount === readCountAfterBaseline + 1, {
+      timeoutMs: 20_000,
+      context: 'pre-restart authoritative OpenCode read entered flight',
+    });
+
+    const replacement = await replaceTestDaemonWithoutStoppingSessions({
+      testDir,
+      happyHomeDir: daemonHomeDir,
+      env: daemonEnv,
+      originalDaemon: daemon,
+    });
+    retiredDaemon = daemon;
+    daemon = replacement;
+    expect(replacement.state.pid).not.toBe(originalDaemonPid);
+    releaseOldRead?.();
+
+    await waitFor(() => openCodeObserverConnectionCount === 2 && openCodeSseClients.size === 1, {
+      timeoutMs: 30_000,
+      context: 'restart restores exactly one current pooled OpenCode observer',
+    });
+    let relinkResult: { ok?: unknown; created?: unknown; sessionId?: unknown } | null = null;
+    await waitFor(async () => {
+      const relink = await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE), {
         machineId: seeded.machineId,
         providerId: 'opencode',
         remoteSessionId,
         titleHint: 'OpenCode observation restart fixture',
         directoryHint: directory,
         source,
-      }), 'OpenCode observation restart link') as { ok: boolean; sessionId: string };
-      expect(link).toEqual(expect.objectContaining({ ok: true }));
-
-      const attach = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH), {
-        machineId: seeded.machineId,
-        sessionId: link.sessionId,
-        providerId: 'opencode',
-        remoteSessionId,
-        source,
-        ttlMs: 60_000,
-      }), 'OpenCode observation restart attach') as { ok: boolean; leaseId: string };
-      expect(attach).toEqual(expect.objectContaining({ ok: true }));
-      await waitFor(() => openCodeSseClients.size === 1, { timeoutMs: 20_000, context: 'one pooled OpenCode observer acquired' });
-
-      const enableBackground = unwrapDataKeyRpcResult(await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET), {
-        machineId: seeded.machineId,
-        sessionId: link.sessionId,
-        providerId: 'opencode',
-        remoteSessionId,
-        source,
-        enabled: true,
-      }), 'OpenCode observation restart background demand') as { ok: boolean; enabled: boolean };
-      expect(enableBackground).toEqual(expect.objectContaining({ ok: true, enabled: true }));
-
-      const readCountAfterBaseline = openCodeMessageReadCount;
-      let releaseOldRead: (() => void) | undefined;
-      holdNextOpenCodeMessageRead = new Promise<void>((resolveHold) => { releaseOldRead = resolveHold; });
-      openCodeMessages.push({
-        id: 'oc-observe-stale',
-        role: 'assistant',
-        content: 'must not apply after restart',
-        createdAt: '2026-07-25T10:00:01.000Z',
       });
-      emitOpenCodeEvent({
-        directory,
-        payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } },
-      });
-      await waitFor(() => openCodeMessageReadCount === readCountAfterBaseline + 1, {
-        timeoutMs: 20_000,
-        context: 'pre-restart authoritative OpenCode read entered flight',
-      });
+      if (!relink.ok) return false;
+      relinkResult = unwrapDataKeyRpcResult(relink, 'OpenCode observation restart relink') as typeof relinkResult;
+      return relinkResult?.ok === true;
+    }, { timeoutMs: 30_000, context: 'restarted daemon relinks the current OpenCode session' });
+    expect(relinkResult).toEqual(expect.objectContaining({
+      ok: true,
+      created: false,
+      sessionId: link.sessionId,
+    }));
+    const metadataBeforeCurrentEvent = await fetchSessionMetadataV2({
+      baseUrl: appServer.baseUrl,
+      token: auth.token,
+      sessionId: link.sessionId,
+      machineKeys: [auth.accountMachineKey],
+    });
+    const metadataBeforeCurrentEventJson = JSON.stringify(metadataBeforeCurrentEvent);
+    expect(metadataBeforeCurrentEventJson).not.toContain('must not apply after restart');
+    expect(metadataBeforeCurrentEventJson).not.toContain('1753437601000');
 
-      const replacement = await replaceTestDaemonWithoutStoppingSessions({
-        testDir,
-        happyHomeDir: daemonHomeDir,
-        env: daemonEnv,
-        originalDaemon: daemon,
-      });
-      retiredDaemon = daemon;
-      daemon = replacement;
-      expect(replacement.state.pid).not.toBe(originalDaemonPid);
-      releaseOldRead?.();
-
-      await waitFor(() => openCodeObserverConnectionCount === 2 && openCodeSseClients.size === 1, {
-        timeoutMs: 30_000,
-        context: 'restart restores exactly one current pooled OpenCode observer',
-      });
-      let relinkResult: { ok?: unknown; created?: unknown; sessionId?: unknown } | null = null;
-      await waitFor(async () => {
-        const relink = await machineRpc.call(route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE), {
-          machineId: seeded.machineId,
-          providerId: 'opencode',
-          remoteSessionId,
-          titleHint: 'OpenCode observation restart fixture',
-          directoryHint: directory,
-          source,
-        });
-        if (!relink.ok) return false;
-        relinkResult = unwrapDataKeyRpcResult(relink, 'OpenCode observation restart relink') as typeof relinkResult;
-        return relinkResult?.ok === true;
-      }, { timeoutMs: 30_000, context: 'restarted daemon relinks the current OpenCode session' });
-      expect(relinkResult).toEqual(expect.objectContaining({
-        ok: true,
-        created: false,
-        sessionId: link.sessionId,
-      }));
-      const metadataBeforeCurrentEvent = await fetchSessionMetadataV2({
-        baseUrl: appServer.baseUrl,
+    openCodeMessages.push({
+      id: 'oc-observe-current',
+      role: 'assistant',
+      content: 'current bounded authoritative refresh',
+      createdAt: '2026-07-25T10:00:02.000Z',
+    });
+    const readsBeforeCurrentEvent = openCodeMessageReadCount;
+    emitOpenCodeEvent({ directory, payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } } });
+    emitOpenCodeEvent({ directory, payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } } });
+    await waitFor(() => openCodeMessageReadCount === readsBeforeCurrentEvent + 1, {
+      timeoutMs: 30_000,
+      context: 'coalesced current OpenCode event causes one bounded readAfter',
+    });
+    await waitFor(async () => {
+      const metadata = await fetchSessionMetadataV2({
+        baseUrl: appServer!.baseUrl,
         token: auth.token,
         sessionId: link.sessionId,
         machineKeys: [auth.accountMachineKey],
       });
-      const metadataBeforeCurrentEventJson = JSON.stringify(metadataBeforeCurrentEvent);
-      expect(metadataBeforeCurrentEventJson).not.toContain('must not apply after restart');
-      expect(metadataBeforeCurrentEventJson).not.toContain('1753437601000');
-
-      openCodeMessages.push({
-        id: 'oc-observe-current',
-        role: 'assistant',
-        content: 'current bounded authoritative refresh',
-        createdAt: '2026-07-25T10:00:02.000Z',
-      });
-      const readsBeforeCurrentEvent = openCodeMessageReadCount;
-      emitOpenCodeEvent({ directory, payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } } });
-      emitOpenCodeEvent({ directory, payload: { type: 'message.part.updated', properties: { sessionID: remoteSessionId } } });
-      await waitFor(() => openCodeMessageReadCount === readsBeforeCurrentEvent + 1, {
-        timeoutMs: 30_000,
-        context: 'coalesced current OpenCode event causes one bounded readAfter',
-      });
-      await waitFor(async () => {
-        const metadata = await fetchSessionMetadataV2({
-          baseUrl: appServer!.baseUrl,
-          token: auth.token,
-          sessionId: link.sessionId,
-          machineKeys: [auth.accountMachineKey],
-        });
-        return JSON.stringify(metadata).includes('1753437602000');
-      }, { timeoutMs: 30_000, context: 'current bounded read advances only current observation progress' });
-    } finally {
-      ui.close();
-    }
+      return JSON.stringify(metadata).includes('1753437602000');
+    }, { timeoutMs: 30_000, context: 'current bounded read advances only current observation progress' });
   }, 300_000);
 });

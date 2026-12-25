@@ -9,8 +9,7 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -106,11 +105,7 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
       },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000, context: 'socket connected for codex direct sessions e2e' });
-
-    const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
     let candidatesResult: any = null;
     await waitFor(
@@ -261,7 +256,5 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
         }),
       ]),
     }));
-
-    ui.close();
   }, 120_000);
 });

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -14,11 +14,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { createSession } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import {
   callEncryptedMachineRpc,
   MemoryEnsureUpToDateAckSchema,
@@ -46,7 +47,7 @@ describe('core e2e: memory hints search + window roundtrip', () => {
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     await mkdir(daemonHomeDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
+    const secret = auth.accountSigningSeed;
     const seeded = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
@@ -70,7 +71,9 @@ describe('core e2e: memory hints search + window roundtrip', () => {
       },
     });
 
-    const created = await createSession(server.baseUrl, auth.token);
+    const created = await createSessionWithCiphertexts({
+      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+    });
     const sessionId = created.sessionId;
 
     const sentinel = `OPENCLAW_MEMORY_SENTINEL_${randomUUID()}`;
@@ -111,11 +114,10 @@ describe('core e2e: memory hints search + window roundtrip', () => {
       payload: { role: 'user', content: { type: 'text', text: `Ok great. ${sentinel}.` } },
     });
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
 
     const settings = await callEncryptedMachineRpc({
-      ui,
+      rpc,
       machineId: seeded.machineId,
       method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
       req: {
@@ -125,28 +127,25 @@ describe('core e2e: memory hints search + window roundtrip', () => {
         backfillPolicy: 'all_history',
         hints: { updateMode: 'continuous', idleDelayMs: 0, windowSizeMessages: 5 },
       },
-      secret,
       schema: MemorySettingsV1Schema,
       timeoutMs: 60_000,
     });
     expect(settings.enabled).toBe(true);
 
     await callEncryptedMachineRpc({
-      ui,
+      rpc,
       machineId: seeded.machineId,
       method: RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE,
       req: { sessionId },
-      secret,
       schema: MemoryEnsureUpToDateAckSchema,
       timeoutMs: 90_000,
     });
 
     const searchRes = await callEncryptedMachineRpc({
-      ui,
+      rpc,
       machineId: seeded.machineId,
       method: RPC_METHODS.DAEMON_MEMORY_SEARCH,
       req: { v: 1, query: sentinel, scope: { type: 'global' }, mode: 'auto', maxResults: 5 },
-      secret,
       schema: MemorySearchResultV1Schema,
       timeoutMs: 90_000,
     });
@@ -158,18 +157,15 @@ describe('core e2e: memory hints search + window roundtrip', () => {
     expect(hit.sessionId).toBe(sessionId);
 
     const windowRes = await callEncryptedMachineRpc({
-      ui,
+      rpc,
       machineId: seeded.machineId,
       method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
       req: { v: 1, sessionId, seqFrom: hit.seqFrom, seqTo: hit.seqTo },
-      secret,
       schema: MemoryWindowV1Schema,
       timeoutMs: 90_000,
     });
 
     const combined = windowRes.snippets.map((s) => s.text).join('\n');
     expect(combined).toContain(sentinel);
-
-    ui.disconnect();
   }, 240_000);
 });

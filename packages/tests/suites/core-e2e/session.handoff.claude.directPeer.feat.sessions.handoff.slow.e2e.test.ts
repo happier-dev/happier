@@ -9,8 +9,8 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { readTestHomeServerIdentityId, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
@@ -22,7 +22,7 @@ import {
   fetchSessionMetadataV2,
 } from '../../src/testkit/sessionHandoffMetadata';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { activateLinkedDirectSession } from '../../src/testkit/directSessions/activateLinkedDirectSession';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
@@ -47,7 +47,7 @@ const twoWayWorkspaceAction = {
 } as const;
 
 async function executeSessionHandoffAction(params: Readonly<{
-  machineRpc: ReturnType<typeof createDataKeyRpcClient>;
+  machineRpc: ReturnType<typeof createMachineRpcClient>;
   sourceMachineId: string;
   input: Record<string, unknown> & Readonly<{ accountServerId: string }>;
   context: string;
@@ -286,15 +286,8 @@ describe('core e2e: session handoff via direct peer', () => {
       },
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui?.isConnected() === true, {
-      timeoutMs: 20_000,
-      context: 'user-scoped socket connected for handoff e2e',
-    });
-
-    const sourceMachineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
-    const targetMachineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: sourceSeed.token, serverUrl: server.baseUrl });
+    const targetMachineRpc = createTestAccountMachineRpcClient({ auth, token: targetSeed.token, serverUrl: server.baseUrl });
 
     const machineIds = await waitForMachineIds({
       baseUrl: server.baseUrl,
@@ -336,7 +329,7 @@ describe('core e2e: session handoff via direct peer', () => {
         preferredTransportStrategies: ['direct_peer'],
         negotiatedTransportStrategy: 'direct_peer',
         workspaceAction: twoWayWorkspaceAction,
-        accountServerId: sourceSeed.serverId,
+        accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
       context: 'source direct-peer session handoff Action',
     });
@@ -434,7 +427,7 @@ describe('core e2e: session handoff via direct peer', () => {
           relationshipId: started.workspace.relationshipId,
           flushBeforeCommit: true,
         },
-        accountServerId: targetSeed.serverId,
+        accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
       context: 'target direct-peer session handoff-back Action',
     });
@@ -522,18 +515,11 @@ describe('core e2e: session handoff via direct peer', () => {
     });
     const auth = await createTestAuth(server.baseUrl);
 
-    const sourceSeed = await seedCliAuthForTestAccount({
-      cliHome: sourceHomeDir,
-      serverUrl: server.baseUrl,
-      auth,
-      mode: 'dataKey',
-    });
-    const targetSeed = await seedCliAuthForTestAccount({
-      cliHome: targetHomeDir,
-      serverUrl: server.baseUrl,
-      auth,
-      mode: 'dataKey',
-    });
+    // A computer of an unencrypted Account holds no keys. Each computer has a sign-in of its own.
+    const sourceTerminal = await createTestTerminalAuth(server.baseUrl, auth);
+    const targetTerminal = await createTestTerminalAuth(server.baseUrl, auth);
+    const sourceSeed = await seedCliTokenOnlyAuthForServer({ cliHome: sourceHomeDir, serverUrl: server.baseUrl, token: sourceTerminal.token });
+    const targetSeed = await seedCliTokenOnlyAuthForServer({ cliHome: targetHomeDir, serverUrl: server.baseUrl, token: targetTerminal.token });
 
     sourceDaemon = await startTestDaemon({
       testDir: sourceDaemonDir,
@@ -648,7 +634,7 @@ describe('core e2e: session handoff via direct peer', () => {
         sessionStorageMode: 'direct',
         preferredTransportStrategies: ['direct_peer'],
         negotiatedTransportStrategy: 'direct_peer',
-        accountServerId: sourceSeed.serverId,
+        accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
       context: 'source direct-peer handoff Action for late cutover proof',
     });
@@ -760,14 +746,7 @@ describe('core e2e: session handoff via direct peer', () => {
       },
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui?.isConnected() === true, {
-      timeoutMs: 20_000,
-      context: 'user-scoped socket connected for unsafe workspace transfer handoff e2e',
-    });
-
-    const sourceMachineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: sourceSeed.token, serverUrl: server.baseUrl });
 
     const machineIds = await waitForMachineIds({
       baseUrl: server.baseUrl,
@@ -805,8 +784,9 @@ describe('core e2e: session handoff via direct peer', () => {
         sessionStorageMode: 'direct',
         preferredTransportStrategies: ['direct_peer'],
         negotiatedTransportStrategy: 'direct_peer',
+        targetPath: resolve(join(testDir, 'workspace-target')),
         workspaceAction: { kind: 'copy_once', contentPolicy: workspaceContentPolicy },
-        accountServerId: sourceSeed.serverId,
+        accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       }),
       'source handoff start for unsafe workspace transfer',
     ) as Readonly<{

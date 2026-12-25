@@ -14,9 +14,9 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
+import { createTestAuth } from '../../src/testkit/auth';
 import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
-import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import {
   replaceTestDaemonWithoutStoppingSessions,
   startTestDaemon,
@@ -25,9 +25,8 @@ import {
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
-import { createCliMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
-import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -65,13 +64,7 @@ type PiExactFileFixture = Readonly<{
   targetDirectory: string;
 }>;
 
-type DataKeyRpcClient = ReturnType<typeof createCliMachineRpcClient>;
-
-function createOwnerClient(auth: TestAuth, terminalToken: string, serverUrl: string): DataKeyRpcClient {
-  const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: { ...auth, token: terminalToken }, mode: 'dataKey' }));
-  if (!credentials) throw new Error('Expected the terminal credentials of the test Account.');
-  return createCliMachineRpcClient({ credentials, serverUrl });
-}
+type DataKeyRpcClient = ReturnType<typeof createTestAccountMachineRpcClient>;
 
 function jsonl(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -791,7 +784,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       env: daemonEnv,
     });
 
-    const client = createOwnerClient(auth, seeded.token, server.baseUrl);
+    const client = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
     const fixtures = [antigravity, ohMyPi, pi] as const;
     const linked: LinkedFixture[] = [];
 
@@ -919,7 +912,7 @@ describe('core e2e: configured native-Agent external-session sources', () => {
       },
     });
 
-    const client = createOwnerClient(auth, seeded.token, server.baseUrl);
+    const client = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
     const firstCandidates = await waitForCandidates({
       client,
       machineId: seeded.machineId,

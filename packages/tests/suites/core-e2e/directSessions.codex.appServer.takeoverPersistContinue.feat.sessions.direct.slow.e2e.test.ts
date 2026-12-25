@@ -13,19 +13,18 @@ import {
   type StartedServer,
 } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { enableExternalSessionPassiveRestoreForAccount } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import {
   replaceTestDaemonWithoutStoppingSessions,
   startTestDaemon,
   type StartedDaemon,
 } from '../../src/testkit/daemon/daemon';
-import { createCliMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchSessionMetadataV2, readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { fetchAllMessages } from '../../src/testkit/sessions';
-import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
 import {
   readFakeCodexAppServerRequestLog,
@@ -228,9 +227,7 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       env: daemonEnv,
     });
 
-    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: { ...auth, token: seeded.token }, mode: 'dataKey' }));
-    if (!credentials) throw new Error('Expected the terminal credentials of the test Account.');
-    const machineRpc = createCliMachineRpcClient({ credentials, serverUrl: serverBaseUrl });
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: serverBaseUrl });
     const route = (method: string): string => `${seeded.machineId}:${method}`;
 
     let link: Awaited<ReturnType<typeof machineRpc.call>> | null = null;

@@ -17,15 +17,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { encryptLegacyBase64, decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { waitFor } from '../../src/testkit/timing';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { fetchJson } from '../../src/testkit/http';
-import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
-import { createEncryptedRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -47,32 +43,6 @@ function shouldRunSaplingIntegration(): boolean {
 
 type MachineListRow = { id?: unknown; dataEncryptionKey?: unknown };
 
-async function resolveMachineDataEncryptionKeyBase64(params: {
-  baseUrl: string;
-  token: string;
-  machineId: string;
-}): Promise<string | null> {
-  let out: string | null = null;
-  await waitFor(
-    async () => {
-      const res = await fetchJson<MachineListRow[]>(`${params.baseUrl}/v1/machines`, {
-        headers: { Authorization: `Bearer ${params.token}` },
-        timeoutMs: 10_000,
-      });
-      if (res.status !== 200 || !Array.isArray(res.data)) {
-        throw new Error(`Failed to fetch /v1/machines (status=${res.status})`);
-      }
-      const row = res.data.find((m) => m && typeof m === 'object' && (m as any).id === params.machineId) ?? null;
-      if (!row) return false;
-      const dek = (row as any).dataEncryptionKey;
-      out = typeof dek === 'string' && dek.length > 0 ? dek : null;
-      return true;
-    },
-    { timeoutMs: 20_000, context: `machine registered: ${params.machineId}` },
-  );
-  return out;
-}
-
 function truncate(value: string, max = 220): string {
   const raw = String(value ?? '');
   if (raw.length <= max) return raw;
@@ -80,32 +50,26 @@ function truncate(value: string, max = 220): string {
 }
 
 async function callMachineRpc<TReq, TRes>(params: {
-  ui: ReturnType<typeof createUserScopedSocketCollector>;
+  rpc: ReturnType<typeof createTestAccountMachineRpcClient>;
   machineId: string;
   method: string;
   req: TReq;
-  encryptParams: (value: unknown) => string;
-  decryptResult: (value: string) => unknown | null;
   schema: ParseSchema<TRes>;
   timeoutMs?: number;
 }): Promise<TRes> {
   let out: TRes | null = null;
-  const rpc = createEncryptedRpcClient(params.ui, {
-    encryptRaw: async value => params.encryptParams(value),
-    decryptRaw: async value => params.decryptResult(value),
-  });
   const fullMethod = `${params.machineId}:${params.method}`;
 
   await waitFor(
     async () => {
-      const res = await rpc.call(fullMethod, params.req);
+      const res = await params.rpc.call(fullMethod, params.req);
       if (!res) throw new Error('rpcCall returned null/undefined');
       if (res.ok !== true) {
         const errorCode = typeof res.errorCode === 'string' ? res.errorCode : '';
         const error = typeof res.error === 'string' ? res.error : '';
         throw new Error(`rpc ack not ok (errorCode=${errorCode || 'none'} error=${truncate(error) || 'none'})`);
       }
-      const decrypted = unwrapSerializedJsonValue(res.result);
+      const decrypted = res.result;
       if (!decrypted) throw new Error('failed to decrypt rpc result');
       const parsed = params.schema.safeParse(decrypted);
       if (!parsed.success) {
@@ -143,8 +107,7 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
+    const seeded = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
     runSapling(workspaceDir, ['init']);
     runSapling(workspaceDir, ['config', '--local', 'ui.username', 'Test User <test@example.com>']);
@@ -169,26 +132,13 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
       },
     });
     const machineId = await waitForDaemonMachineId({ cliHomeDir: daemonHomeDir });
-    const machineDekBase64 = await resolveMachineDataEncryptionKeyBase64({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      machineId,
-    });
-    const machineDek = machineDekBase64 ? new Uint8Array(Buffer.from(machineDekBase64, 'base64')) : null;
-    const encryptParams = (value: unknown) => (machineDek ? encryptDataKeyBase64(value, machineDek) : encryptLegacyBase64(value, secret));
-    const decryptResult = (value: string) => (machineDek ? decryptDataKeyBase64(value, machineDek) : decryptLegacyBase64(value, secret));
-
-    const ui = createUserScopedSocketCollector(serverBaseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: serverBaseUrl, mode: 'legacy' });
 
     const describeRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_BACKEND_DESCRIBE,
       req: { cwd: workspaceDir },
-      encryptParams,
-      decryptResult,
       schema: ScmBackendDescribeResponseSchema,
     });
     expect(describeRes.success).toBe(true);
@@ -197,12 +147,10 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     }
 
     const snapshotRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_STATUS_SNAPSHOT,
       req: { cwd: workspaceDir },
-      encryptParams,
-      decryptResult,
       schema: ScmStatusSnapshotResponseSchema,
     });
     expect(snapshotRes.success).toBe(true);
@@ -216,12 +164,10 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     }
 
     const diffRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_DIFF_FILE,
       req: { cwd: workspaceDir, path: 'README.md', area: 'pending' },
-      encryptParams,
-      decryptResult,
       schema: ScmDiffFileResponseSchema,
     });
     expect(diffRes.success).toBe(true);
@@ -232,7 +178,7 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     await writeFile(join(workspaceDir, 'NOTES.md'), 'leftover file\n', 'utf8');
 
     const pathScopedCommitRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_COMMIT_CREATE,
       req: {
@@ -240,19 +186,15 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
         message: 'e2e path-scoped commit',
         scope: { kind: 'paths', include: ['README.md'] },
       },
-      encryptParams,
-      decryptResult,
       schema: ScmCommitCreateResponseSchema,
     });
     expect(pathScopedCommitRes.success).toBe(true);
 
     const snapshotAfterPathScopedCommitRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_STATUS_SNAPSHOT,
       req: { cwd: workspaceDir },
-      encryptParams,
-      decryptResult,
       schema: ScmStatusSnapshotResponseSchema,
     });
     expect(snapshotAfterPathScopedCommitRes.success).toBe(true);
@@ -262,7 +204,7 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     }
 
     const commitRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_COMMIT_CREATE,
       req: {
@@ -270,19 +212,15 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
         message: 'e2e atomic commit',
         scope: { kind: 'all-pending' },
       },
-      encryptParams,
-      decryptResult,
       schema: ScmCommitCreateResponseSchema,
     });
     expect(commitRes.success).toBe(true);
 
     const snapshotAfterCommitRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_STATUS_SNAPSHOT,
       req: { cwd: workspaceDir },
-      encryptParams,
-      decryptResult,
       schema: ScmStatusSnapshotResponseSchema,
     });
     expect(snapshotAfterCommitRes.success).toBe(true);
@@ -294,12 +232,10 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     }
 
     const logRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_LOG_LIST,
       req: { cwd: workspaceDir, limit: 10, skip: 0 },
-      encryptParams,
-      decryptResult,
       schema: ScmLogListResponseSchema,
     });
     expect(logRes.success).toBe(true);
@@ -309,12 +245,10 @@ describe.skipIf(!shouldRunSaplingIntegration())('core e2e: scm sapling machine R
     expect(logRes.entries[0]?.subject).toBe('e2e atomic commit');
 
     const commitDiffRes = await callMachineRpc({
-      ui,
+      rpc,
       machineId,
       method: RPC_METHODS.SCM_DIFF_COMMIT,
       req: { cwd: workspaceDir, commit: logRes.entries[0]!.sha },
-      encryptParams,
-      decryptResult,
       schema: ScmDiffCommitResponseSchema,
     });
     expect(commitDiffRes.success).toBe(true);

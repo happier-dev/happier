@@ -17,12 +17,11 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
-import { createSession, fetchAllMessages } from '../../src/testkit/sessions';
+import { createSessionWithCiphertexts, fetchAllMessages } from '../../src/testkit/sessions';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
@@ -182,7 +181,10 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
       recipientPublicKey: deriveBoxPublicKeyFromSeed(auth.accountMachineKey),
       randomBytes: (length) => Uint8Array.from(randomBytes(length)),
     });
-    const { sessionId: previousSessionId } = await createSession(server.baseUrl, auth.token, {
+    const { sessionId: previousSessionId } = await createSessionWithCiphertexts({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      metadataCiphertextBase64: encryptDataKeyBase64({ path: workspaceDir, host: 'e2e' }, dekPlain),
       dataEncryptionKeyBase64: Buffer.from(sealedDek).toString('base64'),
     });
 
@@ -224,11 +226,7 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
     expect(decrypted.some((m: any) => m?.role === 'user' && m?.content?.text === userText)).toBe(true);
     expect(decrypted.some((m: any) => m?.role === 'agent' && m?.content?.text === assistantText)).toBe(true);
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
-
-    const machineRpc = createDataKeyRpcClient(ui, auth.accountMachineKey);
+    const machineRpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
     let replayResult: any | null = null;
     await waitFor(
@@ -243,7 +241,7 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
             recentMessagesCount: 8,
             seedMode: 'draft',
           },
-        });
+        }, undefined, previousSessionId);
         if (!res.ok) return false;
         replayResult = res.result;
         const parsed = SessionContinueWithReplayRpcResultSchema.safeParse(replayResult);
@@ -284,7 +282,5 @@ describe('core e2e: machine RPC session.continueWithReplay hydrates transcript i
     expect(childMetadata && typeof childMetadata === 'object').toBe(true);
     expect((childMetadata as any)?.replaySeedV1?.seedText).toContain(userText);
     expect((childMetadata as any)?.forkV1?.parentSessionId).toBe(previousSessionId);
-
-    ui.close();
   }, 240_000);
 });

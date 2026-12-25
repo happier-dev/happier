@@ -26,8 +26,7 @@ import { createQualifiedConnectedAccountGroup } from '../../src/testkit/connecte
 import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { createDataKeyRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const execFileAsync = promisify(execFile);
@@ -345,34 +344,24 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
       homeDir: homedir(),
     });
 
-    const ui = createUserScopedSocketCollector(fixture.serverBaseUrl, fixture.auth.token);
-    ui.connect();
-    try {
-      await waitFor(() => ui.isConnected(), {
-        timeoutMs: 20_000,
-        context: 'socket connected for usage-limit operation-result roundtrip',
-      });
-      const machineRpc = createDataKeyRpcClient(ui, fixture.machineKey);
-      const rawResult = unwrapDataKeyRpcResult(
-        await machineRpc.call(`${fixture.machineId}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW}`, {
-          sessionId,
-          provider: 'codex',
-          operation: 'switch_account_now',
-        }, 90_000),
-        'usage-limit switch-account-now machine rpc',
-      );
+    const machineRpc = createTestAccountMachineRpcClient({ auth: fixture.auth, token: fixture.terminalToken, serverUrl: fixture.serverBaseUrl });
+    const rawResult = unwrapDataKeyRpcResult(
+      await machineRpc.call(`${fixture.machineId}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW}`, {
+        sessionId,
+        provider: 'codex',
+        operation: 'switch_account_now',
+      }, 90_000),
+      'usage-limit switch-account-now machine rpc',
+    );
 
-      const parsed = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(rawResult);
-      if (!parsed.success) {
-        throw new Error(`Expected raw RPC result to satisfy SessionUsageLimitRecoveryOperationResultV1: ${JSON.stringify({
-          rawResult,
-          error: z.formatError(parsed.error),
-        })}`);
-      }
-      expect(normalizeSessionUsageLimitRecoveryOperationResultV1(rawResult, { sessionId })).toEqual(parsed.data);
-    } finally {
-      ui.close();
+    const parsed = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(rawResult);
+    if (!parsed.success) {
+      throw new Error(`Expected raw RPC result to satisfy SessionUsageLimitRecoveryOperationResultV1: ${JSON.stringify({
+        rawResult,
+        error: z.formatError(parsed.error),
+      })}`);
     }
+    expect(normalizeSessionUsageLimitRecoveryOperationResultV1(rawResult, { sessionId })).toEqual(parsed.data);
   }, 360_000);
 
   it('routes inactive usage-limit controls for a replaced same-host machine instead of returning remote unavailable', async () => {
@@ -429,36 +418,26 @@ describe('core e2e: usage-limit recovery operation result roundtrip', () => {
       homeDir: homedir(),
     });
 
-    const ui = createUserScopedSocketCollector(fixture.serverBaseUrl, fixture.auth.token);
-    ui.connect();
-    try {
-      await waitFor(() => ui.isConnected(), {
-        timeoutMs: 20_000,
-        context: 'socket connected for stale-machine usage-limit control routing',
-      });
-      const machineRpc = createDataKeyRpcClient(ui, fixture.machineKey);
-      const rawResult = unwrapDataKeyRpcResult(
-        await machineRpc.call(`${fixture.machineId}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE}`, {
-          sessionId,
-        }, 90_000),
-        'usage-limit wait-resume enable stale-machine machine rpc',
-      );
-      const result = asRecord(rawResult);
-      expect(JSON.stringify(result)).not.toContain('session_usage_limit_recovery_control_remote_unavailable');
-      const parsed = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(rawResult);
-      if (!parsed.success) {
-        throw new Error(`Expected stale-machine wait-resume result to satisfy SessionUsageLimitRecoveryOperationResultV1: ${JSON.stringify({
-          rawResult,
-          error: z.formatError(parsed.error),
-        })}`);
-      }
-      expect(parsed.data).toMatchObject({
-        ok: true,
-        status: 'waiting',
+    const machineRpc = createTestAccountMachineRpcClient({ auth: fixture.auth, token: fixture.terminalToken, serverUrl: fixture.serverBaseUrl });
+    const rawResult = unwrapDataKeyRpcResult(
+      await machineRpc.call(`${fixture.machineId}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE}`, {
         sessionId,
-      });
-    } finally {
-      ui.close();
+      }, 90_000),
+      'usage-limit wait-resume enable stale-machine machine rpc',
+    );
+    const result = asRecord(rawResult);
+    expect(JSON.stringify(result)).not.toContain('session_usage_limit_recovery_control_remote_unavailable');
+    const parsed = SessionUsageLimitRecoveryOperationResultV1Schema.safeParse(rawResult);
+    if (!parsed.success) {
+      throw new Error(`Expected stale-machine wait-resume result to satisfy SessionUsageLimitRecoveryOperationResultV1: ${JSON.stringify({
+        rawResult,
+        error: z.formatError(parsed.error),
+      })}`);
     }
+    expect(parsed.data).toMatchObject({
+      ok: true,
+      status: 'waiting',
+      sessionId,
+    });
   }, 360_000);
 });
