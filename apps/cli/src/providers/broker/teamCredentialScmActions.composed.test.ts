@@ -1,7 +1,8 @@
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -10,6 +11,7 @@ import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActi
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { reloadConfiguration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
@@ -26,7 +28,33 @@ afterEach(() => { vi.restoreAllMocks(); });
 // The native SCM root producer and broker carrier are separate composed gates.
 const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(COLD_PLUGIN_MANIFEST);
 
+/** Tests run without built packages. Compile the one file the Account runtime loads, where the plugin's build puts it. */
+async function provideCompiledAccountRuntime(): Promise<void> {
+    const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github');
+    const outputRoot = join(projectRoot, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
+    if (existsSync(outputRoot)) return;
+    const { compileUniversalPluginUiCommonJs } = await import('../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler');
+    const { packageNameOfSpecifier, readWorkspacePackages, resolveWorkspaceSource } = await import('@happier-dev/cli-common/sourceRuntimeEntries');
+    const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema }
+        = await import('@happier-dev/protocol/plugins/ui');
+    const packages = await readWorkspacePackages(resolve(projectRoot, '../../..'));
+    const { relativePath, bytes, ...compiled } = await compileUniversalPluginUiCommonJs({ projectRoot,
+        entryPath: join(projectRoot, 'src/accountRuntime.ts'), artifactId: 'github-account-runtime',
+        requestedExports: ['activate'], exportConditions: ['happier-source'],
+        resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+            ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined });
+    const entry = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: compiled.artifactId, tier: 'reactNative', entry: relativePath,
+        files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.length }],
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]),
+        builtWith: { bundler: 'esbuild', version: compiled.esbuildVersion }, executable: { exports: compiled.exports }, hostUiApiRange: '^1.0.0' });
+    onTestFinished(() => rm(outputRoot, { recursive: true, force: true }));
+    await mkdir(dirname(join(outputRoot, relativePath)), { recursive: true });
+    await writeFile(join(outputRoot, relativePath), bytes);
+    await writeFile(join(projectRoot, GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH), JSON.stringify({ version: 2, entries: [entry] }));
+}
+
 it('lets the recipient list and create pull requests using the custodian DIRECT share through declared SCM Actions', async () => {
+    await provideCompiledAccountRuntime();
     const server = '../../../../server/sources/';
     const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
