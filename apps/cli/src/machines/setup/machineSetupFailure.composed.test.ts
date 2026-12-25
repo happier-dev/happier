@@ -19,7 +19,7 @@ describe('Setup failure carrier composition', () => {
   it.each(['plain', 'e2ee'] as const)('retains ENOSPC from apply through the operation reread, %s RPC and UI failure without credential text', async mode => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const sources = MachineSetupSourceV1Schema.parse([{ kind: 'accountPreset', presetId: 'disk-full-preset',
-      presetRevision: 1, setup: fixture.sources[0]!.setup }, { kind: 'direct', setup: {} }]);
+      presetRevision: 1, contentEncryptionMode: 'plain', setup: fixture.sources[0]!.setup }, { kind: 'direct', setup: {} }]);
     const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
       input: { homeId: 'srv_home', machineId: fixture.machine.id, sources, mode: 'effects' },
       context: fixture.context('machines.setup.plan'),

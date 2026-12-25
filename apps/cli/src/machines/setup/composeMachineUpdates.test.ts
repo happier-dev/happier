@@ -167,7 +167,7 @@ describe('fleet update Workflow composition', () => {
     });
     const running = coordinator.run({ runId: `updates-${failurePolicy}`, definition, inputs: {},
       executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-      origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:full-trust' } } });
+      origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: null } } });
     try {
       await Promise.race([waiting, running.then(outcome => { throw new Error(JSON.stringify(outcome)); })]);
       await Promise.race([terminalObservation, running.then(outcome => { throw new Error(JSON.stringify(outcome)); })]);

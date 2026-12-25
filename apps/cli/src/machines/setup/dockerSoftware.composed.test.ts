@@ -9,6 +9,7 @@ import { prepareHostReviewedChildrenV1 } from '../../../../../packages/protocol/
 import { prepareApprovalRequest } from '../../../../../packages/protocol/src/actions/executor/approvalPreparation';
 import { applyMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -72,11 +73,11 @@ it('carries authored vendor install review descriptions from the public Plan int
     const plan = MachineSetupPlanResultV1Schema.parse(result.result);
     const installers = plan.recipePlans?.flatMap(recipe => recipe.plan.steps.filter(step => step.id === 'install')) ?? [];
     expect(installers).toHaveLength(2);
-    for (const install of installers) expect(install.review?.description?.trim()).toBeTruthy();
+    for (const install of installers) expect(resolvePluginLocalizedStringV2Text(install.review?.description).trim()).toBeTruthy();
     const commands = groupMachineSetupChanges([{ homeId: 'home', machineId: 'machine',
       desiredRevision: plan.desiredRevision, sources: plan.sources, recipePlans: plan.recipePlans ?? [] }])
       .find(group => group.kind === 'commands')?.lines.map(line => line.operand).join('\n');
-    for (const install of installers) expect(commands).toContain(install.review!.description);
+    for (const install of installers) expect(commands).toContain(resolvePluginLocalizedStringV2Text(install.review?.description));
   } finally { await f.runtime.dispose(); }
 });
 
@@ -434,7 +435,7 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
       } } })).rejects.toMatchObject({ code: 'native_tool_unavailable', details: { prerequisite: { cause: 'permission_denied' } } });
     expect(await f.plan()).toMatchObject({ ok: true, result: { support: [{ status: 'satisfied' }] } });
     expect(reviewed.recipePlans?.[0]?.plan.steps.find(step => step.kind === 'group')).toMatchObject({
-      name: 'docker', members: ['happier'], review: { description: expect.stringMatching(/root.equivalent.*administrator/i) } });
+      name: 'docker', members: ['happier'], review: { description: { fallback: expect.stringMatching(/root.equivalent.*administrator/i) } } });
     expect(f.effects.filter(args => args[0] === 'restart')).toEqual([['restart', '--', 'user@1000.service']]);
   } finally { uid.mockRestore(); await f.runtime.dispose(); }
 });

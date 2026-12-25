@@ -520,7 +520,12 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     recordFixturePhase(`${phase}.begin`);
     let received: unknown;
     try { received = await manager.handleRequest({ method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-      params: dispatch, authorization: ACTION_API_SERVER_ORIGIN });
+      params: dispatch, authorization: ACTION_API_SERVER_ORIGIN,
+      // Home sends the admission it made for another person beside the signed Action.
+      ...(binding.accountId !== binding.custodianAccountId && binding.admittedMachineRole ? { machineAdmission: {
+        actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId, machineId: binding.machineId,
+        installationId: binding.installationId, role: binding.admittedMachineRole, encryptionMode,
+      } satisfies SocketRpcMachineAdmissionContextV1 } : {}) });
     } finally { recordFixturePhase(`${phase}.end`); }
     const outcome = parseExternalActionDaemonDispatchResult(received);
     if (!outcome || outcome.kind !== 'response') throw new Error('Installed native receiver refused Home delivery');

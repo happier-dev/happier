@@ -110,13 +110,17 @@ describe('first-party software data through the canonical setup planner', () => 
     expect(invalid.calls).toEqual([]);
   });
 
-  it('does not manufacture a manager or Chrome repository when native prerequisites are absent', async () => {
+  it('changes to no other manager and fetches nothing when what Chrome needs is absent', async () => {
     const generic = await plan({ apt: [{ name: 'wanted' }], dnf: [{ name: 'wanted' }] }, 'allMissing');
     expect(generic.result).toMatchObject({ support: [{ status: 'unsupported' }], recipePlans: [{ plan: { steps: [] } }] });
     const chrome = await plan({}, 'packageMissing', 'google-chrome');
-    expect(chrome.result).toMatchObject({ support: [{ status: 'drifted' }], recipePlans: [{ plan: {
-      steps: [{ kind: 'package', manager: 'apt', packages: [{ name: 'google-chrome-stable' }] }],
-      nativeFacts: [{ status: 'drifted', facts: { unresolvedPackages: ['google-chrome-stable'] } }],
+    // Its own signed source can't be set up without the packages that fetch and check the key.
+    expect(chrome.result).toMatchObject({ support: [{ status: 'unavailable' }], recipePlans: [{ plan: {
+      steps: [{ kind: 'package', manager: 'apt' }, { kind: 'packageSource', manager: 'apt' },
+        { kind: 'package', manager: 'apt', packages: [{ name: 'google-chrome-stable' }] }],
+      nativeFacts: [{ status: 'drifted', facts: { unresolvedPackages: ['ca-certificates', 'curl', 'gpg'] } },
+        { status: 'unavailable', reason: 'required_fact_unavailable' },
+        { status: 'drifted', facts: { unresolvedPackages: ['google-chrome-stable'] } }],
     } }] });
     expect(chrome.calls.some(command => command.executable === 'dnf' || command.executable === 'curl')).toBe(false);
   });

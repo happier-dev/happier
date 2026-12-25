@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, formatSavedSecretCatalogReferenceV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1, verifyMachineInstallationProof } from '@happier-dev/protocol';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
@@ -220,6 +221,20 @@ else if (args.includes('show')) {
           ? { kind: 'api', accountId, principalId: accountId, credentialId: 'credentialId' in parent.binding ? parent.binding.credentialId : '' }
           : { kind: 'host' }, admittedPermissionCeiling: 'default', externalActionExecutionAuthorization: parent, reviewedChild } },
       } satisfies ActionExecutorContext;
+      if (grantee && encryption?.type === 'dataKey') {
+        // An encrypted computer takes another person only once its owner has shared it with them.
+        if (!encryption.contentRoot) throw new Error('Expected the owner content root');
+        const ownerMetadata = () => ({ metadata: { ...fixture.machine.metadata }, metadataVersion: fixture.machine.metadataVersion });
+        expect(await updateMachineOwnerShareStatementV1({
+          identity: { accountId: 'alice', homeId: 'srv_home', machineId: fixture.machine.id, installationId: fixture.installation.installationId },
+          contentRoot: encryption.contentRoot, randomBytes, change: { principal: { kind: 'account', accountId }, role: 'manage' },
+          port: { read: async () => ({ status: 'ready', ...ownerMetadata() }),
+            compareAndSwap: async next => {
+              Object.assign(fixture.machine, { metadata: next.metadata, metadataVersion: next.expectedMetadataVersion + 1 });
+              return { status: 'applied', ...ownerMetadata() };
+            } },
+        })).toBe('applied');
+      }
       let childAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
       let codecDelivered = false;
       // Home is the genuine mint/delivery boundary. Keep the real issuer, codec,
@@ -260,20 +275,16 @@ else if (args.includes('show')) {
         serverHttpBaseUrl: configuration.apiServerUrl, serverIdentityId: 'srv_home',
         installedWorkflow: { context, machineId: publisherMachineId, installationId: publisherInstallationId, privateKey: publisherKeys.secretKey } });
       expect(codecDelivered).toBe(true);
-      if (!applied.ok) {
-        expect(applied, JSON.stringify({ code: applied.errorCode, cause: applied.failureCause })).toMatchObject(grantee
-          ? { ok: false, errorCode: 'credential_unavailable' }
-          : { ok: true, result: { operationId: expect.any(String) } });
-        expect(grantOperations).toEqual([]);
-        expect(fixture.rootLaunches).toEqual([]);
-        return;
-      }
+      if (!applied.ok) throw new Error(`Expected native Operation receipt: ${JSON.stringify({ code: applied.errorCode, cause: applied.failureCause })}`);
       const receipt = applied.result;
       if (!receipt || typeof receipt !== 'object' || !('operationId' in receipt)) throw new Error('Expected native Operation receipt');
       const operationId = ActionOperationIdentifierV1Schema.parse(receipt.operationId);
+      const requester = fixture.context('machines.setup.apply');
+      if (!requester.machineAdmission) throw new Error('Expected the native Machine admission');
+      // An Operation belongs to its requester, so the member reads the one it started.
       const settled = ActionOperationGetV1ResponseSchema.parse(await fixture.operations.handlers.getV2({
         operationId, waitForTerminal: true,
-      }, fixture.context('machines.setup.apply')));
+      }, { ...requester, machineAdmission: { ...requester.machineAdmission, actorAccountId: accountId } }));
       if (grantee) {
         expect(settled).toMatchObject({ kind: 'found', operation: { state: 'failed', error: { errorCode: 'credential_unavailable' } } });
         expect(grantOperations).toEqual([]);

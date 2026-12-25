@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { checkMachineSetupEffectPlan, createMachineSetupNativeBackend,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { MachineElevatedResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
-import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationFailureV1Schema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { getActionSpec, MachineSetupApplyInputV1Schema } from '@happier-dev/protocol';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
@@ -115,11 +116,26 @@ describe('Software Apply native package failure retention', () => {
       expect(unwrapActionResultForRpc('machines.setup.apply', { ...result, ok: false,
         errorCode: failure.kind, error: failure.kind,
         details: { kind: 'machineSetup', failure: { ...failure, rawOutput: 'private-owner' } } })).not.toHaveProperty('details');
-      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machineSetupApply: async () => rpcResult });
+      // As on a real computer, Apply is accepted first and its Operation then ends with this reply.
+      const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'owner',
+        generateOperationId: () => `apt-${phase}-operation` });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machineSetupApply: async ({ input, context }) => {
+        const observed = await operations.observeExecution({ actionId: 'machines.setup.apply', actionRequestId: context.actionRequestId, input,
+          execute: async operation => {
+            operation.operationAcceptance!.accept({ operationId: operation.operationAcceptance!.operationId });
+            return rpcResult;
+          } });
+        return observed.ok ? observed.result : observed;
+      } });
       const coordinator = createTestWorkflowCoordinator({ store,
         executeStep: async () => { throw new Error('Software Apply has no Agent'); },
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/fixture', checkoutRootPath: '/fixture' } }),
         action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+          observeOperation: async target => {
+            const observed = ActionOperationGetV1ResponseSchema.parse(await operations.handlers.getV2({ operationId: target.operationId, waitForTerminal: true }));
+            if (observed.kind !== 'found') throw new Error('Missing Apply operation');
+            return observed.operation;
+          },
           observeRun: async () => { throw new Error('A failed native reply has no launched Run'); } } });
       const reviewed = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId, targets: [{
         homeId: 'home', machineId, desiredRevision: 0, exclusions: [],
@@ -128,7 +144,8 @@ describe('Software Apply native package failure retention', () => {
       }] });
       await coordinator.run({ runId: `apt-${phase}`, definition: buildMachineSetupWorkflow(reviewed), inputs: {},
         executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } });
-      expect(store.list().find(row => row.blockKind === 'action')).toMatchObject({ result: { kind: 'machineSetup', failure } });
+      expect(store.list().find(row => row.blockKind === 'action')).toMatchObject({
+        result: { operation: { state: 'failed', error: { errorCode: result.ok ? undefined : result.errorCode, details: { kind: 'machineSetup', failure } } } } });
       if (phase === 'install') expect(store.list().find(row => row.blockKind === 'action')).toMatchObject({ lifecycle: 'failed' });
       expect(JSON.stringify(result)).not.toContain('private-owner');
       expect(JSON.stringify(result)).not.toContain('process 42');
