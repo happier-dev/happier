@@ -9664,7 +9664,7 @@ localTailscale: {
     startNewSessionInFolder: "このフォルダで新しいセッション",
     failedToStart:
       "セッションを開始できませんでした。もう一度試すか、選択したマシンとセッション設定を確認してください。",
-    automationsUnsupportedOnRestrictedMachine: "アクセスが制限されたマシンでセッションを開始するときは、自動化を追加できません。別のマシンを選ぶか、この設定から自動化を外してください。",
+    automationsUnsupportedOnRestrictedMachine: "そのマシンでセッションを開始するときは、自動化を追加できません。別のマシンを選ぶか、この設定から自動化を外してください。",
     guestReconnectedBeforeSessionConfirmed:
       "Happier がセッションの作成を確認する前に、コンピューターが再接続しました。もう一度セッションの開始をお試しください。",
     checkoutUnavailableBody: "選択したチェックアウトはこのマシンでは利用できません。利用可能なチェックアウトまたはフォルダーを選んで、セッションを開始し直してください。",

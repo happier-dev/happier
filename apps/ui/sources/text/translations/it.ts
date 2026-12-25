@@ -9584,7 +9584,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     startNewSessionInFolder: "Nuova sessione qui",
     failedToStart:
       "Impossibile avviare la sessione. Riprova o controlla la macchina e le impostazioni della sessione selezionate.",
-    automationsUnsupportedOnRestrictedMachine: "Non puoi aggiungere automazioni quando avvii una sessione su una macchina con accesso limitato. Scegli un’altra macchina o rimuovi le automazioni da questa configurazione.",
+    automationsUnsupportedOnRestrictedMachine: "Non puoi aggiungere automazioni quando avvii una sessione su quella macchina. Scegli un’altra macchina o rimuovi le automazioni da questa configurazione.",
     guestReconnectedBeforeSessionConfirmed:
       'La macchina si è riconnessa prima che Happier potesse confermare la creazione della tua sessione. Puoi provare ad avviarla di nuovo.',
     checkoutUnavailableBody: "Il checkout selezionato non è disponibile su questa macchina. Scegli un checkout o una cartella disponibile e avvia di nuovo la sessione.",

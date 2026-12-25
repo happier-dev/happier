@@ -9346,7 +9346,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     sessionStartedMessage: "La sesión se ha iniciado correctamente.",
     failedToStart:
       "No se pudo iniciar la sesión. Inténtalo de nuevo o revisa la máquina y la configuración de sesión seleccionadas.",
-    automationsUnsupportedOnRestrictedMachine: "No puedes añadir automatizaciones al iniciar una sesión en una máquina con acceso restringido. Elige otra máquina o quita las automatizaciones de esta configuración.",
+    automationsUnsupportedOnRestrictedMachine: "No puedes añadir automatizaciones al iniciar una sesión en esa máquina. Elige otra máquina o quita las automatizaciones de esta configuración.",
     guestReconnectedBeforeSessionConfirmed:
       'La máquina volvió a conectarse antes de que Happier pudiera confirmar que se había creado tu sesión. Puedes intentar iniciarla de nuevo.',
     checkoutUnavailableBody: "El checkout seleccionado no está disponible en esta máquina. Elige un checkout o una carpeta disponible y vuelve a iniciar la sesión.",
