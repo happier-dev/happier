@@ -41,6 +41,7 @@ import { isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/v
 import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
+import { admitRealtimeVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import {
@@ -1553,15 +1554,10 @@ export function createBundledRealtimeProviderRuntime(
       sendWaitingHostText();
     },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
-    onPersonTurnAdmitted: async (ledger, seq) => {
-      const binding = visualConnection;
-      if (!binding) return;
-      const { admitRealtimeVisualTurn } = await import('../visual/voiceVisualTurn');
-      if (visualConnection === binding) await admitRealtimeVisualTurn(ledger, seq, binding);
+    onPersonTurnAdmitted: (ledger, seq) => {
+      if (visualConnection) void admitRealtimeVisualTurn(ledger, seq, visualConnection);
     },
-    onPersonTurnFinished: (ledger, seq) => {
-      void import('../visual/voiceVisualTurn').then(({ finishVoiceVisualTurn }) => finishVoiceVisualTurn(ledger, seq));
-    },
+    onPersonTurnFinished: finishVoiceVisualTurn,
     onInputCommitted: (connection, signal) => sendSpokenObservation(connection, signal),
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
@@ -1833,6 +1829,7 @@ export function createBundledRealtimeProviderRuntime(
       });
     },
     interrupt: interruptActiveResponse,
+    takeBackOpenReply: () => runtime!.takeBackOpenReply(),
     onStop: stopActiveWork,
     onPause: () => controlSharedWork('pause'),
     onTakeOver: () => controlSharedWork('take_over'),

@@ -1069,6 +1069,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     const { t } = await import('@/text');
     const browser = installVoiceWebRtcBrowserBoundary();
+    // This person never had a call: a kept conversation with words in it counts as the finished first try.
+    storage.getState().deleteSession(OPENAI_HISTORY_SESSION_ID);
+    sessionHttp.replaceSession(OPENAI_HISTORY_SESSION_ID);
     const person = createModalModuleMock();
     const show = vi.spyOn(Modal, 'show').mockImplementation(person.spies.show);
     const alert = vi.spyOn(Modal, 'alert').mockImplementation(person.spies.alert);
@@ -1260,6 +1263,52 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       capture.mockRestore();
       browser.restore();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('answers everything the person said when they go on before a reply is heard', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    try {
+      const lifecycle = getVoiceSessionLifecycleController();
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const asked = () => socket.sent.map(frame => JSON.parse(frame).type).filter(type => type === 'response.create' || type === 'response.cancel');
+      const say = (item: string, transcript: string) => {
+        emit({ type: 'input_audio_buffer.speech_started', item_id: item, event_id: `${item}_start` });
+        emit({ type: 'input_audio_buffer.speech_stopped', item_id: item, event_id: `${item}_end` });
+        emit({ type: 'input_audio_buffer.committed', item_id: item, event_id: `${item}_commit` });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: item, event_id: `${item}_text`, transcript });
+      };
+      const before = asked().length;
+      say('first', 'Look at the tests.');
+      await vi.waitFor(() => expect(asked().slice(before)).toEqual(['response.create']));
+      emit({ type: 'response.created', event_id: 'one', response: { id: 'one', status: 'in_progress' } });
+      say('second', 'And fix the red one.');
+      // The service makes one reply at a time and refuses a second request while the first is open.
+      await vi.waitFor(() => expect(asked().slice(before)).toEqual(['response.create', 'response.cancel', 'response.create']));
+      emit({ type: 'response.done', event_id: 'one_done', response: { id: 'one', status: 'cancelled', output: [] } });
+      emit({ type: 'response.created', event_id: 'two', response: { id: 'two', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'two_done', response: { id: 'two', status: 'completed', output: [] } });
+      say('third', 'Thank you.');
+      // A finished reply is not taken back.
+      await vi.waitFor(() => expect(asked().slice(before + 3)).toEqual(['response.create']));
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+    } finally {
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
     }
   });
 

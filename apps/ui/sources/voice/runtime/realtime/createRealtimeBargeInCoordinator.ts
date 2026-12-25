@@ -43,6 +43,8 @@ type Deps = Readonly<{
   onStopWatching?: PlaybackControlHook;
   onStopSharing?: PlaybackControlHook;
   continueAfterConfirmedSpeech?(): Promise<void>;
+  /** Gives up a reply still being made that nobody has heard. False when there is none. */
+  takeBackOpenReply?(): boolean;
   transitionToSpeaking(controlSessionId: string): void;
   transitionToConnected(controlSessionId: string): void;
   getControlSessionId(): string | null;
@@ -408,7 +410,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }
       if (candidate || outputStartedAtMs !== null || !deps.continueAfterConfirmedSpeech) return;
       idleReplyRequested = true;
-      void deps.continueAfterConfirmedSpeech().catch((error) => deps.onInterruptError?.(error));
+      // The person went on before the last reply was heard. A provider makes one at a time, so the next takes its place.
+      const reply = deps.takeBackOpenReply?.()
+        ? deps.interrupt().then(deps.continueAfterConfirmedSpeech)
+        : deps.continueAfterConfirmedSpeech();
+      void reply.catch((error) => deps.onInterruptError?.(error));
     },
     async onTranscript(event: TranscriptEvent): Promise<void> {
       if (

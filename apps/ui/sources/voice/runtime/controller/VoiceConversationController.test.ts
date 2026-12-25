@@ -2967,6 +2967,128 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it('hears the next words while what the last ones may look at is still being gathered', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const heard: string[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async event => { heard.push(event.type); },
+      onPersonTurnAdmitted: () => new Promise(() => {}),
+      clientRequestsResponses: true,
+    });
+    await controller.start({ controlSessionId: 'speaks-on' });
+    fixture.emitControl({ type: 'input_audio_committed', itemId: 'first' });
+    fixture.emitControl({ type: 'input_transcript_finished', itemId: 'first' });
+    fixture.emitControl({ type: 'input_speech_started', itemId: 'second' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(heard).toEqual(['input_speech_started']);
+    await controller.stop();
+  });
+
+  it('gives the next words the turn when a reply nobody heard is taken back for them', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const finished: number[] = [];
+    const runs: { responseId: string; personTurnSeq?: number; stopped: boolean }[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      onPersonTurnFinished: (_ledger, seq) => { finished.push(seq); },
+      clientRequestsResponses: true,
+      createToolBarrier: () => ({
+        run: async ({ responseId, personTurnSeq, stopSignal }) => {
+          runs.push({ responseId, personTurnSeq, stopped: stopSignal?.aborted === true });
+          return { status: 'submitted' as const };
+        },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'taken-back' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    expect(controller.takeBackOpenReply()).toBe(false);
+    controller.noteResponseRequested();
+    await emit({ type: 'input_audio_committed', itemId: 'first' });
+    await emit({ type: 'input_transcript_finished', itemId: 'first' });
+    await emit({ type: 'response_created', responseId: 'r1' });
+    expect(controller.takeBackOpenReply()).toBe(true);
+    expect(controller.takeBackOpenReply()).toBe(false);
+    controller.noteResponseRequested();
+    await emit({ type: 'input_audio_committed', itemId: 'second' });
+    await emit({ type: 'tool_calls', responseId: 'r1', calls: [] });
+    await emit({ type: 'response_finished', responseId: 'r1' });
+    // Nothing was answered yet, so what the person marked still belongs to their question.
+    expect(finished).toEqual([]);
+    await emit({ type: 'input_transcript_finished', itemId: 'second' });
+    await emit({ type: 'response_created', responseId: 'r2' });
+    await emit({ type: 'tool_calls', responseId: 'r2', calls: [] });
+    await emit({ type: 'response_finished', responseId: 'r2' });
+    expect(runs).toEqual([
+      { responseId: 'r1', personTurnSeq: undefined, stopped: true },
+      { responseId: 'r2', personTurnSeq: 2, stopped: false },
+    ]);
+    await controller.stop();
+  });
+
+  it('lets work a reply has begun finish when the person speaks on', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const work = deferred<unknown>();
+    const executed: { callId: string; personTurnSeq?: number; stopSignal?: AbortSignal }[] = [];
+    const submitted: string[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      clientRequestsResponses: true,
+      createToolBarrier: () => createRealtimeToolBarrier({
+        validateCall: () => ({ status: 'allowed' }),
+        classifyCall: () => 'mutation',
+        executeCall: async (call, _signal, _origin, _responseSignal, personTurnSeq, _attachImage, stopSignal) => {
+          executed.push({ callId: call.callId, personTurnSeq, stopSignal });
+          return call.callId === 'start' ? await work.promise : { ok: true };
+        },
+        redactResult: value => value,
+        submitResults: async (_responseId, results) => { submitted.push(...results.map(result => `${result.callId}:${result.status}`)); },
+        continueResponse: async () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'speaks-over-work' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    const call = (responseId: string, callId: string) => ({ type: 'tool_calls', responseId, calls: [
+      { v: 1, responseId, callId, toolName: 'action_execute', order: 0, arguments: { actionId: callId, input: {} } }] });
+    controller.noteResponseRequested();
+    await emit({ type: 'input_audio_committed', itemId: 'first' });
+    await emit({ type: 'input_transcript_finished', itemId: 'first' });
+    await emit({ type: 'response_created', responseId: 'r1' });
+    await emit(call('r1', 'start'));
+    // The service still has this reply open, so it must be cancelled there; its work goes on.
+    expect(controller.takeBackOpenReply()).toBe(true);
+    controller.noteResponseRequested();
+    await emit({ type: 'response_finished', responseId: 'r1' });
+    expect(executed.map(({ callId, stopSignal }) => [callId, stopSignal?.aborted])).toEqual([['start', false]]);
+    await emit({ type: 'input_audio_committed', itemId: 'second' });
+    await emit({ type: 'input_transcript_finished', itemId: 'second' });
+    await emit({ type: 'response_created', responseId: 'r2' });
+    await emit(call('r2', 'next'));
+    work.resolve({ ok: true });
+    await vi.waitFor(() => expect([...submitted].sort()).toEqual(['next:success', 'start:success']));
+    expect(executed.map(({ callId, personTurnSeq }) => [callId, personTurnSeq])).toEqual([['start', 1], ['next', 2]]);
+    await controller.stop();
+  });
+
   it.each([
     { name: 'nothing new was said', speaks: 'no', expected: { turnOrigin: 'person', personTurnSeq: 1 } },
     { name: 'the person asked for something new', speaks: 'before the next step', expected: { turnOrigin: 'person', personTurnSeq: 2 } },

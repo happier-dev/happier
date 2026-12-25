@@ -123,7 +123,8 @@ export type VoiceConversationControllerDeps = Readonly<{
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
   onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
-  onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): Promise<unknown>;
+  /** Told at once and never waited for: the person's next words must not queue behind it. */
+  onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
   /** Something that `isAnswering` or `isTurnQuiet` reads may have changed. */
   onTurnActivity?(): void;
@@ -212,6 +213,8 @@ export type VoiceConversationController = Readonly<{
   >;
   /** The App asked the provider to answer the person's committed speech. */
   noteResponseRequested(): void;
+  /** Gives up the reply being made for words the person has since added to. True when the provider still has one to cancel. */
+  takeBackOpenReply(): boolean;
   noteSyntheticResponseRequested(attemptId: number): void;
   getActiveControlSessionId(): string | null;
   /**
@@ -922,7 +925,7 @@ export function createVoiceConversationController(
               // The SDK's finished mic callback has no independent response
               // identity. A later host input replaces this conservative fallback.
               const personTurnSeq = attempt.decisionLedger.beginPersonTurn();
-              await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
+              deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
               attempt.replySounded = false;
               const input: ResponseInput = { origin: 'person', personTurnSeq };
               recordResponseInput(attempt, input, true);
@@ -945,7 +948,7 @@ export function createVoiceConversationController(
                 input.origin = 'person';
                 if (input.personTurnSeq === undefined) {
                   input.personTurnSeq = attempt.decisionLedger.beginPersonTurn();
-                  await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, input.personTurnSeq);
+                  deps.onPersonTurnAdmitted?.(attempt.decisionLedger, input.personTurnSeq);
                 }
               }
             }
@@ -1501,12 +1504,7 @@ export function createVoiceConversationController(
       const personTurnSeq = resumed ?? (input.continuation
         ? input.personTurnSeq ?? (fromPerson ? attempt.currentTurnInput?.personTurnSeq : undefined)
         : fromPerson ? attempt.decisionLedger.beginPersonTurn() : undefined);
-      if (personTurnSeq !== undefined && !input.continuation) {
-        await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-        if (!owns(attempt) || attempt.connection !== connection || connection.state() !== 'open') {
-          return { status: 'unavailable', code: 'voice_connection_not_open' };
-        }
-      }
+      if (personTurnSeq !== undefined && !input.continuation) deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
       recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
         input.opensResponse !== false, input.continuation);
     }
@@ -1524,6 +1522,20 @@ export function createVoiceConversationController(
     if (!current || !owns(current)) return;
     current.responseRequested = true;
     current.replyAwaited = true;
+  };
+
+  const takeBackOpenReply = (): boolean => {
+    const attempt = current;
+    if (!attempt || !owns(attempt)) return false;
+    const open = [...attempt.responseInputs.keys()].filter(id => !isStopped(attempt, id));
+    for (const id of open) {
+      // Only Stop ends work that has begun.
+      if (attempt.activeToolResponseIds.has(id)) continue;
+      readResponseStop(attempt, id).abort();
+      // It answered nothing, so its end does not end the person's turn.
+      attempt.responseInputs.delete(id);
+    }
+    return open.length > 0 || attempt.responseRequested;
   };
 
   const stopActiveResponse = (): void => {
@@ -1708,6 +1720,7 @@ export function createVoiceConversationController(
     sendClientControl,
     noteSyntheticResponseRequested,
     noteResponseRequested,
+    takeBackOpenReply,
     getActiveControlSessionId,
     isTurnQuiet,
     isAnswering,
