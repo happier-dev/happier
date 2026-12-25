@@ -9,7 +9,6 @@ import {
   HappierTabMarker,
   HappierPressable,
   HappierTabs,
-  isHappierFocusVisible,
   type HappierTabDescriptor,
   HAPPIER_ICON_BUTTON_SIZE,
   happierPageTextMetrics,
@@ -377,7 +376,6 @@ function LayoutCurrentNameMenu(
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  const [focusVisible, setFocusVisible] = React.useState(false);
   const CREATE = '\u0000create';
   const { layouts, labels, onCreate, testID } = props;
   const selectedId = props.selected?.id;
@@ -478,20 +476,16 @@ function LayoutCurrentNameMenu(
           hitReach={{ left: 0, right: 0 }}
           testID={testID}
           onPress={toggle}
-          onFocus={(event) =>
-            setFocusVisible(isHappierFocusVisible(event?.target))
-          }
-          onBlur={() => setFocusVisible(false)}
           accessibilityRole="button"
           accessibilityLabel={[namesList ? labels.list : labels.current(name), marker]
             .filter(Boolean)
             .join(' ')}
-          accessibilityState={{ expanded: open }}
-          style={[
+          expanded={open}
+          style={(state) => [
             styles.current,
             HAPPIER_FOCUS_RING_DELEGATED_STYLE,
             happierFocusRingStyle({
-              visible: focusVisible,
+              visible: state.focused === true,
               color: theme.colors.border.focus,
             }),
           ]}

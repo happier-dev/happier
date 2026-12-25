@@ -17,7 +17,7 @@ type Results = RegistryUpdateCheckResultV1['results'];
 /** Each copied version's own answer; null when its check failed before the source answered. */
 type Checked = ReadonlyMap<string, Results | null>;
 
-const NOT_CHECKED = Object.freeze({ checking: false, checked: null as Checked | null });
+const NOT_CHECKED: Readonly<{ checking: boolean; checked: Checked | null }> = Object.freeze({ checking: false, checked: null });
 const NO_COPIES: readonly HeldCopy[] = Object.freeze([]);
 const pointerKey = ({ kind, source }: HeldCopy) => JSON.stringify([kind, source.sourceId, source.itemId, source.version]);
 

@@ -6,7 +6,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { DEFAULT_SCROLL_EDGE_MASK_SIZE, resolveHappierBarEdgeMaskOptions } from '@happier-dev/plugin-ui/presentation';
+import { DEFAULT_SCROLL_EDGE_MASK_SIZE, resolveHappierBarEdgeMaskOptions, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
 import { HorizontalScrollEdgeMask } from './HorizontalScrollEdgeMask';
 import { resolveHorizontalScrollEdgeMaskRamps, resolveHorizontalScrollEdgeMaskStyle, type ResolveHorizontalScrollEdgeMaskStyleOptions } from './resolveScrollEdgeMaskStyle';
@@ -29,7 +29,7 @@ const FADE_EDGES = { left: true, right: true } as const;
  * A sideways-scrolling row's edge fade: the mask fades the row's own pixels at the edge that hides more, so a
  * cut-off item reads as more on every surface the row sits on (web: a CSS mask; native: `HorizontalScrollEdgeMask`).
  */
-export function useHorizontalScrollEdgeMask<Style extends StyleProp<ViewStyle>>(input: Readonly<{
+export function useHorizontalScrollEdgeMask<Style extends StyleProp<ViewStyle> & HappierStyleProp>(input: Readonly<{
   fadePx?: number;
   style?: Style;
   /** Keeps a retained or virtual scroller mounted when horizontal overflow changes on native. */

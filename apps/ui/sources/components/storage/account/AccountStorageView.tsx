@@ -86,7 +86,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifactRows } from '@/sync/store/hooks';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { t } from '@/text';
@@ -261,7 +261,7 @@ export function AccountStorageBody(
       title: t('artifacts.browser.storageView.items.shapeLabel'),
       description: 'Show the biggest stored items as {value: "list" | "map"}.',
       invoke(input: unknown) {
-        const value = isJsonObject(input) ? input.value : undefined;
+        const value = readRecord(input).value;
         if (value !== 'list' && value !== 'map') return false;
         setShape(value);
       },
@@ -271,7 +271,7 @@ export function AccountStorageBody(
       title: t('artifacts.browser.storageView.items.filterLabel'),
       description: `Narrow the biggest stored items to one kind with {value: "all" | ${StorageInventoryKindV1Schema.options.map((kind) => `"${kind}"`).join(' | ')}}.`,
       invoke(input: unknown) {
-        const value = isJsonObject(input) ? input.value : undefined;
+        const value = readRecord(input).value;
         if (value !== 'all' && parseAccountStorageItemFilter(value) === 'all') return false;
         onFilter(value === 'all' ? 'all' : parseAccountStorageItemFilter(value));
       },

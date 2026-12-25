@@ -123,7 +123,7 @@ export async function prepareTeamArtifactDraft<T>(input: Readonly<{
             list: async query => {
                 const result = await runTeamAction({ scope, actionId: 'artifact.list', input: query, signal,
                     parse: value => ArtifactActionOutputSchemasV1['artifact.list'].parse(value) });
-                if (result.kind === 'failed') throw new Error(teamReadFailureLabel(result));
+                if (result.kind === 'failed') throw new Error(teamReadFailureLabel(result.failure));
                 return result.value;
             },
         });

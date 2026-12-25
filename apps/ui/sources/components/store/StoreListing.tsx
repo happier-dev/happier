@@ -120,7 +120,6 @@ export function useOpenStoreListing(): (
             phonePresentation: 'sheet',
             scrollHost: 'bounded',
             bodyScroll: 'none',
-            layout: 'fill',
             dimensions: {
               width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
               maxHeightRatio: 0.9,

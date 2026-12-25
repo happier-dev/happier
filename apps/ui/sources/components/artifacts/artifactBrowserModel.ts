@@ -180,7 +180,7 @@ export function isArtifactReaderRoute(route: string, artifactId: string, serverI
 }
 
 /** Whether the browser opens this artifact in its own view (beside the list, or as the page). */
-export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'sourceServerId'>): boolean {
+export function opensInArtifactView(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): boolean {
     return isArtifactReaderRoute(resolveArtifactOpenRoute(artifact), artifact.id);
 }
 

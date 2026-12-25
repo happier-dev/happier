@@ -103,7 +103,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const preset = props.intent === 'preset' ? props.preset : null;
   const [composedSetup, setComposedSetup] = React.useState<MachineSetupV1 | undefined>(preset?.setup);
   const effectivePreset = React.useMemo<MachineSetupPresetInput | null>(
-    () => (preset ? { ...preset, setup: composedSetup ?? preset.setup } : null),
+    () => (preset && composedSetup ? { ...preset, setup: composedSetup } : preset),
     [preset, composedSetup],
   );
   const hasComposedApp = Boolean(effectivePreset?.setup?.items?.some((item) => item.kind === 'app'));

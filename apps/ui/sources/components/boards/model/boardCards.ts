@@ -486,7 +486,7 @@ function createBoardProjection<T>(project: (member: BoardMember, facts: BoardCar
                     source = row;
                     if (row?.summary && facts.accountScopedHome(member.ref.qualifiedId.serverId)) {
                         const current = readRunMachine(member.ref, row.summary, facts);
-                        runMachine = current.machine;
+                        runMachine = current.machine ?? null;
                         runManagedMachine = current.managedMachine;
                         machineOnline = current.context.machineReachable ?? null;
                     }

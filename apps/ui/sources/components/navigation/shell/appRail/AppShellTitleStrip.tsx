@@ -145,7 +145,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
             : APP_SHELL_TITLE_STRIP_MAC_FULL_SCREEN_CONTROLS_START_PX;
     const columnEndPx = props.columnEndPx ?? null;
     return (
-        <View {...dragProps} testID="app-shell-title-strip" dataSet={themeSurfaceDataSet('sidebar', 'header', 'default')}
+        <View {...dragProps} testID="app-shell-title-strip" {...{ dataSet: themeSurfaceDataSet('sidebar', 'header', 'default') }}
             style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
             <View style={[styles.leading, columnEndPx === null ? null : { width: columnEndPx }]}>
                 <DesktopShellWindowControlsHost>{controlsAtEnd ? null : windowControls}</DesktopShellWindowControlsHost>

@@ -92,7 +92,7 @@ const hasArtwork = (
 
 /** The facts a catalog reference carries by itself (Discover, job cards). */
 export function storeMarkFactsOfReference(
-  kind: StoreKind,
+  kind: StoreMarkKind,
   title: string,
   reference: MarketplaceCatalogReferenceV1,
 ): StoreMarkFacts {

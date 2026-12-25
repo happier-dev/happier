@@ -144,7 +144,7 @@ export function MonacoFallbackSurface(
         onScroll={followScroll as never}
         style={{
           ...textLayout,
-          scrollbarGutter,
+          ...{ scrollbarGutter },
           flex: 1,
           paddingLeft: textOffset,
           paddingRight: 0,

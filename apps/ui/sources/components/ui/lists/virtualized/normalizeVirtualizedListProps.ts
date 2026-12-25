@@ -72,7 +72,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
  * neutral prop set without knowing the resolved backend.
  */
 export type NormalizedVirtualizationProps<T> = Readonly<{
-    estimatedItemSize?: number;
+    estimatedItemSize: number;
     getItemType?: (item: T, index: number) => string | number | undefined;
     getFixedItemSize?: VirtualizedListProps<T>['getFixedItemSize'];
     getEstimatedItemSize?: VirtualizedListProps<T>['getEstimatedItemSize'];

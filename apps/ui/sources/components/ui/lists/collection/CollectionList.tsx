@@ -355,7 +355,7 @@ function useShellColumnHeadStyle() {
     const { theme } = useUnistyles();
     const plane = appShellColumnPlanePaint(theme.colors).color;
     const ruleColor = theme.colors.border.divider;
-    return React.useMemo(() => ({ surface: glassSurfacePlaneCoverStyle(plane, 'sidebar') as ViewStyle, ruleColor }), [plane, ruleColor]);
+    return React.useMemo(() => ({ surface: glassSurfacePlaneCoverStyle(plane, 'sidebar'), ruleColor }), [plane, ruleColor]);
 }
 
 const collectionListShellColumnHost: HappierCollectionListHost = {

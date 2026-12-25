@@ -178,7 +178,7 @@ export function useYourWidgetPendingSections(status: AccountInventoryStatus, ret
  * A Session's plugin widgets come from its Machine. Until that reading is current the gallery holds only
  * built-in widgets, so it says plugins are still loading, or why they cannot be read.
  */
-export function useSessionPluginPendingSections(runtime: SessionPluginRuntimeState | undefined): readonly (
+export function useSessionPluginPendingSections(runtime: SessionPluginRuntimeState | null | undefined): readonly (
     Pick<WidgetAddSection, 'id' | 'title'> & Readonly<{ reason?: string }>
 )[] {
     const phase = runtime?.phase;

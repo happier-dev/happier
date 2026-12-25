@@ -2,12 +2,14 @@ import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { VoiceTrackedSessionAddressV1Schema } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MachineTargetV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readWidgetInputTargetV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useStorage, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { workspaceScopeFromAddress } from '@/sync/domains/workspaces/workspaceScope';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceDisplayPresentation } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -71,7 +73,7 @@ export function useWidgetBindingValueLabels(
     const sessionNames = useSessionDisplayNameProjections(presented ? addresses : NO_SESSION_ADDRESSES, sessionName);
     // Select the displayed words only: unrelated workspace changes do not invalidate these pins.
     const workspaceNames = useStorage(useShallow(state => !presented ? NO_NAMES : entries.map(entry => entry.workspace ? resolveWorkspaceDisplayPresentation({
-        scope: entry.workspace, workspaceRefs: readProjectWorkspaceRefs(state), fallbackPathLabel: entry.workspace.rootPath,
+        scope: workspaceScopeFromAddress(workspaceAddressFromRefV2(entry.workspace)), workspaceRefs: readProjectWorkspaceRefs(state), fallbackPathLabel: entry.workspace.rootPath,
         legacyLabel: entry.workspace.label,
     }).displayTitle : null)), presented && entries.some(entry => entry.workspace !== null) ? WORKSPACE_SCOPE : EMPTY_STORAGE_SCOPE);
     const machineSubscriptionScope = React.useMemo(() => {

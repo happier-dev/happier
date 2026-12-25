@@ -99,7 +99,7 @@ export function matchesInventoryQuery(facts: SettingsCollectionRowFacts<ManagedI
 
 type PresentInventoryBatchContext = Readonly<{
     agentEntriesById?: ReadonlyMap<string, ReturnType<typeof getResolvedAgentCatalogEntries>[number]>;
-    serverIdentityByServerId?: Map<string, string | undefined>;
+    serverIdentityByServerId?: Map<string, string | null | undefined>;
 }>;
 
 /** Native attention supplies status words; this join never reclassifies a condition. */
@@ -170,7 +170,7 @@ function presentInventoryRowInternal(
     input: StoreInstalledInput,
     batchContext?: PresentInventoryBatchContext,
 ): ManagedInventoryRowPresentation {
-    let serverIdentityId: string | undefined;
+    let serverIdentityId: string | null | undefined;
     if (batchContext?.serverIdentityByServerId) {
         if (batchContext.serverIdentityByServerId.has(row.scope.serverId)) {
             serverIdentityId = batchContext.serverIdentityByServerId.get(row.scope.serverId);

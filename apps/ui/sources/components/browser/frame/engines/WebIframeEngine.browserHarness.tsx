@@ -90,7 +90,7 @@ function mountBundle(bundle: ArtifactHtmlBundleV1, options: Parameters<typeof bu
         { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }, options.pluginAuthored));
 }
 
-function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: string; allow?: string }> = { sandbox: 'allow-scripts' }) {
+function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: string; allow?: 'fullscreen' }> = { sandbox: 'allow-scripts' }) {
     events.length = 0;
     activations.length = 0;
     rejections.length = 0;

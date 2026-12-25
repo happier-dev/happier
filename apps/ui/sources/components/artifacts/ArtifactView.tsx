@@ -387,7 +387,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
         // What a saved HTML page may reach is changed here, as on its Board card (UD1028-03).
         ...(network.available ? [{ id: 'network', title: t('sessionBoard.item.actions.network'), loading: network.opening,
             testID: 'artifact:networkAction', onSelect: network.open }] : []),
-        ...(canManage ? [{ id: 'delete', title: t('artifacts.delete'), destructive: true, loading: deleting, testID: 'artifact:delete', onSelect: remove }] : []),
+        ...(canManage ? [{ id: 'delete', title: t('artifacts.delete'), destructive: true, loading: deleting, testID: 'artifact:delete',
+            onSelect: async () => { await remove(); } }] : []),
     ];
     return (
         <View ref={anchorRef} collapsable={false} style={[styles.actions, props.presentation === 'pane' ? styles.paneActions : null]} testID="artifact:actions">

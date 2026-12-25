@@ -475,7 +475,7 @@ export function createCurrentUiContextVoiceToolPort(
                 ...(outcome.retryable === undefined ? {} : { retryable: outcome.retryable }),
                 ...(outcome.remediation === undefined ? {} : { remediation: outcome.remediation }),
                 ...(outcome.details === undefined ? {} : { details: outcome.details }),
-                ...(requestId === undefined ? {} : { requestId }),
+                ...(requestId ? { requestId } : {}),
                 ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
                 ...(outcome.failureCause === undefined ? {} : { failureCause: outcome.failureCause }),
             };

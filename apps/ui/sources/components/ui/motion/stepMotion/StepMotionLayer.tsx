@@ -87,7 +87,7 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
         targets: [entrance.body.targets, ...parentEntranceBody.targets],
         opacity: Animated.multiply(entrance.body.opacity, parentEntranceBody.opacity),
     } : { targets: [entrance.body.targets], opacity: entrance.body.opacity }, [entrance.body, parentEntranceBody, props.shareFocalWithParent]);
-    const webElement = React.useCallback(() => {
+    const webElement = React.useCallback((): HTMLElement | null => {
         if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && root.current instanceof HTMLElement) return root.current;
         return null;
     }, []);
@@ -190,7 +190,7 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
             onLayout={props.onLayout}
             onTouchStart={Platform.OS !== 'web' ? onNativePress : undefined}
             // TalkBack and a hardware keyboard activate a control on Android without a touch.
-            onClickCapture={Platform.OS === 'android' ? onNativePress : undefined}
+            {...(Platform.OS === 'android' ? { onClickCapture: onNativePress } : {})}
         >
             <MotionLayerContext.Provider value={scope}>
                 <StepFocalContext.Provider value={focals}>

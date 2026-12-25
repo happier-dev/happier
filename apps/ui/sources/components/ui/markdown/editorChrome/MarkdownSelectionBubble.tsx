@@ -194,7 +194,7 @@ function MarkdownSelectionBubbleBody(
             testID={testID ? `${testID}:block` : undefined}
             accessibilityRole="button"
             accessibilityLabel={t('markdownEditorToolbar.blockType')}
-            accessibilityState={{ expanded: open }}
+            expanded={open}
             onPress={toggle}
             style={({ pressed }) => [
               styles.blockTrigger,

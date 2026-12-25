@@ -183,7 +183,7 @@ export function formatQuotaLastDay(
 /** The day the month's allowances start again: "Jan 1". */
 export function formatQuotaResetDay(
   expiresAtIso: string,
-  locale = getPreferredLanguage(),
+  locale: string = getPreferredLanguage(),
 ): string {
   return formatWithCachedDateTimeFormatter(Date.parse(expiresAtIso), locale, {
     day: 'numeric',

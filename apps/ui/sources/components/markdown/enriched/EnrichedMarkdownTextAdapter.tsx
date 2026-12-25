@@ -335,7 +335,7 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
             : styleBundle.containerStyle;
         if (Platform.OS !== 'web') {
             return props.profile === 'user'
-                ? [baseContainerStyle, themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' })]
+                ? { ...baseContainerStyle, ...themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' }) }
                 : baseContainerStyle;
         }
 

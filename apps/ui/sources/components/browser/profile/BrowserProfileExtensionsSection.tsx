@@ -90,7 +90,7 @@ export function BrowserProfileExtensionsSection(
         if (result.ok) refresh();
         else if ('code' in result && result.code) {
           const fallback = t('capabilities.store.browserExtensionProfile.failed');
-          const presentation = presentActionExecutionFailure({ ...result, errorCode: result.code }, fallback);
+          const presentation = presentActionExecutionFailure({ ...result, ok: false, errorCode: result.code }, fallback);
           alertActionFailure({ reason: presentation.reason, code: result.code, requestId: result.requestId,
             context: Object.fromEntries(presentation.technicalDetails
               .filter(line => line.key !== 'code' && line.key !== 'requestId').map(line => [line.key, line.value])) });

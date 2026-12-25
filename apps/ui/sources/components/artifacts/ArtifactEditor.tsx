@@ -74,10 +74,11 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
         const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
         const refused = (code: 'version_mismatch' | 'unavailable') => code === 'unavailable'
             ? unavailable() : { ok: false as const, code: 'denied' as const, errorCode: code };
+        const reference: Readonly<Record<string, string>> = opening ? { artifactId: opening.id } : { draftId };
         return {
             recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
             recordScope: scope,
-            entity: { kind: 'artifact', label: contextLabel, reference: opening ? { artifactId: opening.id } : { draftId } },
+            entity: { kind: 'artifact', label: contextLabel, reference },
             commands: [{
                 title: t('sideChat.agentEdit.readDraft'),
                 description: 'Read the title and full text the person has in the editor now, including unsaved changes.',

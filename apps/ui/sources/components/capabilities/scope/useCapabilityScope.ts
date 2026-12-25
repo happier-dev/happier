@@ -167,7 +167,7 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
   // Only the place's own Machines: the rest of the fleet opening or changing redraws nothing here.
   const { workspaceRefs } = useReachProjects();
   const placeMachineIds = React.useMemo(() => place.t === 'machine' ? [place.machineId]
-    : workspaceRefs.filter((ref) => (ref.projectKey ?? ref.id) === place.projectKey).map((ref) => ref.machineId),
+    : workspaceRefs.flatMap((ref) => (ref.projectKey ?? ref.id) === place.projectKey && ref.machineId ? [ref.machineId] : []),
   [place, workspaceRefs]);
   const reach = useReachMachines({ machineIds: placeMachineIds });
   const placeKey =

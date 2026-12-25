@@ -28,11 +28,13 @@ export type CopyIconButtonProps = Readonly<{
     /** There is nothing to copy yet. */
     disabled?: boolean;
     testID?: string;
+    /** What gets copied, when "Copy" alone would not say it. */
+    accessibilityLabel?: string;
     /** The Account the copied value comes from; the active Home's otherwise. */
     scope?: ServerAccountScope;
 }>;
 
-export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled, scope }) => {
+export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled, scope, accessibilityLabel }) => {
     const { theme } = useUnistyles();
     const { copy, isCopied } = useHappierCopyFeedback();
     const copied = isCopied();
@@ -52,7 +54,7 @@ export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, te
                 interactiveTargetEdgesPx={interactiveTargetEdgesPx}
                 disabled={disabled}
                 onPress={onCopy}
-                accessibilityLabel={t('common.copy')}
+                accessibilityLabel={accessibilityLabel ?? t('common.copy')}
                 icon={(
                     <Icon
                         name={copied ? 'check' : 'copy'}

@@ -280,15 +280,16 @@ export function createWorkspaceActionAdapter(input: Readonly<{
 }>) {
     const presentedParsed = (request: ParsedWorkspaceRequest, context?: AdmittedClientActionContext): Promise<WorkspaceActionOutcome> | null => {
         const windows = input.appWindows;
-        if (request.actionId === 'workspace.tabs.open' && request.data.resource?.kind === 'workspace_file') {
-            const scope = context?.serverId && context.runtimeAccountId
-                ? { serverId: context.serverId, accountId: context.runtimeAccountId } : undefined;
-            const file = resolveWorkspaceFileResource(request.data.resource, scope);
-            return Promise.resolve(file ? execute(request.actionId, { ...request.data, resource: undefined, file }, context)
-                : workspaceActionFailure('workspace_destination_unavailable'));
-        }
         if (request.actionId === 'workspace.tabs.open' && request.data.resource) {
-            return requestOpenResourceOutcome(request.data.resource, input.readResourceContext?.()).then(outcome =>
+            const { resource } = request.data;
+            if (resource.kind === 'workspace_file') {
+                const scope = context?.serverId && context.runtimeAccountId
+                    ? { serverId: context.serverId, accountId: context.runtimeAccountId } : undefined;
+                const file = resolveWorkspaceFileResource(resource, scope);
+                return Promise.resolve(file ? execute(request.actionId, { ...request.data, resource: undefined, file }, context)
+                    : workspaceActionFailure('workspace_destination_unavailable'));
+            }
+            return requestOpenResourceOutcome(resource, input.readResourceContext?.()).then(outcome =>
                 outcome.status === 'inApp' ? { ok: true as const }
                     : workspaceActionFailure(outcome.status === 'external'
                         ? 'workspace_resource_opened_external' : 'workspace_destination_unavailable'));

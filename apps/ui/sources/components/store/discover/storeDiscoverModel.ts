@@ -4,13 +4,14 @@ import type {
 } from '@happier-dev/protocol/marketplace';
 import type { RegistryProjectSuggestion } from '@/registries/registryProjectSuggestions';
 import { storeEditorialGroupKey } from '../catalog/storeEditorialIdentity';
+import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import type { StoreKind } from '../catalog/storeKinds';
 
 type DiscoveryItem = MarketplaceCatalogDiscoveryV1['items'][number];
 type DiscoveryJob = MarketplaceCatalogDiscoveryV1['jobs'][number];
 
 /** The kind a Discover choice belongs to, from its native reference only. */
-export type StoreDiscoverKind = StoreKind;
+export type StoreDiscoverKind = StoreKind | Wave2CommunityArtifactKindV1;
 
 export type StoreDiscoverItem = Readonly<{
   /** The full canonical reference: one item per page, distinct refs with the same title stay distinct. */

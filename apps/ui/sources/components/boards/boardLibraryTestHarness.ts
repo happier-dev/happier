@@ -116,14 +116,15 @@ export async function boardRunStoragePage(rows: readonly WorkflowRunSummaryV1[],
     const runs = [];
     for (const row of rows) {
         const ownerAccountId = 'account-a';
+        const machineId = row.machineId ?? 'board-machine';
         const accepted = await materializeWorkflowAcceptedSnapshotV1({
             definition: createWorkflowDefinitionFixture({ defaults: {
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
             } }),
             context: { source: { kind: 'saved', definitionId: 'board-source',
                 revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
-                inputs: {}, machineId: row.machineId, executionTarget: { kind: 'session' },
-                workspaceTarget: { project: { machineId: row.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                inputs: {}, machineId, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct', originSessionId: 'board-origin' }, authorization: { principal: { kind: 'host' } } },
             admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
         });

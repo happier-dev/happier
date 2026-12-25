@@ -119,7 +119,8 @@ export function BrowserProfileManagement(props: Readonly<{
             }, operation));
             if (result.status === 'unavailable') throw new HappyError(result.code, false, { code: result.code });
             if (result.status === 'failed') throw new HappyError(result.error.message, false, { code: result.error.code });
-            selection.onSelected(profile, result.events);
+            // While the computer still prepares its browser there are no events yet; the opened page brings them.
+            selection.onSelected(profile, result.status === 'in_progress' ? [] : result.events);
         } catch (error) { alertProfileFailure(error); }
         finally { setBusy(false); }
     });

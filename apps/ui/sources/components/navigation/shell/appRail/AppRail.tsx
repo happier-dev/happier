@@ -270,7 +270,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
                     />
                 ) : null}
             </View>
-            <View testID="app-rail-bottom" dataSet={themeSurfaceDataSet('sidebar', 'footer', 'default')}
+            <View testID="app-rail-bottom" {...{ dataSet: themeSurfaceDataSet('sidebar', 'footer', 'default') }}
                 style={[styles.group, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'footer' } : undefined)]}>
                 {/* Theme stood in the title strip; the rail keeps it above its own foot (the column's foot has its own). */}
                 {!props.waitingForPlacement ? <AppRailSlot>

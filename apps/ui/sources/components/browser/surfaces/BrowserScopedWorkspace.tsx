@@ -202,7 +202,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
         pane.unpinDetailsTab,
     ]);
 
-    const renderTabContent = React.useCallback((tab: DetailsTabState, emptyState = false) => (
+    const renderSurface = React.useCallback((tab: DetailsTabState, emptyState: boolean) => (
         <DetailsSurfaceHost paneScopeId={props.scopeId} emptyState={emptyState}
             tab={tab}
             scope={props.scope}
@@ -211,12 +211,13 @@ export function BrowserScopedWorkspace(props: Readonly<{
             callbacks={callbacks}
         />
     ), [callbacks, props.scope, props.scopeId, renderers]);
+    const renderTabContent = React.useCallback((tab: DetailsTabState) => renderSurface(tab, false), [renderSurface]);
 
-    const renderEmptyState = React.useCallback(() => renderTabContent({
+    const renderEmptyState = React.useCallback(() => renderSurface({
         ...createBrowserLaunchpadDetailsTab(),
         isPreview: false,
         isPinned: true,
-    } as DetailsTabState, true), [renderTabContent]);
+    } as DetailsTabState, true), [renderSurface]);
 
     // The canonical icon-only button, not a bare `Pressable` with `hitSlop`. Q2 finding A3-C9:
     // react-native-web 0.21 never reads `hitSlop` on `Pressable`/`View` and the desktop app IS the
@@ -267,7 +268,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     if (props.presentation === 'viewer' || emptyPhonePage) {
         return <>
             {paneHeader}
-            {renderTabContent(selectedTab ?? {
+            {renderSurface(selectedTab ?? {
                 ...createBrowserLaunchpadDetailsTab(),
                 isPreview: false,
                 isPinned: true,

@@ -14,7 +14,7 @@ type VariableBinding = Extract<
  * approval read a source the same way.
  */
 export function deploymentBindingSourceTitle(
-  binding: Pick<VariableBinding, 'source'>,
+  binding: Readonly<{ source: VariableBinding['source'] | Readonly<{ kind: 'secret'; ref: string }> }>,
   environmentName: (id: string) => string | null,
   secretName?: (ref: string) => string | null,
 ): string {

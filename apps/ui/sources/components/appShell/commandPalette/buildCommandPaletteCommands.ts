@@ -749,7 +749,7 @@ export function buildCommandPaletteCommands(
         const operationTitle = kind === 'tts_preview'
           ? t('settingsVoice.realtimeProviders.catalog.preview', { voice: controlTitle })
           : controlTitle;
-        const title = [operationTitle, catalogPage && t(catalogPage.titleKey), speechModels ?? ref.sectionTitle]
+        const title = [operationTitle, catalogPage?.titleKey && t(catalogPage.titleKey), speechModels ?? ref.sectionTitle]
           .filter(Boolean).join(' · ');
         cmds.push({
           id: `${SETTING_OPERATION_COMMAND_PREFIX}${ref.anchor}`, kind: 'settingOperation', title, icon: 'gear',

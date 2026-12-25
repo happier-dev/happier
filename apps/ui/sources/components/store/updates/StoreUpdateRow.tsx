@@ -109,7 +109,7 @@ export function StoreUpdateRow(
     });
     if (result.ok) host.onApplied?.();
     else if (result.code) {
-      const presentation = presentActionExecutionFailure({ ...result, errorCode: result.code });
+      const presentation = presentActionExecutionFailure({ ...result, ok: false, errorCode: result.code });
       alertActionFailure({ reason: presentation.reason, code: result.code, requestId: result.requestId,
         context: Object.fromEntries(presentation.technicalDetails
           .filter(line => line.key !== 'code' && line.key !== 'requestId').map(line => [line.key, line.value])) });

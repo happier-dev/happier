@@ -182,7 +182,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                     ) : null}
                 </View>
 
-                {showExistingDecision && props.onUseExisting && props.onUseAnotherHome ? (
+                {showExistingDecision ? (
                     <View style={styles.recovery}>
                         <PersonalHomeExistingRuntimeDecision
                             primaryActionControlRef={recoveryActionControlRef}
@@ -193,7 +193,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                     </View>
                 ) : null}
 
-                {showSignedInDecision && props.snapshot.signedInHomeLabel != null && props.onKeepSignedInHome && props.onCreatePersonalHome ? (
+                {showSignedInDecision && props.snapshot.signedInHomeLabel != null ? (
                     <View style={styles.recovery}>
                         <PersonalHomeSignedInHomeDecision
                             homeLabel={props.snapshot.signedInHomeLabel}

@@ -25,7 +25,7 @@ export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1
  * only the editor's explicit Save does, and a successful Save returns.
  */
 export type MachinePresetEditContinuation = Readonly<{
-    item: Exclude<MachinePresetItemV1, { kind: 'setupRecipe' }>;
+    item: MachinePresetItemV1;
     draft: MachinePresetEditDraft;
     preset?: Readonly<{ id: string; revision: number }>;
     onReturn: () => void;

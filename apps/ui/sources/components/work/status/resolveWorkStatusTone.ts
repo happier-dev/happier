@@ -1,4 +1,5 @@
 import { readUiSessionAwarenessWorkStatus } from '@/sync/domains/session/attention/runtimePresentation';
+import type { UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { isInProgressAgentActivityStatus, isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
@@ -154,7 +155,7 @@ export type WorkStatusInput =
     | Readonly<{ kind: 'session'; facts: Readonly<{
         word: string;
         archiving?: boolean;
-        awareness: SessionAwarenessPresentationFactsV1;
+        awareness: SessionAwarenessPresentationFactsV1 & Pick<UiSessionAwarenessProjection, 'waitsForOwner'>;
         viewer?: Pick<SessionViewerProjectionV1, 'attention'> | null;
         attentionType?: InboxItemAttentionTypeV1 | null;
         requestFollowEvent?: Extract<import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowEventV1, { kind: 'needs_you' }>;

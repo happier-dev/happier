@@ -745,7 +745,7 @@ export function ExpressionPickerView(
               testID={`expression-picker-pack:${jump.packId}`}
               accessibilityRole="button"
               accessibilityLabel={jump.title}
-              accessibilityState={{ selected: on }}
+              selected={on}
               onPress={() => {
                 setActiveStickerPack(jump.packId);
                 scrollToRow(stickerRows?.packRowIndex.get(jump.packId));
@@ -1020,7 +1020,7 @@ export function ExpressionPickerView(
             testID="expression-picker-skin-tone"
             accessibilityRole="button"
             accessibilityLabel={t('agentInput.expressions.skinTone')}
-            accessibilityState={{ expanded: toneStripOpen }}
+            expanded={toneStripOpen}
             onPress={() => setToneStripOpen((open) => !open)}
             style={(state) => [
               styles.toneButton,
@@ -1047,7 +1047,7 @@ export function ExpressionPickerView(
               testID={`expression-picker-skin-tone:${tone}`}
               accessibilityRole="radio"
               accessibilityLabel={t(SKIN_TONE_LABEL_KEYS[tone])}
-              accessibilityState={{ checked: tone === skinTone }}
+              checked={tone === skinTone}
               onPress={() => {
                 setToneStripOpen(false);
                 if (tone !== skinTone) props.onChangeSkinTone?.(tone);
@@ -1097,7 +1097,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: theme.space.s48,
   },
   headTabs: { flex: 1, minWidth: 0 },
-  toneTrigger: { marginStart: 'auto' },
+  toneTrigger: { marginLeft: 'auto' },
   toneButton: {
     flexShrink: 0,
     width: theme.space.s32,

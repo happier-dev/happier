@@ -777,7 +777,7 @@ export function WorkspaceProvider(props: Readonly<{
                 if (!ref || !isCurrentUiOwner()) return;
                 setPublishedTitles(current => ({ scopeKey, titles: {
                     ...(current.scopeKey === scopeKey ? current.titles : {}),
-                    [tabId]: { ref, title: null, redirectSource },
+                    [tabId]: { ref, title: null, source: 'fallback', redirectSource },
                 } }));
             } } : {}) })) {
                 runUiNavigation(() => replace ? latest.current.router.replace(href) : latest.current.router.push(href));

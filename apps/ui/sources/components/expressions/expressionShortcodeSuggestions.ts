@@ -41,9 +41,11 @@ function projectPackShortcodeRow(
     expressionRef: item.ref,
     expressionItemType: itemType,
     icon: React.createElement(MediaPicture, {
+      kind: 'image',
       uri: item.uri,
+      size: PACK_ICON_SIZE,
+      fit: 'contain',
       accessibilityLabel: item.ref.label,
-      style: PACK_ICON_SIZE,
     }),
   };
 }

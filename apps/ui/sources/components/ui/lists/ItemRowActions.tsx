@@ -70,7 +70,7 @@ export interface ItemRowActionsProps {
     overflowOpen?: boolean;
     onOverflowOpenChange?: (open: boolean) => void;
     compactThreshold?: number;
-    compactActionIds?: string[];
+    compactActionIds?: readonly string[];
     /**
      * Action IDs that should remain visible on compact layouts and be rendered
      * at the far right of the row.

@@ -77,7 +77,7 @@ type RegistryListingState = Readonly<{
 }>;
 
 /** Every reviewable frozen copy is adoptable (an asset pack installs as the Account's pack), except a Workflow published before the bundled Store format. */
-function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
+function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']): payload is Extract<RegistryItemV1['payload'], { version: unknown }> {
     if (isWave2CommunityArtifactKindV1(payload.kind) || payload.kind === 'asset') return true;
     return isStoreArtifactPayload(payload) && (payload.kind !== 'workflow' || 'format' in payload);
 }
