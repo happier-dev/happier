@@ -16,26 +16,40 @@ const usageRows = (length: number): UsageAnalyticsSnapshot['rows'] => Array.from
     costSource: null, currency: 'USD', costBreakdown: null, contextUsedTokens: null, contextWindowTokens: null,
 }));
 
+/** Map and Set calls stand for work, because a clock gives another answer on a busy computer. */
+function countCollectionCalls() {
+    let calls = 0;
+    const restores = [Map.prototype, Set.prototype].flatMap(prototype => ['get', 'set', 'add', 'has'].flatMap(name => {
+        const original: unknown = Reflect.get(prototype, name);
+        if (typeof original !== 'function') return [];
+        Reflect.set(prototype, name, function (this: unknown, ...args: unknown[]) {
+            calls++;
+            return Reflect.apply(original, this, args);
+        });
+        return [() => Reflect.set(prototype, name, original)];
+    }));
+    return { calls: () => calls, restore: () => { for (const restore of restores) restore(); } };
+}
+
 describe('unfiltered Usage accounting', () => {
     it('hands the Home back while it reads a long history', () => {
-        const snapshot = { rows: usageRows(40_000), legacyReports: [],
-            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
-        const longestTurnShare = () => {
-            let turnStartedAt = 0;
-            const steps = population.projectUsageAnalyticsPopulationSteps(snapshot, UsageAnalyticsQueryRequestSchema.parse({}),
-                () => performance.now() - turnStartedAt >= 5);
-            const startedAt = performance.now();
-            let longestTurn = 0;
+        const records = 1_000;
+        const rows = usageRows(records).map((row, index) => ({ ...row, sessionId: `session-${index >> 2}` }));
+        const steps = population.projectUsageAnalyticsPopulationSteps({ rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined },
+        UsageAnalyticsQueryRequestSchema.parse({}), () => true);
+        const work = countCollectionCalls();
+        let longestTurn = 0;
+        try {
             for (let done = false; !done;) {
-                turnStartedAt = performance.now();
+                const before = work.calls();
                 done = steps.next().done === true;
-                longestTurn = Math.max(longestTurn, performance.now() - turnStartedAt);
+                longestTurn = Math.max(longestTurn, work.calls() - before);
             }
-            return longestTurn / (performance.now() - startedAt);
-        };
-        // A share of the whole read gives a slower computer the same answer. The best
-        // of three leaves out a pause of the computer itself.
-        expect(Math.min(longestTurnShare(), longestTurnShare(), longestTurnShare())).toBeLessThan(0.2);
+        } finally { work.restore(); }
+        // Between two turns of the Home, the read goes over the records once at most.
+        // A pass that no longer hands back joins the one beside it and makes two.
+        expect(longestTurn / records).toBeLessThan(1.5);
     });
 
     it('looks up each replay subject for folding without revisiting membership for coverage', () => {
