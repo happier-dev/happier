@@ -73,6 +73,21 @@ describe('buildMachineProcessesView', () => {
     expect(view.match?.cpuPercent).toBeNull();
   });
 
+  it('keeps the idle fold and the Happier total beside a Session that runs only in the shared process', () => {
+    const idle = (id: string) => ({ rowId: `terminal:${id}`, owner: { kind: 'terminal' as const, terminalId: id }, state: 'running' as const,
+      members: [processRow(id, `terminal:${id}`, { cpuPercent: 0, memoryBytes: 5 })], totals: { processCount: 1, memoryBytes: 5, cpuPercent: 0 } });
+    const answer = createProcessesAnswer({ owners: [idle('a'), idle('b'), { rowId: 'session:shared', owner: { kind: 'session', sessionId: 'shared' },
+      state: 'running', hostedSession: true, root: { ref: 'host', level: 'proven' }, members: [], totals: { processCount: 0, memoryBytes: null } }] });
+    const view = buildMachineProcessesView({ answer, scope: 'happier', sort: { key: 'cpu', direction: 'descending' } });
+    expect(byKey(view.items, 'o:session:shared')).toMatchObject({ rootRef: null, memoryBytes: null });
+    expect(view.items.find((item) => item.kind === 'fold')).toMatchObject({ count: 2 });
+    const all = buildMachineProcessesView({ answer, scope: 'all', sort: { key: 'cpu', direction: 'descending' } });
+    expect(byKey(all.items, 'happier')).toMatchObject({ memoryBytes: 10, cpuPercent: 0 });
+    // "Using the most" ranks what was measured.
+    expect(buildMachineProcessesView({ answer, scope: 'happier', ownersOnly: true, sort: { key: 'memory', direction: 'descending' } })
+      .items.map((item) => item.key)).not.toContain('o:session:shared');
+  });
+
   it('does not fold unknown CPU rows into an idle group', () => {
     const answer = createProcessesAnswer();
     for (const row of answer.owners[0]!.members) row.cpuPercent = undefined;

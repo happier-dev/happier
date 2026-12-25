@@ -11,8 +11,6 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS, parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import {
@@ -740,11 +738,13 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-checking')).toBeNull();
   });
 
-  it.each([false, true])('keeps owner-page Back available and dispatches native Stop when it has a target (%s)', async (hasRoot) => {
+  it.each(['none', 'own', 'shared'] as const)('keeps owner-page Back available and dispatches Stop when it has a target (%s process)', async (process) => {
+    const hasRoot = process !== 'none';
     await import('@/sync/ops/actions/defaultActionExecutor');
     const answer = createProcessesAnswer();
     const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
     if (!hasRoot) delete owner.root;
+    if (process === 'shared') owner.hostedSession = true;
     const stops: unknown[] = [];
     const { screen, serverId, setParams } = await mount({
       answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false,
@@ -771,65 +771,6 @@ describe('MachineProcessesTab', () => {
       expect(stops).toEqual([]);
     }
     expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
-  });
-
-  it('stops only the selected hosted Session after the owner page goes Back', async () => {
-    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-    const syncRuntime = await loadSyncSingletonForTests();
-    onTestFinished(syncRuntime.dispose);
-    const answer = createProcessesAnswer();
-    const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
-    delete owner.root;
-    owner.hostedSession = true;
-    const sessionId = 'refactor';
-    const providers = new Set([sessionId, 'sibling']);
-    const { screen, serverId, setParams } = await mount({
-      answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false, followParams: true,
-      reply: (rpc) => {
-        if (rpc.method !== RPC_METHODS.STOP_SESSION) return undefined;
-        return {
-          status: typeof rpc.payload?.sessionId === 'string' && providers.delete(rpc.payload.sessionId)
-            ? 'stopped' : 'not_found',
-        };
-      },
-    });
-    const persistence = createSessionMetadataHttpBoundary(() => ({}));
-    persistence.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
-      id: sessionId, active: true, metadata: { ...createSessionFixture().metadata!, machineId: 'machine' },
-    }));
-    for (const path of [`/v2/sessions/${sessionId}`, `/v1/sessions/${sessionId}/turns`]) {
-      home.answer(serverId, path, {
-        select: async (_input, request) => {
-          const response = persistence.handle(request.url, request.init)!;
-          return { status: response.status, body: await response.json() };
-        },
-      });
-    }
-    await act(async () => { await home.setActionPolicy(serverId, 'session.stop', 'ui', 'allowed'); });
-    const current = machine();
-    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
-    const stop = await waitForHomeGovernance(() => {
-      expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull();
-      const button = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0];
-      expect(button).toBeDefined();
-      expect(button!.props.disabled).toBe(false);
-      return button!;
-    });
-    const firstHomeRequest = home.requests.length;
-    const firstMachineRequest = transport.rpc.mock.calls.length;
-    await act(async () => { stop.props.onPress(); });
-    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
-    expect(screen.findHostByTestId('machine-processes-owner-page')).toBeNull();
-    try {
-      await waitForHomeGovernance(() => expect([...providers], 'providers remaining after mounted Stop').toEqual(['sibling']));
-    } catch (error) {
-      console.info('Mounted Stop boundary receipts', {
-        home: home.requests.slice(firstHomeRequest).map(({ method, path }) => [method, path]),
-        machine: transport.rpc.mock.calls.slice(firstMachineRequest).map(([request]) => request.method),
-        notice: readPresentationNotice()?.message,
-      });
-      throw error;
-    }
   });
 
   it('returns from phone Process Detail to the process control that opened it', async () => {
@@ -1096,6 +1037,25 @@ describe('MachineProcessesTab', () => {
       machineId: 'machine',
       refs: ['left-postgres'],
     });
+  });
+
+  it('lists a Session of the shared process and says how many would end with that process', async () => {
+    const answer = createProcessesAnswer();
+    const happier = answer.owners.find(row => row.owner.kind === 'happier')!;
+    happier.members.push({ ...happier.members[0]!, rowId: 'shared', ref: 'shared', name: 'node', parentRowId: happier.members[0]!.rowId });
+    for (const sessionId of ['one', 'two']) answer.owners.push({ rowId: `session:${sessionId}`, owner: { kind: 'session', sessionId },
+      state: 'running', hostedSession: true, root: { ref: 'shared', level: 'proven' }, members: [],
+      totals: { processCount: 0, memoryBytes: null }, requester: { accountId: 'guest', displayName: 'Ben' } });
+    const { screen } = await mount({ answer, askBeforeKill: true });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-o:session:two')).not.toBeNull()); });
+    const menu = screen.root.findAll(node => node.props.testID === 'machine-processes-menu-o:session:two' && Array.isArray(node.props.items))[0]!;
+    expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['open', 'stop']);
+    if (!screen.findByTestId('machine-processes-row-p:shared')) await act(async () => { screen.pressByTestId('machine-processes-row-o:happier'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-p:shared')).not.toBeNull()); });
+    expect(textOf(screen.findHostByTestId('machine-processes-row-p:shared:cell'))).toContain(t('machineProcesses.owners.hostsSessions', { count: 2 }));
+    await act(async () => { chooseMenuItem(screen, 'p:shared', 'kill'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process-confirm')).not.toBeNull()); });
+    expect(screen.getTextContent()).toContain(t('machineProcesses.kill.hostedSessions', { count: 2 }));
   });
 
   it('asks to kill a Session process by the name its Resources row shows', async () => {

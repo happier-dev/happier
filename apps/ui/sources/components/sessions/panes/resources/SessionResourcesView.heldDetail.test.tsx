@@ -52,8 +52,8 @@ it('offers only Session Stop when the live Resources owner is hosted and has no 
     expect(stop()?.props.accessibilityState?.disabled).not.toBe(true);
     expect(killTree()?.props.accessibilityState?.disabled).not.toBe(true);
 
-    // The daemon's scoped answer carries hostedSession without root for a member of its shared host.
-    await screen.update(renderBody({ ...live, sessionOwner: { ...sessionOwner, hostedSession: true } }));
+    // The daemon's scoped answer names the shared process as root: Stop is aimed there, and it is nobody's own tree to kill.
+    await screen.update(renderBody({ ...live, sessionOwner: { ...live.sessionOwner, hostedSession: true } }));
     expect(stop()?.props.accessibilityState?.disabled).not.toBe(true);
     expect(killTree()).toBeNull();
     expect(screen.findHostByTestId('session-resources-open-processes')).not.toBeNull();

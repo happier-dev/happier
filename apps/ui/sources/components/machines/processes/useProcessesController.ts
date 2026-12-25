@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
@@ -13,7 +12,6 @@ import {
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
-import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -397,40 +395,13 @@ export function useProcessesController(
       if (latest.current.unavailableReason) return;
       const target = resolveProcessesOwnerStopTarget(item);
       if (!target) return;
-      if (target.actionId === SESSION_STOP_ACTION_ID_V1) {
-        const captured = captureTarget();
-        if (!captured?.isCurrent()) return;
-        const { binding, actionScope } = captured;
-        // Stop is a clicked effect. Back releases its observer while the same Home Account owns the request.
-        const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
-        fireAndForget(withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
-          const [{ executeSessionLifecycleAction }, { isAcceptedPendingSessionStop, resolveSessionStopFailureMessage }] =
-            await Promise.all([
-              import('@/components/sessions/actions/sessionActionExecution'),
-              import('@/components/sessions/sessionStopArchiveFlow'),
-            ]);
-          if (signal?.aborted) return;
-          const result = await executeSessionLifecycleAction(target.actionId, target.sessionId, { ...actionScope, signal });
-          if (signal?.aborted || result.success || isAcceptedPendingSessionStop(result)
-            || result.code === 'cancelled' || isActionApprovalDeclinedErrorCode(result.code)) return;
-          const awaitingApproval = result.code === 'approval_request_created';
-          publishPresentationNotice({
-            key: `machine-processes:stop:${actionScope.serverId}:${target.sessionId}`,
-            severity: awaitingApproval ? 'info' : 'error',
-            message: awaitingApproval
-              ? t('machineProcesses.results.approvalPending')
-              : resolveSessionStopFailureMessage(result, t('machineProcesses.results.failedReason')),
-          });
-        }), { tag: 'MachineProcesses.stopHostedSession' });
-        return;
-      }
       const requester = item.owner.requester;
       if (!requester) {
-        runStop(item, target.target, confirmation);
+        runStop(item, target, confirmation);
         return;
       }
       const name = titleOf(item);
-      runStop(item, target.target, async () => (await showProcessConfirmDialog({
+      runStop(item, target, async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
           paragraphs: [t('machineProcesses.kill.guest', { name: describeProcessRequester(requester) })],
@@ -438,7 +409,7 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
     },
-    [captureTarget, runStop, titleOf],
+    [runStop, titleOf],
   );
 
   const recheck = React.useCallback(
@@ -659,6 +630,9 @@ export function useProcessesController(
                 owner: ownerTitle,
                 platform: PLATFORM_NAMES[answer?.platform ?? 'darwin'],
               }),
+        ...(item.kind === 'process' && item.hostedSessionCount
+          ? [t('machineProcesses.kill.hostedSessions', { count: item.hostedSessionCount })]
+          : []),
         ...(owner?.requester
           ? [
               t('machineProcesses.kill.guest', {

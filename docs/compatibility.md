@@ -20522,10 +20522,11 @@ schema refuses that view. Matching 0.3 Protocol, daemon and UI reload together. 
 no capability flag, migration, persisted field or settings key.
 
 The closed V1 owner row in broad and scoped Processes replies optionally carries
-`hostedSession: true` from the daemon's tracked Session. The app uses that fact
-to offer `session.stop` for the named hosted Session. A Session with its own
-native root uses the existing process Stop with its native ref. The shared host's
-process is owned by Happier. Updated readers accept omission. Earlier strict
+`hostedSession: true` from the daemon's tracked Session. Such a row's `root`
+names the shared host's process, and it can have no members and `null` memory.
+Stop uses the same process Stop as a Session with its own native root; the
+daemon ends only the Session named in the target. The shared host's process is
+owned by Happier. Updated readers accept omission. Earlier strict
 development readers reject this field, so load matching 0.3 Protocol, daemon
 and app sources together. Action inputs and persisted Session data keep their
 existing shapes.

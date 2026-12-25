@@ -216,14 +216,44 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     let unverifiableCount = 0;
     const history: Record<string, ProcessMetricSample[]> = {};
     let displayIdentities = options.requesterIdentities;
-    const append = (row: ProcessCensusRow, resolved: (ProcessOwnershipRead & { status: 'ok' })['rows'][number],
-        ref: string, level: typeof resolved.level, facts: { memoryBytes: number | null; cpuPercent?: number },
-        ownerKey: string, environmentOwner: boolean, identity: ProcessRequesterIdentity | null,
-        ownerRef: ProcessOwnerRef) => {
+    const openOwner = (ownerRef: ProcessOwnerRef, ownerKey: string, identity: ProcessRequesterIdentity | null): OwnerRowV1 => {
+        const opened = owners.get(ownerKey);
+        if (opened) return opened;
         // The Home names only people with access now. A former guest's work stays theirs, without a name.
         const displayIdentity = identity?.displayName ? { accountId: identity.accountId, displayName: identity.displayName }
             : identity ? displayIdentities?.get(identity.accountId)
                 ?? (custodian ? { accountId: identity.accountId, displayName: '' } : undefined) : undefined;
+        const roots = (byOwner.get(ownerKey) ?? []).filter(root => {
+            const native = index.byPid.get(root.pid);
+            return root.live && native && ownership.has(root.pid) && equalProcessStart(root.start, native.start);
+        });
+        const sessionRoot = roots.find(root => root.owner.kind === 'session');
+        // A shared process belongs to no single Session, so a hosted Session's root is named by its own lifecycle fact.
+        const root = sessionRoot?.hostedSession ? sessionRoot : roots.find(root => {
+            const claim = ownership.get(root.pid);
+            return claim?.owner && processOwnerKey(claim.owner) === ownerKey
+                && equalProcessStart(root.start, claim.start)
+                && (claim.level === 'proven' || claim.level === 'likely');
+        });
+        const rootLevel = root?.hostedSession ? 'proven' : root ? ownership.get(root.pid)?.level : undefined;
+        const owner: OwnerRowV1 = { rowId: ownerKey, owner: ownerRef,
+            state: roots.some(root => root.state === 'stopping') ? 'stopping' : 'running',
+            // Sessions use the executor's next-message resume path, not a service launch callback.
+            canStartAgain: !!sessionRoot && !sessionRoot.hostedSession || roots.some(root => !!root.startAgain),
+            ...(sessionRoot?.hostedSession ? { hostedSession: true } : {}),
+            ...(ownerRef.kind !== 'container' && root && (rootLevel === 'proven' || rootLevel === 'likely')
+                ? { root: { ref: processRef(root.pid, index.byPid.get(root.pid)!.start), level: rootLevel } } : {}),
+            members: [], totals: zero,
+            ...(displayIdentity && displayIdentity.accountId !== requester.custodianAccountId ? { requester: displayIdentity } : {}) };
+        const limit = sessionRoot && options.readCeiling?.(sessionRoot);
+        if (limit) owner.ceiling = limit;
+        owners.set(ownerKey, owner);
+        return owner;
+    };
+    const append = (row: ProcessCensusRow, resolved: (ProcessOwnershipRead & { status: 'ok' })['rows'][number],
+        ref: string, level: typeof resolved.level, facts: { memoryBytes: number | null; cpuPercent?: number },
+        ownerKey: string, environmentOwner: boolean, identity: ProcessRequesterIdentity | null,
+        ownerRef: ProcessOwnerRef) => {
         if (!environmentOwner && custodian && !identity) {
             options.onRequesterEvidenceUnavailable?.({ owner: ownerRef, reason: 'requester_unavailable' });
             if (!request.sessionId) unverifiableCount++;
@@ -275,41 +305,20 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             if (!item || !resolved.ownerEnded) return;
             leftBehind.push({ ...processRow, level: 'left_behind', owner: ownerRef, confirmedAtMs: item.confirmedAtMs });
         } else if (ownerMember) {
-            let owner = owners.get(ownerKey);
-            if (!owner) {
-                const roots = (byOwner.get(ownerKey) ?? []).filter(root => {
-                    const native = index.byPid.get(root.pid);
-                    return root.live && native && ownership.has(root.pid) && equalProcessStart(root.start, native.start);
-                });
-                const root = roots.find(root => {
-                    const claim = ownership.get(root.pid);
-                    return claim?.owner && processOwnerKey(claim.owner) === ownerKey
-                        && equalProcessStart(root.start, claim.start)
-                        && (claim.level === 'proven' || claim.level === 'likely');
-                });
-                const rootClaim = root ? ownership.get(root.pid) : undefined;
-                const sessionRoot = roots.find(root => root.owner.kind === 'session');
-                owner = { rowId: ownerKey, owner: ownerRef,
-                    state: roots.some(root => root.state === 'stopping') ? 'stopping' : 'running',
-                    // Sessions use the executor's next-message resume path, not a service launch callback.
-                    canStartAgain: !!sessionRoot || roots.some(root => !!root.startAgain),
-                    ...(sessionRoot?.hostedSession ? { hostedSession: true } : {}),
-                    ...(ownerRef.kind !== 'container' && root && rootClaim && (rootClaim.level === 'proven' || rootClaim.level === 'likely')
-                        ? { root: { ref: processRef(root.pid, rootClaim.start), level: rootClaim.level } } : {}),
-                    members: [], totals: zero,
-                    ...(displayIdentity && displayIdentity.accountId !== requester.custodianAccountId ? { requester: displayIdentity } : {}) };
-                const limit = sessionRoot && options.readCeiling?.(sessionRoot);
-                if (limit) owner.ceiling = limit;
-            }
-            owner.members.push(processRow);
-            owners.set(ownerKey, owner);
+            openOwner(ownerRef, ownerKey, identity).members.push(processRow);
         }
         if (request.detailToken === ref) {
             const samples = options.history?.(ref);
             if (samples) history[ref] = [...samples];
         }
     };
-    let pending: { rows: Parameters<typeof append>[]; accountIds: Set<string> } | undefined;
+    let pending: { rows: (() => void)[]; accountIds: Set<string> } | undefined;
+    const awaitRequesterName = (identity: ProcessRequesterIdentity | null) => {
+        if (!readRequesterIdentities || !custodian || !identity || identity.accountId === requester.custodianAccountId
+            || identity.displayName || displayIdentities?.has(identity.accountId)) return;
+        pending ??= { rows: [], accountIds: new Set() };
+        pending.accountIds.add(identity.accountId);
+    };
     const candidates = options.candidates
         ? [...options.candidates].flatMap(pid => { const row = index.byPid.get(pid); return row ? [row] : []; })
         : index.byPid.values();
@@ -341,15 +350,26 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         const identity = environmentOwner ? null : rootSource.requesterFor(resolved.owner, ownerKey);
         if (!environmentOwner && !custodian && identity?.accountId !== requester.accountId) { othersWork.add(ownerKey); continue; }
         if (request.sessionId && !belongsToSession(resolved.owner, request.sessionId)) continue;
-        if (readRequesterIdentities && custodian && identity && identity.accountId !== requester.custodianAccountId
-            && !identity.displayName && !displayIdentities?.has(identity.accountId)) {
-            pending ??= { rows: [], accountIds: new Set() };
-            pending.accountIds.add(identity.accountId);
-        }
+        awaitRequesterName(identity);
         // Keep group and member order across the asynchronous disclosure. The
         // ordinary path appends directly and never allocates the deferred queue.
-        if (pending) pending.rows.push([row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner]);
-        else append(row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner);
+        const ownerRef = resolved.owner;
+        if (pending) pending.rows.push(() => append(row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, ownerRef));
+        else append(row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, ownerRef);
+    }
+    // A Session in the shared host may have no process of its own. It is running all the same, so it
+    // keeps its row; a search over processes has nothing of it to match.
+    if (!options.candidates && !options.onDisclosedMember && !queryLower) for (const root of read.roots) {
+        const native = index.byPid.get(root.pid);
+        if (!root.hostedSession || !root.live || !native || !ownership.has(root.pid) || !equalProcessStart(root.start, native.start)
+            || request.sessionId && !belongsToSession(root.owner, request.sessionId)) continue;
+        const ownerKey = processOwnerKey(root.owner);
+        const identity = rootSource.requesterFor(root.owner, ownerKey);
+        if (!custodian && identity?.accountId !== requester.accountId) { othersWork.add(ownerKey); continue; }
+        if (!identity) { options.onRequesterEvidenceUnavailable?.({ owner: root.owner, reason: 'requester_unavailable' }); continue; }
+        awaitRequesterName(identity);
+        if (pending) pending.rows.push(() => { openOwner(root.owner, ownerKey, identity); });
+        else openOwner(root.owner, ownerKey, identity);
     }
     const finish = (): MachineProcessesAnswerV1 => {
         // Scoped consumers aggregate typed readings using their retained custody set.
@@ -375,8 +395,10 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
                 const shown = [main, ...group.filter(row => row !== main && selected.has(row.ref))];
                 main.browserGroup = { memberRefs: shown.map(row => row.ref), totals: legacyTotals(shown) };
             }
-            return { ...owner, members: visible, totals: legacyTotals(visible) };
-        }).filter(owner => owner.members.length);
+            // Its share of the shared process can't be told apart, so an empty row says "unknown", never 0.
+            const totals = owner.members.length ? legacyTotals(visible) : { processCount: 0, memoryBytes: null };
+            return { ...owner, members: visible, totals };
+        }).filter(owner => owner.members.length || owner.hostedSession && !queryLower);
         // Owner observations were aggregated at capture time, before membership can change.
         // No process detail or recipient-hidden owner history enters the wire answer.
         if (options.history) for (const owner of ownerRows) {
@@ -399,7 +421,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     const deferred = pending;
     return readRequesterIdentities([...deferred.accountIds]).catch(() => undefined).then(identities => {
         if (identities) displayIdentities = identities;
-        for (const row of deferred.rows) append(...row);
+        for (const row of deferred.rows) row();
         return finish();
     });
 }

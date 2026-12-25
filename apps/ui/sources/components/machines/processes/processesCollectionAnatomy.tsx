@@ -339,6 +339,9 @@ const ProcessRowWhere = React.memo(function ProcessRowWhere(
       const identity = describeProcessIdentity(showsCommand ? uncommanded : item.row);
       return (
         <View style={styles.where}>
+          {item.hostedSessionCount ? <Text numberOfLines={1} style={styles.quiet}>
+            {t('machineProcesses.owners.hostsSessions', { count: item.hostedSessionCount })}
+          </Text> : null}
           {identity ? <Text numberOfLines={1} style={styles.quiet}>{identity}</Text> : null}
           {showsCommand ? (
             <Text numberOfLines={1} style={styles.command}>

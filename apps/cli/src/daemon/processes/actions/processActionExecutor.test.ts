@@ -30,7 +30,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MachineProcessesStartAgainInputV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 
 import { incompleteStopSession } from '@/daemon/sessions/stopSessionContract';
 import { MachineProcessesActionResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
@@ -342,6 +343,49 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(stopped).toBe(false);
         expect(f.rows.has(20)).toBe(true);
         expect(f.rows.has(21)).toBe(true);
+    });
+
+    it('stops one Session of the shared host and leaves the host and the other Sessions running', async () => {
+        const sessions = new Map<SessionTrackingKey, TrackedSession>();
+        const endedStarts: string[] = [];
+        // The Home and the host transport are the only substituted boundaries.
+        const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions, markStopRequested() {},
+            prepareStopIntent: async () => {}, endWaitingStart: async sessionId => { endedStarts.push(sessionId); },
+            stopSession: createStopSession({ trackedSessionsByKey: sessions,
+                waitForTrackedRunnersExit: async () => { throw new Error('The shared process must keep running'); } }),
+            registerPhysicalStopEffect() {} });
+        const f = fixture({ stopOwner: async (root, execution) => {
+            if (root.owner.kind !== 'session') throw new Error('Only a Session may be stopped here');
+            return await lifecycle.stopExactSession({ sessionId: root.owner.sessionId, pid: root.pid, start: root.start, ...execution });
+        } });
+        const host = f.rows.get(40)!;
+        for (const sessionId of ['guest-hosted', 'another-hosted']) {
+            const trackingKey = mintSessionTrackingKey();
+            sessions.set(trackingKey, { trackingKey, pid: 40, processStartTimeMs: host.start.startTimeMs, startedBy: 'daemon', happySessionId: sessionId,
+                hostedSession: hostedSessionFixture({ hasReportedCommandEnd: () => !sessions.has(trackingKey), end: async () => {
+                    sessions.delete(trackingKey);
+                    f.roots.splice(f.roots.findIndex(root => root.owner.kind === 'session' && root.owner.sessionId === sessionId), 1);
+                    return { status: 'termination_requested' };
+                } }) });
+        }
+        f.roots.push({ owner: { kind: 'happier' }, pid: 40, start: host.start, live: true, ownerCreatedAtMs: 0 },
+            ...['guest', 'another'].map((accountId): HappierProcessRoot => ({ owner: { kind: 'session', sessionId: `${accountId}-hosted` },
+                pid: 40, start: host.start, live: true, hostedSession: true, ownerCreatedAtMs: 0,
+                requesterWorkAttributionV1: { ...machineTarget, accountId } })));
+        const target = (sessionId: string) => ({ ref: processRef(40, host.start),
+            expect: { level: 'proven' as const, owner: { kind: 'session' as const, sessionId } } });
+
+        await expect(f.executor.executeStop({ machineId: 'machine', targets: [target('another-hosted')] }, guest))
+            .resolves.toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'access_denied' }] });
+        await expect(f.executor.executeStop({ machineId: 'machine', targets: [target('guest-hosted')] }, custodian))
+            .resolves.toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended' }] });
+        await expect(f.executor.executeStop({ machineId: 'machine', targets: [target('guest-hosted')] }, custodian))
+            .resolves.toMatchObject({ status: 'refused', outcomes: [{ reasonCode: 'expectation_changed' }] });
+        expect([...sessions.values()].map(session => session.happySessionId)).toEqual(['another-hosted']);
+        // A Resume pressed before this Stop ends with it, as for a Session with a process of its own.
+        expect(endedStarts).toEqual(['guest-hosted']);
+        expect(f.rows.has(40)).toBe(true);
+        expect(f.signals).toEqual([]);
     });
 
     it.each(['stop', 'kill'] as const)('carries the real Session Stop refusal through the Process %s result', async action => {

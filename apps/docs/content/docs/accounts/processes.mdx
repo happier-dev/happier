@@ -140,11 +140,11 @@ automatic-resume setting. Resource Stops from Guard, Storage holder cleanup and
 the machine's Runs section can also let a session wake under that setting. A
 resource Stop preserves an existing hold.
 
-For a session running in Happier's shared host, **Stop session** in Resources or
-Processes ends just that session. The host can keep running other sessions.
-This follows the same manual stop as session Info and CLI Stop. The session
-stays stopped until you resume it or a message is sent to it by you, an agent or
-an automation.
+Several sessions can run in one shared process. Each has its own row, and
+**Stop session** ends just that session, in the same way as for a session with
+its own process. The row shows no memory or CPU when nothing on the machine can
+be counted for that session alone. The shared process says how many sessions run
+in it, and killing it asks first because they all end with it.
 
 **Start again** can restart supported service or Browser work. An agent can start
 a service again when the launch owner finds the same reviewed effect and you did not stop that process.

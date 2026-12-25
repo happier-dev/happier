@@ -49,7 +49,7 @@ export type ProcessesOwnerItem = Node &
     kind: 'owner';
     owner: OwnerRowV1;
     processCount: number;
-    /** The owner's root process (a session's runner): Stop and Kill tree name it. */
+    /** The owner's own root process (a session's runner), which Kill tree ends; never the process it shares with others. */
     rootRef: string | null;
     rootLevel: ProcessRowV1['level'];
     ports: NonNullable<ProcessRowV1['ports']>;
@@ -65,6 +65,8 @@ export type ProcessesProcessItem = Node &
     owner: OwnerRowV1;
     row: ProcessRowV1;
     hasChildren: boolean;
+    /** How many Sessions run in this process and would end with it. */
+    hostedSessionCount?: number;
     /** A scoped answer's own reading (Session Resources): measured 0, still measuring and couldn't be measured differ. */
     reading?: ProcessRowReadings;
   }>;
@@ -255,6 +257,9 @@ export function processPortClosesTerminal(item: ProcessesItem): boolean {
   return resolveOwnerRoot(item.owner)?.rowId === item.row.rowId;
 }
 
+/** A Session that runs only inside the shared process: it has no figures of its own to add, rank or fold. */
+const hasNoProcess = (item: ProcessesItem): boolean => item.kind === 'owner' && item.processCount === 0;
+
 /** Fold trailing idle siblings (sorted by CPU) into one line, unless the person opened it. */
 function foldIdle<T extends ProcessesItem>(
   siblings: readonly T[],
@@ -268,11 +273,11 @@ function foldIdle<T extends ProcessesItem>(
     return { shown: siblings, folded: new Set() };
   let start = siblings.length;
   while (start > 0) {
-    const cpuPercent = siblings[start - 1]!.cpuPercent;
-    if (cpuPercent === null || cpuPercent >= IDLE_CPU_PERCENT) break;
+    const sibling = siblings[start - 1]!;
+    if (!hasNoProcess(sibling) && (sibling.cpuPercent === null || sibling.cpuPercent >= IDLE_CPU_PERCENT)) break;
     start -= 1;
   }
-  const idle = siblings.slice(start).filter(item => !keepVisible?.(item));
+  const idle = siblings.slice(start).filter(item => !hasNoProcess(item) && !keepVisible?.(item));
   const key = `f:${parentKey ?? group}`;
   if (idle.length < FOLD_MIN_ROWS || input.unfolded?.has(key))
     return { shown: siblings, folded: new Set() };
@@ -302,6 +307,7 @@ function buildOwner(
   owner: OwnerRowV1,
   input: MachineProcessesViewInput,
   query: string,
+  hostedSessions: ReadonlyMap<string, number>,
 ): OwnerBuild | null {
   const ownerKey = ownerKeyOf(owner);
   const memberIds = new Set(owner.members.map((row) => row.rowId));
@@ -377,6 +383,9 @@ function buildOwner(
   } else if (ownerMatches) {
     matched = owner.members.length;
   }
+  // Ending a process that started the shared one ends the Sessions in it too.
+  const countHostedSessions = (row: ProcessRowV1): number => (children.get(processKeyOf(row)) ?? [])
+    .reduce((count, child) => count + countHostedSessions(child), hostedSessions.get(row.ref) ?? 0);
   const compare = compareFigures(input.sort);
   const descendants: ProcessesItem[] = [];
   const emit = (parentKey: string) => {
@@ -387,6 +396,7 @@ function buildOwner(
           !input.hidden?.has(processKeyOf(row)),
       )
       .map((row): ProcessesProcessItem => ({
+        ...(hostedSessions.size > 0 && countHostedSessions(row) > 0 ? { hostedSessionCount: countHostedSessions(row) } : {}),
         kind: 'process',
         key: processKeyOf(row),
         parentKey,
@@ -424,7 +434,7 @@ function buildOwner(
       cpuPercent: owner.totals.cpuPercent ?? null,
       memoryBytes: owner.totals.memoryBytes,
       processCount: owner.totals.processCount,
-      rootRef: owner.root?.ref ?? null,
+      rootRef: owner.hostedSession ? null : owner.root?.ref ?? null,
       rootLevel: owner.root?.level ?? 'unknown',
       // A list draws a linked owner as one row, so that row carries the listeners of everything it holds.
       ports: group === 'linked' ? owner.members.flatMap(row => row.ports ?? []) : absorbedRoot?.ports ?? [],
@@ -448,13 +458,17 @@ export function buildMachineProcessesView(
   let sessionOwner: ProcessesOwnerItem | undefined;
   let matched = 0;
 
+  const hostedSessions = new Map<string, number>();
+  for (const { hostedSession, root } of answer.owners) {
+    if (hostedSession && root) hostedSessions.set(root.ref, (hostedSessions.get(root.ref) ?? 0) + 1);
+  }
   const kind = input.kind ?? null;
   const owners = answer.owners
     .filter((owner) => kind === null || owner.owner.kind === kind)
-    .map((owner) => buildOwner(owner, input, query))
+    .map((owner) => buildOwner(owner, input, query, hostedSessions))
     .filter(
       (build): build is OwnerBuild =>
-        build !== null && !input.hidden?.has(build.owner.key),
+        build !== null && !input.hidden?.has(build.owner.key) && !(input.ownersOnly && hasNoProcess(build.owner)),
     )
     .sort((left, right) => compare(left.owner, right.owner));
   for (const build of owners) matched += build.matched;
@@ -462,6 +476,7 @@ export function buildMachineProcessesView(
   if (input.scope === 'all' && !input.ownersOnly) {
     // All processes: Happier's own work is one row; its owners stay one tab away.
     if (owners.length > 0) {
+      const measured = owners.filter((build) => !hasNoProcess(build.owner));
       items.push({
         kind: 'happier',
         key: 'happier',
@@ -472,8 +487,8 @@ export function buildMachineProcessesView(
           (total, build) => total + build.owner.processCount,
           0,
         ),
-        cpuPercent: sum(owners.map((build) => build.owner.cpuPercent)),
-        memoryBytes: sum(owners.map((build) => build.owner.memoryBytes)),
+        cpuPercent: sum(measured.map((build) => build.owner.cpuPercent)),
+        memoryBytes: sum(measured.map((build) => build.owner.memoryBytes)),
       });
     }
   } else {

@@ -63,7 +63,7 @@ export type ProcessRowV1 = z.infer<typeof ProcessRowV1Schema>;
 export const OwnerRowV1Schema = lazyZodSchema(() => z.strictObject({
   rowId: id(), owner: ProcessOwnerRefV1Schema, state: z.enum(['running', 'stopping', 'stopped']),
   canStartAgain: z.optional(z.boolean()),
-  /** This Session's lifecycle Stop runs through the shared host. */
+  /** This Session runs in a process shared with others: `root` names that process, and only Stop may be aimed at it. */
   hostedSession: z.optional(z.literal(true)),
   // Exact native root identity remains actionable when the owners view omits members.
   root: z.optional(z.strictObject({ ref: id(), level: z.enum(['proven', 'likely']) })),

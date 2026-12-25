@@ -41,8 +41,8 @@ it('carries the native Session root through the compact wire answer into the wid
         sort: { key: 'memory', direction: 'descending' } });
     const item = view.items.find(row => row.key === 'o:session:owner-session');
     if (item?.kind !== 'owner') throw new Error('Expected the physical Session owner in Processes');
-    expect(resolveProcessesOwnerStopTarget(item)).toEqual({ actionId: 'machines.processes.stop',
-        target: { ref: rootRef, expect: { level: 'proven', owner: { kind: 'session', sessionId: 'owner-session' } } } });
+    expect(resolveProcessesOwnerStopTarget(item)).toEqual({ ref: rootRef,
+        expect: { level: 'proven', owner: { kind: 'session', sessionId: 'owner-session' } } });
 });
 
 it('carries the hosted Session lifecycle fact through strict Machine and Session views without claiming the shared native host', () => {
@@ -85,7 +85,8 @@ it('carries the hosted Session lifecycle fact through strict Machine and Session
         const item = view.items.find(row => row.key === `o:session:${sessionId}`);
         if (item?.kind !== 'owner') throw new Error('Expected the hosted Session owner in Processes');
         expect(item).toMatchObject({ rootRef: null, processCount: 1 });
-        expect(resolveProcessesOwnerStopTarget(item)).toEqual({ actionId: 'session.stop', sessionId });
+        expect(resolveProcessesOwnerStopTarget(item)).toEqual({ ref: processRef(20, snapshot.rows[1].start),
+            expect: { level: 'proven', owner: { kind: 'session', sessionId } } });
     }
 
     const sessionId = 'hosted-two';
@@ -96,6 +97,59 @@ it('carries the hosted Session lifecycle fact through strict Machine and Session
     }, tree.owners, indexProcessDiscovery(discovery), new Map(), snapshot.capturedAtMs));
     expect(detail).toMatchObject({ state: 'live', sessionOwner: { owner: { kind: 'session', sessionId }, hostedSession: true,
         members: [{ pid: 22, level: 'proven' }] }, associatedOwners: [] });
+});
+
+it('gives every Session in the shared host its own row when the host holds no process of theirs', () => {
+    const happierHomeDir = '/happier';
+    const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
+    const tag = (owner: Parameters<typeof formatProcessOwnerTag>[0]['owner']) => formatProcessOwnerTag({ happierHomeDir, platform: 'linux', owner });
+    // An Agent's own server runs in a unit named after the server, which this daemon doesn't know.
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000, logicalCpus: 4,
+        rows: [
+            { pid: 10, ppid: 1, ownerTag: tag({ kind: 'happier' }) },
+            { pid: 20, ppid: 10, ownerTag: tag({ kind: 'happier' }) },
+            { pid: 21, ppid: 20, ownerTag: tag({ kind: 'service', serviceId: 'agent-server' }) },
+        ].map(row => ({
+            ...row, name: 'node', start: { startTimeMs: row.pid, native: `linux-proc:${row.pid}` },
+            principal: { kind: 'uid', value: '1' }, memory: { bytes: row.pid, kind: 'rss' }, cpuTimeUs: 0,
+        })),
+    };
+    const target = { serverId: 'home', machineId: 'machine', installationId: 'install' };
+    const people = { 'own-session': 'owner', 'guest-session': 'guest' };
+    const roots = listHappierProcessRoots({ snapshot, selfPid: 10, platform: 'linux', bootTimeMs: 1000, daemonScopeKey,
+        trackedSessions: Object.entries(people).map(([happySessionId, accountId]) => ({
+            pid: 20, processStartTimeMs: 20, happySessionId, hostedSession: hostedSessionFixture(),
+            requesterWorkAttributionV1: { ...target, accountId },
+        })) });
+    const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey, platform: 'linux' });
+    const read = (accountId: string, view: 'tree' | 'owners' = 'tree') => MachineProcessesAnswerV1Schema.parse(projectMachineProcesses(
+        { status: 'ok', snapshot, roots, rows }, { machineId: target.machineId, scope: 'happier', view },
+        { accountId, custodianAccountId: 'owner' },
+        { platform: 'linux', selfPid: 10, allProcessesVisible: false, confirmed: [], bootTimeMs: 1000,
+            requesterIdentities: new Map([['guest', { accountId: 'guest', displayName: 'Ben' }]]),
+            requesterForOwner: (owner, allRoots) => resolveProcessOwnerRequester(owner, allRoots, { target, custodianAccountId: 'owner' }) }));
+
+    const hostRef = processRef(20, snapshot.rows[1].start);
+    for (const view of ['tree', 'owners'] as const) {
+        const answer = read('owner', view);
+        expect(answer.owners.filter(row => row.owner.kind === 'session')).toEqual([
+            expect.objectContaining({ rowId: 'session:own-session', hostedSession: true, root: { ref: hostRef, level: 'proven' },
+                members: [], totals: { processCount: 0, memoryBytes: null } }),
+            expect.objectContaining({ rowId: 'session:guest-session', hostedSession: true, requester: { accountId: 'guest', displayName: 'Ben' } }),
+        ]);
+        expect(answer.owners[0]!.requester).toBeUndefined();
+    }
+    expect(read('guest').owners.map(row => row.rowId)).toEqual(['session:guest-session']);
+
+    const shown = buildMachineProcessesView({ answer: read('owner'), scope: 'happier', sort: { key: 'memory', direction: 'descending' } });
+    const guest = shown.items.find(row => row.key === 'o:session:guest-session');
+    if (guest?.kind !== 'owner') throw new Error('Expected the guest Session in Processes');
+    // The shared process is never offered as this Session's own tree to kill.
+    expect(guest.rootRef).toBeNull();
+    expect(resolveProcessesOwnerStopTarget(guest)).toEqual({ ref: hostRef,
+        expect: { level: 'proven', owner: { kind: 'session', sessionId: 'guest-session' } } });
+    expect(shown.items.find(row => row.kind === 'process' && row.row.pid === 20)).toMatchObject({ hostedSessionCount: 2 });
 });
 
 it('visits unmatched roots and inventory entries once and resolves requester evidence once per owner', () => {

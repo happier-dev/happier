@@ -146,6 +146,17 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
         return { native: row, ownership };
     }
 
+    /** A Session in the shared host is named by its own lifecycle root; the process at that ref belongs to no single Session. */
+    const findHostedSession = (target: MachineProcessTargetV1, view: CurrentOwnership): HappierProcessRoot | undefined => {
+        const decoded = decodeProcessRef(target.ref);
+        const expected = target.expect.owner;
+        if (!decoded || expected?.kind !== 'session') return undefined;
+        const native = nativeRow(view, decoded.pid);
+        if (!native || !equalProcessStart(decoded.start, native.start)) return undefined;
+        return view.roots.find(root => root.live && root.hostedSession && root.pid === native.pid
+            && equalProcessStart(root.start, native.start) && processOwnerKey(root.owner) === processOwnerKey(expected));
+    };
+
     const killEffect = async (request: MachineProcessesKillInputV1, requester: ProcessActionRequester,
         execution: ProcessActionExecution = {}, policy = false): Promise<MachineProcessesActionResultV1> => {
         if (!await isCurrent(execution)) return result(request.targets.map(target => refused(target.ref, 'access_denied')));
@@ -335,6 +346,19 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     // member accounting; a preliminary inventory adds no evidence.
                     const before = await input.ownership.readOwners({ freshness: 'fresh' });
                     if (before.status !== 'ok') { outcomes.push(refused(target.ref, 'ownership_unavailable')); continue; }
+                    const hosted = findHostedSession(target, before);
+                    if (hosted) {
+                        // Only this Session ends. The process it shares, and everybody else in it, keeps running.
+                        if (!allowedOwner(hosted.owner, requester, before.roots)) { outcomes.push(refused(target.ref, 'access_denied')); continue; }
+                        if (!input.stopOwner) { outcomes.push(refused(target.ref, 'stop_owner_unavailable')); continue; }
+                        const settled = lifecycleOutcome(await input.stopOwner(hosted, execution));
+                        if (settled.failed) { outcomes.push(refused(target.ref, settled.reasonCode!)); continue; }
+                        const after = await input.ownership.readOwners({ freshness: 'fresh' });
+                        outcomes.push(after.status !== 'ok' ? refused(target.ref, 'termination_unverified')
+                            : findHostedSession(target, after) ? { ref: target.ref, outcome: 'survived', reasonCode: 'termination_unverified' }
+                            : { ref: target.ref, outcome: 'ended', ...(settled.reasonCode ? { reasonCode: settled.reasonCode } : {}) });
+                        continue;
+                    }
                     const fresh = validate(target, before, requester, false, request.targets.length, false);
                     if ('outcome' in fresh) { outcomes.push(fresh.outcome); continue; }
                     const ownershipByPid = new Map(before.rows.map(row => [row.pid, row]));
