@@ -1,4 +1,5 @@
 import { classifyManagedMachineAllocationV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { t } from '@/text';
@@ -69,7 +70,7 @@ export function describeManagedCreationFailureCode(
 export function describeManagedInstallationFailure(
     error: ActionOperationProjection['snapshot']['error'],
     progress: ActionOperationProjection['snapshot']['progress'],
-    observation?: Pick<NonNullable<ManagedMachineReadSnapshotV1['observation']>, 'reason'>,
+    observation?: Pick<ProviderObservationV1, 'reason'>,
 ): string | null {
     const reason = observation?.reason;
     if (observation && !reason?.startsWith(BOOTSTRAP_FAILURE_PREFIX)) {

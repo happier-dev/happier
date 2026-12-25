@@ -194,6 +194,7 @@ export function createManagedCpuOptionsFixture(sizes: readonly Readonly<{
 /** One explicit Plain stored row with a local opened view for content-facing test callers. */
 export function createPlainManagedMachinePresetFixture(input: Readonly<{
     id: string; homeId: string; revision: number; name: string; owner: ManagedMachinePresetV1['owner'];
+    setupRevision?: ManagedMachinePresetV1['setupRevision'];
     launch?: ManagedMachinePresetContentV1['launch']; setup?: ManagedMachinePresetContentV1['setup'];
     preparation?: ManagedMachinePresetContentV1['preparation'];
     projectFiles?: ManagedMachinePresetContentV1['projectFiles'];

@@ -289,7 +289,7 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
                         if (!execution.isCurrent()) { retired = true; return; }
                         if (!result.ok) continue;
                         const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result.result);
-                        if (item.payload.kind !== 'plugin' || item.summary.problem) continue;
+                        if (item.payload.kind !== 'plugin' || !('listing' in item.payload) || item.summary.problem) continue;
                         const { listing, source: listingSource } = item.payload;
                         if (listing.pluginId !== agentTarget.identity.pluginId || listing.distribution.packageName !== distribution.packageName
                             || listing.distribution.registryOrigin !== distribution.registryOrigin || listing.distribution.version !== installed.version

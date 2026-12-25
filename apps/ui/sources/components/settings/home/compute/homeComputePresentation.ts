@@ -77,5 +77,5 @@ export function homeComputeProviderProblem(row: HomeComputeProviderRow): string 
 
 export function homeComputeSizeText(size: HomeComputeSizeV1): string {
   const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[size];
-  return managedSizeDimensions({ id: size, title: '', cpuCores, memoryBytes: memoryGb * 1024 ** 3 }).join(' · ');
+  return managedSizeDimensions({ cpuCores, memoryBytes: memoryGb * 1024 ** 3 }).join(' · ');
 }

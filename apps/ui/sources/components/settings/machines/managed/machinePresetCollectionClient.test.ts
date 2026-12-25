@@ -900,7 +900,7 @@ describe('preset collection and history through Actions', () => {
                 account: { kind: 'account', accountId: 'owner', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
                 readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
                     contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-                envelopeStatus: ManagedMachinePresetRecipientCensusInputV1Schema.parse(value).presetId ? 'prepared' : 'missing',
+                envelopeStatus: 'presetId' in ManagedMachinePresetRecipientCensusInputV1Schema.parse(value) ? 'prepared' : 'missing',
                 ...projection,
             }] } }) });
         }

@@ -17,6 +17,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import type { CustomModalChromeConfig } from '@/modal/types';
+import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { readMachineProvisionerSessionPlacementV1, MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 type MachineRpc = typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')['machineRpcWithServerScope'];
@@ -344,8 +346,9 @@ describe('provisioner picker demand', () => {
     const optionContributions: unknown[] = [];
     await answerExternalActionAccountForHome(harness, serverId, {
       ...controller, actionId: 'machines.provisioners.options', tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
-        optionContributions.push(input.contribution);
-        if (input.contribution.pluginId === CONTRIBUTION.pluginId) {
+        const { contribution } = ManagedMachineActionInputSchemasV1['machines.provisioners.options'].parse(input);
+        optionContributions.push(contribution);
+        if (contribution.pluginId === CONTRIBUTION.pluginId) {
           expect(input).toMatchObject({ homeId, controller, contribution: CONTRIBUTION, selectors: { attachExisting: true } });
           return { base: { launch: {} }, dimensions: { size: [], location: [], network: [], duration: [], image: [] } };
         }
@@ -385,7 +388,7 @@ describe('provisioner picker demand', () => {
       ...controller, actionId: 'action.operations.get', tokenEpoch: 0, requesterInvocation: 'none', execute: async input => {
         expect(input).toMatchObject({ operationId: accepted.operation.operationId, machineId: controller.machineId,
           waitForTerminal: true });
-        if (input.includeManagedPrompt) return { kind: 'found', operation: running };
+        if (ActionOperationActionInputSchemasV1['action.operations.get'].parse(input).includeManagedPrompt) return { kind: 'found', operation: running };
         await terminalDelivery.promise;
         return { kind: 'found', operation: settled };
       },
@@ -725,6 +728,59 @@ describe('provisioner picker demand', () => {
         expect(cards[0]?.status.label).toBe(t(`managedMachines.add.status.${label}`));
       });
       expect(checkedWith).toEqual(expectedChecks);
+    } finally { await screen.unmount(); }
+  });
+  it('retries the check of a kind with its one connected account', async () => {
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const serverId = await harness.addHome({ name: 'Sole account retry', serverUrl: 'https://sole-account-retry.example.test',
+      serverIdentityId: 'srv_sole_account_retry', accountId: 'owner', currentAccount: true });
+    await publishNoAccountProvisioners(serverId);
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent' }),
+    ]);
+    const contribution = { pluginId: 'third.party.compute', localId: 'retried' };
+    const account = { service: { pluginId: 'third.party.compute', localId: 'account' }, accountId: 'only-account' };
+    const descriptor = { id: 'retried', title: 'Retried', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+      launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+      resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
+      billing: { location: 'cloud', stoppedBilling: 'billed' }, retention: { supportedIntents: ['delete'] },
+      sessionPlacement: { kind: 'remote' },
+      actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } };
+    const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{ contribution, descriptor, occurrenceId: 'occurrence-retried',
+      acquireExecutionTarget: 'daemon',
+      credentialPurposes: [{ purpose: { consumer: contribution, purpose: 'cloud-account' }, options: [{ label: 'Only account', value: account }] }] }] });
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+      return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: list } } };
+    } });
+    let failed = true;
+    const checkedWith: unknown[] = [];
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', { select: value => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+      return checkExecution(request.input, () => {
+        checkedWith.push((request.input as { credentials?: unknown }).credentials);
+        return failed ? { ok: false, errorCode: 'action_failed', error: 'action_failed' } : { ok: true, result: { available: true } };
+      }).then(execution => ({ body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } }));
+    } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    storage.setState({ profileScope: scope, profile: { ...storage.getState().profile, id: 'owner', connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: account, status: 'connected', kind: 'token', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [],
+    })] } });
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} onSelectProvisioner={() => {}} />);
+    const card = () => screen.tree.findAll(node => Array.isArray(node.props.cards))
+      .flatMap(node => node.props.cards as { action: { kind: string; onPress: () => void } }[])[0];
+    try {
+      await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('retry'));
+      failed = false;
+      await act(async () => card()!.action.onPress());
+      await waitForHomeGovernance(() => expect(card()?.action.kind).toBe('choose'));
+      const selected = [expect.objectContaining({ purpose: { consumer: contribution, purpose: 'cloud-account' } })];
+      expect(checkedWith).toEqual([selected, selected]);
     } finally { await screen.unmount(); }
   });
   it.each([
@@ -2982,7 +3038,7 @@ describe('Add a sandbox sheet (the catalog as Kind → Set up → Preset)', () =
     // CustomModal, the host keeps the sheet's element stable, so drawing a new footer never re-renders the sheet.
     function Host() {
       const [footer, setFooter] = React.useState<React.ReactNode>(null);
-      const setChrome = React.useCallback((chrome: { footer?: React.ReactNode } | null) => setFooter(chrome?.footer ?? null), []);
+      const setChrome = React.useCallback((chrome: CustomModalChromeConfig | null) => setFooter(chrome?.kind === 'card' ? chrome.footer ?? null : null), []);
       const sheet = React.useMemo(() => <MachineIsolationAddSandboxModal onClose={() => {}} setChrome={setChrome}
         serverId={serverId} controller={controller} machineName="devbox" useFor="sessions" onAdded={() => {}} />, [setChrome]);
       return <>{sheet}{footer}</>;

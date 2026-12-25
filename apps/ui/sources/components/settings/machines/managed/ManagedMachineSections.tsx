@@ -814,7 +814,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // and the same offer, so it is one press from where the person looks on every width.
     const canStart = canStartAsleepManagedMachine(creationContext.asleepWake);
     // Some providers call it Resume; for the person it is the same Start.
-    const starts = (action: Readonly<{ testID: string }>) => action.testID === 'managed-machine.start' || action.testID === 'managed-machine.resume';
+    const starts = (action: Readonly<{ testID?: string }>) => action.testID === 'managed-machine.start' || action.testID === 'managed-machine.resume';
     const startAction = canStart ? allReceiptActions.find(action => starts(action) && !action.disabled) : undefined;
     const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
     const offerStartOnRow = startAction !== undefined && asleepWithStorage;

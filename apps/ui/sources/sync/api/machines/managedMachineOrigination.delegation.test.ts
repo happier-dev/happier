@@ -381,6 +381,31 @@ describe('delegated managed preset origination', () => {
         },
     );
 
+    it('says why the preset could not be read when the Home refuses it before a computer is made', async () => {
+        const homeId = 'srv_preset_read_refused';
+        const serverUrl = 'https://preset-read-refused.example.test';
+        const credentials = { token: createAccountTokenForTests('requester', { currentAccount: true }) };
+        await upsertServerProfile({ serverUrl, name: 'Home' });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials)).toBe(true);
+        setRuntimeFetch(async url => {
+            const path = new URL(String(url)).pathname;
+            if (isServerFetchConnectivityProbeRequest(url)) return Response.json({});
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            expect(path).toBe('/v1/machines/presets/get');
+            return Response.json({}, { status: 403 });
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(homeId);
+        onTestFinished(() => account.dispose());
+
+        expect(await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.acquire',
+            input: ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: 'team-preset', revision: 4 } }),
+            context: { surface: 'ui', authority: 'present_user', actionRequestId: 'preset-read-refused' } }))
+            .toMatchObject({ ok: false, errorCode: 'forbidden' });
+    });
+
     it('routes deletion from an opaque captured preset row without reopening its private preset', async () => {
         const homeId = 'srv_delegated_delete';
         const serverUrl = 'https://delegated-delete.example.test';

@@ -434,7 +434,7 @@ describe('mounted managed configurator', () => {
       const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
       try {
         expect(footerScreen.getTextContent()).toContain(t('managedOneOff.startPrimaryMachine', { kind: 'Sandbox' }));
-        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.startPrimary', { provider: sandbox.descriptor.title, kind: 'Sandbox' }));
+        expect(footerScreen.getTextContent()).not.toContain(t('managedOneOff.startPrimary', { provider: resolvePluginLocalizedStringV2Text(sandbox.descriptor.title), kind: 'Sandbox' }));
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
@@ -2165,7 +2165,7 @@ describe('mounted managed configurator', () => {
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
       // The sheet's question becomes what failed, its subtitle what that left behind.
-      const title = provisioner.descriptor.title;
+      const title = resolvePluginLocalizedStringV2Text(provisioner.descriptor.title);
       expect(headings.at(-1)).toEqual([t('managedOneOff.readFailedTitle', { provider: title }), t('managedOneOff.nothingCreatedYet')]);
       // The owner's typed cause leads the block, unchanged, over what is kept; nothing in it is a button.
       const card = screen.tree.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-config.error')!;
@@ -3074,9 +3074,9 @@ describe('mounted managed configurator', () => {
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
     const catalogReference = 'ghcr.io/trycua/macos:26';
     const { createLumeProvider } = await import('../../../../../../../packages/plugins/machine-lume/src/machine/provider');
-    const { createLumeNativeClient } = await import('../../../../../../../packages/plugins/machine-lume/src/machine/nativeClient');
+    const { createLumeNativeClientForTest } = await import('../../../../../../../packages/plugins/machine-lume/src/machine/nativeClient.testkit');
     // Only the native/registry HTTP boundary is substituted; provider options and form settling are real.
-    const provider = createLumeProvider({ observedAt: 123, native: createLumeNativeClient({ baseUrl: 'http://localhost:7777',
+    const provider = createLumeProvider({ observedAt: 123, native: createLumeNativeClientForTest({ baseUrl: 'http://localhost:7777',
       fetch: async input => {
         const url = new URL(String(input));
         if (url.pathname === '/token') return Response.json({ token: 'public-fixture' });
@@ -3924,7 +3924,7 @@ describe('mounted managed configurator', () => {
         const selected = ManagedMachinePresetAcquireRoutingInputV1Schema.parse(input);
         expect(presets.some(preset => preset.id === selected.id && preset.revision === selected.revision)).toBe(true);
         return { body: ManagedMachinePresetAcquireRoutingResultV1Schema.parse({ kind: 'resolved', controller: defaultController,
-          controllerAccess: { installationPublicKey: encodeBase64(decodeBase64(acquireController.machine.installationPublicKey, 'base64'), 'base64url'),
+          controllerAccess: { installationPublicKey: encodeBase64(decodeBase64(acquireController.machine.installationPublicKey!, 'base64'), 'base64url'),
             custodian: { accountId: 'owner' } } }) };
       } });
       harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: presets.map(preset => createPlainManagedMachinePresetFixture(preset)) } });
@@ -4744,7 +4744,7 @@ describe('mounted managed configurator', () => {
     const optionsSchema = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }),
       runtime: defineProtocolUnion([defineProtocolLiteral('docker'), defineProtocolLiteral('podman')]).optional(),
       folder: defineProtocolString().optional() }, { policy: 'closed' }).jsonSchema;
-    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, billing: { location: 'local', stoppedBilling: 'not-billed' },
+    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
       launchSchema: optionsSchema } };
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],

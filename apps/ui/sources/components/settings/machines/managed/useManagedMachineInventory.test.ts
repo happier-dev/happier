@@ -272,9 +272,9 @@ describe('managed Machine inventory', () => {
                 });
                 commits.reset();
                 for (const name of ['Alpha', 'Beta', 'Gamma']) {
-                    current = { ...current, launch: { ...current.launch, name } };
+                    current = { ...current, launch: { ...current.launch!, name } };
                     await act(async () => publishHomeAccountChange(serverId, [current.id]));
-                    await waitForHomeGovernance(() => expect(detail.getCurrent().machinesByServerId[serverId]?.[0]?.launch.name).toBe(name));
+                    await waitForHomeGovernance(() => expect(detail.getCurrent().machinesByServerId[serverId]?.[0]?.launch?.name).toBe(name));
                 }
                 expect(commits.read().renders).toBe(0);
                 current = { ...current, allocation: 'confirmed-absent', desired: 'delete', archivedAt: 1 };
@@ -1115,7 +1115,7 @@ describe('managed Machine inventory', () => {
             useManagedMachineInventory([serverId]),
         ], { flushOptions: { cycles: 20 } });
         try {
-            const names = () => readers.getCurrent().map(reader => reader.machinesByServerId[serverId]?.[0]?.launch.name);
+            const names = () => readers.getCurrent().map(reader => reader.machinesByServerId[serverId]?.[0]?.launch?.name);
             await waitForHomeGovernance(() => expect(names()).toEqual(['Guest', 'Guest', 'Guest']));
             expect(inputs).toEqual([{ homeId, archived: 'all' }]);
             expect(readers.getCurrent().map(reader => reader.machinesByServerId[serverId]?.map(row => row.id)))

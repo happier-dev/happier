@@ -26,7 +26,7 @@ import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncry
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
     digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, verifyPrivateProvisionBrokerArmV1,
@@ -163,7 +163,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     });
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
-    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }],
+    const content: ManagedMachinePresetContentV1 = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }],
         ...setupAdditions },
         ...(cloudKeyResourceId ? {
             launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
@@ -1384,7 +1384,7 @@ describe('saving an unattended trigger held by Happier', () => {
             const material = (await openPrivateProvisionBrokerArmV1({
                 keyId: 'wrap-test', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey,
             }, first!))?.material;
-            if (!material) throw new Error('Expected a private scoped preset');
+            if (!material?.scopedPreset) throw new Error('Expected a private scoped preset');
             expect(first!.setupDigest).toBe(digestPrivateProvisionBrokerSetupV1(material.scopedPreset));
             expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
             expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });

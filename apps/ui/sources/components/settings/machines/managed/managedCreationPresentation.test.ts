@@ -43,7 +43,7 @@ it('presents the typed acquire cause instead of its generic Action wrapper', () 
 
 it('says an expired sign-in approval in the app\'s words, with the retry it needs', () => {
   expect(describeManagedInstallationFailure({ errorCode: 'auth_request_expired', error: 'auth_request_expired',
-    failureCause: { phase: 'ssh.auth.wait', errorClass: 'SystemTaskExecutionError', errorCode: 'auth_request_expired', httpStatus: null } },
+    failureCause: { phase: 'ssh.auth.wait', errorClass: 'Error', errorCode: 'auth_request_expired', httpStatus: null } },
     undefined)).toBe(t('machineSignIn.expired'));
 });
 
@@ -320,7 +320,7 @@ describe('managed creation presentation', () => {
     const stopped: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', desired: 'stop',
       // The Home starts it before the provider would delete it, so the provider's own date never comes.
       observation: { observedAt: 3, availability: 'present', power: 'stopped', ...(storage ? { storage } : {}),
-        deletionNotices: [{ kind: 'stopped-storage', at: 6_000_000, rule: { kind: 'after-stop', afterMs: 5_999_997 }, consequence: 'disk-deleted' }] },
+        deletionNotices: [{ kind: 'stopped-storage' as const, at: 6_000_000, rule: { kind: 'after-stop' as const, afterMs: 5_999_997 }, consequence: 'disk-deleted' as const }] },
       hostedLifecycle: { state: 'stopped', stoppedAt: 3, deleteAt } };
     const state = managedCreationState(stopped);
     expect(state).toEqual({ kind: 'stoppedStorage', deleteAt });

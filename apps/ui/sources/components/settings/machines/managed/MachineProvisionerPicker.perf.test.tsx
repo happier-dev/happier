@@ -474,7 +474,7 @@ describe('MachineProvisionerPicker open cost contracts', () => {
         serverIdentityId: 'srv_validhome123456',
         serverName: 'Home',
         accountId: 'owner',
-        observation: 'settled',
+        observation: 'live',
         machines,
       }],
     });

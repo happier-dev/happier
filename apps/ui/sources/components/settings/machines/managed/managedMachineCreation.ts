@@ -41,7 +41,7 @@ import { buildManagedMachineDeleteInput, isManagedMachineGone, qualifyManagedMac
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
-import { isManagedMachineBootstrapIncomplete, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot, readManagedMachineBootstrapObservation } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { answerManagedCreationEstablish, answerManagedCreationPrompt } from './managedCreationPrompt';
 import { describeManagedActionFailureDiagnostic, describeManagedObservationDiagnostic } from './managedNativeFailurePresentation';
 
@@ -618,7 +618,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     const unmade = deletes ? undefined : homeCreationFailure(machine, input.scope.serverId);
     if (unmade) return fail(unmade);
     setupMachine = machine;
-    const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
+    const bootstrapFailure = readManagedMachineBootstrapObservation(machine);
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
     // The stop came too late: its Session was started and works there, so the computer stays.

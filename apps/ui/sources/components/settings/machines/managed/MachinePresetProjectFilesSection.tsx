@@ -51,19 +51,20 @@ export function MachinePresetProjectFilesSection(
   const { value, onChange } = props;
   const option = projectFilesOption(value);
   const choices = useProjectFilesChoices();
-  // An unset preset copies once with the default content policy; editing it stores that choice explicitly.
+  // A preset without a stored option copies once with the default content policy; editing it stores that choice explicitly.
+  const stored = value?.kind === 'none' ? undefined : value;
   const rows = useWorkspaceContentPolicyRows({
     policy:
-      value?.kind === 'git_clone'
+      stored?.kind === 'git_clone'
         ? null
-        : (value?.contentPolicy ?? DEFAULT_CONTENT_POLICY),
+        : (stored?.contentPolicy ?? DEFAULT_CONTENT_POLICY),
     commitPatterns: 'endEditing',
     disabled: !onChange,
     testIdPrefix: `${props.testID}.content`,
     onChange: (contentPolicy) =>
       onChange?.(
-        value && value.kind !== 'git_clone'
-          ? { ...value, contentPolicy }
+        stored && stored.kind !== 'git_clone'
+          ? { ...stored, contentPolicy }
           : { kind: 'copy_once', contentPolicy },
       ),
   });

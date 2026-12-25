@@ -128,7 +128,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             presetSnapshot = read.preset;
             presetOrigin = presetSnapshot;
         } catch (error) {
-            if (error instanceof MachinePresetActionError) return failure(error.code);
+            if (error instanceof MachinePresetActionError) return failure(error.errorCode);
             throw error;
         }
     }

@@ -46,7 +46,7 @@ it.each([
     } });
 
     await expect(settleEarlierManagedCreation(createFrontDoorActionExecute(),
-        { requestId: 'earlier-send', selection: { kind: 'preset', homeId, id: 'preset', revision: 1 } },
+        { requestId: 'earlier-send', selection: { homeId } },
         { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'owner' }))
         .resolves.toEqual({ kind: expected, managedId: 'half-installed' });
 });

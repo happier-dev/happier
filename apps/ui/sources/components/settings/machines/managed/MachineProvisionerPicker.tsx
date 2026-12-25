@@ -245,7 +245,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const binding = catalog.binding;
         if (!binding?.isCurrent() || !catalog.homeId || !catalog.client) return;
         const requests = provisionerCheckRequests({ provisioners: provisioners.filter(provisioner =>
-            buildQualifiedPluginContributionKey(provisioner.contribution) === id), isCurrentFor, accountHost, controller, homeId: catalog.homeId });
+            buildQualifiedPluginContributionKey(provisioner.contribution) === id), isCurrentFor, accountHost, controller, homeId: catalog.homeId,
+            accounts: accountInventory.resolved ? accountInventory.accounts : NO_ACCOUNTS, accountsPending: accountInventory.loading && !accountInventory.resolved });
         if (requests.length === 0) { catalog.refresh(); return; }
         const abort = new AbortController();
         const retirement = binding.onRetire(() => abort.abort());

@@ -3407,6 +3407,25 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('Project files: a preset that stored no files shows Copy once, and choosing its content stores that choice', async () => {
+    const serverId = await seed();
+    await seedConfiguration(serverId);
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, projectFiles: { kind: 'none' } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: stored } });
+    harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'saved', preset: stored } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    const field = (testID: string) => screen.findAllByType(DropdownMenu)
+      .find(menu => menu.props.itemTrigger?.itemProps?.testID === testID);
+    try {
+      await waitForHomeGovernance(() => expect(field('machine-preset.project-files.how')?.props.itemTrigger?.itemProps?.disabled).toBe(false));
+      expect(field('machine-preset.project-files.how')?.props.selectedId).toBe('copy_once');
+      await act(async () => field('machine-preset.project-files.content-content-selection-trigger')!.props.onSelect('all_files'));
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/update')).toHaveLength(1));
+      expect(harness.requestsFor('/v1/machines/presets/update')[0]?.input).toMatchObject({ patch: { content: { v: {
+        projectFiles: { kind: 'copy_once', contentPolicy: { selection: 'all_files' } } } } } });
+    } finally { await screen.unmount(); }
+  });
+
   it.each([
     { provider: 'e2b' }, { provider: 'hetzner' },
   ])('Allow cloud runs: links the preset\'s own $provider account for the Home and saves it with the preset, and removes it when turned off', async ({ provider }) => {

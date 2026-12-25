@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { isKnownIconName } from '@/components/ui/icons/iconNames';
 import { t } from '@/text';
 
 import type { ManagedProvisionerCard } from './managedMachineDisplay';
@@ -93,14 +94,18 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     // Six provider tiles fill the grid; the rest wait behind one control under it, never a seventh tile.
     expect(new Set(shown())).toEqual(new Set(['vercel', 'daytona', 'agent37', 'e2b', 'modal', 'fly']));
     const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
     const cloudTiles = () => screen.tree.findAllByType(SelectionTiles).find((node) => node.props.testIdPrefix === `${TID}.cloud`)!;
     expect(new Set(cloudTiles().props.options.map((option: { id: string }) => option.id))).toEqual(new Set(shown()));
     const more = () => screen.findByTestId(`${TID}.cloud.more`);
+    const moreIcon = () => screen.tree.findAllByType(TextLinkButton).find((node) => node.props.testID === `${TID}.cloud.more`)?.props.icon;
     expect(more()?.props.accessibilityLabel).toBe(t('managedOneOff.more', { count: 2 }));
     await screen.pressByTestIdAsync(`${TID}.cloud.more`);
     expect(shown()).toHaveLength(cloud.length);
     expect(cloudTiles().props.options).toHaveLength(cloud.length);
     expect(more()?.props.accessibilityLabel).toBe(t('managedOneOff.showFewer'));
+    // A name without a glyph would leave an empty box beside the label.
+    expect(isKnownIconName(moreIcon())).toBe(true);
     await screen.pressByTestIdAsync(`${TID}.cloud.more`);
     expect(shown()).toHaveLength(6);
   });

@@ -228,7 +228,7 @@ export const MachineProvisionerFlowTiles = React.memo(
           {folds ? (
             // Quiet and centred under the grid, at the grid's own gap: the rest open in place, and fold back.
             <View style={styles.flowFold}>
-              <TextLinkButton size="meta" icon={expanded ? 'chevron-up' : 'plus'} label={foldLabel} accessibilityLabel={foldLabel}
+              <TextLinkButton size="meta" icon={expanded ? 'caret-up' : 'plus'} label={foldLabel} accessibilityLabel={foldLabel}
                 onPress={() => setExpanded((open) => !open)} testID={`${props.testID}.${key}.more`} />
             </View>
           ) : null}

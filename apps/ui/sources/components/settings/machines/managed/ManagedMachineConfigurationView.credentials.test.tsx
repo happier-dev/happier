@@ -1,3 +1,4 @@
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createEnabledMachinePluginIntentReadFixture, createManagedCpuOptionsFixture, createManagedControllerMachineFixture as createMachineFixture,
     createMachineProvisionerEditorManifestFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
@@ -200,7 +201,7 @@ async function publishProviderDeclaration(serverId: string) {
         resourceSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema } });
     const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
-        packageName: '@test/custom-compute', displayName: manifest.displayName, hasMachineProvisioners: true,
+        packageName: '@test/custom-compute', displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), hasMachineProvisioners: true,
         entriesById: {}, normalizedManifest: manifest }]));
     const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');

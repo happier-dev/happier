@@ -34,7 +34,7 @@ const app = (name: string): MachinePresetItemV1 =>
   });
 const ids = (items: readonly MachinePresetItemV1[] | undefined) =>
   (items ?? []).map((item) =>
-    item.kind === 'app' ? item.definition.name : item.selection.ref.recipeId,
+    item.kind === 'app' ? item.definition.name : 'selection' in item ? item.selection.ref.recipeId : item.kind,
   );
 
 describe('one ordered preset item list', () => {

@@ -418,7 +418,7 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                     }, { timeout: 15000 }),
                 ]);
                 expect(outcome, JSON.stringify({ migrations })).toBe(options?.refusesFirst ? 'settled' : 'reviewed');
-                const review = show.mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+                const review = show.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
                 options?.inspectReview?.(review?.[0].chrome?.subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
             } finally {
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
@@ -692,7 +692,7 @@ async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
         const context = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
         try {
             const { encryption } = await context.resolveAccountEncryption();
-            const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId });
+            const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId, usage: 'fresh-authority' });
             if (admitted.mode !== 'e2ee' || !admitted.material.contentRoot) throw new Error('Expected the Account content root');
             const { material } = admitted;
             sourceRoot?.fill(0);
@@ -875,9 +875,12 @@ async function createPreRotationAutomation(fixture: CurrentAccount) {
             signal: new AbortController().signal,
             resolveAccountEncryptionCurrentness: () => fetchAccountEncryptionCurrentness(credentials, { request }),
             resolveAccountEncryptionMaterial: async () => {
-                const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId: scope.serverId });
+                const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId: scope.serverId, usage: 'fresh-authority' });
                 if (admitted.mode !== 'e2ee') return null;
-                return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: admitted.material });
+                const { material } = admitted;
+                return material.type === 'contentRoot'
+                    ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material })
+                    : createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
             },
         });
         if (accountEncryption.kind !== 'available' || accountEncryption.witness.mode !== 'e2ee') {
@@ -1041,7 +1044,7 @@ it.each([
                 await expect(Promise.race([
                     result,
                     vi.waitFor(() => {
-                        const review = vi.mocked(Modal.show).mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+                        const review = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
                         expect(review?.[0].chrome?.subtitle).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
                         return 'reviewed';
                     }, { timeout: 5000 }),

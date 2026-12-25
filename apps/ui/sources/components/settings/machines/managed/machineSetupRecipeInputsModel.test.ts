@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsModel';
 
@@ -87,15 +88,15 @@ it('starts a review from each recipe’s declared defaults, keeping chosen value
             { path: 'owner', title: 'Owner', widget: 'text', required: true }] },
     }) };
     const seededProjection = { ...projection, machineRecipesById: { [recipe.id]: withDefault } };
-    const setup = { items: [
-        { kind: 'setupRecipe' as const, selection: { ref, inputs: {} } },
-        { kind: 'setupRecipe' as const, selection: { ref, inputs: { maximumUse: '4G' } } },
-        { kind: 'setupRecipe' as const, selection: { ref: { ...ref, revision: '2' }, inputs: {} } },
+    const setup: MachineSetupV1 = { items: [
+        { kind: 'setupRecipe', selection: { ref, inputs: {} } },
+        { kind: 'setupRecipe', selection: { ref, inputs: { maximumUse: '4G' } } },
+        { kind: 'setupRecipe', selection: { ref: { ...ref, revision: '2' }, inputs: {} } },
     ] };
     const seeded = seedMachineSetupRecipeInputDefaults(setup, seededProjection);
     expect(seeded.items?.map(item => item.kind === 'setupRecipe' ? item.selection.inputs : null))
         .toEqual([{ maximumUse: '1G' }, { maximumUse: '4G' }, {}]);
     // What is left to ask is the field with no default.
     expect(readMachineSetupRecipeInputState(seeded, seededProjection).rows.map(row => row.missing)).toEqual(['Owner', 'Owner']);
-    expect(setup.items[0]?.selection.inputs).toEqual({});
+    expect(setup.items?.[0]).toMatchObject({ selection: { inputs: {} } });
 });
