@@ -632,18 +632,54 @@ describe('Profile semantic operations', () => {
     expect(writes).toBe(0);
   });
 
-  it('never acknowledges an edited shared body by writing only a new membership', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
-      body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,
-      revision: { headerVersion: 2, bodyVersion: 3 } };
-    let writes = 0;
-    const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),
-      artifactsById: () => new Map([[artifact.artifactId, artifact]]),
-      writeRecord: async input => { writes++; return { status: 'updated', id: input.record.id, revision: 1 }; },
-      deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }) });
-    expect(await owner.save({ profile: { ...profile, name: 'Changed', artifactId: artifact.artifactId } }))
-      .toMatchObject({ status: 'unavailable', reason: 'profile_artifact_membership_required' });
-    expect(writes).toBe(0);
+  describe('a shared Preset the person has no own record for', () => {
+    const shared = (access: 'view' | 'edit', writeBody = true) => {
+      const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+        body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { TOKEN: 'secret-default' } }), access,
+        revision: { headerVersion: 2, bodyVersion: 3 } };
+      const writes: Array<Readonly<{ kind: 'record' | 'body'; input: Record<string, unknown> }>> = [];
+      const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),
+        artifactsById: () => new Map([[artifact.artifactId, artifact]]),
+        writeRecord: async input => { writes.push({ kind: 'record', input }); return { status: 'updated', id: input.record.id, revision: 1 }; },
+        deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }),
+        ...(writeBody ? { writeArtifactProfile: async input => { writes.push({ kind: 'body', input });
+          return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } } : {}) });
+      return { artifact, writes, edited: { ...profile, name: 'Changed', artifactId: artifact.artifactId }, owner };
+    };
+    it('saves an edit into the shared body and makes no private record', async () => {
+      const { owner, writes, edited, artifact } = shared('edit');
+      expect(await owner.save({ profile: { ...edited, secretBindings: { TOKEN: 'secret-default' } }, expectedRevision: 'absent',
+        expectedArtifactRevision: artifact.revision, secretBindings: { TOKEN: 'secret-default' } }))
+        .toEqual({ status: 'updated', id: 'a', location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } });
+      expect(writes.map(write => write.kind)).toEqual(['body']);
+      expect(writes[0]?.input).toMatchObject({ expectedArtifactRevision: artifact.revision, profile: { name: 'Changed' } });
+      expect(writes[0]?.input.profile).not.toHaveProperty('secretBindings');
+    });
+    it('keeps a saved secret chosen with the edit in the private record', async () => {
+      const { owner, writes, edited, artifact } = shared('edit');
+      expect(await owner.save({ profile: { ...edited, secretBindings: { TOKEN: 'secret-mine' } }, expectedRevision: 'absent',
+        expectedArtifactRevision: artifact.revision, secretBindings: { TOKEN: 'secret-mine' } }))
+        .toEqual({ status: 'updated', id: 'a', revision: 1, location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } });
+      expect(writes).toMatchObject([
+        { kind: 'record', input: { operation: 'create', expectedRevision: 'absent', record: {
+          definition: { kind: 'artifact', artifactId: artifact.artifactId }, secretBindings: { TOKEN: 'secret-mine' } } } },
+        { kind: 'body', input: { profile: { name: 'Changed' } } },
+      ]);
+      expect(JSON.stringify(writes[1]?.input.profile)).not.toContain('secret-mine');
+    });
+    it('writes nothing for a viewer, an unknown or older version, or a host that cannot write the body', async () => {
+      const viewer = shared('view');
+      expect(await viewer.owner.save({ profile: viewer.edited, expectedRevision: 'absent', expectedArtifactRevision: viewer.artifact.revision }))
+        .toMatchObject({ status: 'invalid', reason: 'read-only' });
+      const editor = shared('edit');
+      expect(await editor.owner.save({ profile: editor.edited })).toMatchObject({ status: 'unavailable', reason: 'profile_artifact_revision_unavailable' });
+      expect(await editor.owner.save({ profile: editor.edited, expectedArtifactRevision: { headerVersion: 2, bodyVersion: 2 } }))
+        .toEqual({ status: 'conflict', id: 'a', revision: -1 });
+      const reader = shared('edit', false);
+      expect(await reader.owner.save({ profile: reader.edited, expectedArtifactRevision: reader.artifact.revision }))
+        .toMatchObject({ status: 'unavailable', reason: 'profile_artifact_edit_unavailable' });
+      expect([...viewer.writes, ...editor.writes, ...reader.writes]).toEqual([]);
+    });
   });
   it('requires the separately captured Artifact revision before editing an Artifact-owned Profile body', async () => {
     const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
@@ -657,7 +693,7 @@ describe('Profile semantic operations', () => {
       artifactsById: () => new Map([[artifact.artifactId, artifact]]),
       writeRecord: async input => { writes++; return { status: 'updated', id: input.record.id, revision: 5 }; },
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
-      writeArtifactProfile: async input => { writes++; captured = input; return { status: 'updated', id: input.record.id, revision: 4 }; } });
+      writeArtifactProfile: async input => { writes++; captured = input; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     const edited = { ...profile, name: 'Edited' };
     expect(await owner.save({ profile: edited, expectedRevision: 4 }))
       .toMatchObject({ status: 'unavailable', reason: 'profile_artifact_revision_unavailable' });
@@ -666,8 +702,8 @@ describe('Profile semantic operations', () => {
       .toMatchObject({ status: 'conflict', id: 'a', revision: 4 });
     expect(writes).toBe(0);
     expect(await owner.save({ profile: edited, expectedRevision: 4, expectedArtifactRevision: artifact.revision }))
-      .toEqual({ status: 'updated', id: 'a', revision: 4 });
-    expect(captured).toMatchObject({ expectedRevision: 4, expectedArtifactRevision: artifact.revision });
+      .toEqual({ status: 'updated', id: 'a', revision: 4, location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } });
+    expect(captured).toMatchObject({ expectedArtifactRevision: artifact.revision });
     expect(writes).toBe(1);
   });
   it('allows an Artifact body edit with unchanged effective bindings without pinning inherited defaults', async () => {
@@ -681,10 +717,10 @@ describe('Profile semantic operations', () => {
       artifactsById: () => new Map([[artifact.artifactId, artifact]]),
       writeRecord: async input => { privateWrites++; return { status: 'updated', id: input.record.id, revision: 5 }; },
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
-      writeArtifactProfile: async input => { writes++; return { status: 'updated', id: input.record.id, revision: 4 }; } });
+      writeArtifactProfile: async input => { writes++; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     expect(await owner.save({ profile: { ...profile, name: 'Edited' }, expectedRevision: 4, expectedArtifactRevision: artifact.revision,
       secretBindings: { RESOURCE_DEFAULT: 'secret-default', TOKEN: 'secret-a' } }))
-      .toEqual({ status: 'updated', id: 'a', revision: 4 });
+      .toEqual({ status: 'updated', id: 'a', revision: 4, location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } });
     expect(writes).toBe(1);
     expect(privateWrites).toBe(0);
   });
@@ -706,7 +742,7 @@ describe('Profile semantic operations', () => {
         return { status: 'updated', id: record.id, revision: 5 };
       },
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
-      writeArtifactProfile: async input => { bodyWrites++; return { status: 'updated', id: input.record.id, revision: 4 }; } });
+      writeArtifactProfile: async input => { bodyWrites++; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     expect(await owner.save({ profile, expectedRevision: 4, expectedArtifactRevision: artifact.revision,
       secretBindings: { TOKEN: selection }, ...(selection ? { savedSecretRevisions: [{ resourceId: 'secret-selected', expectedRevision: 7 }] } : {}) }))
       .toEqual({ status: 'updated', id: 'a', revision: 5 });
@@ -729,15 +765,16 @@ describe('Profile semantic operations', () => {
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
       writeArtifactProfile: async input => {
         expect(record.secretBindings).toEqual({ TOKEN: null, MASKED: null });
-        expect(input).toMatchObject({ record, expectedRevision: 5, expectedArtifactRevision: artifact.revision });
+        expect(input).toMatchObject({ record, expectedArtifactRevision: artifact.revision });
         expect(input.profile).not.toHaveProperty('secretBindings');
         if (bodyOutcome === 'updated') artifact.body = JSON.stringify({ kind: 'launch-profile.v1', profile: input.profile,
           secretBindings: { DEFAULT: 'secret-default' } });
-        return { status: bodyOutcome, id: input.record.id, revision: input.expectedRevision };
+        return bodyOutcome === 'updated' ? { status: bodyOutcome, artifactRevision: { headerVersion: 3, bodyVersion: 4 } } : { status: bodyOutcome };
       } });
     expect(await owner.save({ profile: { ...profile, name: 'Edited', secretBindings: { TOKEN: 'secret-a', DEFAULT: 'secret-default' } },
       expectedRevision: 4, expectedArtifactRevision: artifact.revision, secretBindings: { TOKEN: null } }))
-      .toEqual({ status: bodyOutcome, id: 'a', revision: 5 });
+      .toEqual({ status: bodyOutcome, id: 'a', revision: 5,
+        ...(bodyOutcome === 'updated' ? { location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } } : {}) });
     // A body conflict preserves the already-acknowledged private mutation and does not claim complete success.
     expect(record.secretBindings).toEqual({ TOKEN: null, MASKED: null });
     expect(JSON.parse(artifact.body)).toMatchObject({ profile: { name: bodyOutcome === 'updated' ? 'Edited' : 'Alpha' },
@@ -761,11 +798,11 @@ describe('Profile semantic operations', () => {
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
       writeArtifactProfile: async input => {
         artifact.body = JSON.stringify({ kind: 'launch-profile.v1', profile: input.profile, secretBindings: {} });
-        return { status: 'updated', id: record.id, revision: input.expectedRevision };
+        return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } };
       } });
     expect(await owner.save({ profile: { ...artifactProfile, envVarRequirements: artifactProfile.envVarRequirements.filter(requirement => requirement.name !== 'TOKEN') },
       expectedRevision: 4, expectedArtifactRevision: artifact.revision, secretBindings: { KEPT: 'secret-kept' } }))
-      .toEqual({ status: 'updated', id: 'a', revision: 5 });
+      .toEqual({ status: 'updated', id: 'a', revision: 5, location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 3, bodyVersion: 4 } });
     expect(record.secretBindings).toEqual({ KEPT: 'secret-kept', MASKED: null });
     expect(JSON.parse(artifact.body).profile.envVarRequirements).toEqual([{ name: 'KEPT', kind: 'secret', required: true }]);
   });
@@ -783,7 +820,7 @@ describe('Profile semantic operations', () => {
     }, artifactsById: () => new Map([[artifact.artifactId, artifact]]),
       writeRecord: async input => { writes++; return { status: 'updated', id: input.record.id, revision: 5 }; },
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
-      writeArtifactProfile: async input => { writes++; return { status: 'updated', id: input.record.id, revision: 4 }; } });
+      writeArtifactProfile: async input => { writes++; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     const input = { profile: { ...profile, name: 'Edited' }, secretBindings: { TOKEN: null }, expectedRevision: 4,
       expectedArtifactRevision: artifact.revision };
     expect(await owner.save({ ...input, expectedRevision: 3 })).toMatchObject({ status: 'conflict' });
@@ -803,7 +840,7 @@ describe('Profile semantic operations', () => {
       artifactsById: () => new Map([[artifact.artifactId, artifact]]),
       writeRecord: async input => ({ status: 'conflict', id: input.record.id, revision: 6 }),
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
-      writeArtifactProfile: async input => { bodyWrites++; return { status: 'updated', id: input.record.id, revision: 4 }; } });
+      writeArtifactProfile: async input => { bodyWrites++; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     expect(await owner.save({ profile: { ...profile, name: 'Edited' }, secretBindings: { TOKEN: null },
       expectedRevision: 4, expectedArtifactRevision: artifact.revision })).toEqual({ status: 'conflict', id: 'a', revision: 6 });
     expect(bodyWrites).toBe(0);

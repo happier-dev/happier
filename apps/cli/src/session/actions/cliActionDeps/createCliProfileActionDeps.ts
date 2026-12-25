@@ -182,7 +182,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
           await refreshPrivateSettings();
           return { status: 'preference-updated', id: input.subject.id, enabled: input.enabled, settingsVersion: settled.version };
         },
-        writeArtifactProfile: async ({ profile, record, expectedRevision, expectedArtifactRevision }) => {
+        writeArtifactProfile: async ({ profile, record, expectedArtifactRevision }) => {
           assertCurrent();
           if (record.definition.kind !== 'artifact') return { status: 'invalid', reason: 'invalid-definition', id: record.id };
           const resource = projection.artifactsById.get(record.definition.artifactId);
@@ -190,7 +190,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
           if (!resource?.revision || !content) return { status: 'unavailable', reason: 'profile_definition_unavailable' };
           if (resource.revision.headerVersion !== expectedArtifactRevision.headerVersion
             || resource.revision.bodyVersion !== expectedArtifactRevision.bodyVersion) {
-            return { status: 'conflict', id: record.id, revision: expectedRevision };
+            return { status: 'conflict' };
           }
           const parsed = LaunchProfileArtifactV1Schema.safeParse({ ...content, profile: isLaunchProfileV2(profile)
             ? createStoredReadSchema(LaunchProfileV2Schema).parse(profile) : createStoredReadSchema(AIBackendProfileSchema).parse(profile) });
@@ -200,10 +200,10 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
             expectedRevision: expectedArtifactRevision, header: { ...resource.header, ...buildLaunchProfileArtifactHeaderV1(parsed.data) },
             body: JSON.stringify(parsed.data), signal: context.signal });
           if (!result.ok) return result.errorCode === 'version_mismatch'
-            ? { status: 'conflict', id: record.id, revision: expectedRevision }
+            ? { status: 'conflict' }
             : { status: 'unavailable', reason: result.errorCode };
           await refresh().catch(() => undefined);
-          return { status: 'updated', id: record.id, revision: expectedRevision };
+          return { status: 'updated', artifactRevision: result.revision };
         },
       });
     })();

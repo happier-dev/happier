@@ -316,6 +316,7 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
                 id: review.startsAs.preset.id, expectedRevision: presetSelection.expectedRevision, profile: start.mergedPreset,
               }));
               if (stored.status !== 'updated') return fail(stored.status === 'conflict' ? 'currentness_conflict' : stored.reason);
+              if (stored.revision === undefined) return fail('invalid_action_output');
               installedPreset = { id: stored.id, revision: stored.revision };
               applied.push('preset');
             }

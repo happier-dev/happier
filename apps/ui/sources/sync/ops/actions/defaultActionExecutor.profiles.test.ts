@@ -316,7 +316,7 @@ async function fixture() {
     const context = { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
     return { executor: createDefaultActionExecutor(), context, requests, settingsMutations, profileMutations, navigation, approvalArtifacts,
         artifacts: () => artifacts,
-        async seedOwnedArtifactProfile() {
+        async seedOwnedArtifactProfile(ownRecord = true) {
             const inline = editableRecord('editable');
             if (inline.definition.kind !== 'inline') throw new Error('Expected an inline source');
             const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', profile: inline.definition.profile, secretBindings: {} });
@@ -326,9 +326,13 @@ async function fixture() {
             }) });
             if (!response?.ok) throw new Error('Could not seed an owned Artifact');
             ownedArtifactEnabled = true;
-            rows = [{ id: 'editable', revision: 4, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
+            if (!ownRecord) {
+                approvalArtifacts.replaceStoredRow({ ...approvalArtifacts.read('owned-definition')!, ownerAccountId: 'source-owner' });
+                approvalArtifacts.seedAccountGrant('owned-definition', 'owner', 'edit');
+            }
+            rows = ownRecord ? [{ id: 'editable', revision: 4, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
                 ...inline, definition: { kind: 'artifact', artifactId: 'owned-definition' },
-            }) } }];
+            }) } }] : [];
             return inline.definition.profile;
         },
         profileRows: () => rows,
@@ -489,6 +493,39 @@ describe('UI Profile Action front door', () => {
             await running;
         }
     });
+    it('saves an edit of a Preset the person may edit but has no own record for, and makes no record', async () => {
+        const f = await fixture();
+        await f.seedOwnedArtifactProfile(false);
+        await f.mountHome();
+        const opened = await f.executor.execute('launch_profiles.read', { id: 'editable' }, f.context);
+        if (!opened.ok) throw new Error(opened.error);
+        const { profile } = opened.result as { profile: { name: string; revision: { headerVersion: number; bodyVersion: number } } };
+        const save = { id: 'editable', expectedRevision: 'absent', profile: { ...profile, name: 'Edited by a member' }, expectedArtifactRevision: profile.revision };
+        expect(await f.executor.execute('launch_profiles.save', save, f.context)).toMatchObject({ ok: true, result: { status: 'updated', id: 'editable' } });
+        const artifact = getProfileCatalogSnapshot({ serverId: f.context.serverId, accountId: 'owner' })?.artifactsById.get('owned-definition');
+        expect(artifact?.body).toContain('Edited by a member');
+        expect(await f.executor.execute('launch_profiles.save', { ...save, profile: { ...profile, name: 'From the older version' } }, f.context))
+            .toMatchObject({ ok: true, result: { status: 'conflict', id: 'editable', revision: -1 } });
+        expect(f.profileMutations).toEqual([]);
+    });
+    it.each([['no own record', undefined], ['an own secret chosen first', { API_KEY: formatSharedSavedSecretRefV1('private-key') }]] as const)(
+        'saves a shared Preset twice in a row from what the first save returned (%s)', async (_case, secretBindings) => {
+            const f = await fixture();
+            await f.seedOwnedArtifactProfile(false);
+            await f.mountHome();
+            const onRefusal = vi.fn();
+            const hook = await renderHook(() => ({ save: useSaveLaunchProfile({ onRefusal }), collection: useProfilesCollection() }));
+            await vi.waitFor(() => expect(hook.getCurrent().collection.resolveProfile('editable')).toBeTruthy());
+            const profile = hook.getCurrent().collection.resolveProfile('editable')!;
+            let saved: Awaited<ReturnType<ReturnType<typeof useSaveLaunchProfile>>> = null;
+            await act(async () => { saved = await hook.getCurrent().save({ ...profile, name: 'First save' }, secretBindings); });
+            await act(async () => { saved = await hook.getCurrent().save({ ...saved!.profile, name: 'Second save' }); });
+            expect(onRefusal).not.toHaveBeenCalled();
+            expect(saved).not.toBeNull();
+            expect(f.approvalArtifacts.read('owned-definition')?.bodyVersion).toBe(3);
+            expect(f.profileMutations).toHaveLength(secretBindings ? 1 : 0);
+            await hook.unmount();
+        });
     it('admits a Profile save from active destination rows without waiting for unrelated history maintenance', async () => {
         const f = await fixture();
         f.setProfile();
@@ -957,7 +994,7 @@ describe('UI Profile Action front door', () => {
         const result = await f.executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent', owner }, f.context);
         const [artifact, ...others] = [...f.artifacts().values()];
         expect(others).toEqual([]);
-        expect(result).toEqual({ ok: true, result: { status: 'updated', id: 'team-preset', revision: 1,
+        expect(result).toEqual({ ok: true, result: { status: 'updated', id: 'team-preset',
             location: { kind: 'artifact', artifactId: artifact?.id, headerVersion: 1, bodyVersion: 1 } } });
         expect(artifact).toMatchObject({ owner });
         expect(decodePlainArtifactStoredContent(artifact!.header)).toMatchObject({ kind: 'launch-profile.v1', profileId: 'team-preset' });

@@ -82,7 +82,10 @@ export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions & R
                 else Modal.alert(t('common.error'), describeLaunchProfileSaveRefusal(result));
                 return null;
             }
-            return { profile: { ...resolution.profile, profileRecordRevision: result.revision }, created: resolution.created };
+            return { profile: { ...resolution.profile, profileRecordRevision: result.revision, ...('location' in result ? {
+                artifactId: result.location.artifactId,
+                revision: { headerVersion: result.location.headerVersion, bodyVersion: result.location.bodyVersion },
+            } : {}) }, created: resolution.created };
         } catch (error) {
             if (isActionExecuteFailure(error)) {
                 if (onRefusal) onRefusal(error);

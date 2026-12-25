@@ -44,8 +44,9 @@ const RefusalResult = lazyZodSchema(() => z.discriminatedUnion('status', [
   ]), id: z.optional(ProfileRecordIdV1Schema) }),
 ]));
 const MutationResult = lazyZodSchema(() => z.union([RowUpdatedResult, RefusalResult]));
-const CreateResult = lazyZodSchema(() => z.union([MutationResult,
-  z.strictObject({ ...RowUpdatedResult.shape, location: z.strictObject({ kind: z.literal('artifact'),
+// A shared body that was written names its version in `location`; `revision` is only the person's own record, when they have one.
+const SaveResult = lazyZodSchema(() => z.union([MutationResult,
+  z.strictObject({ ...RowUpdatedResult.shape, revision: z.optional(ProfileRowRevisionV1Schema), location: z.strictObject({ kind: z.literal('artifact'),
     artifactId: z.string().check(z.minLength(1)), ...ArtifactRevisionV1Schema.shape }) }),
 ]));
 const DeleteResult = lazyZodSchema(() => z.union([
@@ -167,9 +168,9 @@ export const PROFILE_ACTION_OUTPUT_SCHEMAS_V1 = {
   'launch_profiles.read': ReadResult,
   'launch_profiles.search': SearchResult,
   'launch_profiles.select': SelectResult,
-  'launch_profiles.create': CreateResult,
+  'launch_profiles.create': SaveResult,
   'launch_profiles.edit': EditorResult,
-  'launch_profiles.save': MutationResult,
+  'launch_profiles.save': SaveResult,
   'launch_profiles.duplicate': MutationResult,
   'launch_profiles.enabled.set': EnabledResult,
   'launch_profiles.favorite.set': FavoriteResult,
@@ -259,7 +260,7 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
         if (!owner) { result = await (await resolveOperations()).save(input); break; }
         if (!ports.createTeam) return unsupported();
         const { artifactId, revision } = await ports.createTeam({ owner, profile: input.profile }, context);
-        result = { status: 'updated', id: input.profile.id, revision: revision.bodyVersion,
+        result = { status: 'updated', id: input.profile.id,
           location: { kind: 'artifact', artifactId, ...revision } };
         break;
       }

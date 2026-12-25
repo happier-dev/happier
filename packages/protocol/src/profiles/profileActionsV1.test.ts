@@ -393,7 +393,7 @@ describe('Profile Action host demand', () => {
     });
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team preset', createdAt: 1, updatedAt: 1 });
     const result = await execute(parseProfileActionRequestV1('launch_profiles.create', { profile, expectedRevision: 'absent', owner }), {});
-    expect(result).toEqual({ ok: true, result: { status: 'updated', id: profile.id, revision: 1,
+    expect(result).toEqual({ ok: true, result: { status: 'updated', id: profile.id,
       location: { kind: 'artifact', artifactId: 'team-profile', headerVersion: 1, bodyVersion: 1 } } });
     if (result.ok) expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(result.result)).toEqual(result.result);
     expect(created).toEqual([expect.objectContaining({ owner, header: expect.objectContaining({ kind: 'launch-profile.v1', profileId: profile.id }) })]);

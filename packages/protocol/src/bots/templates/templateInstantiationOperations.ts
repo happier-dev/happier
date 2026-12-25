@@ -220,7 +220,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             preset = { id: existing.record.id, revision: existing.revision };
           } else {
             if (savedPreset.status !== 'updated') return fail(savedPreset.reason);
-            preset = savedPreset;
+            if (savedPreset.revision === undefined) return fail('invalid_action_output');
+            preset = { id: savedPreset.id, revision: savedPreset.revision };
             resourceIds.push(preset.id);
           }
           if (preset.id !== presetAddress.id) return fail('invalid_action_output');

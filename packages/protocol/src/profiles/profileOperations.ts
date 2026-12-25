@@ -67,6 +67,9 @@ export type ProfileOperationResult =
   | Readonly<{ status: 'conflict'; id: string; revision: number }>
   | Readonly<{ status: 'unavailable'; reason: string }>
   | Readonly<{ status: 'invalid'; reason: 'duplicate-id' | 'duplicate-name' | 'profile-not-found' | 'read-only' | 'legacy-creation-unsupported' | 'invalid-definition' | 'entry_conflict' | 'entry_not_found' | 'invalid_parameters'; id?: string }>;
+/** A save that reached a shared body names that body's version. `revision` is only ever the person's own record, so without one it is left out. */
+export type ProfileSaveResultV1 = ProfileOperationResult
+  | Readonly<{ status: 'updated'; id: string; revision?: number; location: Readonly<{ kind: 'artifact'; artifactId: string }> & ArtifactRevisionV1 }>;
 export type ProfileBuiltinEnabledInputV1 = Readonly<{ subject: Readonly<{ kind: 'builtin'; id: string }>; enabled: boolean; expectedSettingsVersion: number }>;
 export type ProfileBuiltinEnabledResultV1 = Readonly<{ status: 'preference-updated'; id: string; enabled: boolean; settingsVersion: number }>;
 type ProfileSecretSelectionV1 = Readonly<{ kind: 'none' }>
@@ -144,7 +147,9 @@ export type ProfileOperationsPorts = Readonly<{
   readEnabledPreferences?: () => Readonly<Record<string, boolean>>;
   setBuiltinEnabled?: (input: ProfileBuiltinEnabledInputV1) => Promise<ProfileBuiltinEnabledResultV1 | ProfileOperationResult>;
   artifactsById?: () => ReadonlyMap<string, ArtifactSharingResourceV1>;
-  writeArtifactProfile?: (input: Readonly<{ profile: AiLaunchProfile; record: ProfileRecordV1; expectedRevision: number; expectedArtifactRevision: ArtifactRevisionV1 }>) => Promise<ProfileOperationResult>;
+  writeArtifactProfile?: (input: Readonly<{ profile: AiLaunchProfile; record: ProfileRecordV1; expectedArtifactRevision: ArtifactRevisionV1 }>) =>
+    Promise<Readonly<{ status: 'updated'; artifactRevision: ArtifactRevisionV1 }> | Readonly<{ status: 'conflict' }>
+      | Exclude<ProfileOperationResult, { status: 'updated' | 'conflict' }>>;
 }>;
 
 function locationForProfile(profile: AiLaunchProfile, row: ProfileCatalogRecordV1 | undefined, artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1>) {
@@ -363,7 +368,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       }
       return { status: 'listed' as const, profiles, complete: true as const };
     },
-    save: async (input: ProfileSaveInputV1): Promise<ProfileOperationResult> => {
+    save: async (input: ProfileSaveInputV1): Promise<ProfileSaveResultV1> => {
       const opened = inventory();
       if (opened.status !== 'ready') return opened;
       const id = input.profile.id;
@@ -383,6 +388,8 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number');
       if (!parsed) return invalid('invalid-definition', id);
       const { source } = parsed;
+      // Whoever may edit a shared body saves it as its members do, without needing a private record of their own first.
+      let addressed: Readonly<{ record: ProfileRecordV1; revision: number | 'absent' }> | undefined = existing;
       if (!existing && input.profile.artifactId) {
         const shared = opened.profiles.find(profile => profile.id === id && profile.artifactId === input.profile.artifactId);
         if (!shared) return invalid('invalid-definition', id);
@@ -390,19 +397,25 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
           ? createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(shared)
           : createStoredReadSchema(AIBackendProfileSchema).safeParse(shared);
         if (!sharedBody.success) return invalid('invalid-definition', id);
-        if (!sameStrictJsonValue(projectNativeJsonValueForTransport(sharedBody.data), projectNativeJsonValueForTransport(source))) return shared.viewOnly
-          ? invalid('read-only', id) : { status: 'unavailable', reason: 'profile_artifact_membership_required' };
+        if (!sameStrictJsonValue(projectNativeJsonValueForTransport(sharedBody.data), projectNativeJsonValueForTransport(source))) {
+          if (shared.viewOnly) return invalid('read-only', id);
+          addressed = { revision: 'absent', record: buildSavedProfileRecord({ profile: input.profile },
+            { kind: 'artifact', artifactId: input.profile.artifactId }) };
+        }
       }
       if (!isLaunchProfileV2(input.profile) && existing?.record.definition.kind !== 'legacy' && !input.profile.artifactId && !input.legacyCloneSource) return invalid('legacy-creation-unsupported', id);
-      if (existing?.record.definition.kind === 'artifact') {
-        const admitted = current(id, typeof expected === 'number' ? expected : undefined);
-        if (admitted.status !== 'ready') return admitted;
+      if (addressed?.record.definition.kind === 'artifact') {
+        if (existing) {
+          const admitted = current(id, typeof expected === 'number' ? expected : undefined);
+          if (admitted.status !== 'ready') return admitted;
+        }
         if (opened.profiles.find(profile => profile.id === id)?.viewOnly) return invalid('read-only', id);
         const expectedArtifactRevision = input.expectedArtifactRevision ?? input.profile.revision;
-        const resource = ports.artifactsById?.().get(existing.record.definition.artifactId);
+        const { artifactId } = addressed.record.definition;
+        const resource = ports.artifactsById?.().get(artifactId);
         if (!expectedArtifactRevision || !resource?.revision) return { status: 'unavailable', reason: 'profile_artifact_revision_unavailable' };
         if (expectedArtifactRevision.headerVersion !== resource.revision.headerVersion
-          || expectedArtifactRevision.bodyVersion !== resource.revision.bodyVersion) return { status: 'conflict', id, revision: existing.revision };
+          || expectedArtifactRevision.bodyVersion !== resource.revision.bodyVersion) return { status: 'conflict', id, revision: existing?.revision ?? -1 };
         const content = readLaunchProfileArtifactV1(resource);
         if (!content) return invalid('invalid-definition', id);
         // Editor timestamps are not authored body edits. Compare the admitted
@@ -412,14 +425,14 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         if (bodyChanged && !LaunchProfileArtifactV1Schema.safeParse({ ...content, profile: source }).success)
           return invalid('invalid-definition', id);
         if (bodyChanged && !ports.writeArtifactProfile) return { status: 'unavailable', reason: 'profile_artifact_edit_unavailable' };
-        let record = existing.record;
+        let record = addressed.record;
         if (input.secretBindings !== undefined) {
           const proposedBindings = input.secretBindings;
           const unchanged = (bindings: Readonly<Record<string, string | null>>) =>
             Object.keys(bindings).length === Object.keys(proposedBindings).length
             && Object.entries(proposedBindings).every(([key, value]) => Object.hasOwn(bindings, key) && bindings[key] === value);
           const effective = opened.profiles.find(profile => profile.id === id)?.secretBindings;
-          if (!unchanged(existing.record.secretBindings) && (!effective || !unchanged(effective))) {
+          if (!unchanged(addressed.record.secretBindings) && (!effective || !unchanged(effective))) {
             // Save supplies the authoritative private map, not a sparse patch.
             // Preserve unrelated None masks without resurrecting omitted refs
             // for genuinely removed requirements.
@@ -430,19 +443,23 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
             record = parsed.data;
           }
         }
-        let revision = existing.revision;
-        if (record !== existing.record) {
-          const receipt = await ports.writeRecord({ record, expectedRevision: revision, operation: 'update', expectedArtifactRevision,
+        let { revision } = addressed;
+        if (record !== addressed.record) {
+          const receipt = await ports.writeRecord({ record, expectedRevision: revision, operation: existing ? 'update' : 'create', expectedArtifactRevision,
             ...(input.savedSecretRevisions ? { savedSecretRevisions: input.savedSecretRevisions } : {}) });
           if (receipt.status !== 'updated') return receipt;
           revision = receipt.revision;
           if (!bodyChanged) return receipt;
         }
-        if (!bodyChanged) return { status: 'updated', id, revision };
+        const saved = ({ headerVersion, bodyVersion }: ArtifactRevisionV1): ProfileSaveResultV1 => ({ status: 'updated', id,
+          ...(revision === 'absent' ? {} : { revision }), location: { kind: 'artifact', artifactId, headerVersion, bodyVersion } });
+        if (!bodyChanged) return saved(resource.revision);
         // This is intentionally two acknowledgements, not an atomic body/row
         // transaction. A body failure retains the acknowledged private row and
         // returns failure; callers reload before reapplying their retained draft.
-        return ports.writeArtifactProfile!({ profile: source, record, expectedRevision: revision, expectedArtifactRevision });
+        const written = await ports.writeArtifactProfile!({ profile: source, record, expectedArtifactRevision });
+        if (written.status === 'conflict') return { status: 'conflict', id, revision: revision === 'absent' ? -1 : revision };
+        return written.status === 'updated' ? saved(written.artifactRevision) : written;
       }
       const artifactId = !existing ? input.profile.artifactId : undefined;
       if (artifactId && !opened.profiles.some(profile => profile.id === id && profile.artifactId === artifactId)) return invalid('invalid-definition', id);

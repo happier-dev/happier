@@ -20,7 +20,7 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import type { ProfileBuiltinEnabledResultV1, ProfileOperationResult, ProfileRemovalResult } from '@happier-dev/protocol/profiles/profileOperations';
+import type { ProfileBuiltinEnabledResultV1, ProfileOperationResult, ProfileRemovalResult, ProfileSaveResultV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import type {
   CurrentSessionAuthoringSelectionsRuntimeProjection,
 } from '../domains/settings/sessionAuthoringSelectionPersistence';
@@ -214,7 +214,7 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
   legacyCloneSource?: ProfileLegacyCloneSourceV1;
   builtinNames?: readonly string[];
   owner?: Extract<ArtifactOwnerV1, { kind: 'team' }>;
-}>) => Promise<ProfileOperationResult> {
+}>) => Promise<ProfileSaveResultV1> {
   const execute = useProfileActionExecute(options);
   return React.useCallback(async input => {
     if (input.owner) {

@@ -13,10 +13,8 @@ export function refuseGenericTypedArtifactWriteV1(actionId: string, kind: unknow
   const typedWrite = getArtifactKindPolicyV1(kind).typedWrite;
   if (!typedWrite || typedWrite.genericWrites === 'open') return null;
   const useActionId = actionId === 'artifact.update' ? typedWrite.update : typedWrite.create;
-  // The typed Action can't do this yet, so say who can instead of sending the caller in a circle.
-  const limit = useActionId === 'launch_profiles.save' ? ' It saves Presets in the person’s own list; for another person’s shared Preset, ask the person to save it.' : '';
   return { ok: false, errorCode: 'artifact_typed_action_required',
-    error: `Use ${useActionId} to save this kind of document.${limit}`,
+    error: `Use ${useActionId} to save this kind of document.`,
     details: { kind, actionId: useActionId }, effectAttempted: false };
 }
 

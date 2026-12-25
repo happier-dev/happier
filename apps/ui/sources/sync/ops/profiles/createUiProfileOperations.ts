@@ -123,7 +123,7 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
             assertCurrent();
             return acknowledgeProfileRow(options.scope, input.id, await deleteProfileRecordInContext(context, input, options.signal));
         },
-        writeArtifactProfile: async ({ profile, record, expectedRevision, expectedArtifactRevision }) => {
+        writeArtifactProfile: async ({ profile, record, expectedArtifactRevision }) => {
             assertCurrent();
             if (record.definition.kind !== 'artifact') return { status: 'invalid', reason: 'invalid-definition', id: record.id };
             const resource = readSnapshot().artifactsById.get(record.definition.artifactId);
@@ -131,7 +131,7 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
             if (!resource?.revision || !content) return { status: 'unavailable', reason: 'profile_definition_unavailable' };
             if (expectedArtifactRevision.headerVersion !== resource.revision.headerVersion
                 || expectedArtifactRevision.bodyVersion !== resource.revision.bodyVersion) {
-                return { status: 'conflict', id: record.id, revision: expectedRevision };
+                return { status: 'conflict' };
             }
             const parsed = LaunchProfileArtifactV1Schema.safeParse({ ...content, profile: isLaunchProfileV2(profile)
                 ? createStoredReadSchema(LaunchProfileV2Schema).parse(profile) : createStoredReadSchema(AIBackendProfileSchema).parse(profile) });
@@ -141,11 +141,11 @@ function compose(options: UiProfileOperationsOptions, context: ProfileAccountCon
             const result = await context.workflowArtifacts.update({ artifactId: resource.artifactId,
                 expectedRevision: expectedArtifactRevision, header, body, signal: options.signal });
             if (!result.ok) return result.errorCode === 'version_mismatch'
-                ? { status: 'conflict', id: record.id, revision: expectedRevision }
+                ? { status: 'conflict' }
                 : { status: 'unavailable', reason: result.errorCode ?? 'profile_artifact_edit_failed' };
             applyAcknowledgedProfileArtifact(options.scope, { ...resource, header, body, revision: result.revision }, context.accountLifetime.isCurrent());
             refresh();
-            return { status: 'updated', id: record.id, revision: expectedRevision };
+            return { status: 'updated', artifactRevision: result.revision };
         },
     });
 }

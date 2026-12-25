@@ -69,9 +69,9 @@ async function artifactEditStore() {
     // Genuine Artifact persistence CAS: the stored body advanced independently of the opened snapshot.
     capturedRevision = 'expectedArtifactRevision' in input ? input.expectedArtifactRevision : undefined;
     if (capturedRevision !== undefined && JSON.stringify(capturedRevision) !== JSON.stringify(currentRevision))
-      return { status: 'conflict', id: input.record.id, revision: input.expectedRevision };
+      return { status: 'conflict' };
     storedBody = JSON.stringify({ kind: 'launch-profile.v1', profile: input.profile, secretBindings: {} });
-    return { status: 'updated', id: input.record.id, revision: input.expectedRevision };
+    return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 5 } };
   });
   await store.operations.setEnabled({ id: profile.id, enabled: true });
   const executor = createActionExecutor({
