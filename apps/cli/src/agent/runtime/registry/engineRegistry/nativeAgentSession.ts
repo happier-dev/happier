@@ -16,6 +16,7 @@ import { isProviderAttachTerminalHost } from '@happier-dev/agents';
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider } from './leftOutConnectedAccounts';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionAgentPath, resolveSessionAgentSkills } from '@/subprocess/supervision/sessionTargetRelay';
@@ -1208,7 +1209,7 @@ function buildNativeAgentSessionOpenInputs(
     hostPermissionMode: string,
     getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
     buildOptions: Readonly<{
-        agent: Parameters<typeof readProviderNamesOfPickedLaunch>[0][number];
+        agent: EngineResolutionAgent;
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         admittedModelSelection?: SessionModelSelection;
         allowPendingProviderBinding?: boolean;
@@ -1249,15 +1250,18 @@ function buildNativeAgentSessionOpenInputs(
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
     const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
+    const { accounts: sessionConnectedAccounts, environmentKeys: replacedAccountKeys } = omitAccountsReplacedByProvider({
+        handoff: providerBindingHandoff, accounts: buildOptions.sessionConnectedAccounts, agent: buildOptions.agent });
+    for (const key of replacedAccountKeys) delete environmentValues[key];
     // The daemon unset these when the Session started with a pick; a Session can also get one while it runs.
-    const picked = providerBindingHandoff || providerConnectionId !== null || buildOptions.sessionConnectedAccounts?.length;
+    const picked = providerBindingHandoff || providerConnectionId !== null || sessionConnectedAccounts?.length;
     const launchEnvironment = resolveNativeAgentLaunchEnvironment({
         processEnv: sessionProcessEnvironment(),
         environmentVariables: environmentValues,
         unsetEnvironmentVariables: [...(input.bootstrap.unsetEnvironmentVariables ?? []).filter(
             (key) => key !== HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY
                 && !isHostOwnedToolTraceEnvironmentKey(key),
-        ), ...(picked ? readProviderNamesOfPickedLaunch([buildOptions.agent], environmentValues) : [])],
+        ), ...replacedAccountKeys, ...(picked ? readProviderNamesOfPickedLaunch([buildOptions.agent], environmentValues) : [])],
     });
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const providerModelOptions = admittedBinding?.model.modelOptions
@@ -1296,8 +1300,8 @@ function buildNativeAgentSessionOpenInputs(
         },
     });
     const { runtimeDescriptorV1 } = buildOptions;
-    const connectedAccounts = buildOptions.sessionConnectedAccounts
-        ? Object.freeze(buildOptions.sessionConnectedAccounts.map((selection) =>
+    const connectedAccounts = sessionConnectedAccounts
+        ? Object.freeze(sessionConnectedAccounts.map((selection) =>
             Object.freeze({
                 purpose: selection.purpose,
                 ...(selection.usageAccountScope === undefined ? {} : { usageAccountScope: selection.usageAccountScope }),
@@ -3073,9 +3077,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 readActiveTurnAdmissionWitness: () =>
                     readActiveTurnAdmissionWitness(),
             });
-            const services = operationServices
+            const services = withoutAccountsReplacedByProvider(operationServices
                 ? bindNativeAgentSessionServices(operationServices, sessionServices)
-                : sessionServices;
+                : sessionServices, resolvedLateProviderBindingHandoff ?? launchHandoff);
             const releaseMcpExecBinding = hostRuntimeParams.bindMcpExecService?.(services.exec);
             const terminalHostLaunchTransformerBinding =
                 sessionHostServices.terminalHost

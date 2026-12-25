@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type {
     BackendTargetRefV2,
     ArtifactSharingResourceV1,
+    ConnectedServiceBindingsV2,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -45,6 +46,8 @@ type PreparedDaemonProviderLaunch = Readonly<{
     options: SpawnSessionOptions;
     attempt: ProviderSpawnAuthorizationAttempt | null;
     managedPurpose?: PreparedManagedPurposeLaunch;
+    /** The Session's accounts with those the Provider replaces, which `options` leaves out of this start only. */
+    retainedConnectedServices?: ConnectedServiceBindingsV2;
     agentTargetKey: string | null;
     providerSessionId: string | null;
     providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
@@ -165,6 +168,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     };
     const providerSessionId = input.normalizedExistingSessionId || input.options.scopedSessionReopen?.sessionId || null;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
+    const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices).data ?? null;
     const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
@@ -173,10 +177,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         machineId: input.options.machineId,
         agentId: input.catalogAgentId,
         previousBinding: input.persistedProviderBinding,
-        connectedServices: (() => {
-            const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices);
-            return parsed.success ? parsed.data : null;
-        })(),
+        connectedServices,
         featureEnabled: input.resolveProvidersFeatureEnabled ?? (() => false),
         managedPurposeContext: { lease: appliedPluginRuntimeLease, readModelProjection: input.readModelProjection,
             happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
@@ -290,6 +291,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     return {
         ok: true,
         options: optionsWithProviderIsolation,
+        ...(connectedServices && prepared.suppressedConnectedServiceIds.length > 0 ? { retainedConnectedServices: connectedServices } : {}),
         attempt: prepared.attempt,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,

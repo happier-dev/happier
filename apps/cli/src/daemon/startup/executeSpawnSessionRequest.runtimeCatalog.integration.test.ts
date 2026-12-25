@@ -30,6 +30,7 @@ import { manifest as GIT_PLUGIN_MANIFEST } from '@happier-dev/plugins-scm-git';
 import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, isConnectedServiceResumeUnreachableSpawnErrorDetail } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
@@ -613,6 +614,7 @@ async function prepareAdmittedAgentStart(agentId: string, sessionId: string, acc
 async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
   providerCleanupFailure?: Error;
   materialization?: 'engineConfig' | 'spawnEnv';
+  suppressConnectedServiceIds?: readonly string[];
 }> = {}) {
   const materialization = input.materialization ?? 'engineConfig';
   const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
@@ -750,7 +752,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
         ticket: { connectionId },
         binding: { selection: { model: { id: 'model-a', name: 'Model A' } } },
         support: {
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['PROVIDER_KEY'] },
+          authIsolation: { suppressConnectedServiceIds: input.suppressConnectedServiceIds ?? [], ownedEnvKeys: ['PROVIDER_KEY'] },
         },
         sessionBindingMetadata,
       },
@@ -2419,6 +2421,27 @@ describe('executeSpawnSessionRequest', () => {
       const { logger } = await import('@/ui/logger');
       expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { error: 'session attach removal failed' });
     }
+  });
+
+  it('keeps the account a Provider replaces with the Session, for the day the person leaves the Provider', async () => {
+    const setup = await configureProviderBoundExistingSessionSpawn({ suppressConnectedServiceIds: ['openai'] });
+    const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+      'happier.voice.openai/openai': { source: 'connected', selection: 'profile', profileId: 'work' } } });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    const kept: unknown[] = [];
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async input => {
+      kept.push(input.trackedSpawnOptions.connectedServices);
+      return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'the fixture starts nothing' };
+    });
+    await executeSpawnSessionRequest({ ...createParams(), resolveProvidersFeatureEnabled: async () => true, options: {
+      ...createParams().options, resume: undefined, existingSessionId: 'existing-session-1', machineId: 'machine-a', connectedServices,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: setup.connectionId, modelId: 'model-a' } },
+      providerBindingMetadataV1: setup.sessionBindingMetadata,
+    } });
+    expect(kept).toEqual([connectedServices]);
   });
 
   it('retains launch resources when tmux cannot reconcile an untracked possibly-live child', async () => {

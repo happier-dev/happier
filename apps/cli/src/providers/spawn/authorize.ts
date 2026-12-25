@@ -96,6 +96,24 @@ function isManagedProviderSpawnAuthorization(
   return authorization.deployment.kind === 'managedLocal';
 }
 
+/** The accounts a Provider replaces, by service key. Every start and every change of a running Session reads them here. */
+export function readSuppressedConnectedServiceKeys(suppressConnectedServiceIds: readonly string[]): ReadonlyMap<string, string> {
+  return new Map(
+    suppressConnectedServiceIds.flatMap((serviceId) => {
+      const serviceKey = readBuiltInLegacyConnectedAccountServiceKeyIngress(serviceId);
+      return serviceKey ? [[serviceKey, serviceId] as const] : [];
+    }),
+  );
+}
+
+/** Whether a Session's saved accounts include one that a Provider with this list replaces. */
+export function hasConnectedAccountSuppressedBy(saved: unknown, suppressConnectedServiceIds: readonly string[]): boolean {
+  const bindings = ConnectedServiceBindingsV2Schema.safeParse(saved);
+  const suppressed = readSuppressedConnectedServiceKeys(suppressConnectedServiceIds);
+  return bindings.success && Object.entries(bindings.data.bindingsByServiceId)
+    .some(([serviceKey, binding]) => binding.source === 'connected' && suppressed.has(serviceKey));
+}
+
 export function filterSuppressedConnectedServiceBindings(input: Readonly<{
   bindings: ConnectedServiceBindingsV2;
   suppressConnectedServiceIds: readonly string[];
@@ -104,12 +122,7 @@ export function filterSuppressedConnectedServiceBindings(input: Readonly<{
   suppressedServiceIds: readonly string[];
 }> {
   const parsed = ConnectedServiceBindingsV2Schema.parse(input.bindings);
-  const suppressionByServiceKey = new Map(
-    input.suppressConnectedServiceIds.flatMap((serviceId) => {
-      const serviceKey = readBuiltInLegacyConnectedAccountServiceKeyIngress(serviceId);
-      return serviceKey ? [[serviceKey, serviceId] as const] : [];
-    }),
-  );
+  const suppressionByServiceKey = readSuppressedConnectedServiceKeys(input.suppressConnectedServiceIds);
   const suppressedServiceIds = Object.keys(parsed.bindingsByServiceId)
     .flatMap((serviceKey) => {
       const serviceId = suppressionByServiceKey.get(serviceKey);

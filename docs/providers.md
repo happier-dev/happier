@@ -2194,6 +2194,13 @@ gone. Agents whose Provider settings are files get those from a private home tha
 part of the Provider's launch and linked to the same conversations. After a refused
 reopen no Agent is open; the next message or model choice opens it again.
 
+A Provider replaces the connected accounts its adapter names in
+`authIsolation.suppressConnectedServiceIds`. A start and a change of a running
+Session leave out the same accounts through the same rule. They stay saved with the
+Session and are used again when it leaves the Provider; a Session started without
+them opens anew for that. What a child Run inherits never names an account its
+parent's Agent wasn't given.
+
 Copilot writes a private temporary providers file, Droid writes private temporary
 custom-model settings referencing a child-only access-token environment value,
 and CodeBuddy supplies its native process configuration through environment

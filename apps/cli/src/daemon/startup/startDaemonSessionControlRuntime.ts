@@ -904,7 +904,7 @@ import {
   isProviderActivityTurnLifecycleEvent,
 } from '../connectedServices/recovery/providerActivityProofRecorder';
 import { verifyProviderActivityOutcome } from '../connectedServices/recovery/verifyProviderActivityOutcome';
-import { namesNoConnectedAccounts, resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
+import { namesNoConnectedAccounts, omitAccountsReplacedAtStart, resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
 
 import { createDaemonRunnerInvocationServices, type OpenRunnerAccountConnectionProviderBrokerAccess } from '@/daemon/agentRuntime/invocationServices';
 import { acquireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -2112,7 +2112,7 @@ export async function startDaemonSessionControlRuntime(
     if (!agentId || !materializationIdentity) return null;
     const environment = tracked.spawnOptions?.environmentVariables ?? {};
     const configuredSelections = parseConnectedServiceBindingSelections(
-      resolveTrackedConnectedServiceBindingsRaw(tracked),
+      omitAccountsReplacedAtStart(tracked, resolveTrackedConnectedServiceBindingsRaw(tracked)),
     );
     const materializedSelections =
       readConnectedServiceChildSelectionsFromEnv(environment);
@@ -2237,7 +2237,7 @@ export async function startDaemonSessionControlRuntime(
                   connectedServiceMaterializationIdentityV1:
                     candidate.materializationIdentity,
                   connectedServicesBindingsRaw:
-                    candidate.tracked.spawnOptions?.connectedServices,
+                    omitAccountsReplacedAtStart(candidate.tracked, candidate.tracked.spawnOptions?.connectedServices),
                   connectedServiceSelectionsEnv: candidate.environment,
                 },
               };
@@ -17787,13 +17787,13 @@ export async function startDaemonSessionControlRuntime(
               const lentOnly = keepsAccountContentClosed(tracked, params.externalActionAccountId);
               if (!readRegistered() && lentOnly && tracked.spawnOptions) {
                 return connectedServiceRuntimeRegistry.projectAppliedBindings(
-                  tracked.spawnOptions.connectedServices ?? { v: 2, bindingsByServiceId: {} });
+                  omitAccountsReplacedAtStart(tracked, tracked.spawnOptions.connectedServices ?? { v: 2, bindingsByServiceId: {} }));
               }
               if (!readRegistered() && !lentOnly
-                && namesNoConnectedAccounts(resolveTrackedConnectedServiceBindingsRaw(tracked))) {
+                && namesNoConnectedAccounts(omitAccountsReplacedAtStart(tracked, resolveTrackedConnectedServiceBindingsRaw(tracked)))) {
                 const saved = await readPersistedConnectedServiceSwitchSessionMetadata(input.sessionId);
                 if (resolveTracked() !== tracked) return { status: 'unavailable' as const };
-                if (!readRegistered() && namesNoConnectedAccounts(saved?.connectedServices)) {
+                if (!readRegistered() && namesNoConnectedAccounts(omitAccountsReplacedAtStart(tracked, saved?.connectedServices))) {
                   return { status: 'applied' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
                 }
               }

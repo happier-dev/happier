@@ -385,6 +385,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   initialActiveTargetConfirmed: boolean;
   /** Current durable source, distinct from the route still opened until restart. */
   readModelSelectionIntent: () => SessionModelSelection | null;
+  /** Whether this start left out an account of the Session because its Provider replaces it. */
+  startLeftAccountOut?: () => boolean;
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
   authorize: (
@@ -1314,8 +1316,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       || (staysOnSharedGateway && !carriesSharedGateway);
     // Reopening in place keeps the account endpoint and model of the launch, so
     // the Agent's own model needs the same full start as another account's model.
+    // So does an account the start left out for its Provider: this process never got it.
     const leavesConnectedAccountForNative = (activeTarget.providerBinding?.source?.kind === 'connected_account'
-        || activeTarget.connectedAccountSelection !== undefined || sharedGatewayId !== null)
+        || activeTarget.connectedAccountSelection !== undefined || sharedGatewayId !== null
+        || (activeTarget.selection.providerConnectionId !== null && params.startLeftAccountOut?.() === true))
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
       && !sameSelection(activeTarget.selection, proposal.selection);

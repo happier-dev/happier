@@ -2061,7 +2061,7 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
-                ...(poolTeamLaunch && poolConnectedServices ? { retainedConnectedServices: poolConnectedServices } : {}),
+                retainedConnectedServices: (poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices,
                 managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,

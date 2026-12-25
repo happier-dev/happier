@@ -397,6 +397,26 @@ const connectedServiceMaterializationIdentity = {
     createdAt: 111,
 } as const;
 
+/** What a start on a Provider saves about it, with the accounts that Provider replaces. */
+function providerBindingReplacing(...suppressConnectedServiceIds: string[]) {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_replaces_accounts');
+    const runtimeBindingBasis = ProviderRuntimeBindingBasisV1Schema.parse({
+        v: 1, deployment: { kind: 'managedLocal', implementationIdentity: { pluginId: 'acme.providers', localId: 'gateway' },
+            managedRuntime: { kind: 'managed', endpointTemplateIds: ['responses'], connectedAccounts: [], requestAuthUses: [] },
+            purposeBindings: { v: 1, bindings: [] } },
+        agentTargetKey: 'agent:happier.agent.codex/codex', connectionId, contributionKey: 'acme.providers/gateway',
+        endpoint: { endpointTemplateId: 'responses', protocol: 'openai-responses', publicHeaders: {} },
+        runtimeCredentialTransport: null, prepared: { v: 1, materialization: 'spawnEnv' }, adapterVersion: 1,
+        credentialAuthorization: { connectionSecurityFingerprint: 'connection-security-v1', grantFingerprint: 'grant-v1' },
+        agentSupport: { acceptsProtocols: ['openai-responses'], required: {}, credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+            authIsolation: { suppressConnectedServiceIds, ownedEnvKeys: [] }, materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true },
+    });
+    return SessionProviderBindingMetadataV1Schema.parse({ v: 1, connectionId, contributionKey: 'acme.providers/gateway', connectionRevision: 1,
+        model: { id: 'model-p', name: 'Model P' }, protocol: 'openai-responses', materialization: 'spawnEnv',
+        compatibilityFingerprint: 'compatibility-v1', bindingSecurityFingerprint: 'binding-v1', runtimeBindingBasis,
+        displaySnapshot: { providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'named', connectionDisplayNameMode: 'custom' } });
+}
+
 // Serves the real bundled Agent plugins, whose adapters decide how an account change reaches a Session.
 async function serveBundledAgents(...pluginIds: string[]) {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds } });
@@ -1932,6 +1952,14 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(await ask(named, none)).toMatchObject({ status: 'unavailable' });
             expect(await ask(unreadable, none)).toMatchObject({ status: 'unavailable' });
             expect(await ask(none, none, { requesterWorkAttributionV1: another })).toMatchObject({ status: 'unavailable' });
+            // An account the start's Provider replaces stays saved, but the Agent never got it.
+            const startedOnProvider = (environmentVariables: Record<string, string>) => ({ spawnOptions: { directory: '/repo',
+                backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const }, connectedServices: named, environmentVariables,
+                providerBindingMetadataV1: providerBindingReplacing('claude-subscription') } });
+            expect.soft(await ask(named, named, startedOnProvider({}))).toEqual({ status: 'applied', connectedServices: none });
+            // A Session that got the account and chose the Provider while running still has it.
+            expect.soft(await ask(named, named, startedOnProvider({ [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                { kind: 'profile', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work' }]) }))).toMatchObject({ status: 'unavailable' });
             const signedIn = { requesterWorkAttributionV1: guest };
             signIns.length = 0;
             expect.soft(await ask(none, none, signedIn)).toEqual({ status: 'applied', connectedServices: none });
@@ -4768,6 +4796,15 @@ describe('startDaemonSessionControlRuntime', () => {
             'revisioned',
             revision,
         );
+        // Its Provider replaces the second saved account, so the start was given the first one only.
+        const startedOnProvider = createTracked(104, 'revisioned', revision);
+        startedOnProvider.happySessionId = 'session-on-provider';
+        startedOnProvider.spawnOptions = { ...startedOnProvider.spawnOptions!,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'revisioned' },
+                'happier.voice.openai/openai': { source: 'connected', selection: 'profile', profileId: 'replaced' },
+            } },
+            providerBindingMetadataV1: providerBindingReplacing('openai') };
         const credentialRecord = (profileId: string) =>
             buildConnectedServiceCredentialRecord({
                 now: 1_000,
@@ -4853,6 +4890,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 [fabricatedRevisionTracked.trackingKey,
                     fabricatedRevisionTracked],
                 [revisionedTracked.trackingKey, revisionedTracked],
+                [startedOnProvider.trackingKey, startedOnProvider],
             ]),
             spawnAwaiterByKey: new Map(),
             spawnResultResolverByKey: new Map(),
@@ -4874,6 +4912,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 .toBeNull();
             expect(runtimeRegistry.getByPid(revisionedTracked.pid))
                 .not.toBeNull();
+            expect(runtimeRegistry.getByPid(startedOnProvider.pid)?.connectedServicesBindingsRaw).toEqual({ v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'revisioned' } } });
             // Bootstrap fencing reads server-observed revisions, never credential material.
             expect(getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
         } finally {

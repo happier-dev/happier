@@ -74,6 +74,7 @@ import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunSt
 import { readAppliedParentConnectedServices, stopDaemonSession } from '@/daemon/controlClient';
 import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readSessionReasoningEffortChoice } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { hasConnectedAccountSuppressedBy } from '@/providers/spawn/authorize';
 import { projectAppliedChildConnectedServices } from './appliedChildConnectedServices';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -3970,6 +3971,8 @@ async function runHostedSessionRuntime(
       // read the owner envelope where that intent was committed.
       return currentLifecycleSession.canWriteOwnerMetadata() ? null : startupSeed.modelSelection;
     },
+    startLeftAccountOut: () => hasConnectedAccountSuppressedBy(currentLifecycleSession.getMetadataSnapshot()?.connectedServices,
+      initialActiveTargetBasis.runtimeBindingBasis?.agentSupport.authIsolation.suppressConnectedServiceIds ?? []),
     isCurrentRun: () => modelTransitionOwnerCurrent,
     checkCurrentPublisherAuthority:
       checkCurrentModelPublisherAuthority,

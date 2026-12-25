@@ -293,6 +293,7 @@ function createHarness(params?: Readonly<{
   initialTarget?: AuthorizedSessionModelTransitionTarget;
   initialActiveTargetConfirmed?: boolean;
   readModelSelectionIntent?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['readModelSelectionIntent'];
+  startLeftAccountOut?: () => boolean;
   authoritativeRuntimeReadback?: boolean;
   checkCurrentPublisherAuthority?: () => Promise<boolean>;
   readRuntimeModelId?: () => Promise<string | null> | string | null;
@@ -349,6 +350,7 @@ function createHarness(params?: Readonly<{
     initialActiveTarget: params?.initialTarget ?? authorized(current),
     initialActiveTargetConfirmed: params?.initialActiveTargetConfirmed ?? true,
     readModelSelectionIntent: params?.readModelSelectionIntent ?? (() => null),
+    ...(params?.startLeftAccountOut ? { startLeftAccountOut: params.startLeftAccountOut } : {}),
     isCurrentRun: () => currentRun,
     checkCurrentPublisherAuthority:
       params?.checkCurrentPublisherAuthority ?? (async () => true),
@@ -919,6 +921,18 @@ describe('createSessionModelTransitionCoordinator', () => {
       expect(reopen).toHaveBeenCalledTimes(connection ? 1 : 0);
       if (!connection) expect(result).toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
       expect(dispatch).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  it('brings back an account the start left out for the Provider only through a full start', async () => {
+    const harness = createHarness({ initialTarget: authorized(provider('pc_gateway', 'shared'), 'restart_session'), startLeftAccountOut: () => true });
+    const reopen = vi.fn(async () => {});
+    const context = { source: 'prompt' as const, restartRuntime: { required: false, run: reopen },
+      runWithActiveSelection: async () => { throw new Error('Sent without the account'); } };
+    try {
+      await expect(harness.coordinator.submit(native('default'), context)).resolves
+        .toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
+      expect(reopen).not.toHaveBeenCalled();
     } finally { await harness.coordinator.dispose(); }
   });
 

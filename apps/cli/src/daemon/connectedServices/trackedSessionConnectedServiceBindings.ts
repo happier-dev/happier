@@ -2,7 +2,9 @@ import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 
 import type { TrackedSession } from '@/daemon/types';
+import { filterSuppressedConnectedServiceBindings, readSuppressedConnectedServiceKeys } from '@/providers/spawn/authorize';
 
+import { readConnectedServiceChildSelectionsFromEnv } from './connectedServiceChildEnvironment';
 import { parseConnectedServiceBindingSelections } from './parseConnectedServicesBindings';
 
 type TrackedConnectedServiceBindingSource = Pick<
@@ -14,6 +16,22 @@ export function resolveTrackedConnectedServiceBindingsRaw(
   tracked: TrackedConnectedServiceBindingSource,
 ): unknown {
   return tracked.spawnOptions?.connectedServices ?? tracked.happySessionMetadataFromLocalWebhook?.connectedServices;
+}
+
+/**
+ * A saved list without the accounts this start's Provider replaced: they stay saved, but the Agent never got them.
+ * A Session that got an account and chose the Provider while running still has it.
+ */
+export function omitAccountsReplacedAtStart(tracked: Pick<TrackedSession, 'spawnOptions'>, connectedServices: unknown): unknown {
+  const suppressed = readSuppressedConnectedServiceKeys(tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis
+    ?.agentSupport.authIsolation.suppressConnectedServiceIds ?? []);
+  const saved = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
+  if (suppressed.size === 0 || !saved.success) return connectedServices;
+  const given = new Set<string>(readConnectedServiceChildSelectionsFromEnv(tracked.spawnOptions?.environmentVariables ?? {})?.keys());
+  return filterSuppressedConnectedServiceBindings({
+    bindings: saved.data,
+    suppressConnectedServiceIds: [...suppressed].flatMap(([serviceKey, serviceId]) => given.has(serviceKey) ? [] : [serviceId]),
+  }).bindings ?? { v: 2, bindingsByServiceId: {} };
 }
 
 /** A saved list that is missing, unreadable or names any account never counts as "no connected accounts". */
