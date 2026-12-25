@@ -8,6 +8,9 @@ export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.list": {
         collectionRef: ActionDtoShape_0209542ace379966;
         cursor?: string | undefined;
+        limit?: number | undefined;
+        projection?: 'identity' | undefined;
+        sharedWithTeamId?: string | undefined;
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
@@ -20,15 +23,12 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
-        limit?: number | undefined;
-        projection?: 'identity' | undefined;
-        sharedWithTeamId?: string | undefined;
     } & {
         clientId?: string | undefined;
     };
     readonly "plugins.collections.shared.get": {
-        rowId: string;
         ownerAccountId: string;
+        rowId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;
@@ -50,8 +50,8 @@ export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.grants.set": {
         principal: ActionDtoShape_b72d4ec032684819;
         expectedRevision: number;
-        rowId: string;
         accessLevel: 'edit' | 'view';
+        rowId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;
@@ -75,8 +75,8 @@ export type PluginCollectionSharingActionResultById = {
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         identities?: undefined | {
-            rowId: string;
             ownerAccountId: string;
+            rowId: string;
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         nextCursor?: string | undefined;

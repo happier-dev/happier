@@ -254,7 +254,6 @@ export type SavedSecretSharingActionInputById = {
                             connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
                             catalogSourceKey?: string | undefined;
                         }[];
-                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                         migration?: undefined | {
                             v: 1;
                             completedSources: ({
@@ -288,6 +287,7 @@ export type SavedSecretSharingActionInputById = {
                             }[];
                             migratedAt?: number | undefined;
                         };
+                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                     };
                 };
                 referencedSavedSecretIds: string[];
@@ -809,8 +809,8 @@ export type SavedSecretSharingActionResultById = {
         notificationChannelRevision?: number | undefined;
         catalogRevisions?: undefined | ActionDtoShape_158a06734354b9a2;
         connectedAccountCredential?: undefined | {
-            configurationRevision: null | string;
             credentialRevision: string;
+            configurationRevision: null | string;
         };
     };
     readonly "secrets.shared.grants.set": {

@@ -75,7 +75,6 @@ type WorkflowsActionExecution2 = undefined | {
         modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         connectedServices?: ActionDtoShape_5087de9a360703a2;
         sessionConfigOptionOverrides?: ActionDtoShape_f59084a0bbacc6a6;
-        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
         capabilitySelection?: ActionDtoShape_940fc17e6cfa5b93;
         unlistedTools?: 'ask' | 'deny' | undefined;
         codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
@@ -85,6 +84,7 @@ type WorkflowsActionExecution2 = undefined | {
         initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
         permissionModeUpdatedAt?: number | undefined;
         acpSessionModeId?: null | string | undefined;
+        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
     };
     turnId?: string | undefined;
     providerResumeIdentity?: undefined | ActionDtoShape_09711cecb89ef9b4;
