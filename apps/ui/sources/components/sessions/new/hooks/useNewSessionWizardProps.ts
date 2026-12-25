@@ -124,6 +124,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     teamNameById?: NewSessionWizardAgentProps['teamNameById'];
     homeNameByTeamId?: NewSessionWizardAgentProps['homeNameByTeamId'];
     teamCredentialResourceStatusByKey?: NewSessionWizardAgentProps['teamCredentialResourceStatusByKey'];
+    teamCredentialCatalogCondition?: NewSessionWizardAgentProps['teamCredentialCatalogCondition'];
     selectedTeamCredentialModel?: NewSessionWizardAgentProps['selectedTeamCredentialModel'];
     onSelectTeamCredentialModel?: NewSessionWizardAgentProps['onSelectTeamCredentialModel'];
     providerModelGroups?: NewSessionWizardAgentProps['providerModelGroups'];
@@ -449,6 +450,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             teamNameById: params.teamNameById,
             homeNameByTeamId: params.homeNameByTeamId,
             teamCredentialResourceStatusByKey: params.teamCredentialResourceStatusByKey,
+            teamCredentialCatalogCondition: params.teamCredentialCatalogCondition,
             selectedTeamCredentialModel: params.selectedTeamCredentialModel,
             onSelectTeamCredentialModel: params.onSelectTeamCredentialModel,
             providerModelGroups: params.providerModelGroups,
@@ -531,6 +533,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.teamNameById,
         params.homeNameByTeamId,
         params.teamCredentialResourceStatusByKey,
+        params.teamCredentialCatalogCondition,
         params.selectedTeamCredentialModel,
         params.onSelectTeamCredentialModel,
         params.handlePermissionModeChange,

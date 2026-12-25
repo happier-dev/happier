@@ -108,6 +108,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'teamNameById'
         | 'homeNameByTeamId'
         | 'teamCredentialResourceStatusByKey'
+        | 'teamCredentialCatalogCondition'
         | 'selectedTeamCredentialModel'
         | 'onSelectTeamCredentialModel'
         | 'providerModelGroups'

@@ -194,6 +194,7 @@ describe('useNewSessionWizardProps', () => {
             providerLaunchError: ProviderErrorV1;
             retryProviderLaunch: () => void;
             statusTrailingActions: React.ReactNode;
+            teamCredentialCatalogCondition?: Readonly<{ reason: 'offline' }> | null;
         }>) {
             observed = useNewSessionWizardProps({
                 theme: {},
@@ -232,6 +233,7 @@ describe('useNewSessionWizardProps', () => {
                 isAgentSelectable: () => true,
                 agentType: 'customAcp',
                 agentLabel: props.agentLabel,
+                teamCredentialCatalogCondition: props.teamCredentialCatalogCondition ?? null,
                 setAgentType: () => {},
                 modelOptions: [],
                 modelMode: 'default',
@@ -326,5 +328,20 @@ describe('useNewSessionWizardProps', () => {
             }));
         });
         expect((observed as ReturnType<typeof useNewSessionWizardProps> | null)?.footer.composerBottomContent).toBeNull();
+
+        // The model list says why a Team's models are missing; without this fact it calls them "not found".
+        const teamCredentialCatalogCondition = { reason: 'offline' } as const;
+        act(() => {
+            tree?.update(React.createElement(Probe, {
+                agentLabel: 'Preset B',
+                composerTopContent,
+                composerBottomContent: null,
+                providerLaunchError,
+                retryProviderLaunch: secondRetry,
+                statusTrailingActions,
+                teamCredentialCatalogCondition,
+            }));
+        });
+        expect((observed as ReturnType<typeof useNewSessionWizardProps> | null)?.agent.teamCredentialCatalogCondition).toBe(teamCredentialCatalogCondition);
     });
 });
