@@ -458,6 +458,9 @@ describe('deployment platforms from bundled declarations', () => {
         source: { kind: 'plugin', contribution: { pluginId: target.pluginId, localId: target.targetId } },
         hostedProvider: { t: 'plain', v: provider } });
       expect(DeploymentHostedTargetLinkInputV1Schema.safeParse({ ...link, serverId: 'home', requestKey: 'link' }).success, target.key).toBe(true);
+      // The Home keeps a hosted runtime only; a data resource goes to its Machine's host.
+      expect(buildPlatformTargetLinkInput({ target, environment: { id: 'env', revision: 1 }, provider, role: 'data' }), target.key)
+        .toEqual({ ...link, title: undefined, role: 'data', hostedProvider: undefined, provider });
     }
     const machineProvider = { credentialPrincipal: { kind: 'account' as const, accountId: 'owner',
       purpose: { consumer: { pluginId: 'p', localId: 'l' }, purpose: 'deploy' },

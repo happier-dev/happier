@@ -716,6 +716,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       );
     }
 
+    const environmentContent = detail.content;
     // A removed Environment keeps its address and record; the page says it is gone instead of drawing a live one.
     if (detail.environment.deletedAtMs !== undefined) {
       const removedHistoryPage = history.snapshot.status === 'ready' ? history.snapshot.value : null;
@@ -748,7 +749,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <ItemGroup testID="project-deployments.environment.recent" title={t('projects.deployments.recent')}>
               {history.result.items.slice(0, RECENT_COUNT).map((receipt) => (
                 <DeploymentReceiptRow key={receipt.id} receipt={receipt} live={false}
-                  removalSubject={deploymentEnvironmentSubject(props.project?.name, detail.content.name)}
+                  removalSubject={deploymentEnvironmentSubject(props.project?.name, environmentContent.name)}
                   actor={deploymentActorIsViewer(receipt.actor, props.accountId) ? t('projects.deployments.byYou') : null}
                   phone={props.phone} onOpen={openReceipt} />
               ))}
@@ -1000,7 +1001,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           initialChoice,
           // Stop and remove tears down first; then the target is unlinked or the Environment deleted. Named with its Project
           // ("Delete Team Wiki Production"), so two Productions read apart (R21-D7).
-          name: deploymentEnvironmentSubject(props.project?.name, detail.content.name) ?? detail.content.name,
+          name: deploymentEnvironmentSubject(props.project?.name, environmentContent.name) ?? environmentContent.name,
           machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
           telemetryCollector: !targetLinkId && detail.environment.telemetryMachineId
             ? machineName(detail.environment.telemetryMachineId) : null,
@@ -1017,7 +1018,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           neverDeployed: !targetLinkId && provider === null && neverDeployed,
           canRemove: removal.choices.includes('delete'),
           ...(dispositionPlatformRef && provider ? { providerResource: {
-            name: readPlatformResourceName(dispositionRow?.content, provider) ?? detail.content.name,
+            name: readPlatformResourceName(dispositionRow?.content, provider) ?? environmentContent.name,
             consequence: dispositionPlatform?.teardownConsequence ?? null, defaultChoice: removal.defaultChoice } } : {}),
           ...(dispositionLink?.source.kind === 'host'
             ? { reviewVolumes: async (signal: AbortSignal) => {
@@ -1067,11 +1068,11 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openLink = disposition.canLink ? async () => {
       const { showDeploymentLinkMachineSheet } = await import('./DeploymentLinkMachineSheet');
       showDeploymentLinkMachineSheet({
-        name: detail.content.name,
+        name: environmentContent.name,
         serverId: props.serverId,
         suggestedMachineId: detail.environment.controllerMachineId,
         linkedMachineId: detail.runtimeTargetLink?.source.kind === 'host' ? detail.runtimeTargetLink.machines[0] ?? null : null,
-        storedDefinition: detail.content.definition.kind === 'stored',
+        storedDefinition: environmentContent.definition.kind === 'stored',
         run: (machine) => disposition.link(machine, { confirmed: true }),
         onApproval: review.request,
       });
@@ -1137,10 +1138,10 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openPlatform = disposition.canLink && platformLink && lifetime ? (initialTargetKey?: string) => {
       showDeploymentPlatformTargetSheet({
         initialTargetKey: initialTargetKey ?? null,
-        name: detail.content.name,
+        name: environmentContent.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
           projectSourceId: detail.environment.projectSourceId, controllerMachineId,
-          definition: detail.content.definition.kind === 'repository' ? detail.content.definition : { kind: 'stored' } },
+          definition: environmentContent.definition.kind === 'repository' ? environmentContent.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
         lifetime,
         actions: platformLink,
@@ -1175,7 +1176,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const backupSources = detail.content.backup && 'configRevision' in detail.content.backup ? detail.content.backup.sources : [];
     const uploadDestinations = backupSources.flatMap<NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'][number]>(source => {
       if (source.kind === 'volume') return [{ kind: 'volume', service: source.service, volume: source.volume }];
-      const data = detail.content.template?.data?.find(entry => entry.service === source.service);
+      const data = environmentContent.template?.data?.find(entry => entry.service === source.service);
       const destination = deploymentRestoreDatabaseUploadDestination(source.service, data?.engine, retainedBackup);
       return destination ? [destination] : [];
     });
@@ -1219,7 +1220,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
       showDeploymentRestoreSheet({
         serverId: detail.environment.serverId,
-        name: detail.content.name,
+        name: environmentContent.name,
         targetLinks: detail.targetLinks,
         machine: machineName(restoreOperands?.machineId ?? uploadTarget?.operands.machineId ?? restoreTarget!.machineId),
         ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices, ...(knownChoice ? { fallbackChoice: knownChoice } : {}) } : {}),
@@ -1258,7 +1259,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           if (navigation.companion.activeId === 'logs') navigation.companion.close();
           else navigation.companion.open('logs');
         }}
-        deleteTitle={disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null}
+        deleteTitle={disposition.canDelete ? t('projects.deployments.menuDelete', { name: environmentContent.name }) : null}
         onDelete={() => openDisposition(null)}
         canDeployProduction={canDeployProduction}
         onDeployProduction={async () => {
@@ -1268,7 +1269,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
             sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
             production: { source: detail.environment, create: props.onCreateProduction },
-            name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
+            name: environmentContent.name, version: servingVersion ?? activeReceipt.deployment.id,
             promote: props.promote, review,
             onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
           });
@@ -1300,7 +1301,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openReinstall = runtimeReinstall?.available && disposition.canLink ? async () => {
       const { showDeploymentReinstallSheet } = await import('./DeploymentReinstallSheet');
       showDeploymentReinstallSheet({
-        name: detail.content.name,
+        name: environmentContent.name,
         machine: reinstallMachine ?? t('projects.deployments.aMachine'),
         reinstall: runtimeReinstall,
         secretScope: props.lifetime?.scope ?? null,
@@ -1602,7 +1603,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         <ItemList testID="project-deployments.environment">
           {withEnvironmentMenu((menu) => <PageHeader
             testID="project-deployments.environment.header"
-            title={detail.content.name}
+            title={environmentContent.name}
             alwaysShowTitle
             leading={<DeploymentEnvironmentCatalogMark size="page"
               catalog={templateRef && props.lifetime ? { pin: templateRef, scope: props.lifetime.scope } : null}
@@ -1612,7 +1613,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             titleAccessory={
               // A Production named "Production" says it once, in its name (PAGE-ACCEPT-176 R11-D9).
               detail.environment.protection === 'production'
-                && !isSameDeploymentName(detail.content.name, t('projects.deployments.production')) ? (
+                && !isSameDeploymentName(environmentContent.name, t('projects.deployments.production')) ? (
                 <StatusPill
                   variant="neutral"
                   hideDot

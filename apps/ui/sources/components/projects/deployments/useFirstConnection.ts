@@ -32,7 +32,7 @@ export function useFirstConnection(
   const serverId = lifetime?.scope.serverId ?? null;
   const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
     scopeKind: 'spawn',
-    ...(serverId ? { serverId } : {}),
+    serverId,
   });
   const ownTeamCatalog = useHomeTeamCredentialModelCatalog({
     serverId,

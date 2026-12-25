@@ -411,7 +411,7 @@ function PreviewTurnOnRow(props: Readonly<{
       onChoose={setWatcherAccount} onConnected={start} testID={props.testID} /> : null;
   const canSave = !props.saving && !requireRuntimeChoice && !unresolvedData && (!watcher || Boolean(watcherAccount));
   // The template rows below carry the one Runs on row for the draft.
-  if (draft) return <>
+  if (draft && props.detail.content) return <>
     {watcherChoice}
     {defaults && unresolvedData && draft.data.length === 0 ? <Item testID={`${props.testID}.data.default`}
       title={t('projects.deployments.settingsSections.previewsData')}

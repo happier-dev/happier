@@ -89,13 +89,14 @@ export function deploymentDatabaseMoveDestination(detail: Pick<DeploymentEnviron
     if (sourceBackup.resticTransport === 'local') return { kind: 'unavailable', reason: 'local_backup_cross_machine' };
     if (sourceBackup.resticTransport === undefined) return { kind: 'unavailable', reason: 'backup_destination_unavailable' };
   }
-  const database = detail.content.template!.data![0]!;
-  const shared = detail.content.ownServer?.serviceExports?.find(entry => entry.service === database.service && isPrivateServiceExport(entry));
-  const publicValue = (name: string | undefined) => detail.content.bindings.find(binding => binding.purpose === 'variable'
+  const { content } = detail;
+  const database = content.template!.data![0]!;
+  const shared = content.ownServer?.serviceExports?.find(entry => entry.service === database.service && isPrivateServiceExport(entry));
+  const publicValue = (name: string | undefined) => content.bindings.find(binding => binding.purpose === 'variable'
     && binding.phase === 'runtime' && binding.name === name && binding.source.kind === 'value');
   const user = publicValue(database.variables?.username);
   const db = publicValue(database.variables?.database);
-  const password = detail.content.bindings.find(binding => binding.purpose === 'variable' && binding.phase === 'runtime'
+  const password = content.bindings.find(binding => binding.purpose === 'variable' && binding.phase === 'runtime'
     && binding.name === database.variables?.password && binding.source.kind === 'secret');
   if (!shared || user?.source.kind !== 'value' || db?.source.kind !== 'value' || password?.source.kind !== 'secret') return null;
   return { kind: 'ready', selection: { sourceService: database.service, destinationEnvironmentId: detail.environment.id, exportKey: shared.key,

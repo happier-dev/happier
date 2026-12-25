@@ -22,7 +22,7 @@ export type { ServiceColumnValue } from './serviceColumnResourceValues';
 type Resource = Readonly<{ pluginId: string; localId: string }>;
 export type ServiceColumnDemand = Readonly<{ key: string; environmentId: string; collectorMachineId: string | null;
   field: AdmittedPluginListFilterFieldV1; resource: Resource; includeTrend: boolean }>;
-type Owner = ReturnType<typeof createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>>;
+type Owner = ReturnType<typeof createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue | null>>;
 const DemandContext = React.createContext<Owner | null>(null);
 const CollectionRowPresentedContext = React.createContext(true);
 
@@ -54,7 +54,7 @@ export function useServiceColumnValue(input: Readonly<{ environmentId: string; c
 
 export function ServiceColumnResources(props: Readonly<{ projection: PluginUiProjectionModel | null;
   lifetime: ActiveServerAccountScopeLifetime | null; children: React.ReactNode }>) {
-  const owner = React.useMemo(() => createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>(), [props.lifetime]);
+  const owner = React.useMemo(() => createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue | null>(), [props.lifetime]);
   const revision = React.useSyncExternalStore(owner.subscribeDemand, owner.getRevision, owner.getRevision);
   const previousGroupsRef = React.useRef<Map<string, Readonly<{ machineId: string | null; demands: readonly ServiceColumnDemand[] }>>>(new Map());
   const groups = React.useMemo(() => {

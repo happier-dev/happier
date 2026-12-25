@@ -460,17 +460,20 @@ export function buildPlatformTargetLinkInput(
     role?: 'runtime' | 'data';
   }>,
 ) {
+  const role = input.role ?? 'runtime';
   const hosted = readPreparedPlatformHostedCredential({ kind: 'existing', provider: input.provider, reviewNotice: null }) !== null;
-  return {
+  const link = {
     environmentId: input.environment.id,
     expectedRevision: input.environment.revision,
     ...(input.title ? { title: input.title } : {}),
     targetId: input.target.targetId,
-    role: input.role ?? 'runtime',
     ...platformTargetAssociation(input.target),
     machines: [],
-    ...(hosted ? { hostedProvider: { t: 'plain' as const, v: input.provider } } : { provider: input.provider }),
   };
+  // The Home keeps a hosted runtime only; a data resource is always linked by its Machine's host.
+  return hosted && role === 'runtime'
+    ? { ...link, role, hostedProvider: { t: 'plain' as const, v: input.provider } }
+    : { ...link, role, provider: input.provider };
 }
 
 export type PlatformInspectOutcome =

@@ -15,7 +15,7 @@ type DeploymentRepositoryComparisonScope = Readonly<{
 }>;
 
 export type DeploymentRepositoryComparisonInput = DeploymentRepositoryComparisonScope & Readonly<{
-  source: Extract<DeploymentSourceIntentV1, { kind: 'repository' }>;
+  source: Pick<Extract<DeploymentSourceIntentV1, { kind: 'repository' }>, 'projectSourceId' | 'sourceRevision' | 'sha'>;
   current: DeploymentEnvironmentDefinitionV1 | null;
 }>;
 

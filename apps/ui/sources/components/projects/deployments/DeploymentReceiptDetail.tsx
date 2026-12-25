@@ -278,7 +278,7 @@ export const DeploymentReceiptDetail = React.memo(
     const investigation = useInvestigateFailure(investigateSubject, investigationOptions);
     const investigationOwner = useAccountNoticeInvestigation();
     const showInvestigationOutcome = investigation.showOutcome;
-    const persistedInvestigation = useInvestigationSessionResult(investigationOwner, investigateSubject, investigation.outcome, investigationOptions);
+    const persistedInvestigation = useInvestigationSessionResult(investigationOwner, investigateSubject, investigation.outcome);
     const outcomeInput = React.useMemo(() => persistedInvestigation && investigateSubject ? {
       subject: investigateSubject,
       finding: { kind: 'investigate' as const, ...persistedInvestigation },

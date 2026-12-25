@@ -702,7 +702,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       kind="unavailable"
       title={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
       reason={offline ? t('deploymentTelemetry.offline.body')
-        : readDeploymentReadRefusalRecovery(state.failure?.code, state.failure?.context, undefined, state.failure?.failureCause?.errorCode)?.remedy
+        : (state.failure && readDeploymentReadRefusalRecovery(state.failure.code, state.failure.context, undefined, state.failure.failureCause?.errorCode)?.remedy)
           ?? t('deploymentTelemetry.unavailable.reason').replace(/^./u, first => first.toLocaleUpperCase(locale))}
       diagnosticCode={offline ? null : state.failure?.code}
       diagnosticDetail={!offline && state.failure ? formatActionFailureDetails(state.failure) : undefined}

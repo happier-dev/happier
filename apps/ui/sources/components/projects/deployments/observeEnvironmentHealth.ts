@@ -169,7 +169,7 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     if (!reason && !value) return;
                     const valid = value?.ok && value.environmentId === environmentId && value.targetLinkId === targetLinkId;
                     const refusals = valid ? new Map(value.domainHealthRefusals?.map(refusal => [refusal.domainId, refusal.reason])) : null;
-                    let healthByDomainKey: Map<string, NonNullable<typeof value.domainHealth>[number]> | null = null;
+                    let healthByDomainKey: Map<string, NonNullable<Extract<CurrentEdge, { ok: true }>['domainHealth']>[number]> | null = null;
                     if (valid && value.domainHealth && !reason) {
                         healthByDomainKey = new Map();
                         for (const entry of value.domainHealth) {

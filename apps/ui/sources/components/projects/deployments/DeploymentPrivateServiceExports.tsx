@@ -41,7 +41,8 @@ const id = 'project-deployments.environment.privateSharing';
 const readPrivateNetworks = (machine: Machine | null): unknown => machine?.daemonState?.reachability?.privateNetworks;
 const HAPPIER_NETWORK = 'happierNetwork';
 const networkReachId = (network: MachinePrivateNetworkObservationV1): string => `network:${network.networkIdentity}`;
-type ServiceExport = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['ownServer']>['serviceExports']>[number];
+type DeploymentEnvironmentContent = NonNullable<DeploymentEnvironmentReadDetailV1['content']>;
+type ServiceExport = NonNullable<NonNullable<DeploymentEnvironmentContent['ownServer']>['serviceExports']>[number];
 
 /** What reaches a saved export, said the same way wherever exports are listed. */
 export function privateServiceExportReachLabel(entry: ServiceExport): string {
@@ -58,7 +59,8 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
   /** The captured Home/Account the repository's agent entry runs under; absent while it is not current. */
   lifetime?: ServerAccountScopeLifetime | null;
 }>) {
-  const exports = props.detail.content?.ownServer?.serviceExports ?? [];
+  const { content } = props.detail;
+  const exports = content?.ownServer?.serviceExports ?? [];
   const editing = props.editing;
   const authoring = privateServiceExportAuthoring(props.detail, editing !== null);
   if (authoring.kind === 'unavailable' && authoring.reason === 'platformTarget') return null;
@@ -66,16 +68,16 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
   const repositoryManaged = (authoring.kind === 'ready' && authoring.source === 'repository')
     || (authoring.kind === 'unavailable' && authoring.reason === 'repository');
   const open = () => {
-    if (!editing || !storedReady) return;
+    if (!editing || !storedReady || !content) return;
     showDeploymentSheet({ component: PrivateServiceExportSheet,
-      props: { detail: props.detail, editing, machineIds: authoring.machineIds,
+      props: { detail: props.detail, content, editing, machineIds: authoring.machineIds,
         otherEnvironments: Array.from(props.environments ?? [], ([environmentId, entry]) => ({ environmentId, name: entry.name }))
           .filter(entry => entry.environmentId !== props.detail.environment.id) },
       title: t('projects.deployments.settingsSections.privateSharingAdd'), testID: `${id}.modal` });
   };
   const openShare = (entry: ServiceExport) => {
-    if (!editing) return;
-    showDeploymentSheet({ component: PrivateServiceExportDetailSheet, props: { detail: props.detail, editing, entry },
+    if (!editing || !content) return;
+    showDeploymentSheet({ component: PrivateServiceExportDetailSheet, props: { detail: props.detail, content, editing, entry },
       title: t('projects.deployments.settingsSections.privateSharingDetailTitle', { service: entry.service }), testID: `${id}.detailModal` });
   };
   return <ItemGroup testID={id} title={t('projects.deployments.settingsSections.privateSharingTitle')}
@@ -122,6 +124,7 @@ export function privateServiceExportUnavailableReason(
 /** One saved share: what it shares and who reaches it, and the one way to stop it, said with what that closes. */
 function PrivateServiceExportDetailSheet(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
+  content: DeploymentEnvironmentContent;
   editing: DeploymentEnvironmentEditing;
   entry: ServiceExport;
 }> & CustomModalInjectedProps) {
@@ -131,7 +134,7 @@ function PrivateServiceExportDetailSheet(props: Readonly<{
   });
   const stop = () => {
     void change.press(async () => editing.actions.updateEnvironment(props.detail.environment,
-      buildStopPrivateServiceExportPatch(props.detail.content, entry.key)));
+      buildStopPrivateServiceExportPatch(props.content, entry.key)));
   };
   const onStop = useEventCallback(stop);
   const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, disabled: change.running }}>
@@ -167,6 +170,7 @@ function PrivateServiceExportDetailSheet(props: Readonly<{
 
 type SheetInput = Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
+  content: DeploymentEnvironmentContent;
   editing: DeploymentEnvironmentEditing;
   machineIds: readonly string[];
   otherEnvironments: ReadonlyArray<Readonly<{ environmentId: string; name: string }>>;
@@ -179,12 +183,12 @@ function PrivateServiceExportSheet(props: SheetInput & CustomModalInjectedProps)
     return parsed.success && parsed.data.state === 'ready' && parsed.data.networkIdentity && parsed.data.addresses.length > 0
       ? [parsed.data] : [];
   }), [rawNetworks]);
-  const services = React.useMemo(() => listPrivateServiceExportServices(props.detail.content), [props.detail.content]);
+  const services = React.useMemo(() => listPrivateServiceExportServices(props.content), [props.content]);
   const [service, setService] = React.useState(services[0] ?? '');
   const [key, setKey] = React.useState(services[0] ?? '');
   const [containerPort, setContainerPort] = React.useState('');
   // The port the stored Compose service declares fills Container port, as Add a domain does (D29); typed values stay.
-  const storedDocument = props.detail.content?.definition.kind === 'stored' ? props.detail.content.definition.document : null;
+  const storedDocument = props.content.definition.kind === 'stored' ? props.content.definition.document : null;
   const [compose, setCompose] = React.useState<Awaited<ReturnType<typeof readDeploymentComposeServiceFacts>> | null>(null);
   React.useEffect(() => {
     if (!storedDocument) return;
@@ -198,7 +202,7 @@ function PrivateServiceExportSheet(props: SheetInput & CustomModalInjectedProps)
     if (ports.length === 1) setContainerPort(currentPort => currentPort === '' ? String(ports[0]) : currentPort);
   }, [compose, service]);
   const [schemeOverride, setSchemeOverride] = React.useState('');
-  const inferredScheme = readPrivateServiceSharingScheme(props.detail.content, service, Number(containerPort), compose);
+  const inferredScheme = readPrivateServiceSharingScheme(props.content, service, Number(containerPort), compose);
   const scheme = inferredScheme ?? schemeOverride;
   const [reachId, setReachId] = React.useState<string | null>(null);
   const [address, setAddress] = React.useState<string | null>(null);
@@ -242,7 +246,7 @@ function PrivateServiceExportSheet(props: SheetInput & CustomModalInjectedProps)
   };
   const review = () => {
     try { const selected = reach(); if (!selected) return;
-      const patch = buildPrivateServiceExportPatch(props.detail.content, { key: key.trim(), service,
+      const patch = buildPrivateServiceExportPatch(props.content, { key: key.trim(), service,
         containerPort: Number(containerPort), scheme: scheme.trim(), reach: selected,
         ...(explicitHostPort ? { hostPort: Number(explicitHostPort) } : {}) });
       setInvalid(false); setReviewed({ patch, hostAddress: selected.kind === 'privateNetwork' ? selected.hostAddress : null,

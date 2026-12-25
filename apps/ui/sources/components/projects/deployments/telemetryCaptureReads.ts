@@ -430,7 +430,7 @@ export function createTelemetryCaptureReads(
     compareService(serviceName: string, measure: TelemetryKeyFlowMeasureV1, windowMs: number, signal?: AbortSignal) {
       return readComparison({ serviceName, measure }, windowMs, signal);
     },
-    listReference(list: TelemetryCaptureList, windowMs: number, filters?: TelemetryCaptureListFilters): PluginUiTelemetryCaptureReadReferenceV1 {
+    listReference(list: TelemetryCaptureList, windowMs: number, filters?: TelemetryCaptureListFilters): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: {
@@ -440,7 +440,7 @@ export function createTelemetryCaptureReads(
         windowMs,
       };
     },
-    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 {
+    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: {
@@ -450,7 +450,7 @@ export function createTelemetryCaptureReads(
         windowMs,
       };
     },
-    metricsReference(selection: TelemetryMetricsSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 {
+    metricsReference(selection: TelemetryMetricsSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: {
@@ -461,7 +461,7 @@ export function createTelemetryCaptureReads(
         windowMs,
       };
     },
-    statusReference(): PluginUiTelemetryCaptureReadReferenceV1 {
+    statusReference(): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_STATUS_ACTION_ID_V1)!, input: { source: source(environment) } },
@@ -729,9 +729,9 @@ export function createHostedAnalyticsReads(
     status: unsupported,
     configure: unsupported,
     clear: unsupported,
-    list: unsupported,
-    costs: unsupported,
-    metrics: unsupported,
+    endpoints: unsupported,
+    endpointFinding: unsupported,
+    summaries: unsupported,
     compareService: unsupported,
     async productReceipts(signal) {
       return readProductDeploymentReceipts(readReceipts, {
@@ -744,7 +744,7 @@ export function createHostedAnalyticsReads(
         action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)!,
         input: { ...address, windowMs, measure: { kind: 'product' }, ...(funnelId === null ? {} : { funnelId }) },
       }, { surface: 'ui', authority: 'present_user', signal });
-      requireActionSuccess(result, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+      requireActionSuccess(result);
       return regressionCompareResultSchema.parse(result.result);
     },
     async productOverview(input, signal) {

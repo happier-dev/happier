@@ -102,7 +102,7 @@ const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'setController' | 'updateEnvironment'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants' | 'withdrawBrokerGrant'>>;
   serverId: string;
   review: DeploymentReviewHandle;
   /** A settled change moved the Environment's revision: re-read it. */
@@ -270,6 +270,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const [openingCheckSetup, setOpeningCheckSetup] = useInlineAddDraftField(
       inlineAddDraftKey(props.controller.scope, detail.environment.id, 'add-check'), INLINE_ADD_OPEN, false);
     if (!detail.content) return null;
+    const content = detail.content;
 
     return (
       <>
@@ -531,12 +532,12 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               onCommit={(draft) => {
                 const count = Number(draft.trim());
                 if (draft.trim() !== '' && Number.isSafeInteger(count) && count >= 0
-                  && count !== detail.content.retainPreviousDeployments) {
+                  && count !== content.retainPreviousDeployments) {
                   void change.press(() => editing.actions.updateEnvironment(detail.environment,
                     { retainPreviousDeployments: count }), 'rollout');
                 }
                 // The settled Environment re-read replaces this value.
-                return String(detail.content.retainPreviousDeployments);
+                return String(content.retainPreviousDeployments);
               }}
             />
           ) : (
@@ -709,7 +710,7 @@ function EnvironmentCheckRows(props: SectionProps) {
   const environmentId = props.detail.environment.id;
   const shared = useSharedServiceChecks(props.lifetime ?? null, environmentId,
     props.demand.mounted && props.demand.visible && props.demand.focused,
-    props.environmentTitle(environmentId) ?? props.detail.content.name);
+    props.environmentTitle(environmentId) ?? props.detail.content?.name ?? environmentId);
   return (
     <>
       <SavedCheckRows {...props} />

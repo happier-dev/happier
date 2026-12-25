@@ -127,6 +127,8 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         if (existing?.scope === scope) return existing.promise;
         const controller = new AbortController();
         const original = now.base;
+        const { content } = original;
+        if (!content) return rejected('deployment_content_unavailable');
         const originalBindings = bindingsOf(original, now.options.bindingTarget);
         const previous = new Map(originalBindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
         const next = new Set(now.bindings.map(environmentSecretBindingIdentityV1));
@@ -141,10 +143,10 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         const patch = { set, remove, ...(providerVariables ? { providerVariables } : {}) };
         const savedBindings = applyEnvironmentSecretBindingsPatchV1(originalBindings, patch, randomUUID)
             .filter(binding => binding.purpose !== 'variable' || !providerVariables?.keepTheirs.includes(binding.name));
-        const committed = now.options.bindingTarget === 'previewTemplate' && original.content.previewTemplate
-            ? { ...original.content, previewTemplate: { ...original.content.previewTemplate,
+        const committed = now.options.bindingTarget === 'previewTemplate' && content.previewTemplate
+            ? { ...content, previewTemplate: { ...content.previewTemplate,
                 bindingBlueprints: savedBindings.filter(binding => binding.purpose === 'variable') } }
-            : { ...original.content, bindings: savedBindings };
+            : { ...content, bindings: savedBindings };
         const requested = original.environment;
         const commit = now.options.setBindings;
         const promise = Promise.resolve().then(async () => {

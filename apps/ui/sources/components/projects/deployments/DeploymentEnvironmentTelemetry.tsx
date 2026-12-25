@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DeploymentEnvironmentReadDetailV1, DeploymentReceiptReadDetailV1, DeploymentReadControllerV1,
     DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -122,8 +123,7 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
         fact.phase === 'runtime' && fact.name === 'OTEL_EXPORTER_OTLP_HEADERS' && fact.status === 'redeploy_required'))
         || (managedCredential !== undefined && runningBindings !== undefined && (
             !runningCredential
-            || runningCredential.source.ref !== managedCredential.source.ref
-            || runningCredential.source.resourceRevision !== managedCredential.source.resourceRevision
+            || !sameStrictJsonValue(runningCredential.source, managedCredential.source)
         ));
     const sampling = React.useMemo(() => members?.flatMap(member => {
         const version = detail.memberVersions[member.machineId];

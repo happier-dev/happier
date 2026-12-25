@@ -2190,7 +2190,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Where a platform's deploys come from: one of the person's Machines, or the Home (no Machine, around the clock).
     const deployMachines = machines.map(machine => ({ id: machine.id, name: getMachineDisplayName(machine, allMachines ?? []),
       online: answers(machine) }));
-    const deployFromField = homeDeployOffered && homeOffer.kind !== 'unavailable' ? (
+    const deployFromField = homeDeployOffered ? (
       <CorePluginUiPresentationScope>
         <LookedAfterByField testID="project-deployments.draft.deploysFrom" purpose="platformDeploy" offer={homeOffer}
           label={t('projects.deployments.platformLink.deploysFrom')} machines={deployMachines} canControlPower={false}
@@ -2822,7 +2822,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       // The runtime line already says where the code comes from; this row is the Machine that reaches the platform (R5 E11).
       ...(onPlatform && (chosen || homeDeploys) && platformTarget ? [{ key: 'deploysFrom', label: t('newApp.deploy.detailsReachesFrom', {
         platform: resolveQualifiedConnectedServiceRegistryDisplayName(serviceRegistry, platformTarget.service, t, localizePluginText) }),
-        value: homeDeploys && homeOffer.kind !== 'unavailable' ? <FieldValue value={homeOffer.homeName} />
+        value: homeDeploys ? <FieldValue value={homeOffer.homeName} />
           : chosen ? <FieldValue mark={machineMark} value={machineName(chosen.id)} /> : null }] : []),
       // The platform's own words on what making this resource means (a Pages source is final at creation).
       ...(setupProviderNotice && platformTarget ? [{ key: 'notice', label: platformTarget.title,

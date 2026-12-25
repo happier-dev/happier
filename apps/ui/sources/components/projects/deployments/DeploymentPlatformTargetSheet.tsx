@@ -952,9 +952,9 @@ export function DeploymentPlatformTargetEditor(
         ...(resourceTitle ? { title: resourceTitle } : {}),
       });
       // This sheet is the person's confirmation of the exact Link and any reviewed grant.
-      const result = installedGrant
-        ? await installedGrant.link((requestKey, signal) => actions.link({ ...input, requestKey }, { confirmed: true, signal }), outcome.provider)
-        : await actions.link(input, { confirmed: true });
+      const result = await (installedGrant
+        ? installedGrant.link((requestKey, signal) => actions.link({ ...input, requestKey }, { confirmed: true, signal }), outcome.provider)
+        : actions.link(input, { confirmed: true }));
       if (result.ok) {
         onClose();
         return;
@@ -1327,7 +1327,7 @@ export function DeploymentPlatformTargetEditor(
     setCursors({});
     resetFrom();
   });
-  const accountChooser = installedGrant || connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody ? (
+  const accountChooser = installedGrant || connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody && projectSourceId ? (
       privateCheckUnavailable === null ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
           disabled={busy !== null} title={privateCheck} onPress={() => {

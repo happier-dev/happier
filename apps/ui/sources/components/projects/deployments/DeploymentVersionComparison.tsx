@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DeploymentEnvironmentDefinitionV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentReceiptReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { deploymentRevisionLabelV1, type DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
@@ -20,7 +21,8 @@ import { storedComposeDocumentText } from './storedComposeDocumentText';
 import { useDeploymentRepositoryComparison, type DeploymentRepositoryComparisonInput, type DeploymentRepositoryComparisonState } from './useDeploymentRepositoryComparison';
 
 type Props = Readonly<{
-  source: DeploymentSourceIntentV1;
+  /** A deploy through the Git provider records the reference it asked for; the revision says what it built. */
+  source: DeploymentSourceIntentV1 | NonNullable<NonNullable<DeploymentReceiptReadDetailV1['content']>['sourceIntent']>;
   current: DeploymentEnvironmentDefinitionV1 | null;
   revision: DeploymentReviewRevisionV1 | null;
   workspaceRef?: WorkspaceRefV1 | null;
@@ -42,7 +44,7 @@ export function DeploymentVersionComparison(props: Props) {
     <Item testID="project-deployments.comparison.status" title={t('common.unknown')} showChevron={false} />
   </ItemGroup>;
   return <RepositoryComparison key={`${props.serverId}:${props.accountId}:${props.source.projectSourceId}:${props.source.sourceRevision}:${props.revision.sha}:${props.workspaceRef?.id}:${props.workspaceRef?.source?.sourceId}:${props.workspaceRef?.source?.revision}:${props.current?.kind === 'repository' ? props.current.ref : ''}`}
-    {...props} source={{ ...props.source, sha: props.revision.sha }} />;
+    {...props} source={{ projectSourceId: props.source.projectSourceId, sourceRevision: props.source.sourceRevision, sha: props.revision.sha }} />;
 }
 
 function StoredDefinitionHistory(props: Readonly<{
