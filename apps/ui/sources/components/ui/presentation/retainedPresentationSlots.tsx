@@ -10,7 +10,7 @@ import { useRetainedDestinationNode } from '@/components/appShell/workspace/Dest
 import { useRetainedDetailsTabNode } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { RightSidebarActionsContext } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { SessionCockpitBottomChromeHeightContext, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { RetainedPresentationEntryLifetime } from './retainedPresentationEntryLifetime';
+import { RetainedPresentationEntryLifetime, RetainedPresentationInlineLifetime } from './retainedPresentationEntryLifetime';
 import { intersectRetainedPresentationRects, observeWebRetainedPresentationLayout, readWebRetainedPresentationGeometry } from './retainedPresentationGeometry';
 import { requireReactDOM } from '@/utils/web/reactDomCjs';
 import { RetainedPresentationSlotGeometryProvider } from './retainedPresentationSlotGeometry';
@@ -812,7 +812,7 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
     }, [portalActive, onPortalActiveChange]);
 
     if (!portalActive) {
-        return <>{focusEligibleChildren}</>;
+        return <RetainedPresentationInlineLifetime>{focusEligibleChildren}</RetainedPresentationInlineLifetime>;
     }
     return (
         <View

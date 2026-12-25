@@ -262,6 +262,30 @@ describe('retained Browser through the external plugin-UI Action API', () => {
         await screen.unmount();
     });
 
+    it('keeps the Browser in its viewer frame while the pane beside it shows something other than a page', async () => {
+        const pane: { current?: AppPaneScopeApi } = {};
+        const store = createRetainedPresentationSlotsStore();
+        function Viewer(props: Readonly<{ shown: boolean }>) {
+            pane.current = useAppPaneScope('session:viewer');
+            return props.shown ? <RetainedPresentationSlotBinder slotId="viewer-slot">
+                <BrowserScopedWorkspace scopeId="session:viewer" openScope="sessionMobile" platform="web"
+                    scope={{ kind: 'session', sessionId: 'session-1', serverId: connection!.serverId }}
+                    localServicePreviewServerId={connection!.serverId} presentation="viewer" keepAliveAboveRouter={false} />
+            </RetainedPresentationSlotBinder> : null;
+        }
+        const render = (shown: boolean) => <AppPaneProvider><RetainedPresentationSlotsProvider store={store}>
+            <Viewer shown={shown} />
+        </RetainedPresentationSlotsProvider></AppPaneProvider>;
+        const screen = await renderScreen(render(false));
+        await act(async () => pane.current!.openDetailsTab({ key: 'file:readme', kind: 'file', title: 'README.md',
+            resource: { path: 'README.md' } }, { intent: 'pinned' }));
+        await screen.update(render(true));
+        await flushHookEffects();
+        expect(store.getPortalSnapshot().map(entry => entry.slotId)).toEqual(['viewer-slot']);
+        expect(screen.findByType(BrowserShell)).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('keeps the registered phone preview and access while hidden, and releases demand on Close', async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !connection) throw new Error('Expected Account');

@@ -17,6 +17,13 @@ export function RetainedPresentationEntryLifetime(props: React.PropsWithChildren
     </RetainedPresentationEntryRetirementContext.Provider>;
 }
 
+/** A body drawn in place inside a retained one owns no entry: its ended tab must not remove the frame around it. */
+export function RetainedPresentationInlineLifetime(props: React.PropsWithChildren): React.ReactElement {
+    return <RetainedPresentationEntryRetirementContext.Provider value={null}>
+        {props.children}
+    </RetainedPresentationEntryRetirementContext.Provider>;
+}
+
 export function useRetainedPresentationEntryRetirement(): (() => void) | null {
     return React.useContext(RetainedPresentationEntryRetirementContext);
 }
