@@ -530,10 +530,15 @@ describe('exact workspace commit plans', () => {
         expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
         expect(screen.findByTestId('commit-proposal-notify')).toBeTruthy();
         expect(screen.findByTestId('notify-run-terminal-cancel:commit-plan-generator')).toBeTruthy();
-        expect(screen.root.findByType(RunWorkNotifications)).toBe(notification);
         expect(screen.root.findByType(RunWorkNotifications).props.source).toEqual(sourceIdentity);
         expect(screen.root.findByType(RunWorkNotifications).props.selectedOutput).toEqual(outputIdentity);
-        const complete = outputAt(3, 'complete');
+        // The row leaves the state card with the first group, then stays mounted while more arrive.
+        const besideGroups = screen.root.findByType(RunWorkNotifications);
+        const writingMore = outputAt(3, 'writing');
+        boundary.saved = writingMore;
+        await act(async () => applySavedScmDiffSummaryResult(requestKey, writingMore));
+        expect(screen.root.findByType(RunWorkNotifications)).toBe(besideGroups);
+        const complete = outputAt(4, 'complete');
         boundary.saved = complete;
         await act(async () => applySavedScmDiffSummaryResult(requestKey, complete));
         expect(screen.findByTestId('commit-group:g1')).toBeTruthy();
