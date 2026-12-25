@@ -305,7 +305,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     account, service, firstRevision, secondRevision, thirdRevision, now,
     acquireRefreshLease, mutateCredential, mutateCredentialHealth, readCredential, getAccountEncryptionMode,
     /** What the Home stores for an account when nobody on this machine is told about it. */
-    storeHealth(accountId: string, status: 'connected' | 'needs_reauth') {
+    storeHealth(accountId: string, status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable') {
       const health: ConnectedServiceCredentialHealthV1 = { v: 1, status, reconnectRequired: status === 'needs_reauth' };
       if (accountId === backupAccount.accountId) {
         backupCredential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...backupCredential, health });

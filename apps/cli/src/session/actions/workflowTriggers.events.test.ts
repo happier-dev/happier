@@ -19,6 +19,7 @@ import {
   type AutomationPluginEventDefinitionTrigger,
   type AutomationTriggerDefinitionBindingV1,
 } from '@happier-dev/protocol';
+import { AutomationTriggerEventDeclarationsRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { getRandomBytes } from '@/api/encryption';
 import { createCliWorkflowTriggerActions } from './workflowTriggers';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -40,6 +41,10 @@ function sourceConfigObject(value: unknown): Readonly<Record<string, unknown>> {
 
 const network = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn() }));
 // HTTP is the external boundary; authoring and crypto remain real.
+/** The Home answers a new Event trigger's save with the current declaration of that Event. */
+const readEventDeclarations = (body: unknown) => body && typeof body === 'object' && 'triggerEventDeclarations' in body
+  ? { triggerEvents: AutomationTriggerEventDeclarationsRequestSchema.parse(body).triggerEventDeclarations
+    .map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) } : null;
 vi.mock('@/api/client/credentialAxios', () => ({ default: { get: network.get, post: network.post, request: network.request } }));
 
 const secret = new Uint8Array(32).fill(9);
@@ -72,8 +77,8 @@ describe('configured Event source writer consistency', () => {
           ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) : null,
         updatedAt: 1 } };
     });
-    network.post.mockImplementation(async () => ({ status: 200,
-      data: { automations: [...rows.values()], nextCursor: null } }));
+    network.post.mockImplementation(async (_url: string, body: unknown) => ({ status: 200,
+      data: readEventDeclarations(body) ?? { automations: [...rows.values()], nextCursor: null } }));
     const storedTrigger = (automationId: string, triggerId: string, revision: number,
       trigger: ReturnType<typeof AutomationDefinitionCreateRequestSchema.parse>['triggers'][number]['trigger']) => {
       if (trigger.kind !== 'pluginEvent') throw new Error('Expected Event fixture');
@@ -218,7 +223,7 @@ describe('configured Event source writer consistency', () => {
       expect(network.request.mock.calls.filter(([input]) => input.method === 'GET')).toHaveLength(0);
       expect(network.get.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v3/automations'))).toHaveLength(0);
       expect(network.post).toHaveBeenCalledTimes(1);
-      expect(network.post).toHaveBeenCalledWith('https://source.example/v3/automations/query',
+      expect(network.post).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/source\.example\/v3\/automations\/query(?:\?|$)/u),
         expect.objectContaining({ details: true, limit: 100 }), expect.objectContaining({
           headers: expect.objectContaining({ Authorization: 'Bearer token' }),
         }));
@@ -453,8 +458,8 @@ describe('Workflow trigger encrypted Event HTTP authoring', () => {
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
         updatedAt: 1 } };
     });
-    network.post.mockImplementation(async () => ({ status: 200,
-      data: { automations: stored ? [stored] : [], nextCursor: null } }));
+    network.post.mockImplementation(async (_url: string, body: unknown) => ({ status: 200,
+      data: readEventDeclarations(body) ?? { automations: stored ? [stored] : [], nextCursor: null } }));
     network.request.mockImplementation(async ({ method, data }: { method: string; data?: unknown }) => {
       if (method === 'GET') return { status: 200, data: stored };
       if (method === 'POST') {
@@ -532,8 +537,8 @@ describe('Workflow trigger encrypted Event HTTP authoring', () => {
       return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint), updatedAt: 1 } };
     });
-    network.post.mockImplementation(async () => ({ status: 200,
-      data: { automations: row ? [row] : [], nextCursor: null } }));
+    network.post.mockImplementation(async (_url: string, body: unknown) => ({ status: 200,
+      data: readEventDeclarations(body) ?? { automations: row ? [row] : [], nextCursor: null } }));
     expect((await actions.list({ scope: 'account_inline' })).sets).toEqual([result.set]);
     const paused = await actions.update({ automationId: result.set.automationId, expectedRevision: 1, patch: { enabled: false } });
     expect(paused.set).toMatchObject({ enabled: false, observationOnly: { kind: 'observationOnly' } });

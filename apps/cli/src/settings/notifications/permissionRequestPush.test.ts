@@ -89,11 +89,12 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
     });
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
+    // A push shows on a locked phone: without a chosen preview it names neither the Session's title nor the tool.
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Fix prod issue',
-      'Claude asks permission to use Read',
+      'Session s1',
+      'Claude asks for permission',
       expect.objectContaining({ sessionId: 's1', requestId: 'p1' }),
-      { sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' },
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     );
   });
 
@@ -157,7 +158,8 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
         attentionState: 'permission_required',
       },
     });
-    expect(request?.contentState?.previewText).toContain('git status --short && echo secret-token');
+    // The command appears only for a person who chose to see previews.
+    expect(JSON.stringify(request)).not.toContain('secret-token');
   });
 
   it('redacts non-Axios push errors before logging', async () => {
@@ -187,7 +189,7 @@ describe('sendPermissionRequestPushNotificationAsync', () => {
       ) ?? [];
       expect(logged).toEqual(expect.objectContaining({
         name: 'Error',
-        message: 'request failed for https://push.example.test/v1/send Authorization: <redacted>',
+        message: 'request failed for https://push.example.test/v1/send Authorization=[redacted]',
       }));
       expect(JSON.stringify(logged)).not.toContain('SUPER_SECRET_PASSWORD');
       expect(JSON.stringify(logged)).not.toContain('token=secret');

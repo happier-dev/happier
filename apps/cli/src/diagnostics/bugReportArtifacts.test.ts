@@ -50,6 +50,8 @@ vi.mock('@/configuration', () => ({
     get settingsFile() { return join(checkpointFixture.homeDir, 'settings.json'); },
     activeServerId: 'cloud',
     serverUrl: 'https://api.happier.dev',
+    apiServerUrl: 'https://api.happier.dev',
+    organizationPolicy: { status: 'absent' },
     publicServerUrl: 'https://api.happier.dev',
     webappUrl: 'https://app.happier.dev',
     logsDir: '/path/that/does/not/exist',

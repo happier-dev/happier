@@ -66,6 +66,9 @@ function harness(options: { changed?: boolean; assets?: boolean; lostReply?: boo
     return { ...transport, dependencies };
 }
 
+/** Git takes per-command configuration (`-c name=value`) before the subcommand. */
+const isPush = (args: readonly string[]) => args.includes('push') && !args.includes('remote');
+
 async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: boolean; failRefresh?: boolean } = {}) {
     const directory = createHappierTempDir({ purpose: 'plugin-publish-source' });
     onTestFinished(() => removeHappierTempDirAsync(directory));
@@ -91,7 +94,7 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
         if (args[0] === 'config') return args.includes('--list') ? response() : response('', 1);
         if (args[0] === 'remote' && args.includes('get-url')) return response('https://github.com/acme/widgets.git\n');
         if (args[0] === 'remote' && args.includes('-v')) return response('origin\tgit@github.com:Acme/Widgets.git (fetch)\norigin\tgit@github.com:Acme/Widgets.git (push)\n');
-        if (args[0] === 'push') { pushed = true; return options.failPush ? response('', 128, 'fatal: unable to access remote: Could not resolve host: private-host') : response(); }
+        if (isPush(args)) { pushed = true; return options.failPush ? response('', 128, 'fatal: unable to access remote: Could not resolve host: private-host') : response(); }
         if (args[0] === 'add') return response('', options.failSelectedAdd ? 1 : 0, 'selected path unavailable');
         return response();
     };
@@ -201,9 +204,9 @@ describe('optional plugin GitHub publication through existing release owners', (
             ...h.dependencies, executeScm: source.executeScm });
         expect(result).toMatchObject({ status: 'partial', pushed: true, phase: 'release' });
         expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
-        const pushes = source.commands.filter(command => command.args[0] === 'push');
+        const pushes = source.commands.filter(command => isPush(command.args));
         expect(pushes).toHaveLength(1);
-        expect(pushes[0]!.args.filter(argument => !argument.startsWith('-'))).toEqual(['push', 'origin', 'main']);
+        expect(pushes[0]!.args.slice(pushes[0]!.args.indexOf('push')).filter(argument => !argument.startsWith('-'))).toEqual(['push', 'origin', 'main']);
         expect(pushes.some(command => command.args.some(argument => argument.startsWith('--force')))).toBe(false);
         expect(await readFile(join(source.directory, 'unrelated.txt'), 'utf8')).toBe('uncommitted work');
     });
@@ -246,7 +249,7 @@ describe('optional plugin GitHub publication through existing release owners', (
         const selectedAdds = source.commands.filter(command => command.args[0] === 'add');
         expect(selectedAdds.map(command => command.args)).toEqual([['add', '-A', '--', ':(literal)src/plugin.ts']]);
         expect(selectedAdds[0]?.env?.GIT_INDEX_FILE).toBeTruthy();
-        expect(source.commands.filter(command => command.args[0] === 'push')).toHaveLength(0);
+        expect(source.commands.filter(command => isPush(command.args))).toHaveLength(0);
         expect(h.requests).toHaveLength(0);
         expect(await readFile(join(source.directory, 'unrelated.txt'), 'utf8')).toBe('uncommitted work');
     });

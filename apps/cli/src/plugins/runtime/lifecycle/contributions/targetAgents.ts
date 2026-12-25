@@ -1323,7 +1323,10 @@ function createLease(params: Readonly<{
             occurrenceId: params.occurrenceId,
             correlationId: randomUUID(),
             cwd,
-            environment: { ...resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()), ...environmentVariables },
+            // Every poll of an Agent's list passes here: the frozen values are copied only for a launch that adds some.
+            environment: environmentVariables
+                ? { ...resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()), ...environmentVariables }
+                : resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()),
             ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
             ...(selectedHttpPurposeOwner ? { selectedHttpPurposeOwner } : {}),
             ...(approvalContext ? { approvalContext } : {}),

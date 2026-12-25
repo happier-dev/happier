@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { putSystemctlOnPath } from '@/testkit/process/serviceManagerCommand';
 
 const spawnSyncMock = vi.fn();
 
@@ -15,7 +16,10 @@ vi.mock('./commandExistsInPath', () => ({
 }));
 
 describe('runDaemonServiceCommands', () => {
+  let systemctl: ReturnType<typeof putSystemctlOnPath>;
+  beforeEach(() => { systemctl = putSystemctlOnPath(); });
   afterEach(() => {
+    systemctl.restore();
     spawnSyncMock.mockReset();
     vi.restoreAllMocks();
     delete process.env.HAPPIER_DAEMON_SERVICE_COMMAND_TIMEOUT_MS;

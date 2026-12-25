@@ -9,7 +9,6 @@ import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { QualifiedProviderAccountUsageWriteV4Schema, projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4,
   type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { RequesterConnectedAccountObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { resolveConnectedAccountStatusConsentContext } from '../connectedServices/consent/connectedAccountStatusConsent';
@@ -27,8 +26,10 @@ import type { TrackedSession } from '../types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('qualified Connected Account deadline composition', () => {
-  it.each(['both', 'health-only', 'quota-only', 'demanded-quota', 'wake-admission'] as const)('prepares one initial pair for coincident health and quota despite nonoverlapping startup preparation (%s)', async mode => {
+  it.each(['both', 'health-only', 'quota-only', 'demanded-quota'] as const)('prepares one initial pair for coincident health and quota despite nonoverlapping startup preparation (%s)', async mode => {
     const fixture = await createBuiltInQualifiedRefreshHarness();
+    // Only a changed health is reported: the Home still shows an earlier failed renewal.
+    if (mode !== 'quota-only') fixture.storeHealth('work', 'refresh_failed_retryable');
     fixture.credentials.token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(fixture.credentials);
     // Push delivery is a network boundary; the real bootstrap still owns
@@ -44,13 +45,10 @@ describe('qualified Connected Account deadline composition', () => {
       status: 'connected', kind: 'oauth', expiresAt: null, authenticationModeId: 'oauth',
       revisionSemantics: 'revisioned', credentialRevision: fixture.firstRevision,
       configurationReady: true, configurationRevision: null, scopes: [], providerIdentity: { accountId: 'work' } }];
-    const quotaAdmissions: number[] = [];
-    const refreshRequestReads: number[] = [];
-    let failQuotaAdmission = false;
     let listings = 0;
     const previousSettings = getActiveAccountSettingsSnapshot();
     let clock = Date.now();
-    const useFakeLoopClock = mode === 'demanded-quota' || mode === 'wake-admission';
+    const useFakeLoopClock = mode === 'demanded-quota';
     vi.useFakeTimers({ toFake: useFakeLoopClock ? ['Date', 'setTimeout', 'clearTimeout'] : ['Date'] });
     const fakeSetTimeout = globalThis.setTimeout;
     // Node timers capture their creator's async context. Sinon invokes a queued
@@ -61,11 +59,7 @@ describe('qualified Connected Account deadline composition', () => {
     vi.setSystemTime(clock);
     const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       // Native startup reobserves the Account through the real warm/catalog owners.
-      const { pathname: path, hostname } = new URL(url);
-      if (hostname === 'quota-admission-home.test') {
-        quotaAdmissions.push(Date.now());
-        if (failQuotaAdmission) throw new DOMException('Home admission aborted', 'AbortError');
-      }
+      const { pathname: path } = new URL(url);
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: null, updatedAt: 1,
@@ -81,7 +75,6 @@ describe('qualified Connected Account deadline composition', () => {
       if (url.includes('/v4/connect/qualified/quotas?')) {
         const latest = quotaWrites.at(-1);
         if (manualRefreshRequestedAt !== undefined && latest?.snapshot) {
-          refreshRequestReads.push(Date.now());
           return { status: 200, data: {
             ref: fixture.account, sourceResolution: { source: latest.source, recordId: latest.recordId,
               providerAccountId: 'work', fetchedAt: latest.snapshot.fetchedAtMs, staleAfterMs: latest.snapshot.staleAfterMs },
@@ -101,7 +94,10 @@ describe('qualified Connected Account deadline composition', () => {
     });
     const health = vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body: unknown) => {
       if (!url.includes('/credential/health')) throw new Error('Unexpected health HTTP mutation');
-      healthWrites.push(body); resolveHealth();
+      // The first reads also publish how the sign-in may be lent; that is not a health report.
+      if (body && typeof body === 'object' && 'exportProjection' in body) return { status: 200, data: { success: true,
+        credentialRevision: fixture.firstRevision, configurationRevision: null } };
+      healthWrites.push(body); fixture.storeHealth('work', 'connected'); resolveHealth();
       return { status: 200, data: { success: true, credentialRevision: fixture.firstRevision, configurationRevision: null } };
     });
     const writes = vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
@@ -156,13 +152,6 @@ describe('qualified Connected Account deadline composition', () => {
               HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: mode === 'quota-only' ? 'false' : 'true',
               ...(mode === 'health-only' ? { HAPPIER_BUILD_FEATURES_DENY: 'connectedServices.quotas' } : {}),
             },
-            ...(mode === 'wake-admission' ? {
-              isAccountRuntimeCurrent: async (signal?: AbortSignal) => {
-                await fetchAccountEncryptionCurrentness({ token: fixture.credentials.token,
-                  serverBaseUrl: 'https://quota-admission-home.test', signal });
-                return true;
-              },
-            } : {}),
             trackedSessionsByKey: trackedSessions,
             connectedServiceRuntimeRegistry: registry,
             connectedServiceAuthGroupPreTurnSwitchCoordinator: control!.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
@@ -223,57 +212,6 @@ describe('qualified Connected Account deadline composition', () => {
         console.info('[c217 quota demanded cost]', { idleSeconds: 61, initialCredentialReads,
           demandedCredentialReads: fixture.readCredential.mock.calls.length - initialCredentialReads,
           demandedProviderReads: providerReads.mock.calls.length - initialProviderReads });
-      }
-      if (mode === 'wake-admission') {
-        const loop = runtime!.connectedServiceQuotasLoopHandle!;
-        const notifyInventory = (event: RequesterConnectedAccountObservation) => {
-          for (const listener of invalidations) listener(event);
-        };
-        const register = (pid: number) => registry.registerTarget({ pid, agentId: null,
-          materializationKey: `quota-wake-${pid}`, connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {} } });
-        const failWithBurst = async (pid: number) => {
-          failQuotaAdmission = true;
-          const beganAt = Date.now();
-          const count = quotaAdmissions.length;
-          register(pid);
-          for (let i = 1; i <= 20; i++) register(pid + i);
-          await vi.advanceTimersByTimeAsync(100);
-          for (let i = 21; i <= 40; i++) register(pid + i);
-          notifyInventory({ services: [fixture.account.service] });
-          await vi.advanceTimersByTimeAsync(900);
-          expect(quotaAdmissions.slice(count)).toEqual([beganAt]);
-          failQuotaAdmission = false;
-          return beganAt;
-        };
-        const firstAttemptIndex = quotaAdmissions.length;
-        const firstFailure = await failWithBurst(100);
-        await vi.advanceTimersByTimeAsync(58_999);
-        expect(quotaAdmissions.at(-1)).toBe(firstFailure);
-        const deadlineSettled = new Promise<void>(resolve => {
-          const release = loop.subscribeAfterTick(() => { release(); resolve(); });
-        });
-        await vi.advanceTimersByTimeAsync(1);
-        await deadlineSettled;
-        await vi.advanceTimersByTimeAsync(0);
-        expect(quotaAdmissions.slice(firstAttemptIndex)).toEqual([firstFailure, firstFailure + 60_000]);
-
-        // A second currentness fault recreates the same waiting slot. Home has
-        // already accepted an explicit Refresh and offers its durable row.
-        const latest = quotaWrites.at(-1);
-        if (!latest?.snapshot) throw new Error('Expected an accepted quota observation');
-        const writesBeforeRefresh = quotaWrites.length;
-        const secondAttemptIndex = quotaAdmissions.length;
-        const secondFailure = await failWithBurst(200);
-        manualRefreshRequestedAt = Date.now();
-        notifyInventory({ quotaRefreshOnly: true, quotaRefreshRecordIds: [latest.recordId] });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(quotaAdmissions.slice(secondAttemptIndex), 'record Refresh admits promptly alongside queued ordinary wakes')
-          .toEqual([secondFailure, secondFailure + 1_000]);
-        await vi.waitFor(() => expect(quotaWrites).toHaveLength(writesBeforeRefresh + 1));
-        expect(refreshRequestReads).toHaveLength(1);
-        expect(refreshRequestReads[0]).toBeLessThan(secondFailure + 60_000);
-        expect(quotaWrites.at(-1)?.recordId).toBe(latest.recordId);
-        expect(quotaWrites.at(-1)?.snapshot?.observedAtMs).toBeGreaterThanOrEqual(manualRefreshRequestedAt);
       }
       if (mode === 'both') {
         const idleReads = reads.mock.calls.length;

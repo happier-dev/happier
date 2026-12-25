@@ -122,8 +122,9 @@ describe('public Settings reset parity', () => {
   it('covers the authored Source control catalog and keeps saved results at their Machine owner', async () => {
     const uiHost = uiHarness.createSettingsResetParityHost({ initial: {}, mutationSnapshot: {}, mutationServices: services });
     const anchorFor = (id: string) => id === 'askWithoutSessionTarget' ? `files.${id}` : `sourceControl.${id}`;
-    expect([...Object.keys(values).map(anchorFor), 'sourceControl.savedWalkthroughs', 'sourceControl.aiSuggestionsUsage',
-      'files.trackAgentEdits', 'files.imageBackground'].sort())
+    // The model for commit messages is set on the background tasks page; its address stayed the same.
+    expect([...Object.keys(values).filter(id => id !== 'commitMessageAgent').map(anchorFor), 'sourceControl.savedWalkthroughs',
+      'sourceControl.aiSuggestionsUsage', 'sourceControl.gitIdentity', 'files.trackAgentEdits', 'files.imageBackground'].sort())
       .toEqual([...uiHost.sourceControlAnchors].sort());
     const cli = executor(createCliSettingsDeclarationAction({}));
     const authoredAnchors = new Set(uiHost.sourceControlAnchors);
@@ -266,6 +267,7 @@ describe('public Settings reset parity', () => {
     // HTTP is the persistence boundary. CLI admission, schema validation and CAS retry remain real.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
       throw new Error(`Unexpected HTTP read: ${url}`);
     });
