@@ -698,7 +698,7 @@ it('continues a healthy Home with older Active Sessions while another Home remai
         stopConcurrentCache = stopConcurrentSessionCacheSync;
 
         const screen = await renderMountedCurrentUiContext(
-            <DestinationInstanceHost tabId="sessions-continuation" ref={view} pathname="/sessions" focused visible stackOwned>
+            <DestinationInstanceHost tabId="sessions-continuation" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
@@ -796,7 +796,7 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
         const home = homes.homes.main;
         if (!home) throw new Error('The Run continuation Home must be available');
         const screen = await renderMountedCurrentUiContext(
-            <DestinationInstanceHost tabId="sessions-run-continuation" ref={view} pathname="/sessions" focused visible stackOwned>
+            <DestinationInstanceHost tabId="sessions-run-continuation" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
@@ -1132,7 +1132,7 @@ it.each([
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { default: SessionsRoute } = await import('@/app/(app)/sessions');
         const screen = await renderMountedCurrentUiContext(
-            <DestinationInstanceHost tabId="sessions-empty-active" ref={view} pathname="/sessions" focused visible stackOwned>
+            <DestinationInstanceHost tabId="sessions-empty-active" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
@@ -1205,7 +1205,7 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
         const { default: SessionsRoute } = await import('@/app/(app)/sessions');
         const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
         const screen = await renderMountedCurrentUiContext(
-            <DestinationInstanceHost tabId="sessions-phone-active" ref={view} pathname="/sessions" focused visible stackOwned>
+            <DestinationInstanceHost tabId="sessions-phone-active" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
@@ -1397,7 +1397,7 @@ it('keeps Library work scoped to the visible Session when Home rows stream', asy
         const filterReads = vi.spyOn(filterModule, 'useSessionListViewFilterController');
         const { default: SessionsRoute } = await import('@/app/(app)/sessions');
         const screen = await renderMountedCurrentUiContext(
-            <DestinationInstanceHost tabId="sessions-locality" ref={view} pathname="/sessions" focused visible stackOwned>
+            <DestinationInstanceHost tabId="sessions-locality" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );

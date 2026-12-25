@@ -221,7 +221,9 @@ describe('focused browser Iroh re-lease', () => {
         expect(await settlement).toEqual({ ok: true });
         await expect(incumbent(observationPath, undefined, { retry: 'none' }))
             .rejects.toMatchObject({ name: 'StaleServerGenerationError' });
-        expect(released).toEqual(['lease-1']);
+        // Background reads acquire and release leases of their own; the connection's lease is now the second one.
+        expect(released).toContain('lease-1');
+        expect(released).not.toContain('lease-2');
         const readsBefore = requests.length;
         await expect(getSyncSingleton().refreshMachines()).resolves.toBeUndefined();
         expect(requests.slice(readsBefore)).toContainEqual({ lease: 'lease-2', path: '/v1/machines' });

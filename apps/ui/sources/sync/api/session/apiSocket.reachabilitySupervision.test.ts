@@ -9,6 +9,25 @@ vi.mock('socket.io-client', async () => {
     return { io: () => createSocketIoBoundaryStub().socket };
 });
 
+/**
+ * The real owners, to replace single functions with `vi.spyOn`. A `vi.doMock` that spreads the original of these can't
+ * do that: loading the original loads `apiSocket` through the import cycle, which then keeps the real functions.
+ */
+async function loadConnectionOwners() {
+    vi.doUnmock('@/sync/domains/server/serverRuntime');
+    vi.doUnmock('@/sync/domains/server/serverProfiles');
+    vi.doUnmock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+    vi.doUnmock('@/auth/storage/tokenStorage');
+    vi.doUnmock('@/utils/system/runtimeFetch');
+    return {
+        runtime: await import('@/sync/domains/server/serverRuntime'),
+        profiles: await import('@/sync/domains/server/serverProfiles'),
+        pool: await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool'),
+        storage: await import('@/auth/storage/tokenStorage'),
+        fetch: await import('@/utils/system/runtimeFetch'),
+    };
+}
+
 function createSocketStub() { return createSocketIoBoundaryStub().socket; }
 
 // Prepare the source graph before the per-case mock/connection lifecycle.
@@ -505,25 +524,12 @@ describe('apiSocket reachability supervision', () => {
     });
 
     it('keeps apiSocket.request pending until caller cancellation while Home is offline', async () => {
-        vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
-            ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
-            getActiveServerSnapshot: () => ({
-                serverId: 'server-a',
-                serverUrl: 'https://api.example.test',
-                kind: 'custom',
-                generation: 1,
-            }),
-        }));
-
-        vi.doMock('@/auth/storage/tokenStorage', async (importOriginal) => ({
-            ...await importOriginal<typeof import('@/auth/storage/tokenStorage')>(),
-            TokenStorage: {
-                getCredentialsForServerUrl: vi.fn(async () => ({ token: 'token-a', secret: 'secret-a' })),
-                getCredentials: vi.fn(async () => ({ token: 'token-a', secret: 'secret-a' })),
-                invalidateCredentialsTokenForServerUrl: vi.fn(async () => false),
-                invalidateCredentialsToken: vi.fn(async () => false),
-            },
-        }));
+        const owners = await loadConnectionOwners();
+        vi.spyOn(owners.runtime, 'getActiveServerSnapshot').mockReturnValue({
+            serverId: 'server-a', serverUrl: 'https://api.example.test', generation: 1,
+        });
+        vi.spyOn(owners.storage.TokenStorage, 'getCredentialsForServerUrl')
+            .mockResolvedValue({ token: 'token-a', secret: 'secret-a' });
 
         const runtimeFetchMock = vi.fn(async (input: RequestInfo | URL) => {
             const url = typeof input === 'string' ? input : String(input);
@@ -537,16 +543,7 @@ describe('apiSocket reachability supervision', () => {
             }
             return new Response(null, { status: 200, headers: new Headers() });
         });
-        vi.doMock('@/utils/system/runtimeFetch', () => {
-            // Named first so the getter's `this` is this object, not vi.doMock's Partial<unknown> factory type.
-            const mocked = {
-                runtimeFetch: runtimeFetchMock,
-                resetRuntimeFetch: () => {},
-                setRuntimeFetch: () => {},
-                get runtimeFetchManualResponse() { return this.runtimeFetch; },
-            };
-            return mocked;
-        });
+        owners.fetch.setRuntimeFetch(runtimeFetchMock);
 
         const { apiSocket } = await import('./apiSocket');
         vi.useFakeTimers();
@@ -668,40 +665,32 @@ describe('apiSocket reachability supervision', () => {
             publicServerUrl: null,
         };
 
-        function mockFocusedHomeRuntimeContext(params: Readonly<{ profile: Record<string, unknown> | null }> = { profile: irohProfile }): void {
-            vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
-                ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
-                getActiveServerSnapshot: () => currentSnapshot,
-            }));
-            vi.doMock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>();
-                return {
-                    ...actual,
-                    getServerProfileById: (id: unknown) => (
-                        params.profile && String(id) === params.profile.id ? params.profile : null
-                    ),
-                };
+        async function replaceConnectionOwners(params: Readonly<{ profile: Record<string, unknown> }>) {
+            const owners = await loadConnectionOwners();
+            const subscribeUrls: string[] = [];
+            const startParams: Array<Record<string, unknown>> = [];
+            const originListenerRef: { current: ((snapshot: Record<string, unknown>) => void) | null } = { current: null };
+            vi.spyOn(owners.pool, 'subscribeServerReachabilityState').mockImplementation((serverUrl) => {
+                subscribeUrls.push(serverUrl);
+                return () => {};
             });
+            vi.spyOn(owners.pool, 'startServerReachabilitySupervisor').mockImplementation(async (started) => {
+                startParams.push(started);
+            });
+            vi.spyOn(owners.runtime, 'getActiveServerSnapshot').mockImplementation(() => currentSnapshot as never);
+            vi.spyOn(owners.profiles, 'getServerProfileById').mockImplementation((id) => (
+                String(id) === params.profile.id ? params.profile as never : null
+            ));
+            vi.spyOn(owners.profiles, 'subscribeActiveServerRuntimeOrigin').mockImplementation((listener) => {
+                originListenerRef.current = listener as never;
+                return () => {};
+            });
+            vi.doMock('socket.io-client', () => ({ io: vi.fn(() => createSocketStub()) }));
+            return { subscribeUrls, startParams, originListenerRef };
         }
 
         it('keys focused reachability by the canonical Home URL with the verified Iroh origin as metadata', async () => {
-            const subscribeUrls: string[] = [];
-            const startParams: Array<Record<string, unknown>> = [];
-            vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
-                return {
-                    ...actual,
-                    subscribeServerReachabilityState: (serverUrl: string, _listener: (state: any) => void) => {
-                        subscribeUrls.push(serverUrl);
-                        return () => {};
-                    },
-                    startServerReachabilitySupervisor: async (params: Record<string, unknown>) => {
-                        startParams.push(params);
-                    },
-                };
-            });
-            vi.doMock('socket.io-client', () => ({ io: vi.fn(() => createSocketStub()) }));
-            mockFocusedHomeRuntimeContext();
+            const { subscribeUrls, startParams } = await replaceConnectionOwners({ profile: irohProfile });
 
             currentSnapshot = {
                 serverId: 'srv_home',
@@ -725,38 +714,11 @@ describe('apiSocket reachability supervision', () => {
         });
 
         it('waits for the verified runtime origin when public HTTPS contains embedded credentials', async () => {
-            const startParams: Array<Record<string, unknown>> = [];
-            const originListenerRef: { current: ((snapshot: Record<string, unknown>) => void) | null } = { current: null };
             const invalidPublicHttpsProfile = {
                 ...irohProfile,
                 publicServerUrl: 'https://admin:secret@public.example.test/api?source=descriptor#home',
             };
-            vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
-                return {
-                    ...actual,
-                    subscribeServerReachabilityState: (_serverUrl: string, _listener: (state: any) => void) => () => {},
-                    startServerReachabilitySupervisor: async (params: Record<string, unknown>) => {
-                        startParams.push(params);
-                    },
-                };
-            });
-            vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
-                ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
-                getActiveServerSnapshot: () => currentSnapshot,
-            }));
-            vi.doMock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>();
-                return {
-                    ...actual,
-                    getServerProfileById: (id: unknown) => (String(id) === 'srv_home' ? invalidPublicHttpsProfile : null),
-                    subscribeActiveServerRuntimeOrigin: (listener: (snapshot: Record<string, unknown>) => void) => {
-                        originListenerRef.current = listener;
-                        return () => {};
-                    },
-                };
-            });
-            vi.doMock('socket.io-client', () => ({ io: vi.fn(() => createSocketStub()) }));
+            const { startParams, originListenerRef } = await replaceConnectionOwners({ profile: invalidPublicHttpsProfile });
 
             // Foreground recovery starts from the suspended world: no published origin.
             currentSnapshot = {
@@ -798,34 +760,7 @@ describe('apiSocket reachability supervision', () => {
                 homeConnectionDescriptor: { ...irohProfile.homeConnectionDescriptor, canonicalServerUrl: 'http://127.0.0.1:3010' },
                 publicServerUrl: null,
             };
-            const startParams: Array<Record<string, unknown>> = [];
-            const originListenerRef: { current: ((snapshot: Record<string, unknown>) => void) | null } = { current: null };
-            vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
-                return {
-                    ...actual,
-                    subscribeServerReachabilityState: (_serverUrl: string, _listener: (state: any) => void) => () => {},
-                    startServerReachabilitySupervisor: async (params: Record<string, unknown>) => {
-                        startParams.push(params);
-                    },
-                };
-            });
-            vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
-                ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
-                getActiveServerSnapshot: () => currentSnapshot,
-            }));
-            vi.doMock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>();
-                return {
-                    ...actual,
-                    getServerProfileById: (id: unknown) => (String(id) === 'srv_home' ? loopbackProfile : null),
-                    subscribeActiveServerRuntimeOrigin: (listener: (snapshot: Record<string, unknown>) => void) => {
-                        originListenerRef.current = listener;
-                        return () => {};
-                    },
-                };
-            });
-            vi.doMock('socket.io-client', () => ({ io: vi.fn(() => createSocketStub()) }));
+            const { startParams, originListenerRef } = await replaceConnectionOwners({ profile: loopbackProfile });
 
             // Suspended: the canonical audience is this device's loopback URL, which is not
             // a network route to the Home. Supervision must wait for the verified origin.
