@@ -1053,6 +1053,46 @@ describe('native Codex attachment preparation', () => {
     }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
   });
 
+  it.each(['Session', 'Run'])('shows a prompt hook refusal in its own %s', async surface => {
+    const shown: unknown[] = [];
+    await withFixture(async ({ openConfiguredSession, openConfiguredRun, emitNotification }) => {
+      const session = await (surface === 'Session' ? openConfiguredSession() : openConfiguredRun());
+      const subscription = session.watch((event: AgentExecutionRunConversationEventV1 | AgentSessionRuntimeEvent) => {
+        if (surface === 'Run' && event.kind === 'transcript-message-committed') {
+          shown.push({ type: 'message', message: event.text });
+        }
+      });
+      try {
+        const result = await session.send({
+          inputIds: ['hook-input'],
+          input: { text: 'Start a review.' },
+          delivery: { kind: 'newTurn', turnId: 'hook-turn' },
+        });
+        expect(result.status).toBe('admitted');
+        const run = {
+          eventName: 'userPromptSubmit',
+          status: 'blocked',
+          entries: [
+            { kind: 'context', text: 'Private prompt context' },
+            { kind: 'feedback', text: 'Use the review workspace. Bearer fixture-private-value' },
+          ],
+        };
+        emitNotification('hook/completed', { threadId: 'another-thread', run: {
+          ...run, entries: [{ kind: 'feedback', text: 'Not for this conversation.' }],
+        } });
+        emitNotification('hook/completed', { threadId: 'fresh-thread', run: { ...run, status: 'completed' } });
+        emitNotification('hook/completed', { threadId: 'fresh-thread', run });
+        await vi.waitFor(() => expect(shown).toEqual([
+          { type: 'message', message: expect.stringContaining('Use the review workspace.') },
+        ]));
+        expect(JSON.stringify(shown)).not.toMatch(/Private prompt context|fixture-private-value/);
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
+  });
+
   it('says once that an MCP server did not start, under the name the person gave it', async () => {
     const shown: unknown[] = [];
     await withFixture(async ({ openConfiguredSession, emitNotification, requests }) => {

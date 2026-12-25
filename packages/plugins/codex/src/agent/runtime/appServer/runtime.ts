@@ -2376,13 +2376,24 @@ export function createCodexAppServerRuntime(
   /** One quiet transcript line per different text; Codex repeats the same one on every turn. */
   const publishNotice = (notificationParams: unknown, event: Readonly<{
     type: 'message'; message: string; [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]?: SessionCapabilityNoticeV1;
-  }>): void => {
+  }>, showInRun = false): void => {
     // Codex can report before the thread/start response names this conversation.
     const noticeThreadId = readThreadId(notificationParams);
     if (threadId && noticeThreadId && noticeThreadId !== threadId) return;
-    if (!params.host.transcripts || shownNotices.has(event.message)) return;
+    const runOutput = showInRun && params.happierSessionId === undefined;
+    if ((!params.host.transcripts && !runOutput) || shownNotices.has(event.message)) return;
     shownNotices.add(event.message);
-    void params.host.transcripts.publishSessionEvent(event).catch((error: unknown) => {
+    if (runOutput) {
+      publishRuntimeEvent({
+        kind: 'transcript-agent-message-committed',
+        agentId: 'codex',
+        localId: `codex:notice:${randomUUID()}`,
+        ...(pendingTurn ? { turnId: pendingTurn.sessionTurnId } : {}),
+        body: event,
+      });
+      return;
+    }
+    void params.host.transcripts?.publishSessionEvent(event).catch((error: unknown) => {
       params.host.logger.warn('Codex notice not shown', { errorName: error instanceof Error ? error.name : typeof error });
     });
   };
@@ -2602,6 +2613,18 @@ export function createCodexAppServerRuntime(
     nextClient.registerNotificationHandler('warning', (notificationParams) => {
       const message = trimStringValue(readRecord(notificationParams)?.message);
       if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) });
+    });
+    nextClient.registerNotificationHandler('hook/completed', (notificationParams) => {
+      const run = readRecord(readRecord(notificationParams)?.run);
+      if (run?.eventName !== 'userPromptSubmit' || !Array.isArray(run.entries)) return;
+      const reasonKind = run.status === 'blocked' ? 'feedback' : run.status === 'stopped' ? 'stop' : null;
+      if (!reasonKind) return;
+      for (const entry of run.entries) {
+        const output = readRecord(entry);
+        if (output?.kind !== reasonKind) continue;
+        const message = trimStringValue(output.text);
+        if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, true);
+      }
     });
     nextClient.registerNotificationHandler('mcpServer/startupStatus/updated', (notificationParams) => {
       const report = readRecord(notificationParams);
