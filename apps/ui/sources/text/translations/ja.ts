@@ -14405,7 +14405,6 @@ localTailscale: {
         deleteProfile: 'プロファイルを削除',
         deleteNamed: ({ name }: { name: string }) => `${name} を削除`,
         selectProfile: 'プロファイルを選択',
-selectWarning: "プロファイルを切り替えると、このセッションのブラウザータブを閉じ、選択したプロファイルでこのページを開き直します。",
 deleteWarning: "このプロファイルに保存されたログイン情報とサイトデータを削除し、使用中のブラウザーを閉じます。",
         revokePermission: '取り消す',
         clearStorage: 'ストレージを消去',

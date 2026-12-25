@@ -117,20 +117,9 @@ export function BrowserProfileExtensionsSection(
   );
 
   const remove = React.useCallback(
-    (extensionId: string, name: string) => {
+    (extensionId: string) => {
       fireAndForget(
-        (async () => {
-          if (
-            !(await Modal.confirm(
-              t('capabilities.store.browserExtensionProfile.removeTitle'),
-              t('capabilities.store.browserExtensionProfile.removeBody', { name }),
-              { confirmText: t('common.remove'), destructive: true },
-            ))
-          )
-            return;
-          // This one confirmation states the restart, so the browser owner doesn't ask again.
-          await run(extensionId, 'browser.extensions.remove', { extensionId, restartConfirmed: true });
-        })(),
+        run(extensionId, 'browser.extensions.remove', { extensionId }),
         { tag: 'BrowserProfileExtensionsSection.remove' },
       );
     },
@@ -277,7 +266,7 @@ const ExtensionRow = React.memo(function ExtensionRow(
     testID: string;
     pending: boolean;
     onEnabledChange: (extensionId: string, enabled: boolean) => void;
-    onRemove: (extensionId: string, name: string) => void;
+    onRemove: (extensionId: string) => void;
   }>,
 ) {
   const { extension, restartRequired } = props.row.native;
@@ -290,10 +279,10 @@ const ExtensionRow = React.memo(function ExtensionRow(
         icon: 'trash',
         destructive: true,
         disabled: props.pending,
-        onPress: () => onRemove(extension.id, extension.name),
+        onPress: () => onRemove(extension.id),
       },
     ],
-    [extension.id, extension.name, onRemove, props.pending],
+    [extension.id, onRemove, props.pending],
   );
   const description = restartRequired
     ? `${extension.version}  ·  ${t('capabilities.store.browserExtensionProfile.restartPending')}`

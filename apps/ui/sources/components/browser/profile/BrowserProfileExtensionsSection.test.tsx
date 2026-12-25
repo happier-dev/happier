@@ -229,7 +229,7 @@ it('lists the profile, turns an extension off through the restart confirmation, 
   }
 });
 
-it('removes an extension from a running profile with one confirmation that covers its restart', async () => {
+it.each([['running', 1], ['closed', 0]] as const)('removes an extension from a %s profile, asking only when its open pages would close', async (profile, questions) => {
   let installed = true;
   const { screen, inputs, dispose } = await setup({
     'browser.extensions.list': () => ({
@@ -239,7 +239,7 @@ it('removes an extension from a running profile with one confirmation that cover
         : [],
     }),
     'browser.extensions.remove': (input: Readonly<Record<string, unknown>>) => {
-      if (input.restartConfirmed !== true)
+      if (profile === 'running' && input.restartConfirmed !== true)
         return { status: 'needs_restart_confirmation', profileId };
       installed = false;
       return {
@@ -265,11 +265,17 @@ it('removes an extension from a running profile with one confirmation that cover
         screen.findHostByTestId('profile.extensions.row.' + extensionId),
       ).toBeFalsy(),
     );
-    expect(dialogs.confirm).toHaveBeenCalledTimes(1);
+    expect(dialogs.confirm).toHaveBeenCalledTimes(questions);
     expect(
-      inputs.find((entry) => entry.actionId === 'browser.extensions.remove')
-        ?.input,
-    ).toEqual({ machineId, profileId, extensionId, restartConfirmed: true });
+      inputs
+        .filter((entry) => entry.actionId === 'browser.extensions.remove')
+        .map((entry) => entry.input),
+    ).toEqual([
+      { machineId, profileId, extensionId },
+      ...(questions
+        ? [{ machineId, profileId, extensionId, restartConfirmed: true }]
+        : []),
+    ]);
     expect(screen.findHostByTestId('profile.extensions.empty')).toBeTruthy();
   } finally {
     await screen.unmount();

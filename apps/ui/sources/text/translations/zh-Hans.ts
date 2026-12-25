@@ -13744,7 +13744,6 @@ export const zhHans: TranslationStructure = {
         deleteProfile: '删除配置文件',
         deleteNamed: ({ name }: { name: string }) => `删除 ${name}`,
         selectProfile: '选择配置文件',
-selectWarning: "切换配置文件会关闭此会话的浏览器标签页，并使用所选配置文件重新打开此页面。",
 deleteWarning: "这会删除配置文件中保存的登录信息和网站数据，并关闭正在使用它的浏览器。",
         revokePermission: '撤销',
         clearStorage: '清除存储',

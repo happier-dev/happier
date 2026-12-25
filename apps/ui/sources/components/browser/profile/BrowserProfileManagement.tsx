@@ -109,8 +109,7 @@ export function BrowserProfileManagement(props: Readonly<{
     });
     const select = useEventCallback(async (profile: BrowserProfileV1) => {
         const selection = source.selection;
-        if (!selection || !await Modal.confirm(t('browserShell.profile.management.selectProfile'),
-            t('browserShell.profile.management.selectWarning'))) return;
+        if (!selection) return;
         setBusy(true);
         try {
             const actionId = selection.actionId ?? 'browser.profile.select';

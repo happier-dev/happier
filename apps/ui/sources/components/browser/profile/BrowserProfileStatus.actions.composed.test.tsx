@@ -26,14 +26,14 @@ await loadSyncSingletonForTests();
 const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { BrowserProfileStatus } = await import('./BrowserProfileStatus');
-const { Modal, ModalProvider } = await import('@/modal');
+const { Modal } = await import('@/modal');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const harness = createWebListDomHarness({ rowSelector: '[data-testid^="profiles-profile-select-"]', rowHeight: 28 });
 
 afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); await homes.reset(); });
 afterAll(async () => { await network.dispose(); });
 
-it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-account-change', 'delete', 'unavailable', 'refused', 'closed', 'sandbox', 'list-failure'] as const)('delivers saved-profile mutations and reasons during %s', async (retireDuring) => {
+it.each(['open', 'none', 'select', 'delete', 'unavailable', 'refused', 'closed', 'sandbox', 'list-failure'] as const)('delivers saved-profile mutations and reasons during %s', async (retireDuring) => {
     vi.stubGlobal('crypto', globalThis.crypto ?? webcrypto);
     const serverUrl = 'https://saved-profile-controls.test';
     const serverIdentityId = 'srv_saved_profile_controls';
@@ -42,14 +42,11 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
     network.resetRequests();
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
-    const confirmAfterPanelClose = retireDuring === 'confirm-after-panel-close' || retireDuring === 'confirm-after-account-change';
-    const savedProfile: BrowserProfileV1 = { profileId: 'work', displayName: 'Work', storageMode: 'user',
-        owner: { kind: 'user', id: 'owner' }, lifecycleState: 'active', cleanupOnSessionClose: false };
     let profiles: BrowserProfileV1[] = retireDuring === 'closed'
         ? ['work-a', 'work-b', 'unnamed-a', 'unnamed-b'].map(profileId => ({ profileId,
             ...(profileId.startsWith('work') ? { displayName: 'Work' } : {}),
             storageMode: 'user', owner: { kind: 'user', id: 'owner' }, lifecycleState: 'active', cleanupOnSessionClose: false }))
-        : confirmAfterPanelClose ? [savedProfile] : [];
+        : [];
     let deleteSignal: AbortSignal | null | undefined;
     let listRecovered = false;
     let releaseSelection!: () => void;
@@ -107,8 +104,7 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const disposeLoader = await installRealActionExecutorModuleLoader();
     vi.spyOn(Modal, 'prompt').mockResolvedValue('Work');
-    const confirm = vi.spyOn(Modal, 'confirm');
-    if (!confirmAfterPanelClose) confirm.mockResolvedValue(true);
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
     const onSelected = vi.fn();
     function BrowserView({ showPrivacy }: { showPrivacy: boolean }) {
@@ -119,7 +115,7 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
                 command: { ...(retireDuring === 'open' ? { engineOverride: 'managed' as const } : {}), kind: 'openView', browserSessionId: 'session', viewId: 'view', platform: 'web',
                     target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test' } }, onSelected,
             } } } }} /> : null}</div>;
-        return confirmAfterPanelClose ? <ModalProvider>{view}</ModalProvider> : view;
+        return view;
     }
     await act(async () => harness.root.render(<BrowserView showPrivacy />));
     try {
@@ -161,9 +157,7 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
             });
             return;
         }
-        if (!confirmAfterPanelClose) {
-            await act(async () => harness.container.querySelector<HTMLElement>('[data-testid="profiles-profile-create"]')!.click());
-        }
+        await act(async () => harness.container.querySelector<HTMLElement>('[data-testid="profiles-profile-create"]')!.click());
         if (retireDuring === 'unavailable' || retireDuring === 'refused') {
             const { t } = await import('@/text');
             await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledWith(t('common.error'),
@@ -179,32 +173,8 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
             expect(harness.container.querySelector(`[data-testid="profiles-profile-select-${profileId}"]`)?.getAttribute('aria-disabled')).not.toBe('true');
         });
         await act(async () => harness.container.querySelector<HTMLElement>(`[data-testid="profiles-profile-select-${profileId}"]`)!.click());
-        if (confirmAfterPanelClose) {
-            expect(confirm).toHaveBeenCalledOnce();
-            expect(homes.requestsFor(`/v1/actions/${selectAction}`)).toHaveLength(0);
-            const confirmButton = () => document.querySelector<HTMLElement>('[data-testid="web-modal-confirm"]');
-            expect(confirmButton()).toBeTruthy();
-            await act(async () => harness.root.render(<BrowserView showPrivacy={false} />));
-            expect(harness.container.querySelector('[data-testid="profiles"]')).toBeNull();
-            expect(harness.container.querySelector('#virtualized-list-host')).toBeTruthy();
-            if (retireDuring === 'confirm-after-account-change') {
-                await act(async () => { await homes.switchAccount(serverId, 'replacement-account', { currentAccount: true }); });
-            }
-            await act(async () => confirmButton()!.click());
-            if (retireDuring === 'confirm-after-account-change') {
-                const { t } = await import('@/text');
-                const technicalDetails = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
-                expect(technicalDetails).toBeDefined();
-                await act(async () => { technicalDetails!.onPress!(); });
-                expect(readActionFailureDetails(alert.mock.calls.at(-1)?.[1]))
-                    .toMatchObject({ code: 'action_account_scope_changed', reason: 'client_account_scope_changed' });
-                expect(homes.requestsFor(`/v1/actions/${selectAction}`)).toHaveLength(0);
-                expect(onSelected).not.toHaveBeenCalled();
-                return;
-            }
-            expect(alert).not.toHaveBeenCalled();
-        }
         await waitForHomeGovernance(() => expect(homes.requestsFor(`/v1/actions/${selectAction}`)).toHaveLength(1));
+        expect(confirm).not.toHaveBeenCalled();
         if (retireDuring === 'sandbox') {
             const { t } = await import('@/text');
             await waitForHomeGovernance(() => expect(alert.mock.calls.at(-1)?.[2]?.some(
@@ -231,7 +201,7 @@ it.each(['open', 'none', 'select', 'confirm-after-panel-close', 'confirm-after-a
         expect(homes.requestsFor(`/v1/actions/${selectAction}`)[0]?.input).toMatchObject({
             input: { profileId, ...(retireDuring === 'open' ? {} : { machineId: 'machine' }), kind: 'openView', browserSessionId: 'session', viewId: 'view' },
         });
-        if (retireDuring !== 'select' && !confirmAfterPanelClose) {
+        if (retireDuring !== 'select') {
             await waitForHomeGovernance(async () => {
                 await harness.flush();
                 expect(harness.container.querySelector(`[data-testid="profiles-profile-more-${profileId}"]`)).toBeTruthy();

@@ -15106,7 +15106,6 @@ const enBrowserShell = {
       deleteProfile: 'Delete profile',
       deleteNamed: ({ name }: { name: string }) => `Delete ${name}`,
       selectProfile: 'Select profile',
-selectWarning: "Switching profiles closes this session’s browser tabs and reopens this page with the selected profile.",
 deleteWarning: "This deletes the profile’s saved sign-ins and site data, and closes any browser using it.",
       revokePermission: 'Revoke permission',
       clearStorage: 'Clear storage',
