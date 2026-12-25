@@ -91,7 +91,7 @@ async function createRootedPriorRun(params: Readonly<{
   priorRunId: string;
   rootId: string;
   state: 'succeeded' | 'failed' | 'cancelled';
-  alertConditionStates: NonNullable<WorkflowProgressEnvelopeV1['alertConditionStates']>;
+  alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
 }>) {
   const prior = createWorkflowRunStorageTestkit({
     runId: params.priorRunId,
@@ -115,7 +115,7 @@ async function createRootedPriorRun(params: Readonly<{
     invocationPath: { blockId: '$root', scope: [] },
     attempt: '0',
     logicalInvocationRecordId: params.rootId,
-    alertConditionStates: params.alertConditionStates,
+    ...(params.alertConditionStates === undefined ? {} : { alertConditionStates: params.alertConditionStates }),
   };
   await prior.execute({
     operation: 'initialize',
@@ -496,7 +496,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
     }
   });
 
-  it('propagates typed workflow.run.list and workflow.run.invocations.list failures without further calls', async () => {
+  it('propagates a typed prior-run page failure without requesting another page', async () => {
     const template = createWorkflowRunStorageTestkit({
       runId: makeRunUuid(1),
       machineId,
@@ -538,38 +538,65 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
     });
     await expect(pageFailureHarness.runClaim()).rejects.toMatchObject({ code: 'run_access_denied' });
     expect(pageFailureListCalls).toBe(2);
-
-    let invFailureListCalls = 0;
-    let invFailureOpenCalls = 0;
-    const invFailureHarness = makeCoordinatorForScan({
-      acceptedEnvelope: makeAcceptedAnomalyEnvelope(),
-      executeAction: async (actionId, input) => {
-        if (actionId === 'workflow.run.list') {
-          invFailureListCalls += 1;
-          const limit = typeof input.limit === 'number' ? input.limit : 1;
-          return {
-            ok: true as const,
-            result: {
-              runs: runs.slice(0, limit).map(run => ({ ...run, state: 'failed' })),
-              nextCursor: `offset-${limit}`,
-              projection: 'membership',
-              metadataByRunId: {},
-            },
-          };
-        }
-        if (actionId === 'workflow.run.invocations.list') {
-          invFailureOpenCalls += 1;
-          if (invFailureOpenCalls === 3) return { ok: false as const, errorCode: 'content_unavailable' };
-          return {
-            ok: true as const,
-            result: { invocations: [], parentRevision: template.revision, invocationDetails: [] },
-          };
-        }
-        throw new Error(`unexpected_action:${actionId}`);
-      },
-    });
-    await expect(invFailureHarness.runClaim()).rejects.toMatchObject({ code: 'content_unavailable' });
-    expect(invFailureListCalls).toBe(1);
-    expect(invFailureOpenCalls).toBe(3);
   });
+
+  it.each(['unreadable', 'missing alert state', 'empty alert state'] as const)(
+    'inherits the older observation when the newest root has %s',
+    async newerRoot => {
+      const priorState = {
+        notice: {
+          conditionFingerprint: 'metric-condition',
+          signal: 'active' as const,
+          lastDeliveredAt: 1_800_000,
+          lastObservedPeriodTo: 1_700_000,
+        },
+      };
+      const newer = await createRootedPriorRun({
+        priorRunId: makeRunUuid(1),
+        rootId: 'newer-root',
+        state: 'failed',
+        ...(newerRoot === 'empty alert state' ? { alertConditionStates: {} } : {}),
+      });
+      const older = await createRootedPriorRun({
+        priorRunId: makeRunUuid(2),
+        rootId: 'older-root',
+        state: 'succeeded',
+        alertConditionStates: priorState,
+      });
+      const openedRunIds: string[] = [];
+      const harness = makeCoordinatorForScan({
+        acceptedEnvelope: makeAcceptedAnomalyEnvelope(),
+        executeAction: async (actionId, input) => {
+          if (actionId === 'workflow.run.list') return {
+            ok: true as const,
+            result: { runs: [newer.run, older.run], projection: 'membership', metadataByRunId: {} },
+          };
+          if (actionId === 'workflow.run.invocations.list') {
+            const prior = [newer, older].find(candidate => candidate.run.id === input.runId);
+            if (!prior) throw new Error('unexpected_prior_run');
+            openedRunIds.push(prior.run.id);
+            if (prior === newer && newerRoot === 'unreadable') {
+              return { ok: false as const, errorCode: 'content_unavailable' };
+            }
+            return {
+              ok: true as const,
+              result: {
+                invocations: [prior.rootIndex],
+                parentRevision: prior.revision,
+                invocationDetails: [{ index: prior.rootIndex, progress: prior.progress, parentRevision: prior.revision }],
+              },
+            };
+          }
+          throw new Error(`unexpected_action:${actionId}`);
+        },
+      });
+
+      await expect(harness.runClaim()).rejects.toBe(harness.stopAfterInitialize);
+      expect(harness.readInitializedRootProgress()).toMatchObject({
+        kind: 'available',
+        content: { alertConditionStates: priorState },
+      });
+      expect(openedRunIds).toEqual([newer.run.id, older.run.id]);
+    },
+  );
 });

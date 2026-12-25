@@ -3341,8 +3341,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
         const executeContext = { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) };
         // Multi-row keyset page size for `workflow.run.list` (server accepts any positive page preference
-        // up to WORKFLOW_PAGE_DATABASE_BATCH_ROWS=128); the cursor loop remains unbounded until a rooted
-        // prior Run is found or `nextCursor` terminates.
+        // up to WORKFLOW_PAGE_DATABASE_BATCH_ROWS=128); the cursor loop remains unbounded until a retained
+        // alert observation is found or `nextCursor` terminates.
         const ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT = 20;
         let cursor: string | undefined;
         priorRunPages: while (true) {
@@ -3360,11 +3360,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
               runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
             }, executeContext);
-            if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
+            if (!opened.ok) {
+              claim.signal?.throwIfAborted();
+              continue;
+            }
             const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
               detail.progress.blockKind === 'root');
-            if (priorRoot) {
-              priorAlertConditionStates = priorRoot.progress.alertConditionStates;
+            const states = priorRoot?.progress.alertConditionStates;
+            if (states && Object.keys(states).length > 0) {
+              priorAlertConditionStates = states;
               break priorRunPages;
             }
           }
