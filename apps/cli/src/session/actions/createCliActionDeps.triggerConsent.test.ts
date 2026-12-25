@@ -1,10 +1,12 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
   FeaturesResponseSchema, WorkflowDefinitionV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
-  AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, type ActionExecutorContext,
+  AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, type ActionExecutorContext,
   type AutomationDefinitionDetail } from '@happier-dev/protocol';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
 import { createCliActionDeps } from './createCliActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
@@ -20,6 +22,8 @@ describe('CLI saved deployment trigger consent composition', () => {
       targetLinkId: { kind: 'literal', value: 'runtime' },
       sha: { kind: 'input', name: 'sha' }, requestKey: { kind: 'input', name: 'requestKey' },
     } }] });
+    // The Project's own computer saves the trigger, so it answers for its installed Actions itself.
+    await updateMachineRegistration(() => ({ machineId: 'machine-a' }));
     let row: AutomationDefinitionDetail | undefined;
     let credentialCurrent = true;
     // HTTP is the system boundary. The default CLI composition, Account codec,
@@ -28,6 +32,11 @@ describe('CLI saved deployment trigger consent composition', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/machines/machine-a') return { status: 200, data: { machine: createPlainPublishedMachineFixture({
+        id: 'machine-a', kind: 'persistent', active: true, accessClass: 'full',
+        access: { custodian: { accountId: 'account-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      }) } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
       if (path === '/v3/automations') return { status: 200, data: { automations: row ? [row] : [], nextCursor: null } };
       throw new Error(`unexpected_read:${path}`);
     });
@@ -61,9 +70,11 @@ describe('CLI saved deployment trigger consent composition', () => {
       }
       throw new Error(`unexpected_request:${config.method}:${path}`);
     });
-    vi.spyOn(axios, 'post').mockImplementation(async url => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (new URL(String(url)).pathname === '/v3/automations/query') return { status: 200,
-        data: { automations: row ? [row] : [], nextCursor: null } };
+        data: body && typeof body === 'object' && 'triggerEventDeclarations' in body
+          ? { triggerEvents: AutomationTriggerEventDeclarationsRequestSchema.parse(body).triggerEventDeclarations
+            .map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) } : { automations: row ? [row] : [], nextCursor: null } };
       throw new Error('unexpected_post');
     });
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
