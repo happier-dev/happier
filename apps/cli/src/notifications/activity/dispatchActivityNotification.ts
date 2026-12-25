@@ -7,7 +7,7 @@ import { readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1 } from '@h
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { sameProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceWindowV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
-import { guardStopWarningNotificationIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { guardStopWarningNotificationIdV1, WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, isUsageQuotaNotificationEnabled } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema, ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
   ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -17,7 +17,6 @@ import type { AttentionDeliveryDecision, AttentionDeliveryPolicyV1, PluginNotifi
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { isPushNotificationBundledSoundId, resolveExpoNotificationSoundName } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveAttentionDeliveryPolicyDecision, resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
-import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -209,12 +208,7 @@ export function resolveActivityNotificationPolicyEvent(
   if (event.topic === 'connected_service_credential_health') {
     return 'connected_service_account_switch';
   }
-  if (event.topic !== 'workflow_run_update') return event.topic;
-  if (event.updateKind === 'completed' || event.updateKind === 'completed_with_failures') {
-    return 'task_completed';
-  }
-  if (event.updateKind === 'failed' || event.updateKind === 'outcome_uncertain') return ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1.failed;
-  return 'user_action_request';
+  return event.topic === 'workflow_run_update' ? WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1[event.updateKind].policyEvent : event.topic;
 }
 
 function resolveChannelDecision(params: Readonly<{

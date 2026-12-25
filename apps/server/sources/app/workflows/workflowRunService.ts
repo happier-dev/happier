@@ -55,6 +55,7 @@ import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere }
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -530,6 +531,18 @@ async function markWorkflowRunChangedTx(
         await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runIds: [runId], cursor: ownerCursor });
     }
     return ownerCursor;
+}
+
+/** What the computer of a Run reports to the person when the Run comes to this state. */
+const REPORTED_WORKFLOW_RUN_STATES: Partial<Record<WorkflowRunState, WorkflowRunUpdateKindV1>> = {
+    succeeded: 'completed', failed: 'failed', outcome_uncertain: 'outcome_uncertain', interrupted: 'interrupted', paused: 'paused',
+};
+
+/** A Restricted computer may not read the person's devices, so this Home tells them. Every other computer does it itself. */
+async function tellPersonForRestrictedMachineInTx(tx: Tx, params: Readonly<{ accountId: string; runId: string; machineId: string; updateKind: WorkflowRunUpdateKindV1 }>): Promise<void> {
+    const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: { accessClass: true } });
+    if (machine?.accessClass !== 'restricted') return;
+    afterTx(tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: params.updateKind }); });
 }
 
 /** Says on a Run that goes on why it waits: its preset gave the computer to another Run meanwhile. */
@@ -1040,6 +1053,7 @@ export async function recordWorkflowTriggerAdmission(input: WorkflowTriggerAdmis
             sequence: BigInt(slot.sequence), memberOrdinal: BigInt(slot.memberOrdinal), attempt: BigInt(slot.attempt),
             lifecycle: park ? "waiting_for_review" : "completed", contentEnvelope: input.contentEnvelope,
         } });
+        if (park) await tellPersonForRestrictedMachineInTx(tx, { accountId: input.accountId, runId: input.runId, machineId: input.machineId, updateKind: "review_required" });
         await markWorkflowRunChangedTx(tx, input.accountId, input.runId, undefined, false, undefined, {
             lifecyclePoolSelections: input.lifecyclePoolSelections,
         });
@@ -3862,6 +3876,9 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             data: { lifecycle: params.lifecycle, contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        if (params.lifecycle === "waiting_for_review" && params.expectedLifecycle !== "waiting_for_review") {
+            await tellPersonForRestrictedMachineInTx(tx, { accountId: params.accountId, runId: params.runId, machineId: params.machineId, updateKind: "review_required" });
+        }
         await writeWorkflowDestinationsInTx(tx, current.id, destinationWrites);
         let frontierCommitted = false;
         if (frontier && params.parentAttempt !== undefined && current.parentRecordId
@@ -4238,12 +4255,13 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 }
             }
         }
-        if (params.state === "interrupted" && previous.state !== "interrupted") {
+        if (params.state !== previous.state) {
             // The schedule goes on with its next time.
-            if (previous.causeTriggerKind === "schedule") afterTx(tx, emitAutomationScheduleWake);
-            const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: { accessClass: true } });
-            if (machine?.accessClass === "restricted") {
-                afterTx(tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: "interrupted" }); });
+            if (params.state === "interrupted" && previous.causeTriggerKind === "schedule") afterTx(tx, emitAutomationScheduleWake);
+            const updateKind = REPORTED_WORKFLOW_RUN_STATES[params.state];
+            // The person who declined knows how the Run ended.
+            if (updateKind && !(params.state === "failed" && isActionApprovalDeclinedErrorCode(errorCode))) {
+                await tellPersonForRestrictedMachineInTx(tx, { accountId: params.accountId, runId: params.runId, machineId: params.machineId, updateKind });
             }
         }
         if (terminalAutomationState) {

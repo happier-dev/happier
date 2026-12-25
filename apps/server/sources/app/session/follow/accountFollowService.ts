@@ -1,4 +1,5 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SetSessionFollowRequestSchema, SetOtherAccountFollowRequestV1Schema, isOtherAccountFollowMutationSupportedV1,
@@ -379,6 +380,14 @@ export async function getOtherAccountFollow(input: Readonly<{
             throw new Error('Account Follow Run source digest collision');
         return { ok: true as const, value: { follow: row ? projectOtherAccountFollow(row) : null } };
     });
+}
+
+/** What a person chose for a Run of their own that they follow; null when they don't, or asked once to hear of its end. */
+export async function readOwnWorkflowRunFollowPolicy(input: Readonly<{ accountId: string; runId: string }>): Promise<FollowPolicyV1 | null> {
+    const row = await db.accountSessionFollow.findUnique({ where: { accountId_sourceKey: { accountId: input.accountId,
+        sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'workflow_run', runId: input.runId }) } }, select: FOLLOW_SELECT });
+    const follow = row?.following && row.hasPersistentFollow ? projectOtherAccountFollow(row) : null;
+    return follow && !follow.once?.some(once => once.kind === 'run_settled') ? follow.policy : null;
 }
 
 /** Personal policy uses this AccountSessionFollow row, including suppression and source baselines. */

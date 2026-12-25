@@ -2,7 +2,7 @@ import { buildAgentRequestNotificationContent } from '@happier-dev/protocol/acti
 import { resolveRequestToolLabel } from '@/agent/permissions/requestToolLabel';
 import { buildReadyNotificationContent } from '@happier-dev/protocol/push/readyNotificationContent';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1, WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol';
 import { GuardStopWarningNotificationV1Schema, GuardAttentionNotificationV1Schema, buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { MachineGuardActivityNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -267,21 +267,10 @@ export function buildActivityNotificationContent(
   }
   if (event.topic === 'workflow_run_update') {
     const workflowEvent = WorkflowRunUpdateNotificationV1Schema.parse(event);
-    const presentation = workflowEvent.updateKind === 'completed'
-      ? { title: 'Workflow completed', body: 'Open it to see the result.' }
-      : workflowEvent.updateKind === 'completed_with_failures'
-        ? { title: 'Workflow completed with failures', body: 'Open it to see what failed.' }
-        : workflowEvent.updateKind === 'review_required'
-          ? { title: 'A workflow needs you', body: "Open it to see what's waiting for you." }
-        : workflowEvent.updateKind === 'failed'
-          ? WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1
-          : workflowEvent.updateKind === 'paused'
-            ? { title: 'Workflow paused', body: 'A workflow paused.' }
-            : workflowEvent.updateKind === 'interrupted'
-              ? WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1
-              : { title: 'A workflow needs attention', body: 'Its outcome could not be confirmed.' };
+    const { title, body } = WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1[workflowEvent.updateKind];
     return {
-      ...presentation,
+      title,
+      body,
       data: {
         topic: workflowEvent.topic,
         runId: workflowEvent.runId,

@@ -7,6 +7,7 @@ import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { SessionGuardStateV1Schema, SessionGuardMemoryObservationV1Schema } from '../machines/guard/sessionGuardStateV1.js';
 import { TerminalGuardStateV1Schema } from '../machines/guard/terminalGuardStateV1.js';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '../push/pushNotificationActions.js';
+import type { AttentionDeliveryEventId } from '../account/settings/attentionDeliveryPolicy.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from '../actions/specs/machineTerminal.js';
@@ -223,10 +224,19 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
   reason: z.optional(WorkflowRunUpdateReasonV1Schema),
 }));
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
-/** What a failed Run says on a phone, from the computer that ran it or from the Home that ended it before one did. */
-export const WORKFLOW_RUN_FAILED_NOTIFICATION_TEXT_V1 = { title: 'Workflow failed', body: 'Open it to see what went wrong.' } as const;
-/** The same for a Run that broke off, from the computer that ran it or from the Home when that computer may not tell the person. */
-export const WORKFLOW_RUN_INTERRUPTED_NOTIFICATION_TEXT_V1 = { title: 'A workflow was interrupted', body: 'Open it to choose how to continue.' } as const;
+/**
+ * What a Run says on a phone and which alert choice of the person decides it: the same from the computer that ran it
+ * and from the Home, which speaks when no computer began the Run or when the one that ran it may not tell the person.
+ */
+export const WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1 = {
+  completed: { title: 'Workflow completed', body: 'Open it to see the result.', policyEvent: 'task_completed' },
+  completed_with_failures: { title: 'Workflow completed with failures', body: 'Open it to see what failed.', policyEvent: 'task_completed' },
+  failed: { title: 'Workflow failed', body: 'Open it to see what went wrong.', policyEvent: 'task_failed' },
+  outcome_uncertain: { title: 'A workflow needs attention', body: 'Its outcome could not be confirmed.', policyEvent: 'task_failed' },
+  paused: { title: 'Workflow paused', body: 'A workflow paused.', policyEvent: 'user_action_request' },
+  interrupted: { title: 'A workflow was interrupted', body: 'Open it to choose how to continue.', policyEvent: 'user_action_request' },
+  review_required: { title: 'A workflow needs you', body: "Open it to see what's waiting for you.", policyEvent: 'user_action_request' },
+} as const satisfies Record<WorkflowRunUpdateKindV1, Readonly<{ title: string; body: string; policyEvent: AttentionDeliveryEventId }>>;
 
 const ActivityWebhookContentV1Schema = lazyZodSchema(() => z.object({
   title: z.string(),

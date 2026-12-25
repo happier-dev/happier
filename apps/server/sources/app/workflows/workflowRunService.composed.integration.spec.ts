@@ -1,3 +1,6 @@
+import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { randomUUID } from "node:crypto";
 import { projectTriageEntryAutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -2834,25 +2837,77 @@ describe("workflowRunService (integration)", () => {
             .toEqual({ dueAt, claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null });
     });
 
-    it("tells the person once about a Run interrupted on a computer that may not read their phones", async () => {
+    it.each([
+        ["interrupted", "interrupted", "A workflow was interrupted", "Open it to choose how to continue."],
+        ["failed", "failed", "Workflow failed", "Open it to see what went wrong."],
+        ["succeeded", "completed", "Workflow completed", "Open it to see the result."],
+        ["outcome_uncertain", "outcome_uncertain", "A workflow needs attention", "Its outcome could not be confirmed."],
+        ["paused", "paused", "Workflow paused", "A workflow paused."],
+        ["review", "review_required", "A workflow needs you", "Open it to see what's waiting for you."],
+        ["declined", null, "", ""],
+        ["cancelled", null, "", ""],
+    ] as const)("tells the person once about a Run on a computer that may not read their phones (%s)", async (step, updateKind, title, body) => {
         for (const accessClass of ["restricted", "full"] as const) {
-            const seeded = await seed();
+            const seeded = await seedPendingAdmission();
             await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass } });
             const token = `ExponentPushToken[${randomUUID()}]`;
             await db.accountPushToken.create({ data: { accountId: seeded.accountId, token } });
-            const runId = randomUUID();
-            await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
-            await db.automationRun.update({ where: { id: runId }, data: { state: "running", attempt: 1, claimedByMachineId: seeded.machineId } });
+            const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
             sendPush.mockClear();
-            for (const expectedRevision of [0, 1]) await transitionWorkflowRun({ ...seeded, runId, parentAttempt: 1, expectedRevision,
-                state: "interrupted", checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, randomUUID(), 1n) });
+            if (step === "review") {
+                await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review" });
+                await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "waiting_for_review", lifecycle: "waiting_for_review" });
+            } else {
+                const state = step === "declined" ? "failed" : step;
+                const transition = { ...seeded, parentAttempt: 1, state, checkpointEnvelope: parent.workflowCheckpointEnvelope!,
+                    ...(step === "declined" ? { errorCode: "approval_rejected" } : {}) };
+                await transitionWorkflowRun({ ...transition, expectedRevision: parent.revision });
+                if (state === "interrupted") await transitionWorkflowRun({ ...transition, expectedRevision: parent.revision + 1 });
+            }
             // A computer with the person's own sign-in reports it itself.
             const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string }[]).filter(({ title }) => title);
-            if (accessClass === "restricted") await vi.waitFor(() => expect(told()).not.toEqual([]));
-            expect(told()).toEqual(accessClass === "full" ? [] : [expect.objectContaining({ to: token, title: "A workflow was interrupted",
-                    body: "Open it to choose how to continue.",
-                    data: { topic: "workflow_run_update", runId, updateKind: "interrupted", accountId: seeded.accountId } })]);
+            if (accessClass === "restricted" && updateKind) await vi.waitFor(() => expect(told()).not.toEqual([]));
+            else await new Promise(resolve => setTimeout(resolve, 50));
+            expect(told()).toEqual(accessClass === "full" || !updateKind ? [] : [expect.objectContaining({ to: token, title, body,
+                data: { topic: "workflow_run_update", runId: seeded.runId, updateKind, accountId: seeded.accountId } })]);
         }
+    });
+
+    it("keeps quiet about a Run on a Restricted computer when the person turned that alert off", async () => {
+        const seeded = await seedPendingAdmission();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: "restricted" } });
+        await db.accountPushToken.create({ data: { accountId: seeded.accountId, token: `ExponentPushToken[${randomUUID()}]` } });
+        const policy = deriveAccountRemoteAlertPolicyV1({ sessionRemoteAlertsEnabled: true,
+            attentionDeliveryPolicyV1: { events: { user_action_request: { enabled: false } } } });
+        await db.account.update({ where: { id: seeded.accountId }, data: { remoteAlertPolicy: { settingsVersion: 0, policy } } });
+        sendPush.mockClear();
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review" });
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        await transitionWorkflowRun({ ...seeded, parentAttempt: 1, state: "failed", checkpointEnvelope: parent.workflowCheckpointEnvelope!,
+            expectedRevision: parent.revision });
+        const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string }[]).flatMap(({ title }) => title ?? []);
+        await vi.waitFor(() => expect(told()).not.toEqual([]));
+        expect(told()).toEqual(["Workflow failed"]);
+    });
+
+    it.each([["succeeded", null, []], ["succeeded", "first_needs_you", []], ["succeeded", "run_settled", ["Workflow completed"]],
+        ["failed", null, ["Workflow failed"]]] as const)(
+        "follows the person's choice for a Run they follow on a Restricted computer (%s, once: %s)", async (state, once, expected) => {
+        const seeded = await seedPendingAdmission();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: "restricted" } });
+        await db.accountPushToken.create({ data: { accountId: seeded.accountId, token: `ExponentPushToken[${randomUUID()}]` } });
+        await db.accountSessionFollow.create({ data: { accountId: seeded.accountId, sourceWorkflowRunId: seeded.runId,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: seeded.runId }),
+            followPolicy: serializeFollowPolicyV1({ preset: "custom", events: { finished: { delivery: "off" }, failed_or_stopped: { delivery: "interrupt" } } }),
+            ...(once ? { notifyOnce: JSON.stringify({ v: 1, intents: [{ state: "armed", once: { kind: once }, baseline: { original: null } }] }) } : {}) } });
+        sendPush.mockClear();
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        await transitionWorkflowRun({ ...seeded, parentAttempt: 1, state, checkpointEnvelope: parent.workflowCheckpointEnvelope!,
+            expectedRevision: parent.revision });
+        const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string }[]).flatMap(({ title }) => title ?? []);
+        if (expected.length > 0) await vi.waitFor(() => expect(told()).not.toEqual([]));
+        else await new Promise(resolve => setTimeout(resolve, 200));
+        expect(told()).toEqual(expected);
     });
 
     it("offers boundary Resume for a paused Run that never needed a checkpoint", () => {

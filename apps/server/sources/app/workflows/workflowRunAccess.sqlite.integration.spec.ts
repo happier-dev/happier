@@ -65,6 +65,15 @@ import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } fro
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 
+// Only the external push service is replaced.
+const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: unknown[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
+    async getPushNotificationReceiptsAsync() { return {}; }
+} }));
+
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -187,12 +196,20 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                         installationId: machine.installationId!, path, body: payload, nonce: crypto.randomUUID() }) });
             };
             expect((await record('B'.repeat(43))).json()).toEqual({ error: 'currentness_conflict' });
+            // This computer may not read the owner's devices, so the Home says that the Run needs them. The viewer hears nothing.
+            await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+            for (const { id } of [owner, viewer]) await db.accountPushToken.create({ data: { accountId: id, token: `ExponentPushToken[${id}]` } });
+            sendPush.mockClear();
             const parked = await record(occurrenceKey);
             expect(parked.statusCode, parked.body).toBe(200);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
                 select: { state: true, claimedByMachineId: true, workflowAcceptedSnapshotEnvelope: true, workflowCheckpointEnvelope: true },
             })).toEqual({ state: 'waiting_for_review', claimedByMachineId: null,
                 workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null });
+            const told = () => sendPush.mock.calls.flatMap(([messages]) => messages as { title?: string; to: string }[]).filter(({ title }) => title);
+            await vi.waitFor(() => expect(told()).not.toEqual([]));
+            expect(told()).toEqual([expect.objectContaining({ to: `ExponentPushToken[${owner.id}]`, title: 'A workflow needs you' })]);
+            await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'full' } });
             expect((await claim()).run).toBeNull();
 
             const held = await post({ operation: 'invocations.get', runId, invocationId }, viewerToken);

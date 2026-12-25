@@ -1,9 +1,12 @@
 import {
     AccountRemoteAlertPolicyBindingV1Schema, DeviceRemoteAlertPolicyV1Schema, resolveRemoteAlertPolicyDecision, type AccountRemoteAlertPolicyV1,
 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import { REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import {
     resolveAttentionDeliveryPolicyDecision, shouldMuteMobileAlertsForComputerFocus,
 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+
+import type { WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1, WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -13,11 +16,14 @@ import { log } from '@/utils/logging/log';
 import { sendAccountExpoPushMessages } from '../accountPushTransport';
 import { buildRemoteAlertDelivery } from './remoteAlertMessage';
 
-type HomeAlertEvent = 'service_health' | 'task_failed';
+type HomeAlertEvent = 'service_health' | (typeof WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1)[WorkflowRunUpdateKindV1]['policyEvent'];
 
 function decide(policy: AccountRemoteAlertPolicyV1 | null, devicePolicy: unknown, event: HomeAlertEvent, now: Date) {
-    // Failed work is shared as off as long as the person shares no Session alerts, so it only counts when it is on.
-    const alert = { event: event === 'task_failed' && policy?.events.task_failed?.enabled ? event : 'service_health', now } as const;
+    // Every choice for work is shared as off as long as the person shares no Session alerts, so they count once one is on.
+    // There is none for finished work.
+    const sharesWork = policy !== null && REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS.some(id =>
+        id !== 'machine_offline' && id !== 'service_health' && policy.events[id]?.enabled);
+    const alert = { event: sharesWork && event !== 'task_completed' && policy.events[event] ? event : 'service_health', now } as const;
     if (policy && devicePolicy !== null) return resolveRemoteAlertPolicyDecision({ accountPolicy: policy, devicePolicy, ...alert });
     if (policy) return resolveAttentionDeliveryPolicyDecision({ policy, channel: 'expo_push', ...alert });
     if (DeviceRemoteAlertPolicyV1Schema.safeParse(devicePolicy).data?.enabled === false) return null;
