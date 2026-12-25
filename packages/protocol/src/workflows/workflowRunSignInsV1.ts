@@ -43,7 +43,7 @@ export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1S
 
 /** Every Agent, account and Role choice authored in the Workflows this start uses and in its input values. */
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
-  request: Readonly<Record<'source' | 'inputs', unknown>>;
+  request: Readonly<{ source: unknown; inputs?: unknown }>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
   /** The Roles that go along; each may name its own Agent. */
   roles?: RequesterRolesV1;

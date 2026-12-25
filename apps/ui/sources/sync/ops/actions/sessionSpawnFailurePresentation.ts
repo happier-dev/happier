@@ -62,6 +62,7 @@ export type SessionSpawnNewResultFailureMessageKey =
     | 'newSession.checkoutUnavailableBody'
     | 'newSession.requesterCredentialsUnavailableBody'
     | 'session.access.repairBody'
+    | 'session.access.setup'
     | 'session.access.preparationKeyUnavailable'
     | 'teams.policy.externalSharingDisabled'
     | 'teams.policy.externalSharingAdmins'

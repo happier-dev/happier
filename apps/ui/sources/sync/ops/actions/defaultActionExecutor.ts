@@ -1712,7 +1712,7 @@ function deferActionPort<T>(create: () => T): () => T {
     'actionRequestId' | 'approvedNewDirectoryCreation' | 'resumeRequest' | 'signal'> & Readonly<{
     account: LazyActionAccountContext;
     session: Awaited<ReturnType<typeof readAccountSessionControlTarget>>['session'];
-    machineTarget: NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>;
+    machineTarget: Pick<NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>, 'machineId' | 'basePath'>;
     context?: ActionExecutorContext;
     heldOriginalQueuedAt?: number;
     /** The caller talks to the runtime next, so an accepted start is not enough. */
@@ -1798,8 +1798,10 @@ function deferActionPort<T>(create: () => T): () => T {
         const checked = await createUiSessionSpawnNewDirectoryApprovalPreflight(account)({
           input: { executionTarget: { serverId, machineId }, directory }, ...(signal ? { signal } : {}) });
         if (checked.type === 'not_required') return null;
-        const { launchError, code } = checked.type === 'error' ? checked.result
+        const refusal = checked.type === 'error' ? checked.result
           : projectSessionCreationTargetPreparationFailureV1({ ok: false, code: 'invalid_directory' });
+        const { code } = refusal;
+        const launchError = 'launchError' in refusal ? refusal.launchError : undefined;
         return { ok: false, errorCode: launchError?.code ?? code, errorMessage: launchError?.message ?? code };
       },
       stop: async () => {
@@ -2319,7 +2321,7 @@ function deferActionPort<T>(create: () => T): () => T {
             const selected = WorkflowTriggerAddRequestV1Schema.safeParse(input);
             if (selected.success) {
               if (selected.data.project) machineIds = selected.data.project.machineId === undefined ? [] : [selected.data.project.machineId];
-              else if (selected.data.lifetimeSession) machineIds = [(await createUiTriggerSessionResolver(accountContext)(
+              else if ('lifetimeSession' in selected.data && selected.data.lifetimeSession) machineIds = [(await createUiTriggerSessionResolver(accountContext)(
                 selected.data.lifetimeSession.sessionId, { signal: context.signal })).project.machineId];
             }
           } else if (actionId === 'workflow.trigger.update') {
@@ -2375,7 +2377,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
       if (!parsed.success || !parsed.data.executionTarget || !parsed.data.agentTarget
         || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
-      const machineId = parsed.data.executionTarget.machineId;
+      const { agentTarget, executionTarget: { machineId } } = parsed.data;
       const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId);
       const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId,
         publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
@@ -2398,7 +2400,7 @@ function deferActionPort<T>(create: () => T): () => T {
         sections: ['agentsById', 'familiesById.connectedAccounts'] });
       accountContext.assertCurrent();
       const agent = getResolvedBackendCatalogEntries({ ...projection, enabledAgentIds: AGENT_IDS })
-        .find(entry => entry.backendTargetKey === buildBackendTargetKeyV2(parsed.data.agentTarget))?.agentCatalogEntry;
+        .find(entry => entry.backendTargetKey === buildBackendTargetKeyV2(agentTarget))?.agentCatalogEntry;
       const targetRegistry = { entries: projectConnectedServiceRegistryEntries({ scopeKey: accountContext.serverId, status: 'ready',
         descriptors: Object.values(projection?.pluginProjectionV2?.familiesById.connectedAccounts?.entriesById ?? {}),
         conflicts: [], errorReason: null }) };
@@ -2962,9 +2964,9 @@ function deferActionPort<T>(create: () => T): () => T {
     get artifactAction() { return readArtifactAction(); },
     get cloudSocialPostAction() { return readCloudSocialPostAction(); },
     get botTemplateAction() { return readBotTemplateAction?.(); },
-    get prepareBotTemplateInstantiation() { const action = readBotTemplateAction?.(); return action && (request => action.prepareInstantiation(request)); },
-    get prepareBotTemplateUpdate() { const action = readBotTemplateAction?.(); return action && (request => action.prepareUpdate(request)); },
-    get prepareBotTemplateRelease() { const action = readBotTemplateAction?.(); return action && (request => action.prepareRelease(request)); },
+    get prepareBotTemplateInstantiation(): ActionExecutorDeps['prepareBotTemplateInstantiation'] { const action = readBotTemplateAction?.(); return action && (request => action.prepareInstantiation(request)); },
+    get prepareBotTemplateUpdate(): ActionExecutorDeps['prepareBotTemplateUpdate'] { const action = readBotTemplateAction?.(); return action && (request => action.prepareUpdate(request)); },
+    get prepareBotTemplateRelease(): ActionExecutorDeps['prepareBotTemplateRelease'] { const action = readBotTemplateAction?.(); return action && (request => action.prepareRelease(request)); },
     get themeAction() { return readThemeAction(); },
     get profileActionExecute() { return readProfileAction(); },
     randomUUID,
@@ -3181,7 +3183,7 @@ function deferActionPort<T>(create: () => T): () => T {
         const definitions = await readWidgetActionDeps().widgetDefinitionArtifacts?.summaries([...referenced], signal) ?? [];
         accountContext.assertCurrent();
         const { describeWidgetDefinitionSummaryV1 } = await import('@/components/widgets/widgetCatalog');
-        return [...candidates, ...definitions.map(summary => describeWidgetDefinitionSummaryV1(summary,
+        return [...candidates, ...definitions.map((summary: Parameters<typeof describeWidgetDefinitionSummaryV1>[0]) => describeWidgetDefinitionSummaryV1(summary,
           summary.sourceDefinition ? candidates.find(candidate => isSameWidgetDefinitionV1(
             widgetCandidateDefinitionV1(candidate), summary.sourceDefinition!)) : null))];
       },
@@ -4562,7 +4564,7 @@ function deferActionPort<T>(create: () => T): () => T {
           },
           workflowAction: async request => {
             const workflowAction = readWorkflowAction();
-            if (!workflowAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+            if (!workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             return workflowAction({ ...request, context: ordinaryContext, ...(args.signal ? { signal: args.signal } : {}) });
           },
         }).catch((error: unknown) => {
@@ -5055,7 +5057,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get machineAgentIsolationAction() { return opts?.machineAgentIsolationAction ?? readCapturedFamilyPorts?.()?.machineAgentIsolationAction; },
     get machineReboot() { return opts?.machineReboot ?? readCapturedFamilyPorts?.()?.machineReboot; },
     get discussionAction() { return opts?.discussionAction ?? readCapturedFamilyPorts?.()?.discussionAction; },
-    get machineRolesAction() {
+    get machineRolesAction(): ActionExecutorDeps['machineRolesAction'] {
       if (opts?.machineRolesAction) return opts.machineRolesAction;
       const owner = readCapturedFamilyPorts?.()?.machineRolesAction;
       return owner && (args => args.context.invocationServices?.managedContinuation ? executeMachineOwnedAction(args) : owner(args));

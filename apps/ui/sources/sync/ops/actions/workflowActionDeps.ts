@@ -42,7 +42,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPred
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
-import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -898,7 +898,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 if (!result.ok) targetUnavailable();
                 const links = SessionPullRequestLinksResultV1Schema.safeParse(result.result);
                 if (!links.success || links.data.sessionId !== sessionId) targetUnavailable();
-                return links.data.pullRequestLinks;
+                return [...links.data.pullRequestLinks];
             },
             attach: async ({ sessionId, pullRequest, automationId, triggerId, triggerRevision, triggerKind }, caller) => {
                 const result = await invokePullRequestBinding({ kind: 'attach', sessionId, pullRequest,
@@ -967,7 +967,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     // The one owner of a start's effective target: an omitted Project comes from the admitted origin
     // Session, resolved before review so the requester review, its confirmation and the relay share it.
     const resolveStartContext = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>):
-        Promise<WorkflowActionExecuteArgs['context'] | ActionExecuteFailure> => {
+        Promise<WorkflowActionExecuteArgs['context'] | WorkflowActionFailureV1> => {
         const target = args.context.externalActionTarget;
         if (target && (target.kind !== 'machine' || target.project)) return args.context;
         const project = args.context.workflowStartProject ?? (ordinaryAccountCredential ? await resolveOriginSessionProject(args) : undefined);
@@ -1010,6 +1010,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 // Recovery belongs to the retained Run's Machine. A reachable Account
                 // relay is not a resource target and can fail the Run's target binding.
                 const run = await readRunSummary(recoveryRunId, args.signal ?? args.context.signal);
+                if (run.machineId === null) targetUnavailable();
                 relayArgs = { ...args, context: { ...args.context,
                     externalActionTarget: { kind: 'machine', machineId: run.machineId } } };
             }
@@ -1066,7 +1067,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     }
                     const target = args.context.externalActionTarget;
                     let relaySucceeded = false;
-                    if (run?.state === 'interrupted'
+                    if (run?.state === 'interrupted' && run.machineId !== null
                         && (!target || (target.kind === 'machine' && target.machineId === run.machineId))) {
                         try {
                             const observed = await executeRelay({

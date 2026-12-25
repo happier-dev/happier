@@ -1,4 +1,5 @@
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -2170,7 +2171,7 @@ class Sync {
               } catch {
                   // ignore
               }
-              const eventTarget = globalThis as Partial<Window>;
+              const eventTarget: Partial<Pick<Window, 'addEventListener'>> = globalThis;
               try {
                   eventTarget.addEventListener?.('pagehide', onPageHide);
                   eventTarget.addEventListener?.('pageshow', onPageShow);
@@ -5253,7 +5254,7 @@ class Sync {
     };
 
     /** Content-addressed declaration bodies a consumer demands; the projection keeps identities only. */
-    public readPluginAccountDeclarationBodies = (pluginId: string, digests: readonly string[]) =>
+    public readPluginAccountDeclarationBodies = (pluginId: string, digests: readonly PluginUiArtifactDigestV1[]) =>
         this.pluginAvailabilityProjectionHydrator.readDeclarationBodies(pluginId, digests);
 
     public readPluginEventDeclarationIntent = (scope: ServerAccountScope, pluginId: string) =>
@@ -15755,7 +15756,7 @@ class Sync {
                                 const resolveKnownArtifactStoredKind = (artifactId: string): string | null => {
                                     const artifact = knownArtifacts[artifactId];
                                     const header = artifact?.rawHeader ?? artifact?.header;
-                                    return header && typeof header === 'object' ? tryDeriveArtifactStoredKindV1(header as Record<string, unknown>) : null;
+                                    return header && typeof header === 'object' ? tryDeriveArtifactStoredKindV1(header as Record<string, unknown>) ?? null : null;
                                 };
                                 const sourcePlan = publishedPlan.projectSourceChanges;
                                 const sourceChanges = sessionRecordChangeScope && sourcePlan && !sourcePlan.needsRefresh
