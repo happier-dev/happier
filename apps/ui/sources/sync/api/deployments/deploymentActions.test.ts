@@ -7,7 +7,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { Platform } from 'react-native';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema} from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentCancelTransitionInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -463,7 +463,7 @@ it.each(['current', 'validation refused'] as const)('handles the r20 repository-
 it.each(['explicit', 'project default'] as const)(
     'keeps catalog create preparation and apply on the chosen controller while retaining the runtime target (%s)', async controllerSource => {
     const writer = requireAccount();
-    const input = DeploymentActionInputSchemasV1['deployments.environments.create'].parse({ serverId, mode: 'apply',
+    const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId, mode: 'apply',
         requestKey: 'catalog-create', name: 'Catalog app', newProject: { name: 'App Project', requestKey: 'catalog-project',
             owner: { kind: 'account', accountId: 'owner' } }, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
         definition: { from: 'catalogApp', templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
@@ -471,7 +471,6 @@ it.each(['explicit', 'project default'] as const)(
         ...(controllerSource === 'explicit' ? { controllerMachineId: 'controller' } : {}),
         buildMachineId: 'builder', retainPreviousDeployments: 1,
         firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] } });
-    if ('contentArtifactId' in input) throw new Error('Expected authored catalog intent');
     const resolvedInput = { ...input, controllerMachineId: 'controller' };
     const machines = ['runtime', 'controller'].map(id => createPlainMachineRowFixture({ id, accountId: 'owner' }));
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({

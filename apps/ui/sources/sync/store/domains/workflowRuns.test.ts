@@ -486,14 +486,16 @@ describe('workflow run body store', () => {
     it('retains opened Run content when a list refresh observes the same Run', () => {
         const harness = createHarness();
         const run = summary({ id: 'run-1', revision: 4 });
+        const machineId = run.machineId;
+        if (!machineId) throw new Error('Expected the accepted Run fixture to have a Machine');
         const definition = createWorkflowDefinitionFixture();
         const detail = { run, callerAccess: { canEdit: true }, definition, authoredDefinition: definition, checkpoint: null, acceptedContext: {
             startedBy: 'user' as const,
-            source: { kind: 'inline' as const }, inputs: {}, machineId: run.machineId,
+            source: { kind: 'inline' as const }, inputs: {}, machineId,
             executionTarget: { kind: 'session' as const },
             materializedLeaves: [],
             frozenChildren: {},
-            workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' as const },
         } };
         harness.get().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run), detail }]);

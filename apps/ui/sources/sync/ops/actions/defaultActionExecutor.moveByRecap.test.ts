@@ -22,7 +22,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -113,8 +113,9 @@ describe("an encrypted Session moves to another person's computer", () => {
     const openedMetadata = { path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
       flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
     const [metadata] = await new AES256Encryption(dataKey).encrypt([openedMetadata]);
-    const { ownerMetadata: _plain, ...plainRow } = createPlainSessionByIdResponseFixture(
-      createSessionFixture({ id: SESSION, serverId, active: true, metadata: { path: '/home/ada/app', host: 'ada.local', machineId: runsOn } })).session;
+    const { ownerMetadata: _plain, ...plainRow } = createPlainSessionCurrentProjectionRecordFixture({
+      id: SESSION, active: true, metadata: { path: '/home/ada/app', host: 'ada.local', machineId: runsOn },
+    });
     const row = { ...plainRow, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0 as const, metadata: encodeBase64(metadata!, 'base64'),
       dataEncryptionKey: encodeBase64(await (await Encryption.create(secret)).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') };
     const sessions = createSessionMetadataHttpBoundary(() => ({}));

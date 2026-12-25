@@ -8,7 +8,7 @@ import {
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { createExistingSessionDirectoryPreflightResult } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -81,9 +81,10 @@ function buildSpawnInput(serverId: string) {
         windowsTerminalWindowName: null, runtimeDescriptorV1: null, acpSessionModeId: null,
         sessionConfigOptionOverrides: null, automation: null,
     });
-    return projectSessionSpawnNewActionInputV2(buildSessionSpawnNewInputV2FromAuthoringDraft({
+    const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
         draft, creationKey: 'creation-a', permissionMode: 'default', configurationUpdatedAtMs: 1, initialMessage: 'Hello',
-    }));
+    });
+    return projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(input));
 }
 
 describe('Session spawn first-dispatch placement origin', () => {
