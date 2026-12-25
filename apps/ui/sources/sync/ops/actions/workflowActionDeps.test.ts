@@ -3350,7 +3350,8 @@ describe('UI Workflow Action front door', () => {
                 execute: (actionId, input) => h.execute(actionId, input, h.context) }).then(() => null, formatWorkflowProblemMessage);
             expect(refused).toBe(t('newSession.startSecretNotShareable', { name: 'API_KEY' }));
             expect(machineRpc).not.toHaveBeenCalled();
-            key.ownerAccountId = accountId;
+            // The owner of that computer shared this one, so it goes along like a key of the person's own.
+            key.ownerAccountId = 'custodian';
             const added = await h.execute('workflow.trigger.add', add, h.context);
             expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
             const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);

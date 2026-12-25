@@ -111,7 +111,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         };
         const [start, census, { settings }] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
-            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start), readSessionKey),
+            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start), readSessionKey),
           options.readRunKeyCensus?.(signal),
           readAccountSettings(credentials, signal),
         ]);

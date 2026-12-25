@@ -695,17 +695,17 @@ async function answerOwnProject(machineId: string, rootPath: string, secrets: Re
 }
 
 /** This person's own Agents on the Home, one of them with somebody else's secret. Returns how `mine` goes to another person's computer. */
-async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogContentV1>[0], 'record' | 'mode'>) {
+async function answerOwnAgents(sealing: Omit<Parameters<typeof sealAcpCatalogContentV1>[0], 'record' | 'mode'>, lender = 'other-owner') {
     const borrowed = formatSharedSavedSecretRefV1('somebody-elses');
     const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [['mine', { t: 'literal', v: 'mine-key' }], ['borrowed', { t: 'savedSecret', secretId: borrowed }]].map(([id, key]) => ({
         id, name: id, title: id, launch: { kind: 'command', command: `/guest/${String(id)}` }, env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: key }, createdAt: 1, updatedAt: 1 })) });
     homes.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record }) } });
     homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{ resourceId: 'somebody-elses', encryptionMode: 'plain', recipientEnvelope: null,
         storedContent: { t: 'plain', v: { v: 1, name: 'Lent', kind: 'token', value: 'somebody-elses-key' } },
-        entry: { ref: borrowed, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'other-owner', name: 'Lent', kind: 'token', revision: 1, materialStatus: 'ready',
+        entry: { ref: borrowed, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Lent', kind: 'token', revision: 1, materialStatus: 'ready',
             capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] } });
-    const mine = record.definitions[0]!;
-    return [{ definition: { ...mine, env: { MODE: mine.env.MODE } }, secretEnvironment: { API_KEY: 'mine-key' } }];
+    return ['mine-key', 'somebody-elses-key'].map((key, index) => ({ definition: { ...record.definitions[index]!, env: { MODE: { t: 'literal', v: 'quiet' } } },
+        secretEnvironment: { API_KEY: key } }));
 }
 
 describe('captured Account Action response decoding', () => {
@@ -2189,7 +2189,7 @@ describe('captured Account Action response decoding', () => {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
-                ...['mine', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
+                ...['mine', 'borrowed', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
                     execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId } } })),
                 ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
                 ...['own-here', 'own-elsewhere', 'shared-by-carol'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
@@ -2228,7 +2228,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-            randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+            randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, custodian.accountId);
         // This person has not saved a default account for any Agent yet.
         homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
         homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
@@ -2304,7 +2304,7 @@ describe('captured Account Action response decoding', () => {
         // And the Roles its steps name, as this person changed them.
         expect(opened.workflowRunBirth.roles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } }, own: { status: 'ready', entries: [] }, leftOut: [] });
         // The account its step names goes along as a Session start lends it: the access token, never the refresh token.
-        // So does the own Agent a step names. One that is gone stops only its step.
+        // So do the own Agents its steps name, with a key the owner of that computer shared. One that is gone stops only its step.
         expect(opened.workflowRunBirth.signIns).toEqual({ defaultsByAgentTargetKey: {}, ownAgents, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
             accounts: [{ account: { service: ownCodex.service, accountId: 'own-account' },
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
@@ -2332,7 +2332,7 @@ describe('captured Account Action response decoding', () => {
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 
-    it.each(['named account', 'saved default', 'named Pool', 'deleted Pool', 'own Agent', "own Agent with somebody else's secret"] as const)(
+    it.each(['named account', 'saved default', 'named Pool', 'deleted Pool', 'own Agent', "own Agent with somebody else's secret", "own Agent with that computer owner's secret"] as const)(
         'lends an encrypted background Run on another person’s Machine only the account it uses (%s)', async variant => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
@@ -2377,7 +2377,8 @@ describe('captured Account Action response decoding', () => {
             c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] } });
         // Two Agents of this person; the Run names one. The other one's key belongs to somebody else.
         const ownAgent = variant.startsWith('own Agent');
-        const ownAgents = await answerOwnAgents(sealing);
+        const ownersKey = variant === "own Agent with that computer owner's secret";
+        const [mine, borrowed] = await answerOwnAgents(sealing, ownersKey ? custodian.accountId : undefined);
         const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
             ioMode: 'request_response', backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: variant === 'own Agent' ? 'mine' : 'borrowed' } : { kind: 'backend', backendId: 'codex' },
             ...(variant === 'saved default' || ownAgent ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
@@ -2422,9 +2423,9 @@ describe('captured Account Action response decoding', () => {
         if (!opened) throw new Error('Expected the sign-in for that computer');
         expect(opened.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
         // The Agent this Run names goes with its key beside it, and nothing of the other one.
-        expect(JSON.stringify(received.mock.calls)).not.toContain('mine-key');
-        expect(JSON.stringify(opened)).not.toMatch(/somebody-elses-key|guest\/borrowed/u);
-        if (ownAgent) expect(opened.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [], ownAgents });
+        expect(JSON.stringify(received.mock.calls)).not.toMatch(/mine-key|somebody-elses-key/u);
+        expect(JSON.stringify(opened)).not.toMatch(ownersKey ? /mine-key|guest\/mine/u : /somebody-elses-key|guest\/borrowed/u);
+        if (ownAgent) expect(opened.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [ownersKey ? borrowed : mine] });
         else expect(opened.runSignIns).toEqual({
             defaultsByAgentTargetKey: variant === 'saved default' ? { 'agent:happier.agent.codex/codex': ownCodex.selection } : {},
             ...(variant === 'named Pool' ? { pools: [{ service: account.service, groupId: 'pool', accountId: account.accountId }] } : {}),

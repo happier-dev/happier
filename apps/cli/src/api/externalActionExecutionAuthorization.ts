@@ -2363,7 +2363,7 @@ async function prepareOriginalAccountAction(
         // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
         const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
         runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
-          serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal }, input.input));
+          serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId }, input.input));
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }

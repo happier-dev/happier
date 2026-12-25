@@ -4587,7 +4587,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   });
 
   it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
-    'own Agent', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
+    'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
     'lends an encrypted Run on another person’s Machine only the account it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
@@ -4613,8 +4613,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const onDefault = variant.startsWith('saved default');
     const namesAccount = variant.includes('named account');
     // Two Agents of this person; the Run names one.
+    const sharedKey = formatSharedSavedSecretRefV1('shared-key');
+    const lender = variant.endsWith('owner shared') ? 'alice' : variant.endsWith('else’s key') ? 'olivia' : undefined;
     const ownAgents = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['mine', 'other'].map(id => ({ id, name: id, title: id,
-      launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
+      launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' },
+        API_KEY: lender && id === 'mine' ? { t: 'savedSecret', secretId: sharedKey } : { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
     const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
       intent: 'agent', backendTarget: variant.startsWith('own Agent')
         ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent that is gone' ? 'gone' : 'mine' }
@@ -4623,6 +4626,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       runClass: 'long_lived', ioMode: 'request_response',
       ...(onDefault || variant.startsWith('own Agent') && !namesAccount ? {} : { connectedServices: namesAccount ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
+      ...(lender ? { requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: sharedKey, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Shared', kind: 'token', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        storedContent: { t: 'plain', v: { v: 1, name: 'Shared', kind: 'token', value: 'mine-key' } } }] } } : {}),
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
@@ -4653,6 +4660,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       target: { kind: 'machine', machineId: 'alice-machine' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
     });
+    if (lender === 'olivia') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', details: { name: 'API_KEY', reason: 'not_shareable' } });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
     if (variant === 'empty Pool' || variant === 'own Agent that is gone') {
       expect(result).toMatchObject({ ok: false, errorCode: variant === 'empty Pool' ? 'connected_account_not_lendable' : 'ACP_CATALOG_UNAVAILABLE' });
       expect(target.readReceived()).toBeUndefined();

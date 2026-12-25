@@ -303,7 +303,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         };
         const [start, settings, census] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                start => readKeptWorkflowSignInsInContext(account, start, machineId, account.invocationSignal), readSessionKey), account.readSettings(),
+                start => readKeptWorkflowSignInsInContext(account, start, machineId, access.custodian.accountId, account.invocationSignal), readSessionKey), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
         ]);

@@ -69,7 +69,9 @@ export async function readAgentSignInDefault({ credentials, serverHttpBaseUrl, s
   return defaults?.connectedServices ?? null;
 }
 
-type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean> }>;
+type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
+  /** Whose computer it is. Without it only the person's own saved secrets go along. */
+  custodianAccountId?: string }>;
 
 /** The accounts named and this person's default for each Agent, as they are now. One that can't be lent keeps its reason. */
 async function readSignIns(lender: RunLender,

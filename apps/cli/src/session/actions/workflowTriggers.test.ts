@@ -444,6 +444,8 @@ describe('CLI workflow trigger Account codec', () => {
     app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing,
       record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
         env: { API_KEY: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1('mine-key') } }, createdAt: 1, updatedAt: 1 }] }) }) }));
+    // First somebody who doesn't own that computer shared the key, then its owner did.
+    let keyOwner = 'lender';
     app.get('/v1/account/saved-secrets/resources/materials', async () => {
       if (!ownKey) return { resources: [] };
       const resourceDataKey = new Uint8Array(32).fill(41);
@@ -451,8 +453,8 @@ describe('CLI workflow trigger Account codec', () => {
         recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'mine-key', mode: 'e2ee', resourceDataKey, randomBytes: sealing.randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Mine', value: ownKey.value } }),
-        entry: { ref: formatSharedSavedSecretRefV1('mine-key'), name: 'Mine', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
-          ownerAccountId: 'requester', revision: ownKey.revision, materialStatus: 'ready',
+        entry: { ref: formatSharedSavedSecretRefV1('mine-key'), name: 'Mine', source: 'shared_resource', relationship: 'recipient', kind: 'apiKey',
+          ownerAccountId: keyOwner, revision: ownKey.revision, materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] };
     });
     app.post('/v3/automations/runs/workflow-storage', readRunKeyCensus);
@@ -657,8 +659,13 @@ describe('CLI workflow trigger Account codec', () => {
       ...(accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? { installationXWingPublicKey: computerKey } : {}) } }));
     const ownStep = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { agentTarget: { kind: 'agent',
       identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' } } });
-    const ownAdded = await signedInWith({ type: 'legacy', secret }).add({ target: { kind: 'inline', definition: ownStep },
+    const addOwn = () => signedInWith({ type: 'legacy', secret }).add({ target: { kind: 'inline', definition: ownStep },
       project: { machineId: row.id, directory: '/work' }, trigger }, { surface: 'cli', authority: 'present_user' });
+    network.machineRpc.mockClear();
+    await expect(addOwn()).rejects.toMatchObject({ code: 'saved_secret_unavailable', details: { name: 'API_KEY', reason: 'not_shareable' } });
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    keyOwner = 'machine-owner';
+    const ownAdded = await addOwn();
     stored = { ...stored, triggers: [{ id: AutomationTriggerIdSchema.parse(ownAdded.triggerId), kind: 'schedule', enabled: true, revision: 0, createdAt: 1, updatedAt: 1,
       nextRunAt: 2, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
     network.list.mockImplementation(schedules);
