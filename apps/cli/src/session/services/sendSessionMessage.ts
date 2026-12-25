@@ -303,6 +303,8 @@ type SendSessionMessageParams = Readonly<{
   message: string;
   wait: boolean;
   timeoutMs: number;
+  /** Time for starting a stopped Session, when it differs from the time for admitting the message. */
+  startTimeoutMs?: number;
   localId?: string;
   /** Host-admitted exact Session reader, bound locally or to the original requester. */
   readExecutionRun?: (request: Readonly<{ sessionId: string; runId: string;
@@ -2540,7 +2542,7 @@ export async function sendSessionMessage(
         metadata: startMetadata && typeof startMetadata === 'object' && !Array.isArray(startMetadata)
           ? startMetadata as Record<string, unknown>
           : {},
-        timeoutMs: params.timeoutMs,
+        timeoutMs: params.startTimeoutMs ?? params.timeoutMs,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.machineResumeTransport
           ? { machineRpcTransport: params.machineResumeTransport,

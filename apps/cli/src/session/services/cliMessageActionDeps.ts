@@ -828,6 +828,7 @@ export function createCliMessageActionDeps(
           requestedAction,
           wait: false,
           timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
+          ...(reply === 'wait' ? { startTimeoutMs: normalizedTimeoutSeconds * 1000 } : {}),
           ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
           ...(pluginLocalId ?? workflowLocalId
             ? { localId: pluginLocalId ?? workflowLocalId }
@@ -942,6 +943,7 @@ export function createCliMessageActionDeps(
           : {}),
         wait: false,
         timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
+        ...(reply === 'wait' ? { startTimeoutMs: normalizedTimeoutSeconds * 1000 } : {}),
         ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
         ...(context?.authority ? { executionAuthority: context.authority } : {}),
         // A caller-retained localId makes an ambiguous send retryable: the

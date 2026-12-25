@@ -387,6 +387,25 @@ describe('a message send after Stop', () => {
     },
   );
 
+  it('gives a stopped Session as long to start as the person waits for its answer', async () => {
+    heldStop();
+    const credentials = { token: 'account-token', encryption: null };
+    const observer = new AbortController();
+    const startTimeouts: (number | undefined)[] = [];
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
+      mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, _request, options) => {
+        startTimeouts.push(options?.timeoutMs ?? undefined);
+        observer.abort();
+        return { type: 'success', sessionId };
+      } },
+    });
+    await createActionExecutor(deps).execute('session.message.send', {
+      sessionId, message: 'Pick this back up', localId: 'person-send', reply: 'wait', timeoutSeconds: 400,
+    }, { surface: 'cli', authority: 'present_user', signal: observer.signal });
+    expect(startTimeouts).toEqual([400_000]);
+  });
+
   it.each([
     { stopped: true, reply: 'none' },
     { stopped: true, reply: 'wait' },
