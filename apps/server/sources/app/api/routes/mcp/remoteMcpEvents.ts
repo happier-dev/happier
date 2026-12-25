@@ -238,7 +238,10 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             }, target),
         ]);
         const answer = Array.isArray(transcript?.items) ? transcript.items.at(-1) as unknown : undefined;
-        return { ...(status ? { status } : {}), ...(answer === undefined ? {} : { answer }) };
+        // Clients shorten long events: what the person needs comes first.
+        const waiting = status ? { status: { pendingRequests: status.pendingRequests, ...status } } : {};
+        const said = answer === undefined ? {} : { answer };
+        return occurrence.name === "session.needs_you" ? { ...waiting, ...said } : { ...said, ...waiting };
     }
 
     async function deliver(subscription: Subscription, occurrence: McpEventOccurrence): Promise<void> {

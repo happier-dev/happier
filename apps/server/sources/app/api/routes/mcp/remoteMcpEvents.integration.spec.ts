@@ -137,6 +137,9 @@ describe("events a connected assistant subscribes to", () => {
             status: { session: { title: "Release plan" }, pendingRequests: [{ arguments: { question: "Ship it?" } }] },
             answer: { id: "m1", text: "All tests pass." },
         } });
+        // Clients shorten long events, so what the person needs comes first.
+        expect(Object.keys(json.data).slice(-2)).toEqual(["status", "answer"]);
+        expect(Object.keys(json.data.status)[0]).toBe("pendingRequests");
         expect(new URL(json.data.url)).toMatchObject({ pathname: expect.stringMatching(new RegExp(`/session/${session.id}$`, "u")) });
         const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
             idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
@@ -147,6 +150,7 @@ describe("events a connected assistant subscribes to", () => {
         await session.turn("begin", "t2");
         await session.turn("cancel", "t2");
         await vi.waitFor(() => expect(deliveries).toHaveLength(3));
+        expect(Object.keys(deliveries[1]!.json.data).slice(-2)).toEqual(["answer", "status"]);
         expect(deliveries.slice(1).map(({ json }) => [json.name, json.data.turnId, json.data.outcome]))
             .toEqual([["session.finished", "t1", "completed"], ["session.finished", "t2", "stopped"]]);
     });
