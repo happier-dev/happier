@@ -19795,7 +19795,7 @@ const catalan: TeamsTranslationRoot = {
             freeLimit: "Aquest equip necessita places de pagament per afegir més persones.",
             joinCapacity: "Aquest equip és ple",
             joinRetry: "Demana a un propietari de l’equip que faci lloc i torna a provar aquesta invitació.",
-            joinPending: "Un propietari de l’equip ha d’aprovar la teva plaça. Després t’hi uniràs automàticament.",
+            joinPending: "La teva plaça s’està preparant. Si un propietari de l’equip encara l’ha d’aprovar, t’hi uniràs després.",
         },
         billing: {
             title: 'Places',
@@ -19825,6 +19825,7 @@ const catalan: TeamsTranslationRoot = {
             requestAdding: 'Aprovat · s’està afegint a la factura',
             seatPriceUnknown: "Afegir aquesta persona pot comprar una plaça de pagament. Ara no s’ha pogut llegir el preu.",
             approveSeatOnWeb: "És una plaça de pagament. Aprova-la a l’aplicació web o d’escriptori.",
+            invitedSeat: "La plaça es cobra quan la persona s’hi uneix, sense tornar a preguntar.",
             autoApproveTitle: 'Afegeix places noves automàticament',
             autoApproveBody: 'Cada persona nova es cobra de seguida, sense preguntar a un propietari.',
             paymentOverdueTitle: 'L’últim pagament no s’ha completat',

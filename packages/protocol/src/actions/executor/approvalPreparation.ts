@@ -731,8 +731,10 @@ export async function prepareApprovalRequest(params: Readonly<{
       }
     }
   }
-  const [teamMemberPresentation, teamMemberSeat] = params.actionId === 'teams.members.add'
-    ? await Promise.all([prepareTeamMemberApprovalPresentation(params), prepareTeamMemberSeatApproval(params)]) : [null, null];
+  const [teamMemberPresentation, teamMemberSeat] = await Promise.all([
+    params.actionId === 'teams.members.add' ? prepareTeamMemberApprovalPresentation(params) : null,
+    prepareTeamMemberSeatApproval(params),
+  ]);
   const crewUpdateSummary = params.actionId === CREW_UPDATE_ACTION_ID_V1
     ? await prepareCrewUpdateApprovalSummary(params.input, params.context, params.deps.artifactAction) : undefined;
   // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.

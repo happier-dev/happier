@@ -19855,7 +19855,7 @@ const french: TeamsTranslationRoot = {
             freeLimit: "Cette équipe a besoin de places payantes pour ajouter d’autres personnes.",
             joinCapacity: "Cette équipe est complète",
             joinRetry: "Demande à un propriétaire de l’équipe de faire de la place, puis réessaie cette invitation.",
-            joinPending: "Un propriétaire de l’équipe doit approuver ta place. Tu rejoindras ensuite l’équipe automatiquement.",
+            joinPending: "Ta place est en préparation. Si un propriétaire de l’équipe doit encore l’approuver, tu rejoindras l’équipe ensuite.",
         },
         billing: {
             title: 'Sièges',
@@ -19885,6 +19885,7 @@ const french: TeamsTranslationRoot = {
             requestAdding: 'Approuvé · ajout à la facture en cours',
             seatPriceUnknown: "Ajouter cette personne peut acheter une place payante. Le prix n’a pas pu être lu pour le moment.",
             approveSeatOnWeb: "C’est une place payante. Approuve-la dans l’application web ou de bureau.",
+            invitedSeat: "La place est facturée à l’arrivée de la personne, sans nouvelle demande.",
             autoApproveTitle: 'Ajouter les nouveaux sièges automatiquement',
             autoApproveBody: 'Chaque nouvelle personne est facturée aussitôt, sans demander à un propriétaire.',
             paymentOverdueTitle: 'Le dernier paiement a échoué',

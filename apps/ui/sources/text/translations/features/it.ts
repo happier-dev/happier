@@ -19782,7 +19782,7 @@ const italian: TeamsTranslationRoot = {
             freeLimit: "Questo team ha bisogno di posti a pagamento per aggiungere altre persone.",
             joinCapacity: "Questo team è al completo",
             joinRetry: "Chiedi a un proprietario del team di liberare posto, poi riprova questo invito.",
-            joinPending: "Un proprietario del team deve approvare il tuo posto. Poi entrerai automaticamente.",
+            joinPending: "Il tuo posto è in preparazione. Se un proprietario del team deve ancora approvarlo, entrerai subito dopo.",
         },
         billing: {
             title: 'Posti',
@@ -19812,6 +19812,7 @@ const italian: TeamsTranslationRoot = {
             requestAdding: 'Approvato · in aggiunta alla fattura',
             seatPriceUnknown: "Aggiungere questa persona può acquistare un posto a pagamento. Al momento non è stato possibile leggere il prezzo.",
             approveSeatOnWeb: "È un posto a pagamento. Approvalo nell’app web o desktop.",
+            invitedSeat: "Il posto viene addebitato quando la persona entra, senza chiedere di nuovo.",
             autoApproveTitle: 'Aggiungi i nuovi posti automaticamente',
             autoApproveBody: 'Ogni nuova persona viene addebitata subito, senza chiedere a un proprietario.',
             paymentOverdueTitle: 'L’ultimo pagamento non è andato a buon fine',

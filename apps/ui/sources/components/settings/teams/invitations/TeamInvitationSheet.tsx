@@ -104,6 +104,8 @@ export function TeamInvitationDraftBody(
     onAddress: (address: string) => void;
     role: TeamInvitationAdmissibleRoleV1;
     onRole: (role: TeamInvitationAdmissibleRoleV1) => void;
+    /** What each member and admin adds to the bill, where this owner's invitation is the yes to it. */
+    seatPrice?: string | null;
     /** Null when the Home withholds the history choice for this role (a guest). */
     history: Readonly<{
       value: SessionHistoryAccessV1;
@@ -120,8 +122,15 @@ export function TeamInvitationDraftBody(
         id: role,
         title: teamRoleLabel(role),
         description: invitationRoleHelp(role),
+        ...(!props.seatPrice ? {} : role === 'guest' ? { trailing: t('teams.billing.free') } : {
+          trailing: `+${props.seatPrice}`,
+          trailingUnit: t('teams.billing.perMonthUnit'),
+          ...(role === props.role ? {
+            detail: <Text variant="meta" style={styles.lineText} testID="team-invite-seat">{t('teams.billing.invitedSeat')}</Text>,
+          } : {}),
+        }),
       })),
-    [],
+    [props.role, props.seatPrice],
   );
   const historyOptions = React.useMemo(() => sessionHistoryChoiceOptions(), []);
   const historyChosen = props.history
@@ -252,6 +261,8 @@ export function TeamInvitationDraftFooter(
       onPress: () => void;
       testID?: string;
     }> | null;
+    /** Named on the button when pressing it is the owner's yes to the seat. */
+    seatPrice?: string | null;
     submit: Readonly<{ disabled: boolean; onPress: () => void }>;
   }>,
 ) {
@@ -272,7 +283,9 @@ export function TeamInvitationDraftFooter(
       ) : (
         <RoundButton
           testID="team-invite-submit"
-          title={t('teams.invitations.create')}
+          title={props.seatPrice
+            ? `${t('teams.invitations.create')} · +${t('teams.billing.perMonthShort', { price: props.seatPrice })}`
+            : t('teams.invitations.create')}
           loading={props.busy}
           disabled={props.submit.disabled}
           onPress={props.submit.onPress}

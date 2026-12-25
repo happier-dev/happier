@@ -16,7 +16,11 @@ describe('Team member seat charge in the question', () => {
   const seats = { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1, checkoutAvailable: false,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatDueNowMinor: 1200, autoApproveSeats: false, pendingRequests: [] };
   const billingActions = { portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true };
+  const invitation = { v: 1, teamId: input.teamId, role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: 'invite' };
   it.each([
+    { say: 'what an invited person will cost, not a charge today', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats, expected: ['$24 a month', 'charged when they join'], never: ['today', 'renews', 'set to end'] },
+    { say: 'that an invitation to an ending plan is asked about again', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'set to end', 'asked again when they join'], never: ['charged when', 'today', 'renews'] },
+    { say: 'no price for an invitation that waits for an owner', action: 'teams.invitations.create', input: invitation, seats, expected: [], never: ['$'] },
     { say: 'the price today and each month', input: { ...input, approveSeat: true }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },
     { say: 'that an ending plan renews again', input: { ...input, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'renews again'], never: [] },
     { say: 'that a paid seat is free', input: { ...input, approveSeat: true }, seats: { ...seats, nextSeatDueNowMinor: 0 }, expected: ['$24 a month', 'nothing today'], never: ['renews'] },
@@ -39,7 +43,7 @@ describe('Team member seat charge in the question', () => {
         return { artifactId: 'member-approval' };
       },
     } satisfies Pick<ActionExecutorDeps, 'homeDomainAction' | 'approvalsCreate'>;
-    await createActionExecutor(deps).execute('teams.members.add', scenario.input, {
+    await createActionExecutor(deps).execute(scenario.action ?? 'teams.members.add', scenario.input, {
       surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
       serverId: 'exact-home', runtimeAccountId: 'manager', actionRequestId: `add-${scenario.say}`,
     });

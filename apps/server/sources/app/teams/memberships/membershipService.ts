@@ -61,6 +61,8 @@ type TeamMemberAdmissionParams = Readonly<{
     seatRequestContext?: TeamSeatRequestContext;
     /** An owner already agreed to the seat's charge; the caller confirms it with Polar after this transaction. */
     seatApproved?: boolean;
+    /** An owner agreed when they made the invitation; the seat is confirmed in the background, like an automatic one. */
+    seatApprovedEarlier?: boolean;
     publishSeatRequestChange?: boolean;
     env?: NodeJS.ProcessEnv;
 }>;
@@ -267,7 +269,8 @@ async function admitTeamMemberWithConfirmedRequestInTx(
         if (params.confirmedSeatRequestId === undefined) {
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
-                historyAccess: params.historyAccess, autoApproveSeats: team.autoApproveSeats,
+                historyAccess: params.historyAccess,
+                autoApproveSeats: team.autoApproveSeats || params.seatApprovedEarlier === true,
                 context: params.seatRequestContext, seatApproved: params.seatApproved,
                 publishChange: params.publishSeatRequestChange,
             });

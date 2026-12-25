@@ -28,6 +28,8 @@ export type TeamInvitationRecord = Readonly<{
     recipientEmailNormalized: string | null;
     role: TeamRole;
     historyAccess: SessionHistoryAccess;
+    /** An owner who saw the seat's price agreed to its charge; accepting then buys the seat without asking again. */
+    seatApproved: boolean;
     createdByAccountId: string | null;
     acceptedAt: Date | null;
     acceptedByAccountId: string | null;
@@ -42,6 +44,7 @@ export type CreateTeamInvitationInput = Readonly<{
     teamId: string;
     role: TeamInvitationAdmissibleRoleV1;
     historyAccess: SessionHistoryAccess;
+    seatApproved?: boolean;
     recipientEmailNormalized: string | null;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
@@ -64,6 +67,7 @@ export async function createTeamInvitationInTx(
             recipientEmailNormalized: input.recipientEmailNormalized,
             role: input.role,
             historyAccess: input.role === "guest" ? "from_membership" : input.historyAccess,
+            seatApproved: input.seatApproved === true && input.role !== "guest",
             createdByAccountId: input.createdByAccountId,
             expiresAt: new Date(input.now.getTime() + TEAM_INVITATION_TTL_MS),
         },
@@ -216,6 +220,8 @@ export type ReissueTeamInvitationInput = Readonly<{
     invitationId: string;
     /** Replaces the recipient constraint; `null` produces a transferable replacement. */
     recipientEmailNormalized: string | null;
+    /** Another person at the same price is the owner's choice; anyone else keeps the yes only for the same address, never for a link. */
+    actorDecidesSeats?: boolean;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
     now: Date;
@@ -254,6 +260,9 @@ export async function reissueTeamInvitationInTx(
         // `owner`, so a persisted invitation can only carry an admissible role.
         role: previous.role as TeamInvitationAdmissibleRoleV1,
         historyAccess: previous.role === "guest" ? "from_membership" : previous.historyAccess,
+        seatApproved: previous.seatApproved
+            && (input.actorDecidesSeats === true || (input.recipientEmailNormalized !== null
+                && input.recipientEmailNormalized === previous.recipientEmailNormalized)),
         recipientEmailNormalized: input.recipientEmailNormalized,
         createdByAccountId: input.createdByAccountId,
         tokenHash: input.tokenHash,

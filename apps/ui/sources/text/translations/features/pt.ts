@@ -19767,7 +19767,7 @@ const portuguese: TeamsTranslationRoot = {
             freeLimit: "Esta equipe precisa de vagas pagas para adicionar mais pessoas.",
             joinCapacity: "Esta equipe está cheia",
             joinRetry: "Peça a um proprietário da equipe para abrir espaço e tente este convite novamente.",
-            joinPending: "Um proprietário da equipe precisa aprovar o seu lugar. Depois você entra automaticamente.",
+            joinPending: "O seu lugar está sendo preparado. Se um proprietário da equipe ainda precisar aprovar, você entra em seguida.",
         },
         billing: {
             title: 'Lugares',
@@ -19797,6 +19797,7 @@ const portuguese: TeamsTranslationRoot = {
             requestAdding: 'Aprovado · a ser adicionado à fatura',
             seatPriceUnknown: "Adicionar esta pessoa pode comprar um lugar pago. Não foi possível ler o preço neste momento.",
             approveSeatOnWeb: "É um lugar pago. Aprova-o na app web ou para computador.",
+            invitedSeat: "O lugar é cobrado quando a pessoa entra, sem perguntar de novo.",
             autoApproveTitle: 'Adicionar lugares novos automaticamente',
             autoApproveBody: 'Cada pessoa nova é cobrada de imediato, sem perguntar a um proprietário.',
             paymentOverdueTitle: 'O último pagamento não foi concluído',

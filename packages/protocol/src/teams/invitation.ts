@@ -207,6 +207,8 @@ export const TeamInvitationCreateInputV1Schema = lazyZodSchema(() => z.strictObj
   historyAccess: SessionHistoryAccessSchema,
   recipientEmail: RecipientEmailInputSchema,
   requestKey: z.string().check(z.minLength(1), z.maxLength(200)),
+  /** A Team owner's yes to the seat's charge when the person joins, given where its price was shown. From anyone else the seat waits for an owner. */
+  approveSeat: z.optional(z.literal(true)),
 }).check(z.superRefine((input, context) => {
   if (input.role === 'guest' && input.historyAccess !== 'from_membership') {
     context.addIssue({

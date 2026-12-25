@@ -1494,7 +1494,10 @@ function createTeamActionSpecs(): TeamActionSpecs {
     id: 'teams.invitations.create', approval: {result: 'required'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Invite to Team',
-    description: 'Create a Team invitation. Accepting it admits a person to Team work.',
+    approvalPresentation: {
+      summary: (_input, context) => context?.teamMemberSeat ? `Invite to Team. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null,
+    },
+    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge that comes when the person joins; without it, or from anyone else, a member or admin waits for an owner then.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'create'],
@@ -1506,6 +1509,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('recipientEmail', 'Recipient email'),
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
+      approvalField('approveSeat', 'Approve the seat’s charge'),
     ] },
     // Requesters receive safe observations. Only the approving user's live
     // invocation receives the bearer; the shared approval owner enforces custody.

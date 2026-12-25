@@ -19658,7 +19658,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             freeLimit: "该团队需要付费席位才能添加更多人。",
             joinCapacity: "该团队已满",
             joinRetry: "请让团队所有者腾出名额，然后重新使用此邀请。",
-            joinPending: "团队所有者批准席位后，你会自动加入。",
+            joinPending: "正在准备你的席位。如果还需要团队所有者批准，批准后你会加入。",
         },
         billing: {
             title: '席位',
@@ -19688,6 +19688,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             requestAdding: '已批准 · 正在加入账单',
             seatPriceUnknown: "添加此人可能会购买一个付费席位。目前无法读取价格。",
             approveSeatOnWeb: "这是付费席位。请在网页版或桌面应用中批准。",
+            invitedSeat: "对方加入时收取席位费用，不再另行询问。",
             autoApproveTitle: '自动添加新席位',
             autoApproveBody: '每加入一人都会立即收费，不再询问所有者。',
             paymentOverdueTitle: '上次付款未成功',

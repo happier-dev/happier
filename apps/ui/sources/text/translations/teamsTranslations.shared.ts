@@ -15,7 +15,7 @@ export const english = {
             freeLimit: 'This Team needs paid seats to add more people.',
             joinCapacity: 'This Team is full',
             joinRetry: 'Ask a Team owner to make room, then try this invitation again.',
-            joinPending: 'A Team owner needs to approve your seat. You join automatically once they do.',
+            joinPending: "Your seat is being set up. If a Team owner still has to approve it, you join once they do.",
         },
         billing: {
             title: 'Seats',
@@ -45,6 +45,7 @@ export const english = {
             requestAdding: 'Approved · being added to the bill',
             seatPriceUnknown: "Adding this person can buy a paid seat. The price couldn’t be read just now.",
             approveSeatOnWeb: "This is a paid seat. Approve it in the web or desktop app.",
+            invitedSeat: "Their seat is charged when they join, without asking again.",
             autoApproveTitle: 'Add new seats automatically',
             autoApproveBody: 'Each new person is charged at once, without asking an owner.',
             paymentOverdueTitle: 'The last payment didn’t go through',

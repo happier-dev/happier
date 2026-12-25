@@ -170,6 +170,20 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
 
+    it('says of an invitation when its seat is charged, or that an owner is asked again', async () => {
+        runOn('web');
+        await preloadTranslations('en');
+        setPreferredLanguageFromSettings('en');
+        const actionArgs = { v: 1, teamId: 'team-product', role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: 'invite', approveSeat: true };
+        const summary = (onJoin: 'charged' | 'asked') => presentActionApproval({ actionId: 'teams.invitations.create', actionArgs,
+            preview: { teamMemberSeat: { teamId: 'team-product', monthlyMinor: 2400, currency: 'usd', renewsPlan: false, onJoin } } }).summary;
+        expect(summary('charged')).toContain('$24');
+        expect(summary('charged')).toContain(t('teams.billing.invitedSeat'));
+        expect(summary('asked')).toContain('$24');
+        expect(summary('asked')).toContain(t('teams.billing.requestedChange'));
+        expect(summary('asked')).not.toContain(t('teams.billing.invitedSeat'));
+    });
+
     it('leaves the yes to a paid seat to the web where this app may not show its price', async () => {
         await preloadTranslations('en');
         setPreferredLanguageFromSettings('en');

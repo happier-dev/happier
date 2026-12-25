@@ -288,7 +288,7 @@ function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<
 
 /** Where the App may not show a seat's price, its yes is given on the web, as on the Seats page. */
 export function readTeamSeatApprovalWithheld(input: Readonly<{ actionId: string; actionArgs?: unknown; preview?: unknown }>): string | null {
-    return !showsHostedPrices() && input.actionId === 'teams.members.add' && readTeamMemberSeatApproval(input.preview, input.actionArgs)
+    return !showsHostedPrices() && readTeamMemberSeatApproval(input.preview, input.actionArgs)
         ? t('teams.billing.approveSeatOnWeb') : null;
 }
 
@@ -299,6 +299,7 @@ function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMember
     const today = seat.dueNowMinor === undefined ? null
         : `${t('planSurface.estimatedBeforeTax')}: ${seat.dueNowMinor === 0 ? amount(0) : t('teams.billing.aboutAmount', { amount: amount(seat.dueNowMinor) })}`;
     const cost = [today, t('teams.billing.pricePerSeat', { price: amount(seat.monthlyMinor) })].filter(Boolean).join(' · ');
+    if (seat.onJoin) return `${cost}\n\n${t(seat.onJoin === 'charged' ? 'teams.billing.invitedSeat' : 'teams.billing.requestedChange')}`;
     return seat.renewsPlan ? `${cost}\n\n${t('planSurface.renewsAgain')}` : cost;
 }
 
@@ -342,7 +343,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             .find(row => row.kind === 'value' && row.path === 'name') : undefined;
     const teamMember = spec.id === 'teams.members.add'
         ? readTeamMemberApprovalPresentation(input.preview, input.actionArgs) : null;
-    const teamMemberSeat = spec.id === 'teams.members.add' ? readTeamMemberSeatApproval(input.preview, input.actionArgs) : null;
+    const teamMemberSeat = readTeamMemberSeatApproval(input.preview, input.actionArgs);
     const command = spec.id === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && input.execution?.ok
         ? CurrentUiContextCommandInvokeOutputSchema.safeParse(input.execution.result) : null;
     const commandTitle = command?.success ? command.data.commandTitle : undefined;

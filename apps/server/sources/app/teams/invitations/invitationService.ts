@@ -32,7 +32,7 @@ import {
 } from "./project";
 import { digestTeamInvitationToken, mintTeamInvitationToken, tryDigestTeamInvitationToken } from "./token";
 import { isTeamMembershipAdmissionEnabled } from "../memberships/membershipService";
-import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "../memberships/teamGrowth";
+import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "../memberships/teamGrowth";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/errors";
 
@@ -208,6 +208,8 @@ export async function createTeamInvitationForActorInTx(
         actorAccountId: string;
         role: TeamInvitationAdmissibleRoleV1;
         historyAccess: SessionHistoryAccess;
+        /** The actor agrees to the seat's charge at acceptance; it counts only from someone who may decide the Team's seats. */
+        approveSeat?: boolean;
         recipientEmailNormalized: string | null;
         /** Whether a newly minted email-bound bearer can be delivered now. */
         emailDeliveryAvailable: boolean;
@@ -230,6 +232,9 @@ export async function createTeamInvitationForActorInTx(
 
     const now = await readTransactionDatabaseTime(tx);
     const historyAccess = input.role === "guest" ? "from_membership" : input.historyAccess;
+    // Without a paid plan no price was shown, so there is no yes to keep for a later purchase.
+    const seatApproved = input.approveSeat === true && authorized.value.teamCapabilities.manageOwners
+        && hasActiveTeamPlan(authorized.value.team, now);
     const dedupeKey = invitationCreateRequestKey(input);
     // The recipient is digested in its normalized form, so the same address typed
     // with different casing is the same intent rather than a false conflict.
@@ -237,6 +242,7 @@ export async function createTeamInvitationForActorInTx(
         input.role,
         historyAccess,
         input.recipientEmailNormalized,
+        ...(input.approveSeat === true ? ["seat_approved"] : []),
     ]);
 
     const recorded = await replayRecordedInvitationInTx(tx, { dedupeKey, digest, now });
@@ -266,6 +272,7 @@ export async function createTeamInvitationForActorInTx(
         teamId: input.teamId,
         role: input.role,
         historyAccess,
+        seatApproved,
         recipientEmailNormalized: input.recipientEmailNormalized,
         createdByAccountId: input.actorAccountId,
         tokenHash: digestTeamInvitationToken(token),
@@ -528,6 +535,7 @@ export async function reissueTeamInvitationForActorInTx(
         teamId: input.teamId,
         invitationId: input.invitationId,
         recipientEmailNormalized,
+        actorDecidesSeats: authorized.value.teamCapabilities.manageOwners,
         createdByAccountId: input.actorAccountId,
         tokenHash: digestTeamInvitationToken(token),
         now,

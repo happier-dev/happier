@@ -183,6 +183,7 @@ async function acceptResolvedTeamInvitationInTx(
         role: invitation.role,
         historyAccess: invitation.role === "guest" ? "from_membership" : invitation.historyAccess,
         seatRequestContext: { invitationId: invitation.id },
+        seatApprovedEarlier: invitation.seatApproved,
     });
     if (!admitted.ok) {
         if (admitted.error === "team_member_limit_reached") {

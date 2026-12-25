@@ -428,6 +428,29 @@ describe("Team invitation service authority (SQLite integration)", () => {
         expect(again).toEqual({ ok: false, error: "invitation_not_active" });
     });
 
+    it("keeps an owner's yes to the seat only for the person it was given for", async () => {
+        const f = await teamWith("owner");
+        await db.team.update({ where: { id: f.team.id }, data: { paidSeats: 2 } });
+        const admin = await account();
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: admin.id, role: "admin" } });
+        const reissue = async (actorAccountId: string, address: string) => {
+            const created = await inTx((tx) => createTeamInvitationForActorInTx(tx, {
+                teamId: f.team.id, actorAccountId: f.actor.id, role: "member", historyAccess: "from_membership", approveSeat: true,
+                recipientEmailNormalized: "person@example.test", emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+            }));
+            if (!created.ok) throw new Error(created.error);
+            const reissued = await inTx((tx) => reissueTeamInvitationForActorInTx(tx, {
+                teamId: f.team.id, actorAccountId, invitationId: created.value.invitation.id, replacementRecipientEmailNormalized: address,
+                requestKey: crypto.randomUUID(), emailDeliveryAvailable: true, linkDeliveryAvailable: true,
+            }));
+            if (!reissued.ok) throw new Error(reissued.error);
+            return (await db.teamInvitation.findUniqueOrThrow({ where: { id: reissued.value.replacement.id } })).seatApproved;
+        };
+        expect(await reissue(admin.id, "person@example.test")).toBe(true);
+        expect(await reissue(admin.id, "other@example.test")).toBe(false);
+        expect(await reissue(f.actor.id, "other@example.test")).toBe(true);
+    });
+
     it("previews an active invitation without consuming or widening it", async () => {
         const f = await teamWith("owner");
         const created = await inTx(async (tx) => createTeamInvitationForActorInTx(tx, {

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 
@@ -41,6 +40,8 @@ installHomeGovernanceBoundaries(harness);
 // Load real surfaces after boundary installation, outside any case's deadline.
 const { TeamInvitationForm } = await import('./TeamInvitationCreateScreen');
 const { TeamSection } = await import('../TeamSection');
+// The mocked module the surfaces above read.
+const { Platform } = await import('react-native');
 const { HomeInvitePeopleDialog } = await import('../../home/governance/HomeInvitePeopleDialog');
 
 const TEAM_GET_PATH = '/v1/teams/get';
@@ -62,17 +63,19 @@ async function renderCreateScreen(serverId: string) {
 async function addManagedHome(
     emailDelivery: 'available' | 'unavailable' = 'available',
     linkDelivery: 'available' | 'unavailable' = 'available',
+    seats: Readonly<{ manageMembers: boolean; manageOwners: boolean }> | null = null,
 ): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         accountId: 'account-ada',
         teamsEnabled: true,
+        ...(seats ? { plansEnabled: true, paidPlansEnabled: true } : {}),
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, {
         body: teamSummaryFixture({
-            capabilities: teamCapabilitiesFixture({ manageInvitations: true }),
+            capabilities: teamCapabilitiesFixture({ manageInvitations: true, ...seats }),
         }),
     });
     // The sheet asks this exact Home whether it can mail an invitation; it has
@@ -113,6 +116,39 @@ afterEach(() => {
 });
 
 describe('TeamInvitationCreateScreen', () => {
+    it.each([
+        { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true }, priced: true },
+        { name: 'lets an admin’s invitation wait for an owner', owner: false, team: {}, asks: {}, priced: false },
+        { name: 'takes no yes on a phone, where no price can be shown', owner: true, platform: 'ios' as const, team: {}, asks: {}, priced: false },
+        { name: 'takes no yes while the plan is set to end', owner: true, team: { billingActions: {
+            portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } }, asks: {}, priced: false },
+        { name: 'takes no yes in a Team without a paid plan', owner: true, team: { paidSeats: 0 }, asks: {}, priced: false },
+    ])('$name', async ({ owner, platform = 'web', team, asks, priced }) => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = platform;
+        try {
+            const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: owner });
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: {
+                freeSeats: 0, paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 1200,
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+                checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...team,
+            } });
+            harness.answer(serverId, INVITATION_CREATE_PATH, { body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://app.example/join#t' } });
+            const screen = await renderCreateScreen(serverId);
+            await waitForTestId(screen, 'team-invite-submit');
+            await vi.waitFor(() => expect(screen.findByTestId('team-invite-submit')?.props.disabled).not.toBe(true));
+            if (priced) await vi.waitFor(() => expect(screen.getTextContent()).toContain('$24'));
+            expect(screen.getTextContent().includes('$24')).toBe(priced);
+            expect(screen.getTextContent().includes('teams.billing.invitedSeat')).toBe(priced);
+            await screen.pressByTestIdAsync('team-invite-submit');
+            await vi.waitFor(() => expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1));
+            const { approveSeat } = harness.requestsFor(INVITATION_CREATE_PATH)[0]!.input as { approveSeat?: true };
+            expect(approveSeat === undefined ? {} : { approveSeat }).toEqual(asks);
+        } finally {
+            Platform.OS = previousPlatform;
+        }
+    });
+
     it.each([
         { code: 'team_authentication_required', details: undefined, label: 'teams.errors.authenticationRequired', path: '/teams/team-1/sign-in' },
         { code: 'team_forbidden', details: { reason: 'legacy_home_credential' }, label: 'teams.errors.signInOutdated', path: '/settings/account' },

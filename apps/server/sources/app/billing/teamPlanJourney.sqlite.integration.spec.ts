@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
@@ -195,6 +196,11 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         billingRoutes(app, { env, fetchImpl: polar.fetchImpl });
         registerTeamRoutes(app);
         registerTeamMemberRoutes(app);
+        registerTeamInvitationRoutes(app, {
+            resolveJoinLinkTarget: async () => ({ applicationOrigin: "https://app.example", homeTarget: "home" }),
+            resolveJoinScreenHomeIdentity: async () => ({ serverId: "home", displayName: "Home", storageMode: "plain", hosting: null }),
+            email: { isDeliveryReady: () => false, delivery: { isReady: async () => false, deliver: async () => ({ status: "sent" }) } },
+        });
         registerAccountPlanRoute(app);
     });
     afterEach(async () => {
@@ -492,6 +498,64 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             where: { teamId, accountId: { in: [third, fourth] }, status: "active" } })).toBe(2), { timeout: 10_000 });
         expect(polar.charges(teamId)).toHaveLength(5);
         expect((await readSeats(teamId, owner)).pendingRequests).toEqual([]);
+    });
+
+    it("charges an owner's invitation when it is accepted, without asking again, and lets an admin's wait", async () => {
+        const [owner, admin] = [await createAccount(), await createAccount()];
+        const teamId = await createTeam("Inviting Team", owner, []);
+        await db.teamMembership.create({ data: { teamId, accountId: admin, role: "admin" } });
+        const invite = async (actor: string, seat: object = { approveSeat: true }) => {
+            const response = await post("/v1/teams/invitations/create", actor, { v: 1, teamId, role: "member",
+                historyAccess: "from_membership", recipientEmail: null, requestKey: randomUUID(), ...seat });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json() as { invitation: { id: string }; joinUrl: string };
+        };
+        const accept = async (joinUrl: string) => {
+            const accountId = await createAccount();
+            const token = new URL(joinUrl).pathname.split("/").at(-1);
+            const response = await post("/v1/team-invitations/accept", accountId, { v: 1, token });
+            expect(response.json(), response.body).toMatchObject({ outcome: "seat_pending" });
+            return accountId;
+        };
+        const joins = (accountId: string) => vi.waitFor(async () => expect(await db.teamMembership.count({
+            where: { teamId, accountId, status: "active" } })).toBe(1), { timeout: 10_000 });
+        const waits = async (accountId: string) => {
+            expect((await readSeats(teamId, owner)).pendingRequests).toMatchObject([{ accountId, status: "pending_approval" }]);
+            expect((await post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, decision: "reject",
+                requestId: (await readSeats(teamId, owner)).pendingRequests[0].id })).statusCode).toBe(200);
+        };
+
+        // Before the Team has a plan no price stands beside the button, so there is no yes to keep.
+        const early = await invite(owner);
+        await buy(teamId, owner);
+        await waits(await accept(early.joinUrl));
+        expect(polar.charges(teamId)).toHaveLength(1);
+
+        // Nothing is charged for the invitation itself.
+        const link = await invite(owner);
+        expect(polar.charges(teamId)).toHaveLength(1);
+        await joins(await accept(link.joinUrl));
+        expect(polar.charges(teamId).slice(1)).toMatchObject([{ reason: "subscription_update", paid: true }]);
+
+        // A fresh link can go to anybody: the owner's keeps their yes, an admin's waits.
+        const renew = async (actor: string) => (await post("/v1/teams/invitations/reissue", actor, { v: 1, teamId,
+            invitationId: (await invite(owner)).invitation.id, recipientEmail: null, requestKey: randomUUID() })).json().joinUrl;
+        await waits(await accept(await renew(admin)));
+        expect(polar.charges(teamId)).toHaveLength(2);
+        await joins(await accept(await renew(owner)));
+        expect(polar.charges(teamId)).toHaveLength(3);
+
+        // An admin's invitation, or an owner's made without seeing the price, waits.
+        await waits(await accept((await invite(admin)).joinUrl));
+        await waits(await accept((await invite(owner, {})).joinUrl));
+
+        // An ending plan isn't renewed by somebody joining: the owner is asked.
+        const late = await invite(owner);
+        await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+        await vi.waitFor(() => expect(polar.live(teamId).cancelAtPeriodEnd).toBe(true), { timeout: 10_000 });
+        const lateJoiner = await accept(late.joinUrl);
+        await vi.waitFor(() => waits(lateJoiner), { timeout: 10_000 });
+        expect(polar.charges(teamId)).toHaveLength(3);
     });
 
     it("lets a waiting request follow a corrected role", async () => {

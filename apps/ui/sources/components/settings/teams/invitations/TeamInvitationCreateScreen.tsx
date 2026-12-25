@@ -14,6 +14,7 @@ import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { randomUUID } from '@/platform/randomUUID';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import {
     createTeamInvitation,
     reissueTeamInvitation,
@@ -29,6 +30,9 @@ import { useEligibleProviderRecoveryViewer } from '../identity/eligibleProviderA
 import { teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { teamSignInFailureAction } from '../useTeamReadFailureAction';
+import { useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
+import { readTeamSeatCost } from '../plan/TeamSeatReceipt';
+import { useTeamPlanRead } from '../plan/useTeamPlanRead';
 import { useTeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import {
     TeamInvitationDraftBody,
@@ -61,6 +65,14 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const [historyAccess, setHistoryAccess] = React.useState<SessionHistoryAccessV1>(
         context.team.policy.defaultSessionHistoryAccess,
     );
+    // Where the seat's price stands beside the button, an owner's invitation is their yes to it. An ending plan is not
+    // renewed by somebody joining later, so its seat is asked for then.
+    const ownsSeats = useTeamMemberSeatShown(context) && context.team.capabilities.manageOwners;
+    const seatsRead = useTeamPlanRead(context, readTeamSeats, ownsSeats);
+    const seatCost = seatsRead.value && seatsRead.value.paidSeats > 0 ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
+    const seatPrice = seatCost && !seatCost.renewsAgain ? seatCost.monthlyIncrease : null;
+    const approveSeat = role !== 'guest' && seatPrice !== null;
+    const readingSeatPrice = ownsSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
     const [submitting, setSubmitting] = React.useState(false);
     const [retryingDelivery, setRetryingDelivery] = React.useState(false);
     const checkout = useTeamSeatsCheckout(context);
@@ -158,11 +170,12 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     };
     React.useEffect(() => {
         requestKey.current = randomUUID();
-    }, [delivery, email, role, historyAccess]);
+    }, [delivery, email, role, historyAccess, approveSeat]);
 
     const historyChoiceAvailable = context.team.admission.historyChoice[role] === 'choice';
     const trimmedEmail = email.trim();
     const canSubmit = !submitting
+        && !readingSeatPrice
         && context.canMutate
         && (effectiveDelivery === 'link' || trimmedEmail.length >= 3);
 
@@ -179,6 +192,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 role,
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 recipientEmail: effectiveDelivery === 'email' ? trimmedEmail : null,
+                approveSeat,
                 requestKey: requestKey.current,
                 // An explicit UI approval keeps this exact call pending rather
                 // than handing custody to anything durable, so the button stays
@@ -204,7 +218,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         // never relabelled as a mail-delivery problem, and an answer that was
         // lost says so rather than claiming no invitation exists.
         setFailure(outcome.failure);
-    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail]);
+    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail, approveSeat]);
 
     const reissueIssuedInvitation = React.useCallback(async () => {
         if (!issued || deliveryRetryInFlightRef.current) return;
@@ -283,6 +297,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                     loading={checkout.busy} action={checkout.continueCheckout} />
             ) : null}
             signIn={signInRecovery ?? null}
+            seatPrice={approveSeat ? seatPrice : null}
             submit={{ disabled: !canSubmit, onPress: () => void submit() }}
         />
     );
@@ -351,6 +366,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
             onAddress={setEmail}
             role={role}
             onRole={setRole}
+            seatPrice={seatPrice}
             history={historyChoiceAvailable ? { value: historyAccess, onChange: setHistoryAccess } : null}
         />
     );

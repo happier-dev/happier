@@ -1100,6 +1100,8 @@ model TeamInvitation {
     role                       TeamRole
     historyAccess              SessionHistoryAccess
     createdByAccountId         String?
+    /// An owner who saw the seat's price agreed to its charge; accepting then buys the seat without asking again.
+    seatApproved               Boolean  @default(false)
     acceptedAt                 DateTime?
     acceptedByAccountId        String?
     revokedAt                  DateTime?

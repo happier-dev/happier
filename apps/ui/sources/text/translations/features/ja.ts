@@ -19718,7 +19718,7 @@ const japanese: TeamsTranslationRoot = {
             freeLimit: "これ以上メンバーを追加するには、このチームに有料シートが必要です。",
             joinCapacity: "このチームは満員です",
             joinRetry: "チームのオーナーに空きを作ってもらってから、もう一度この招待をお試しください。",
-            joinPending: "チームのオーナーがシートを承認すると、自動的に参加します。",
+            joinPending: "シートを準備しています。チームのオーナーの承認が必要な場合は、承認後に参加します。",
         },
         billing: {
             title: 'シート',
@@ -19748,6 +19748,7 @@ const japanese: TeamsTranslationRoot = {
             requestAdding: '承認済み · 請求に追加中',
             seatPriceUnknown: "この人を追加すると、有料シートが購入される場合があります。現在、価格を読み取れません。",
             approveSeatOnWeb: "これは有料シートです。Webアプリまたはデスクトップアプリで承認してください。",
+            invitedSeat: "シートの料金は参加した時点で請求され、再確認はありません。",
             autoApproveTitle: '新しいシートを自動で追加',
             autoApproveBody: '新しいメンバーごとに、オーナーへの確認なしですぐに請求されます。',
             paymentOverdueTitle: '前回の支払いが完了しませんでした',
