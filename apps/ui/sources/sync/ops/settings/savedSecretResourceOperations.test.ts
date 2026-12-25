@@ -925,19 +925,19 @@ describe('Saved Secret operations through their real Account and Action owners',
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
             accountId: 'selected-cloud-account' };
         let eligible: { resourceId: string; revision: number; displayName: string; source: 'qualified_connected_account' } | undefined;
-        const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
+        const allows: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>[] = [];
         account.setEffect((path, body) => {
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
                 return Response.json({ resources: eligible ? [eligible] : [] });
             }
-            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
-                const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
-                promotions.push(input);
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+                allows.push(input);
                 if (!input.termsAcceptance) return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
                 eligible = { resourceId: input.resourceId, revision: 1, displayName: input.displayName,
                     source: 'qualified_connected_account' };
                 account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
-                return Response.json({ resourceId: input.resourceId, settingsVersion: 7 });
+                return Response.json({ resourceId: input.resourceId, revision: 1 });
             }
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']) {
                 const input = SharedSavedSecretUpdateInputV1Schema.parse(body);
@@ -954,7 +954,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         })));
         await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy());
         await screen.pressByTestIdAsync('qualified-account-detail:home-cloud-consent:allow');
-        await waitForHomeGovernance(() => expect(promotions).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(allows).toHaveLength(1));
         await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
         expect(account.resources.size).toBe(0);
         await screen.pressByTestIdAsync('hosted-terms-accept');
@@ -962,20 +962,49 @@ describe('Saved Secret operations through their real Account and Action owners',
         await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:withdraw')).toBeTruthy());
         expect(account.writes.find(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'])?.body)
             .toEqual({ purpose: 'cloud_session', ref });
-        expect(promotions).toHaveLength(2);
-        const [draft, promoted] = promotions;
-        expect(promoted).toEqual({ ...draft, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
-        expect(promoted).toMatchObject({ accountGrants: [], teamGrants: [], groupGrants: [],
-            storedContent: { t: 'plain', v: { v: 3, source: { ref },
+        expect(allows).toHaveLength(2);
+        const [draft, allowed] = allows;
+        expect(allowed).toEqual({ ...draft, resourceId: allowed?.resourceId, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+        expect(allowed).toMatchObject({ accountGrants: [], teamGrants: [], groupGrants: [],
+            storedContent: { t: 'plain', v: { v: 3, source: { ref }, createdForCloudSession: true,
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }] } } });
-        expect(promoted?.connectedAccountCredentialMutation).toBeUndefined();
         await screen.pressByTestIdAsync('qualified-account-detail:home-cloud-consent:withdraw');
         await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy());
         const withdrawal = account.writes.find(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']);
         expect(SharedSavedSecretUpdateInputV1Schema.parse(withdrawal?.body)).toMatchObject({
-            resourceId: promoted?.resourceId, expectedRevision: 1, storedContent: { t: 'plain', v: {
+            resourceId: allowed?.resourceId, expectedRevision: 1, storedContent: { t: 'plain', v: {
                 v: 3, source: { ref }, hostedWorkerConsents: [],
             } },
+        });
+    });
+
+    it('asks to allow an encrypted Account again only after a changed sign-in ended the Allow', async () => {
+        const account = await openAccount('e2ee');
+        const { ModalProvider } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { readHomeName } = await import('@/components/plans/alwaysOn/useAlwaysOnLookAfter');
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+            accountId: 'selected-cloud-account' };
+        const pin = { resourceId: 'cloud-grant', revision: 3, displayName: 'Cloud Sessions', source: 'qualified_connected_account' };
+        let allowed = true;
+        account.setEffect(path => path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']
+            ? Response.json({ resources: allowed ? [pin] : [] })
+            : Response.json({ error: 'unsupported_action' }, { status: 404 }));
+        const detail = (credentialRevision: string) => React.createElement(ModalProvider, null, React.createElement(QualifiedAccountDetail, {
+            serverId: account.scope.serverId, account: ref, serviceLabel: 'Cursor', legacyServiceId: null,
+            identity: { email: null, accountId: null }, status: 'connected', machineId: null,
+            presentation: { primaryLabel: 'Cursor Cloud', secondaryLabel: 'Cursor', accessibilityLabel: 'Cursor Cloud' },
+            providerUsageProfile: { ref, credentialRevision, configurationRevision: null, kind: 'token' },
+        }));
+        const screen = await renderScreen(detail('csr_aaaaaaaaaaaaaaaaaaaaaaaa'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:withdraw')).toBeTruthy());
+        expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeNull();
+        allowed = false;
+        await screen.update(detail('csr_bbbbbbbbbbbbbbbbbbbbbbbb'));
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy();
+            expect(screen.findAllByProps({ testID: 'qualified-account-detail:home-cloud-consent',
+                subtitle: t('connectedServicesSettings.homeCloudConsentAllowAgain', { home: readHomeName(account.scope.serverId) }) })).not.toHaveLength(0);
         });
     });
 
@@ -1401,29 +1430,29 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes).toEqual([]);
     });
 
-    it('tests the configured source account and selected vault only on explicit Settings presses', async () => {
+    it('tests a typed source account only on an explicit Settings press, and offers no test where the vault lists its items', async () => {
         const account = await openAccount();
         const pluginId = 'happier.secret-source.onepassword';
         const contribution = { pluginId, localId: 'onepassword' };
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
-        replacePluginAccountAvailabilityProjection({ scope: account.scope, snapshot: {
-            availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [{
+        const offerSource = (capabilities: Readonly<{ list?: true; verify: true }>, availabilityCursor: number) => replacePluginAccountAvailabilityProjection({ scope: account.scope, snapshot: {
+            availabilityCursor, intentReads: [], snapshots: [], materializations: [{
                 serverIdentityId: account.scope.serverId, machineId: 'vault-machine', materializationId: 'configured-source',
                 pluginId, version: '0.0.0', sourceClass: 'localPath', portableRelease: false,
                 uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
                 declaredManifest: PluginManifestV2LoadSchema.parse({ schemaVersion: 2, id: pluginId, version: '0.0.0', displayName: 'Vault',
                     engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { secretSources: [
-                        { id: contribution.localId, title: 'Vault', capabilities: { list: true, verify: true } },
+                        { id: contribution.localId, title: 'Vault', capabilities },
                     ] } }),
             }],
         } });
+        offerSource({ verify: true }, 1);
         if (!vaultSocket) throw new Error('Expected Socket boundary');
         const requests: unknown[] = [];
         vaultRpc = async (event, raw) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
             requests.push(raw);
-            if (requests.length === 2) return { ok: true, result: { ok: true, fields: [], vaults: [{ id: 'projects', name: 'Projects' }] } };
-            return { ok: true, result: { ok: true, scope: requests.length === 1 ? 'account' : 'vault' } };
+            return { ok: true, result: { ok: true, scope: 'account' } };
         };
         configureVaultRpc(vaultSocket);
         const screen = await renderScreen(React.createElement(SavedSecretCreateEditor, {
@@ -1433,32 +1462,24 @@ describe('Saved Secret operations through their real Account and Action owners',
         }));
         await screen.pressByTestIdAsync(`saved-secret-create-origin:${pluginId}/onepassword`);
         expect(requests).toEqual([]);
-        screen.changeTextByTestId('saved-secret-create-vault-account', ' work ');
+        screen.changeTextByTestId('saved-secret-create-link-account', ' work ');
         await flushHookEffects();
         expect(requests).toEqual([]);
         const testId = 'saved-secret-create-test-connection';
         await screen.pressByTestIdAsync(testId);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.vaultAccountVerified'));
-
-        await screen.pressByTestIdAsync('saved-secret-create-vault-show');
-        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-vault-vault-only')).toBeTruthy());
-        expect(requests).toHaveLength(2);
-        expect(screen.getTextContent()).not.toContain('secretsSettings.vaultAccountVerified');
-        await screen.pressByTestIdAsync(testId);
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.vaultAccessVerified'));
-
-        const method = 'vault-machine:daemon.secrets.source.invoke.v1';
-        const source = { contribution, account: 'work' };
-        expect(requests).toMatchObject([
-            { method, params: { operation: 'verify', source, accountEncryptionMode: 'plain' } },
-            { method, params: { operation: 'list', source } },
-            { method, params: { operation: 'verify', source: { ...source, vaultId: 'projects' }, accountEncryptionMode: 'plain' } },
-        ]);
+        expect(requests).toMatchObject([{ method: 'vault-machine:daemon.secrets.source.invoke.v1',
+            params: { operation: 'verify', source: { contribution, account: 'work' }, accountEncryptionMode: 'plain' } }]);
         expect(requests[0]).not.toMatchObject({ params: { source: { vaultId: expect.anything() } } });
-        screen.changeTextByTestId('saved-secret-create-vault-account', 'other');
+        screen.changeTextByTestId('saved-secret-create-link-account', 'other');
         await flushHookEffects();
-        expect(screen.getTextContent()).not.toContain('secretsSettings.vaultAccessVerified');
-        expect(requests).toHaveLength(3);
+        expect(screen.getTextContent()).not.toContain('secretsSettings.vaultAccountVerified');
+        expect(requests).toHaveLength(1);
+
+        // The found items are the answer: no second "Not checked yet" stands below them.
+        await act(async () => offerSource({ list: true, verify: true }, 2));
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-vault-account')).toBeTruthy());
+        expect(screen.findByTestId(testId)).toBeNull();
         expect(account.materialReadPaths).toEqual([]);
         expect(account.writes).toEqual([]);
     });
