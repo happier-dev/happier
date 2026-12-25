@@ -1111,11 +1111,12 @@ describe('New Session selected credential launch gate', () => {
             const { NewSessionWizard } = await import('../components/NewSessionWizard');
             let current!: ReturnType<typeof useNewSessionScreenModel>;
             function Wizard() {
+                const popoverBoundaryRef = React.useRef(null);
                 current = useNewSessionScreenModel({ draftId });
                 if (current.variant !== 'wizard') return null;
                 // Supply the schema-parsed daemon catalog at the Wizard's projection input. Its
                 // picker, draft Action and exact connected credential all run their real paths.
-                return <NewSessionWizard {...current.wizardProps} sectionPresentation={{ models: 'list' }}
+                return <NewSessionWizard {...current.wizardProps} popoverBoundaryRef={popoverBoundaryRef} sectionPresentation={{ models: 'list' }}
                     agent={{ ...current.wizardProps.agent, providerModelGroups: nativeProjection.groups }} />;
             }
             const screen = await renderScreen(<Wizard />);

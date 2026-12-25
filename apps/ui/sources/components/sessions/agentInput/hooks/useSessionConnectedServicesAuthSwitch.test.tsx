@@ -889,7 +889,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     ] as const)('names the armed source for %s', async (_case, runningConnectionId, expected) => {
         const agentTargetKey = 'agent:happier.agent.claude/claude';
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
-            readRoutingOptions: async () => [],
             applyBinding: setSessionConnectedServiceAuthBindingMock,
             sessionId: 'session-armed-source', agentId: 'claude', agentTitle: 'Claude', machineId: 'machine-1', serverId: 'server-1',
             connectedAccounts: [], sessionMetadata: {},
