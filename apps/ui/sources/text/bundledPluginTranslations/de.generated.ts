@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Gib eine ganze Zahl in Millisekunden ein.",
   "plugins.channels.surface.bindingEditDebounceNone": "Keine Verzögerung",
   "plugins.channels.surface.bindingEditEnabled": "Diese Unterhaltung einschalten",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Durchsuche den aktuellen Anbieter, bevor du diese Unterhaltung änderst.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Diese Unterhaltung wird gerade entfernt und lässt sich nicht mehr ändern.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Die Sammlungsaktualisierung hat zu lange gedauert. Dein Entwurf ist noch da. Versuche erneut zu speichern.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Die aktuellen Einstellungen werden geholt.",

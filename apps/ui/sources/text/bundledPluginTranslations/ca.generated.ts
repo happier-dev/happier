@@ -1536,7 +1536,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditDebounceInvalid": "Introdueix un nombre enter de mil·lisegons.",
   "plugins.channels.surface.bindingEditDebounceNone": "Sense retard",
   "plugins.channels.surface.bindingEditEnabled": "Activa aquesta conversa",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Cerca el proveïdor actual abans de canviar aquesta conversa.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Aquesta conversa s’està eliminant i no es pot canviar.",
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’actualització de la col·lecció ha excedit el temps d’espera. L’esborrany s’ha conservat. Torna a provar de desar-lo.",
   "plugins.channels.surface.bindingEditLoadingDescription": "S’estan obtenint els paràmetres actuals.",
