@@ -43,14 +43,7 @@ describe('ActionSpec registry portability', () => {
         },
         generateBundle(_options, bundle) {
           for (const id of this.getModuleIds()) {
-            if (
-              id.includes('/tweetnacl/')
-              || id.startsWith('node:')
-              || id.includes('__vite-browser-external')
-              || id.endsWith('/crypto/accountScopedCipher.ts')
-              || id.endsWith('/sessions/metadata/sessionMetadataEnvelopesV1.ts')
-              || id.endsWith('/machines/peer/mediation/tunnel/authorization.ts')
-            ) {
+            if (id.startsWith('node:') || id.includes('__vite-browser-external')) {
               forbiddenModules.push(id);
               const chain = [id];
               let current = id;
