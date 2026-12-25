@@ -7,7 +7,7 @@
 
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
-import { isPersonMustActStartRefusal } from '@/agent/runtime/session/errors/personMustActStartRefusal';
+import { isPersonMustActStartRefusal } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';

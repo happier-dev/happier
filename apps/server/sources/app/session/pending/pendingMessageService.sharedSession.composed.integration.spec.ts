@@ -5319,6 +5319,36 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
+    it.each([
+        { name: "a start its settings didn't allow", reason: "resume_failed", code: "agent_tool_list_unsupported", marked: true },
+        { name: "a mode its writer may not use", reason: "permission_mode_not_granted", marked: true },
+        { name: "a start that failed for another reason", reason: "resume_failed", code: "agent_signed_out", marked: false },
+        { name: "its writer's own choice", reason: undefined, marked: false },
+        { name: "a refusal, queued again by something else", reason: "permission_mode_not_granted", by: "agent", marked: false },
+        { name: "a refusal, queued again with a limited token", reason: "permission_mode_not_granted", by: "limited token", marked: false },
+    ])("tells the computer whether a re-queued message was refused: not sent because of $name", async ({ reason, code, by, marked }) => {
+        const owner = await createAccount("pending-requeued");
+        const session = await createSession(owner.id);
+        const localId = `pending-requeued-${randomUUID()}`;
+        const input = { actorUserId: owner.id, sessionId: session.id, localId };
+        const requestedAction = { v: 1, kind: "enqueue" } as const;
+        await enqueuePendingMessage({ ...input, ciphertext: "unchanged", requestedAction });
+        const person = { ...authentication, verifiedPresentAccountCredential: true as const };
+        const putAwayAndQueueAgain = async (asker: typeof authentication, why: typeof reason) => {
+            expect(await discardPendingMessageWithAuthentication({ ...input, authentication, reason: why,
+                ...(code ? { errorDetail: { kind: "launch_error", code } } : {}) })).toMatchObject({ ok: true });
+            expect(await restorePendingMessageWithAuthentication({ ...input, authentication: asker })).toMatchObject({ ok: true, pendingCount: 1 });
+        };
+        // An earlier press of a person doesn't count for somebody else's.
+        if (by) await putAwayAndQueueAgain(person, reason);
+        await putAwayAndQueueAgain(by === "agent" ? authentication : by === "limited token"
+            ? { ...person, callerInputConstraints: { models: null, permissionModes: ["read-only"] } } : person, reason);
+        const claimed = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
+        if (!claimed.ok || !claimed.didMaterialize) throw new Error("Expected the message to be claimed");
+        expect(claimed.message).toMatchObject({ localId, content: { t: "encrypted", c: "unchanged" }, requestedAction });
+        expect(serializePendingMaterializedMessage(claimed.message).sentAgainAfterRefusal).toBe(marked ? true : undefined);
+    });
+
     it("repairs an orphaned provider claim when the user explicitly retries the row", async () => {
         const owner = await createAccount("pending-action-orphaned-claim");
         const session = await createSession(owner.id);

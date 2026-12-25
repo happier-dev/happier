@@ -78,6 +78,16 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
 } as const;
 export type AgentStartupFailureCode = keyof typeof AGENT_STARTUP_FAILURE_PREVIEWS;
 
+/** The Agent won't start until the person changes a setting or does something on the computer; their text says what. */
+const PERSON_MUST_ACT_START_REFUSALS: readonly unknown[] = [
+  'agent_tool_list_unsupported', 'acp_permission_intent_unsupported', 'role_policy_unenforceable',
+  'cursor_workspace_trust_required', 'gemini_workspace_trust_required',
+] satisfies readonly AgentStartupFailureCode[];
+
+export function isPersonMustActStartRefusal(code: unknown): boolean {
+  return PERSON_MUST_ACT_START_REFUSALS.includes(code);
+}
+
 /** The one refusal of a model change that would leave the conversation behind, for a running and a stopped Session. */
 export const AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL = {
   status: 'unsupported',

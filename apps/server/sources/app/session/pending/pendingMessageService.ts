@@ -403,6 +403,20 @@ function reportPendingOperationError(context: PendingOperationErrorContext, mess
     );
 }
 
+/** Only a person's own press counts, not one an Agent, a token or a computer makes. */
+function isRefusedInputSentAgainByPerson(
+    existing: Parameters<typeof isRefusedPendingInput>[0] & Readonly<{ targetExecutionRunId: string | null; requestedAction: unknown }>,
+    authentication: SessionAccessAuthentication,
+): boolean {
+    return existing.targetExecutionRunId === null && authentication.verifiedPresentAccountCredential === true
+        && !asksWithLimitedAccess(authentication)
+        && (isRefusedPendingInput(existing) || existing.deliveryState === null && wasRefusedInputSentAgain(existing.requestedAction));
+}
+
+function storedRequestedAction(requestedAction: PendingRequestedActionV1, sentAgainAfterRefusal: boolean) {
+    return sentAgainAfterRefusal ? { ...requestedAction, sentAgainAfterRefusal: true } : requestedAction;
+}
+
 function pendingRequestedActionReplacementData(
     requestedAction: PendingRequestedActionV1,
     updatedAt: Date,
@@ -410,7 +424,7 @@ function pendingRequestedActionReplacementData(
     sentAgainAfterRefusal = false,
 ) {
     return {
-        requestedAction: sentAgainAfterRefusal ? { ...requestedAction, sentAgainAfterRefusal: true } : requestedAction,
+        requestedAction: storedRequestedAction(requestedAction, sentAgainAfterRefusal),
         ...(preserveRequestEqualityEvidence ? {} : { requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull }),
         providerAction: null,
         deliveryState: null,
@@ -3655,6 +3669,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 deliveryState: true,
                 deliveryBlockedReason: true,
                 discardedReason: true,
+                deliveryFailure: true,
+                targetExecutionRunId: true,
                 providerAction: true,
                 requestedAction: true,
                 inputAdmissionReceipt: true,
@@ -3815,10 +3831,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        // Only a person's own press counts, not one an Agent, a token or a computer makes.
-                        targetExecutionRunId === null && params.authentication.verifiedPresentAccountCredential === true
-                            && !askedWithLimitedAccess
-                            && (isRefusedPendingInput(existing) || canReplaceQueued && wasRefusedInputSentAgain(existing.requestedAction)),
+                        isRefusedInputSentAgainByPerson(existing, params.authentication),
                     ),
                 },
             })).count;
@@ -5737,7 +5750,8 @@ export async function restorePendingMessage(params: {
         return await inPendingQueuePositionTx(sessionId, async (tx) => pendingPublicationResult<RestorePendingMessageResult>(async () => {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
-                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true },
+                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true,
+                    targetExecutionRunId: true, requestedAction: true, deliveryFailure: true },
             });
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
             if (existing.replyProgress !== null && existing.status === 'discarded' && !readEndedPersonalWait(existing.replyProgress)) {
@@ -5756,11 +5770,15 @@ export async function restorePendingMessage(params: {
                 const position = await peekNextPendingQueuePosition(tx, sessionId);
                 reservedPosition = position;
                 const persisted = pendingDeliveryStatusToPersistence(target);
+                const sentAgain = isRefusedInputSentAgainByPerson(existing, params.authentication);
+                const requestedAction = sentAgain || wasRefusedInputSentAgain(existing.requestedAction)
+                    ? PendingRequestedActionV1StoredSchema.parse(existing.requestedAction ?? { v: 1, kind: "enqueue" }) : null;
 
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
                     data: {
                         ...persisted,
+                        ...(requestedAction ? { requestedAction: storedRequestedAction(requestedAction, sentAgain) } : {}),
                         discardedAt: null,
                         // A computer may have claimed it before; only an unclaimed message is handed out.
                         providerAction: null,

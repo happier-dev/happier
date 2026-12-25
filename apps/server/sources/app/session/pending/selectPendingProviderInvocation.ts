@@ -5,6 +5,8 @@ import {
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
+import { isPersonMustActStartRefusal } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { PendingDeliveryFailureV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
@@ -25,8 +27,19 @@ export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: st
         && row.providerAction === null;
 }
 
-/** Refused before the Agent took it: the mode, the Agent's setup or its Account didn't allow this message. */
-export function isRefusedPendingInput(row: Readonly<{ deliveryState: string | null; deliveryBlockedReason: string | null }>): boolean {
+/**
+ * Refused before the Agent took it: the mode, the Agent's setup or its Account didn't allow this message.
+ * Under "Not sent" the refusal stands in the reason, or in the cause of the failed start.
+ */
+export function isRefusedPendingInput(row: Readonly<{
+    status: string; deliveryState: string | null; deliveryBlockedReason: string | null;
+    discardedReason: string | null; deliveryFailure: unknown;
+}>): boolean {
+    if (row.status === 'discarded') {
+        if (row.discardedReason !== 'resume_failed') return isPreDispatchInputRejectionCodeV1(row.discardedReason);
+        const cause = PendingDeliveryFailureV1Schema.safeParse(row.deliveryFailure).data?.errorDetail;
+        return cause?.kind === 'launch_error' && isPersonMustActStartRefusal(cause.code);
+    }
     return row.deliveryState === 'blocked'
         && (row.deliveryBlockedReason === 'provider_rejected_before_acceptance' || row.deliveryBlockedReason === 'runtime_config_blocked');
 }
