@@ -631,13 +631,13 @@ const HEADLESS_HTML = `<div class="cu-hl" aria-label="A Linux server with no mon
   </div>
 </div>`;
 
-/* Where computer use works today (the page's own matrix, drawn as rows with a state chip instead of a code panel). */
-const MATRIX_HTML = `<div class="cu-mx ed-sheet" aria-label="Where computer use works today">
+/* Where computer use works (the page's own matrix, drawn as rows with a state chip instead of a code panel). */
+const MATRIX_HTML = `<div class="cu-mx ed-sheet" aria-label="Where computer use works">
   <p class="cu-mx__k">Agents using your computer</p>
   <ul class="ed-rail">
-    <li><span>Linux (X11)</span><span class="ed-chip ed-chip--live cu-mx__c"><i></i>Tested end to end</span></li>
-    <li><span>macOS</span><span class="ed-chip ed-chip--run cu-mx__c"><i></i>Final hardware testing</span></li>
-    <li><span>Windows</span><span class="ed-chip ed-chip--run cu-mx__c"><i></i>Final hardware testing</span></li>
+    <li><span>macOS</span><span class="ed-chip ed-chip--live cu-mx__c"><i></i>See and use</span></li>
+    <li><span>Windows</span><span class="ed-chip ed-chip--live cu-mx__c"><i></i>See and use</span></li>
+    <li><span>Linux (X11)</span><span class="ed-chip ed-chip--live cu-mx__c"><i></i>See and use</span></li>
     <li><span>Linux (Wayland)</span><span class="ed-chip cu-mx__c"><i></i>Depends on your desktop</span></li>
   </ul>
   <p class="cu-mx__k">Capture, markup and recording</p>
@@ -1161,12 +1161,12 @@ export default {
         {
           title: 'Where it works',
           claim:
-            'Linux tested end to end; macOS and Windows in final hardware testing',
-          body: 'Agent control of your computer is tested end to end on Linux, with macOS and Windows in final hardware testing for the 0.3 release. Screen capture, markup, and recording work on all three.',
+            'Mac, Windows and Linux',
+          body: 'Agents can see and use a Mac, a Windows PC or a Linux computer. Screen capture, markup and recording work on all three.',
           specs: [
             [
               'Agent control',
-              'Linux (X11) tested; macOS and Windows in final testing; Wayland depends on your desktop',
+              'macOS, Windows and Linux (X11). On Wayland it depends on your desktop',
             ],
             [
               'Capture & recording',
@@ -1246,7 +1246,7 @@ export default {
         ],
         [
           'Which operating systems are supported?',
-          'Agent control of your computer is tested end to end on Linux, with macOS and Windows in final hardware testing for 0.3. Screen capture, markup, and recording work on macOS 13+, Windows, and Linux, with markup on iPhone, iPad, and Android.',
+          'Agents can see and use computers running macOS, Windows or Linux. On Linux with Wayland, it depends on your desktop. Screen capture, markup and recording work on macOS 13 and later, Windows and Linux, and you can mark up on iPhone, iPad and Android.',
         ],
         [
           'Can I use it on a headless Linux server?',
