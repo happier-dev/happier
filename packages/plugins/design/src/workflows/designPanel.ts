@@ -136,7 +136,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Styles keeps the brief’s structure and varies typography, color, visual weight and atmosphere.',
                             ...styleDirections.map((direction, index) => `Styles ${index}. ${direction}`),
                             'With several candidates, select the direction at index modulo the number of directions for your mode. With one candidate, follow the brief directly. Preserve brand constraints.',
-                            'Use request.brief for the goal. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
+                            'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
                             `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
                             'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
                             'Return only a JSON object with title, hypothesis and html. The hypothesis is one sentence explaining what your design tests. Give it a short title drawn from that hypothesis. HTML is a self-contained fragment with inline styles for one editable frame.',
@@ -195,7 +195,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
                             conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
                         document: document([
-                            'Review the supplied variants against the brief. Write actionable notes about what works, what needs attention, or what to try next.',
+                            'Review the supplied variants against request.brief and, if present, request.note, which says what the person wants different in this round. Write actionable notes about what works, what needs attention, or what to try next.',
                             'Match the attached images to the successful frame captures in the order supplied. Use the layer structure for frames without an image.',
                             'Key each review by its exact supplied variant reference. Anchor a note only when it concerns an existing node from a supplied frame.',
                             'Return only JSON without calling tools.',

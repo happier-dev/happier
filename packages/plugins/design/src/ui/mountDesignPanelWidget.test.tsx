@@ -185,6 +185,39 @@ it('starts a new round from the accepted preceding request and uses explicit ove
     ]);
 });
 
+it('explores again from an improved design, with the note in what the engines and the Judge read', async () => {
+    const work = createPricingHeroResult();
+    const engine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const judge = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+    const improve = { ref: { serverId: session.serverId, artifactId: centered.artifactId }, revision: centered.revision, frameId: 'f1' };
+    const improved = { headerVersion: 3, bodyVersion: 5 };
+    let accepted: Record<string, unknown> | undefined;
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+        sessionTargetsV1: { targets: [session] }, accountScope: { serverId: session.serverId, accountId: 'account-a' },
+        services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: accepted });
+            if (id === 'session.board.get') return { layout: null };
+            if (id === 'artifact.get') return { artifact: { artifactId: centered.artifactId, revision: improved,
+                header: { kind: work.kind, title: 'Improved' }, body: JSON.stringify(work) } };
+            expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+            accepted = value.inputs;
+            return { kind: 'started' };
+        } } },
+    } as unknown as PluginAccountActionContext;
+    const start = (input: Record<string, unknown>) => designPanelStartAction.run({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, ...input }, context);
+    const previous = { runId, round: 1 };
+    await start({ brief: 'Explain the plans', improve, engines: [engine], judgeEngine: judge });
+    await start({ previous, mode: 'approaches', note: 'calmer' });
+    // The design as it is saved now, not the one the improvement began with.
+    expect(accepted).toMatchObject({ request: { brief: 'Explain the plans', note: 'calmer' }, previous,
+        target: { ref: improve.ref, revision: improved, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] },
+        engines: [engine, engine, engine], judgeSelection: [judge] });
+    // Keep improving a design of that round still follows its note.
+    await start({ previous, improve, engines: [engine], judgeEngine: judge });
+    expect(accepted).toMatchObject({ brief: 'Explain the plans\n\ncalmer' });
+});
+
 it('carries Styles into the admitted request and retains it when exploring again', async () => {
     const target = { ref: { serverId: session.serverId, artifactId: 'seed' },
         revision: { headerVersion: 1, bodyVersion: 2 }, frames: [{ frameId: 'f1', frameRevision: 1 }] };

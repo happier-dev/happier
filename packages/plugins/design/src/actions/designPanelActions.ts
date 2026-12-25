@@ -14,7 +14,7 @@ import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema } from '../workflows/designPanelResults.js';
 import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
-import { createDesignWork, defineDesignAccountAction } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, openWork } from './designActions.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DesignViewportV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -94,6 +94,19 @@ export function designPanelRegenerationInput(accepted: unknown, sessionId: strin
     return projectNativeJsonValueForTransport(next);
 }
 
+/** What the next round takes from an improved design: its brief and engines, and the design as it is saved now. */
+async function readImprovedDesignInput(context: PluginAccountActionContext, accepted: Record<string, unknown>,
+    { ref, frameId }: z.output<typeof DesignPanelImproveInputSchema>, designs: number): Promise<ReturnType<typeof readDesignPanelAcceptedInput>> {
+    const { work, artifact } = await openWork(context, { kind: 'artifact', ...ref }, { includeAssets: false });
+    const frame = work.frames[frameId];
+    if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
+    // One engine improved it. A new round draws several designs with that engine.
+    const [engine] = Array.isArray(accepted.engines) ? accepted.engines : [];
+    return { brief: typeof accepted.brief === 'string' ? accepted.brief : '',
+        target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
+        engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine };
+}
+
 /** Puts the panel above the ones already on this Session's Board. An unread Board still gets the panel, below them. */
 async function publishDesignPanel(context: PluginAccountActionContext, runId: string, session: { serverId: string; sessionId: string }) {
     const board: unknown = await context.services.actions.execute('session.board.get', { sessionId: session.sessionId, limit: 1 },
@@ -139,9 +152,13 @@ export const designPanelStartAction = {
                     const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
-                    brief = typeof acceptedContext.inputs.brief === 'string'
-                        ? acceptedContext.inputs.brief : readDesignPanelAcceptedInput(acceptedContext.inputs).brief;
+                    if (typeof acceptedContext.inputs.brief === 'string') brief = acceptedContext.inputs.brief;
+                    else {
+                        const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
+                        brief = [round.brief, round.note].filter(Boolean).join('\n\n');
+                    }
                 }
+                if (note?.trim()) brief = [brief, note].filter(Boolean).join('\n\n');
                 return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                     runId,
                     source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id, DESIGN_PANEL_IMPROVE_WORKFLOW),
@@ -164,7 +181,10 @@ export const designPanelStartAction = {
                 const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                     { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                 const observation = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
-                const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
+                const improved = DesignPanelImproveInputSchema.safeParse(observation.acceptedContext.inputs.improve).data;
+                const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = improved
+                    ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs)
+                    : readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
                 fields = { ...defaults, ...explicit };
                 const publication = observation.acceptedContext.inputs.publication;
                 if (isRecord(publication) && publication.runId === previous.runId) {
@@ -198,7 +218,7 @@ export const designPanelStartAction = {
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
-                inputs: { request: { brief, references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
+                inputs: { request: { brief, ...(note?.trim() ? { note } : {}), references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
                     judgeSelection: judging,
                     ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(publication ? { publication } : {}) },

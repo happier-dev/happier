@@ -195,6 +195,7 @@ it.each([
     const kept = work(keptText, keptFrame);
     const expectedRequest = {
         brief: 'Create a clearer hero',
+        note: 'Calmer',
         references: [{ ...keptFrame, nodeIds: ['card', 'copy'] }],
         partLines: [
             expect.objectContaining({ designName: 'Earlier exploration' }),
@@ -779,6 +780,7 @@ it.each([
             }
             if (params.step.id === 'critique') {
                 expect(params.execution.permissionMode).toBe('read-only');
+                expect(params.input.values).toContainEqual(expect.objectContaining({ note: 'Calmer' }));
                 critiques.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
                 if (judge === 'failed') return { kind: 'failed', code: 'provider_unavailable' };
                 judgeResult = {
@@ -901,7 +903,7 @@ it.each([
             return resumeAdmittedRun();
         } } },
     } as unknown as PluginAccountActionContext;
-    const start = { runId, sessionId: originSessionId, brief: 'Create a clearer hero', target, engines };
+    const start = { runId, sessionId: originSessionId, brief: 'Create a clearer hero', ...(improving ? {} : { note: 'Calmer' }), target, engines };
     async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false,
         failFirstPreviewRevision?: number) {
         const source = result === undefined ? undefined : (await readInvocations()).invocationDetails.find(({ index, progress }) =>
