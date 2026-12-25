@@ -112,10 +112,19 @@ for (const fixture of workbenchFixtures) {
                 expect(refused).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
 
                 // A procedure with several statements in its body, which the server can't prepare.
-                for (const program of ['CREATE PROCEDURE program_body() BEGIN SET @a = 1; SET @b = 2; END', 'DROP PROCEDURE program_body']) {
-                    expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
-                        statements: [{ sql: program, parameters: [] }] })).toMatchObject({ ok: true });
+                const program = (sql: string, ...parameters: Array<{ type: 'integer'; value: string }>) => connection.execute({ operation: 'statement.run',
+                    target, mode: 'write', executionMode: 'transaction', statements: [{ sql, parameters }] });
+                expect(await program(`CREATE PROCEDURE program_body(IN wanted INT) BEGIN UPDATE items SET label='called' WHERE id=wanted;
+                    SELECT 'first' AS answer; SELECT label AS answer, id FROM items WHERE id=wanted; END`)).toMatchObject({ ok: true });
+                for (const call of [await program('CALL program_body(1)'), await program('CALL program_body(?)', { type: 'integer', value: '1' })]) {
+                    expect(call).toMatchObject({ ok: true, results: [{ columns: [{ name: 'answer' }, { name: 'id' }],
+                        rows: [{ cells: [{ value: 'called' }, { value: '1' }] }], completeness: { complete: true } }] });
                 }
+                expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'called' }] }] }] });
+                expect(await program('DROP PROCEDURE program_body')).toMatchObject({ ok: true });
+                expect(await program("CREATE PROCEDURE program_body() UPDATE items SET label='changed' WHERE id=1")).toMatchObject({ ok: true });
+                expect(await program('CALL program_body()')).toMatchObject({ ok: true, results: [{ rows: [], affectedRows: '1' }] });
+                expect(await program('DROP PROCEDURE program_body')).toMatchObject({ ok: true });
 
                 if (fixture.client === 'mariadb') {
                     for (const sql of ["SET STATEMENT max_statement_time=1 FOR TRUNCATE items", '/*M! TRUNCATE items */',

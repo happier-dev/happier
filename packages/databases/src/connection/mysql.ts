@@ -41,8 +41,17 @@ export function mysqlConnectionOptions(connectionString: string, declared?: Data
         typeCast: (field, next) => field.type === 'GEOMETRY' ? field.buffer() : next() };
 }
 
+type MysqlFields = ReadonlyArray<{ name: string; columnType?: number; characterSet?: number }>;
+
+/** A called procedure answers with the rows of each of its queries. As with several statements in one run, the last rows are its result. */
+function mysqlStatementResult(result: unknown, fields: MysqlFields | ReadonlyArray<MysqlFields | undefined> | undefined): MysqlNativeResult {
+    const last = fields?.findLastIndex(value => Array.isArray(value)) ?? -1;
+    return last >= 0 && Array.isArray(result) ? mysqlNativeResult(result[last], fields![last] as MysqlFields)
+        : mysqlNativeResult(result, (fields ?? []) as MysqlFields);
+}
+
 /** Runtime validation at the driver boundary; every internal operation receives an ordered native frame. */
-export function mysqlNativeResult(result: unknown, fields: ReadonlyArray<{ name: string; columnType?: number; characterSet?: number }>): MysqlNativeResult {
+export function mysqlNativeResult(result: unknown, fields: MysqlFields): MysqlNativeResult {
     const columns: MysqlNativeField[] = fields.map(field => {
         if (typeof field.columnType !== 'number' || typeof field.characterSet !== 'number') throw new Error('MySQL omitted native field metadata');
         return { name: field.name, columnType: field.columnType, characterSet: field.characterSet };
@@ -221,7 +230,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
                 // MySQL can't prepare the statements that create or drop a trigger, procedure, function or event.
                 if (!statement.values.length) {
                     const [native, fields] = await request(client.query(statement.text), cancellation);
-                    return mysqlNativeResult(native, fields ?? []);
+                    return mysqlStatementResult(native, fields);
                 }
             }
             if (maxRows !== undefined) {
@@ -260,7 +269,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             const pending = statement.values.length || consoleStatement
                 ? client.execute(statement.text, statement.values) : client.query(statement.text);
             const [native, fields] = await request(pending, cancellation);
-            return mysqlNativeResult(native, fields ?? []);
+            return mysqlStatementResult(native, fields);
         };
         const executionOptions: MysqlExecutionOptions = input.operation === 'stats.read' && stats ? { ...lexical, stats: {
             database: stats.database, intervalBasis: { databaseIdentity: stats.databaseIdentity,

@@ -20,12 +20,16 @@ describe('MySQL lexical boundary', () => {
         for (const sql of ['CREATE INDEX by_label ON t(label)', 'ALTER TABLE t ADD id int', 'TRUNCATE t', 'DROP TABLE t']) {
             expect(admitMysqlWorkbenchStatement(sql, undefined, 'write')).toBe(sql);
         }
+        // A procedure may commit by itself, as a schema change does.
+        expect(admitMysqlWorkbenchStatement('CALL close_month(?)', undefined, 'write')).toBe('CALL close_month(?)');
         for (const sql of ['COMMIT', 'SET autocommit=1', 'LOCK TABLES t WRITE', 'EXECUTE p']) {
             expect(() => admitMysqlWorkbenchStatement(sql, undefined, 'write')).toThrow(expect.objectContaining({ code: 'unsupported_action' }));
         }
     });
     it('says a read refused a schema change because it changes the database', () => {
         expect(() => admitMysqlWorkbenchStatement('CREATE INDEX by_label ON t(label)'))
+            .toThrow(expect.objectContaining({ reason: 'statement_changes_database' }));
+        expect(() => admitMysqlWorkbenchStatement('CALL close_month()'))
             .toThrow(expect.objectContaining({ reason: 'statement_changes_database' }));
         expect(() => admitMysqlWorkbenchStatement('COMMIT')).toThrow(expect.objectContaining({ reason: 'mysql_transaction_control' }));
     });
