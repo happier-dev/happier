@@ -912,6 +912,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent': () => require('@happier-dev/protocol/automations/automationRunFailureDetailStoredContent'),
     '@happier-dev/protocol/automations/automationRunLifecycle': () => require('@happier-dev/protocol/automations/automationRunLifecycle'),
     '@happier-dev/protocol/automations/automationRunRecipeSchemaV1': () => require('@happier-dev/protocol/automations/automationRunRecipeSchemaV1'),
+    '@happier-dev/protocol/automations/automationRunSignInsV1': () => require('@happier-dev/protocol/automations/automationRunSignInsV1'),
     '@happier-dev/protocol/automations/automationRunStateV3': () => require('@happier-dev/protocol/automations/automationRunStateV3'),
     '@happier-dev/protocol/automations/automationSchedule': () => require('@happier-dev/protocol/automations/automationSchedule'),
     '@happier-dev/protocol/automations/automationSessionLifecycle': () => require('@happier-dev/protocol/automations/automationSessionLifecycle'),

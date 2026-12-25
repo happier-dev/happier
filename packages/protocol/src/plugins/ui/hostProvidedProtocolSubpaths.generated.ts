@@ -911,6 +911,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent',
     '@happier-dev/protocol/automations/automationRunLifecycle',
     '@happier-dev/protocol/automations/automationRunRecipeSchemaV1',
+    '@happier-dev/protocol/automations/automationRunSignInsV1',
     '@happier-dev/protocol/automations/automationRunStateV3',
     '@happier-dev/protocol/automations/automationSchedule',
     '@happier-dev/protocol/automations/automationSessionLifecycle',

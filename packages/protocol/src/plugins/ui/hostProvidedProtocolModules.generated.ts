@@ -913,6 +913,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent': () => import('../../automations/automationRunFailureDetailStoredContent.js'),
     '@happier-dev/protocol/automations/automationRunLifecycle': () => import('../../automations/automationRunLifecycle.js'),
     '@happier-dev/protocol/automations/automationRunRecipeSchemaV1': () => import('../../automations/automationRunRecipeSchemaV1.js'),
+    '@happier-dev/protocol/automations/automationRunSignInsV1': () => import('../../automations/automationRunSignInsV1.js'),
     '@happier-dev/protocol/automations/automationRunStateV3': () => import('../../automations/automationRunStateV3.js'),
     '@happier-dev/protocol/automations/automationSchedule': () => import('../../automations/automationSchedule.js'),
     '@happier-dev/protocol/automations/automationSessionLifecycle': () => import('../../automations/automationSessionLifecycle.js'),
