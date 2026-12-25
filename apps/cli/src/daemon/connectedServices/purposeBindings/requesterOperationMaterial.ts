@@ -10,14 +10,9 @@ import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/clien
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { projectConnectedAccountPurposeBindingOwner } from '@/plugins/runtime/composition/connectedAccountAssembly';
 import type { ConnectedAccountPurposeBindingOwner } from './ConnectedAccountPurposeBindingOwner';
-import { logger } from '@/ui/logger';
+import { reportRequesterMaterialCleanupFailure } from './requesterMaterialCleanupFailure';
 
-export function reportRequesterMaterialCleanupFailure(requestId?: string): void {
-  try { logger.warnLocalFile('Requester material cleanup failed', {
-    code: 'requester_material_cleanup_failed', phase: 'requester_material_cleanup',
-    ...(requestId ? { requestId } : {}),
-  }); } catch { /* Private diagnostics never replace the primary typed failure. */ }
-}
+export { reportRequesterMaterialCleanupFailure };
 
 /** The parent admits private requester Account custody once before this owner.
  * Subsequent checks inspect only that retained local lease and cancellation.

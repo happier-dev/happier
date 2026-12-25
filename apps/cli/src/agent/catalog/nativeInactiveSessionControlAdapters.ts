@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
-import { projectNativeUsageLimitRecoveryResult } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import {
@@ -685,7 +684,7 @@ export function createNativeInactiveUsageAdapter(params: Readonly<{
       adapterParams: input,
       operation: `usage.${operation}`,
       dependencies: params.dependencies,
-      invoke: async ({ factory, context }) => projectNativeUsageLimitRecoveryResult(
+      invoke: async ({ factory, context }) => (await import('@happier-dev/agent-session-host/nativeSessionOperations')).projectNativeUsageLimitRecoveryResult(
         await factory.usageLimitRecovery!.execute(
           operation === 'checkNow'
             ? {

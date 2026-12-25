@@ -27,9 +27,8 @@ describe('CLI & cli-common W78 zero-actionExecutor cold-import cost contracts', 
   });
 
   it('loads zero actions/actionExecutor modules on cold import of all 5 entrypoints', () => {
-    for (const rel of VERIFIED_ZERO_EXEC_FILES) {
-      const targetUrl = pathToFileURL(resolve(repoRoot, rel)).href;
-      const code = `
+    const targets = VERIFIED_ZERO_EXEC_FILES.map(rel => ({ rel, url: pathToFileURL(resolve(repoRoot, rel)).href }));
+    const code = `
 import { registerHooks } from 'node:module';
 let execHits = 0;
 registerHooks({
@@ -39,22 +38,25 @@ registerHooks({
     return res;
   },
 });
-await import(${JSON.stringify(targetUrl)});
-console.log(JSON.stringify({ rel: ${JSON.stringify(rel)}, execHits }));
+const loading = [];
+for (const { rel, url } of ${JSON.stringify(targets)}) {
+  const before = execHits;
+  await import(url);
+  if (execHits !== before) loading.push(rel);
+}
+console.log(JSON.stringify(loading));
 `;
-      const run = spawnSync(
-        process.execPath,
-        ['--conditions=happier-source', '--import', 'tsx', '--input-type=module', '-e', code],
-        {
-          cwd: cliRoot,
-          env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: '1', HAPPIER_DISABLE_COMPILE_CACHE: '1' },
-          encoding: 'utf8',
-          timeout: 60_000,
-        },
-      );
-      expect(run.status).toBe(0);
-      const parsed = JSON.parse(run.stdout.trim().split('\n').pop()!);
-      expect(parsed).toEqual({ rel, execHits: 0 });
-    }
+    const run = spawnSync(
+      process.execPath,
+      ['--conditions=happier-source', '--import', 'tsx', '--input-type=module', '-e', code],
+      {
+        cwd: cliRoot,
+        env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: '1', HAPPIER_DISABLE_COMPILE_CACHE: '1' },
+        encoding: 'utf8',
+        timeout: 60_000,
+      },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout.trim().split('\n').pop()!)).toEqual([]);
   });
 });

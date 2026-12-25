@@ -11,7 +11,7 @@ import { readWorkspaceSourcePlacement, runWithWorkspaceSourceDemand, selectWorks
   type WorkspaceSource, type RetainedSessionWorkspace, type WorkspaceSourcePlacement, type WorkspaceTargetSourceResolver } from '@/workspaces/source/workspaceSource';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
-import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterMaterialCleanupFailure';
 
 /** Close after a finite effect without replacing its result or typed refusal. */
 export async function closeFilesystemEffectAfterResult(close: (() => Promise<void>) | undefined, requestId?: string | null): Promise<void> {

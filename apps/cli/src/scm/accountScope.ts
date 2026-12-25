@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readHostReviewedChildOriginalAuthorizationV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 
 const requesterAccount = new AsyncLocalStorage<Readonly<{ accountId: string;
   executionAuthorization?: ExternalActionExecutionAuthorizationV1; workflowOriginSessionId?: string }>>();

@@ -5,7 +5,6 @@ import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEnti
 import { mergeTeamCredentialCatalogResourcesV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { createTeamCredentialLaunchFailureCause, projectTeamCredentialLaunchFailure, readTeamCredentialLaunchFailureCode,
   SessionTeamCredentialLaunchUnavailableError, type TeamCredentialLaunchFailurePhase } from './sessionTeamCredentialLaunchError';
@@ -27,7 +26,8 @@ async function readCatalogPage(input: Readonly<{
     throw projectTeamCredentialLaunchFailure(error, input.phase, 'provider_catalog_unavailable');
   }
   if (raw && typeof raw === 'object' && (('ok' in raw && raw.ok === false) || 'error' in raw)) {
-    const homeCode = parseActionExecuteFailure(raw)?.errorCode ?? readHomeDomainActionErrorV1(raw)?.code;
+    const homeCode = parseActionExecuteFailure(raw)?.errorCode
+      ?? (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).readHomeDomainActionErrorV1(raw)?.code;
     if ((homeCode === 'invalid_resource_input' || homeCode === 'unsupported_action') && input.onUnsupported) return input.onUnsupported();
     // A caller-supplied selection cannot distinguish a missing Team from a
     // lost grant. Both refuse acquisition with the same closed reason.
