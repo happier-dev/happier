@@ -205,6 +205,8 @@ export type VoiceConversationController = Readonly<{
     continuation?: boolean;
     opensResponse?: boolean;
     personTurnSeq?: number;
+    /** The tool result this reply is asked for. */
+    followUp?: VoiceToolFollowUp;
     /** The person approved a request of an earlier turn: this reply goes on for their latest one, if there was any. */
     resumesPersonTurn?: boolean;
   }>): Promise<
@@ -223,18 +225,10 @@ export type VoiceConversationController = Readonly<{
    * With `inputClosed` no more audio reaches the provider, so it can't report the end of speech it already heard.
    */
   isTurnQuiet(inputClosed?: boolean, followUpTo?: string): boolean;
-  /**
-   * A tool result has just entered the conversation. The returned check stays true while it still needs a reply of
-   * its own: not once a reply that has heard it is asked for, the person said Stop, or the connection is a new one.
-   */
-  captureFollowUp(personTurnSeq?: number): () => boolean;
-  /**
-   * Whether a tool result entered the conversation and no reply with it was heard yet.
-   * For the reply to a tool result: one from another request than that result, which such a reply leaves out by itself.
-   */
-  hasUntoldResult(followUp?: Readonly<{ personTurnSeq?: number }>): boolean;
-  /** The App said them itself. */
-  noteResultsTold(): void;
+  /** The results of this reply's tools have just entered the conversation. They need a reply of their own. */
+  captureFollowUp(responseId: string): VoiceToolFollowUp;
+  /** Whether a tool result entered the conversation and its own reply was not heard yet. */
+  hasUntoldResult(): boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
   /** When the person stopped speaking, until Voice's first sound, the person's next words or the end of the work. */
@@ -269,7 +263,16 @@ export type CreateVoiceConversationController = (
   input: VoiceConversationControllerDeps,
 ) => VoiceConversationController;
 
-type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number; hasToolCalls?: boolean; stopped?: boolean };
+export type VoiceToolFollowUp = Readonly<{
+  /** Until its own reply is heard or ends, the person says Stop, or the connection is a new one. */
+  isUntold(): boolean;
+  /** Another reply was made since, so the provider needs to hear again what this one is for. */
+  isOvertaken(): boolean;
+  /** The App said it itself. */
+  noteTold(): void;
+}>;
+
+type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number; hasToolCalls?: boolean; stopped?: boolean; followUp?: VoiceToolFollowUp };
 
 type Attempt = {
   heldInput: VoiceHeldInput | null;
@@ -314,10 +317,9 @@ type Attempt = {
   responseInputs: Map<string, ResponseInput>;
   /** A reply was asked for and the provider has not begun it yet. */
   replyAwaited: boolean;
-  /** Rises when tool results handed over so far need no reply of their own anymore. */
-  followUpsSettled: number;
-  /** Tool results nobody heard yet: the replies that began without them, and the person turns they are from. Any other reply tells them. */
-  untoldResults: Readonly<{ beside: ReadonlySet<string>; turns: ReadonlySet<number | undefined> }> | null;
+  /** Tool results whose own reply was not heard yet. */
+  untoldResults: Set<VoiceToolFollowUp>;
+  repliesBegun: number;
   /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
   replySign: 'response' | 'sound' | null;
   personSpeaking: boolean;
@@ -372,14 +374,9 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.outputResponseId = null;
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
-  attempt.followUpsSettled += 1;
-  attempt.untoldResults = null;
+  attempt.untoldResults.clear();
   attempt.personSpeaking = false;
   attempt.silentSince = null;
-}
-
-function noteReplyTold(attempt: Attempt, responseId: string | undefined): void {
-  if (responseId === undefined || !attempt.untoldResults?.beside.has(responseId)) attempt.untoldResults = null;
 }
 
 function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
@@ -918,6 +915,8 @@ export function createVoiceConversationController(
           if (event.type === 'provider_error') {
             invalidatePendingReadout(attempt);
             attempt.replyAwaited = false;
+            // A reply the provider would not begin is not asked for again.
+            attempt.pendingResponseInput?.followUp?.noteTold();
             // The provider dropped the speech it was hearing and reports no end for it.
             if (event.code === 'voice_transcription_failed') attempt.personSpeaking = false;
             if (event.terminal) {
@@ -1006,7 +1005,7 @@ export function createVoiceConversationController(
           } else if (event.type === 'assistant_output_started' && attempt.outputStoppedByPerson) {
             continue;
           }
-          if (event.type === 'assistant_output_started') noteReplyTold(attempt, event.responseId);
+          if (event.type === 'assistant_output_started' && event.responseId) attempt.responseInputs.get(event.responseId)?.followUp?.noteTold();
           // The word said before a tool call can end after the question began. Only the question's own end counts.
           if (event.type === 'assistant_output_stopped'
             && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
@@ -1023,6 +1022,7 @@ export function createVoiceConversationController(
           if (event.type === 'response_created') {
             attempt.replySign = 'response';
             attempt.replyAwaited = false;
+            attempt.repliesBegun += 1;
             if (attempt.pendingResponseInput?.stopped) {
               readResponseStop(attempt, event.responseId).abort();
               attempt.pendingResponseInput = null;
@@ -1050,12 +1050,12 @@ export function createVoiceConversationController(
               deps.onPersonTurnFinished?.(attempt.decisionLedger, input.personTurnSeq);
             }
             if (isStopped(attempt, event.responseId)) continue;
+            // It may have been text alone, gone on to another tool, or failed: it is not asked for again.
+            input?.followUp?.noteTold();
             if (attempt.activeToolResponseIds.has(event.responseId)) {
               attempt.pendingReadoutForReply = null;
             } else {
               attempt.replyFinishedForReadout = true;
-              // A reply can be text alone.
-              noteReplyTold(attempt, event.responseId);
               if (!isAnswering()) attempt.silentSince = null;
               maybeMarkPendingReadoutComplete(attempt);
             }
@@ -1219,8 +1219,8 @@ export function createVoiceConversationController(
       currentTurnInput: null,
       responseInputs: new Map(),
       replyAwaited: false,
-      followUpsSettled: 0,
-      untoldResults: null,
+      untoldResults: new Set(),
+      repliesBegun: 0,
       replySign: null,
       personSpeaking: false,
       silentSince: null,
@@ -1521,7 +1521,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
-    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number; resumesPersonTurn?: boolean }>,
+    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number; followUp?: VoiceToolFollowUp; resumesPersonTurn?: boolean }>,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1543,9 +1543,11 @@ export function createVoiceConversationController(
         ? input.personTurnSeq ?? (fromPerson ? attempt.currentTurnInput?.personTurnSeq : undefined)
         : fromPerson ? attempt.decisionLedger.beginPersonTurn() : undefined);
       if (personTurnSeq !== undefined && !input.continuation) deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-      if (input.opensResponse !== false && (fromPerson || input.continuation)) attempt.followUpsSettled += 1;
       recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
         input.opensResponse !== false, input.continuation);
+      // A provider that never shows which reply is which can't say that this one was heard.
+      if (attempt.replySign !== 'response') input.followUp?.noteTold();
+      else if (input.followUp && attempt.pendingResponseInput) attempt.pendingResponseInput.followUp = input.followUp;
     }
     await connection.sendControl(event);
     return { status: 'sent' };
@@ -1561,24 +1563,22 @@ export function createVoiceConversationController(
     if (!current || !owns(current)) return;
     current.responseRequested = true;
     current.replyAwaited = true;
-    current.followUpsSettled += 1;
   };
 
-  const captureFollowUp = (personTurnSeq?: number): (() => boolean) => {
+  const captureFollowUp = (responseId: string): VoiceToolFollowUp => {
     const attempt = current;
-    const settled = attempt?.followUpsSettled;
-    if (attempt) attempt.untoldResults = { beside: new Set([...attempt.responseInputs.keys(), ...attempt.activeToolResponseIds]),
-      turns: new Set([...attempt.untoldResults?.turns ?? [], personTurnSeq]) };
-    return () => !!attempt && owns(attempt) && attempt.followUpsSettled === settled;
+    const besideAnother = [...attempt?.responseInputs.keys() ?? []].some(id => id !== responseId);
+    const begun = attempt?.repliesBegun;
+    const followUp: VoiceToolFollowUp = Object.freeze({
+      isUntold: () => !!attempt && owns(attempt) && attempt.untoldResults.has(followUp),
+      isOvertaken: () => besideAnother || attempt?.repliesBegun !== begun,
+      noteTold: () => { attempt?.untoldResults.delete(followUp); },
+    });
+    attempt?.untoldResults.add(followUp);
+    return followUp;
   };
 
-  // A provider that never shows its replies would have every result untold for good.
-  const hasUntoldResult = (followUp?: Readonly<{ personTurnSeq?: number }>): boolean => !!current?.replySign
-    && [...current.untoldResults?.turns ?? []].some(turn => !followUp || turn !== followUp.personTurnSeq);
-
-  const noteResultsTold = (): void => {
-    if (current) current.untoldResults = null;
-  };
+  const hasUntoldResult = (): boolean => (current?.untoldResults.size ?? 0) > 0;
 
   const takeBackOpenReply = (): boolean => {
     const attempt = current;
@@ -1591,14 +1591,16 @@ export function createVoiceConversationController(
       // It answered nothing, so its end does not end the person's turn.
       attempt.responseInputs.delete(id);
     }
-    return open.length > 0 || attempt.responseRequested;
+    const taken = open.length > 0 || attempt.responseRequested;
+    // The reply that takes its place is asked for next; nothing goes in between.
+    if (taken) attempt.replyAwaited = true;
+    return taken;
   };
 
   const stopActiveResponse = (): void => {
     const attempt = current;
     if (!attempt || !owns(attempt)) return;
-    attempt.followUpsSettled += 1;
-    attempt.untoldResults = null;
+    attempt.untoldResults.clear();
     for (const id of attempt.responseInputs.keys()) readResponseStop(attempt, id).abort();
     for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
     if (attempt.outputResponseId) readResponseStop(attempt, attempt.outputResponseId).abort();
@@ -1784,7 +1786,6 @@ export function createVoiceConversationController(
     isTurnQuiet,
     captureFollowUp,
     hasUntoldResult,
-    noteResultsTold,
     isAnswering,
     silentSince: () => current?.silentSince ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,

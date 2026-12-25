@@ -24,6 +24,7 @@ import {
   type VoiceSessionSnapshot,
 } from '@/voice/session/types';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
+import type { VoiceToolFollowUp } from '@/voice/runtime/controller/VoiceConversationController';
 import { cleanupBoundAgentSessionRealtimeService } from '@/voice/runtime/agentRealtime/createAgentSessionRealtimeService';
 import type {
   VoiceRealtimePreparedSession,
@@ -85,8 +86,10 @@ export function readRequestedTargetSessionAddress(
   return normalizeSessionAddress(targetRecord.serverId, targetRecord.sessionId);
 }
 
-const UNTOLD_TOOL_RESULT = 'An earlier tool result has not been told to the person yet, because they went on speaking. '
-  + 'In your next reply, answer what they just said and also tell them that result, unless they no longer want it.';
+/** Asked only to tell the result, the model made one up when the tool was just a step on the way. */
+const askToFinishRequest = (toolNames: readonly string[]): string => `You used ${toolNames.join(' and ')} for an earlier request, `
+  + 'but the person went on speaking before you answered it. Finish that request now. If its result does not answer it yet, use more tools first; never guess. '
+  + 'Then answer in one short sentence, without repeating what you already said.';
 
 function abortIfRequested(signal: AbortSignal): void {
   if (signal.aborted) throw Object.assign(new Error('voice_attempt_aborted'), { name: 'AbortError' });
@@ -1567,11 +1570,7 @@ export function createBundledRealtimeProviderRuntime(
       if (visualConnection) void admitRealtimeVisualTurn(ledger, seq, visualConnection);
     },
     onPersonTurnFinished: finishVoiceVisualTurn,
-    onInputCommitted: async (connection, signal) => {
-      if (await sendSpokenObservation(connection, signal)) return true;
-      await sendEvents(encodeUntoldResult());
-      return false;
-    },
+    onInputCommitted: sendSpokenObservation,
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
       attemptId: number;
@@ -1654,7 +1653,8 @@ export function createBundledRealtimeProviderRuntime(
       canSubmitImage: () => !!config.readImageTurnDestination?.(),
       resolveSessionId: (explicitSessionId) => explicitSessionId
         ?? host.resolveConversationSessionId(controlSessionId, providerId),
-      async submitResults(_responseId, results, signal) {
+      async submitResults(responseId, results, signal) {
+        toolNamesByResponseId.set(responseId, [...new Set(results.map(result => result.toolName))]);
         for (const event of config.encodeToolResults(results)) {
           abortIfRequested(signal);
           const sent = await runtime!.sendClientControl(event);
@@ -1663,21 +1663,24 @@ export function createBundledRealtimeProviderRuntime(
       },
       async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText) {
         abortIfRequested(signal);
-        const isDue = runtime!.captureFollowUp(personTurnSeq);
+        const result = runtime!.captureFollowUp(responseId);
+        const toolNames = toolNamesByResponseId.get(responseId) ?? [];
+        toolNamesByResponseId.delete(responseId);
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
         // A provider that can't speak exact words lets the model put them.
         if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') {
-          runtime!.noteResultsTold();
+          result.noteTold();
           return;
         }
-        requestFollowUp({ responseId, turnOrigin, personTurnSeq }, isDue);
+        requestFollowUp({ responseId, turnOrigin, personTurnSeq, toolNames, result });
       },
     }),
     sessionLifecycle: { connected: async () => {}, ended: async () => {} },
   });
 
+  const toolNamesByResponseId = new Map<string, readonly string[]>();
   const answeringListeners = new Set<() => void>();
   const publishAnswering = () => {
     const attemptId = runtime!.getOwnedAttemptId();
@@ -1782,11 +1785,6 @@ export function createBundledRealtimeProviderRuntime(
       host.createMachineError({ kind: 'provider_error', reason }), attemptId);
   }
 
-  /** For a reply to the person's newer words or to a tool those words needed: it would tell only that and leave an earlier result unsaid. */
-  function encodeUntoldResult(followUp?: FollowUp): readonly VoiceRealtimeJsonValue[] {
-    return runtime!.hasUntoldResult(followUp) ? config.encodeContextUpdate(UNTOLD_TOOL_RESULT) : [];
-  }
-
   async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
     if (isPrivateEntryOpen()) return true;
     const destination = config.readImageTurnDestination?.();
@@ -1826,7 +1824,7 @@ export function createBundledRealtimeProviderRuntime(
       // Only a reply that is really asked for may take its place before the person's next words.
       runtime!.noteResponseRequested();
       if (pictures.length === 0) return false;
-      for (const event of [...encodeUntoldResult(), ...pictures]) {
+      for (const event of pictures) {
         if (cancelled()) return true;
         await connection.sendControl(event);
       }
@@ -1873,7 +1871,7 @@ export function createBundledRealtimeProviderRuntime(
           const binding = visualConnection;
           if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
           runtime!.noteResponseRequested();
-          return sendEvents([...encodeUntoldResult(), ...encodePostBargeInControls()]);
+          return sendEvents(encodePostBargeInControls());
         } }
       : {}),
     onInterruptError: () => {
@@ -2109,22 +2107,18 @@ export function createBundledRealtimeProviderRuntime(
   };
 
   // What asks for a reply while another may be open waits here, goes out one at a time, and ends with its call.
-  // Host text never talks over the person or Voice. The reply to a tool's result only waits for the open reply's end.
-  type FollowUp = Readonly<{ responseId: string; turnOrigin: SpokenActionTurnOrigin; personTurnSeq?: number }>;
+  // Host text never talks over the person or Voice. The reply to a tool's result only waits for the open reply's end,
+  // and stays here until it is heard: once another reply came first, it asks again as host text does.
+  type FollowUp = Readonly<{ responseId: string; turnOrigin: SpokenActionTurnOrigin; personTurnSeq?: number;
+    toolNames: readonly string[]; result: VoiceToolFollowUp }>;
   let waitingRequests: ({ attemptId: number; admit?: () => boolean } & (
     | { followUp: FollowUp }
     | { followUp?: undefined; text: string | VoiceHostTextNow; context?: string }
   ))[] = [];
-  function requestFollowUp(followUp: FollowUp, admit: () => boolean): void {
+  function requestFollowUp(followUp: FollowUp): void {
     const attemptId = runtime!.getOwnedAttemptId();
     if (attemptId === null) return;
-    waitingRequests = waitingRequests.filter(waiting => !waiting.followUp || waiting.admit?.() !== false);
-    const same = waitingRequests.find(waiting => waiting.attemptId === attemptId && waiting.followUp);
-    if (!same?.followUp) waitingRequests.push({ attemptId, followUp, admit });
-    // One reply tells every result. Results of different turns speak for none of them.
-    else if (same.followUp.personTurnSeq !== followUp.personTurnSeq || same.followUp.turnOrigin !== followUp.turnOrigin) {
-      same.followUp = { responseId: followUp.responseId, turnOrigin: 'synthetic' };
-    }
+    waitingRequests.push({ attemptId, followUp });
     sendWaitingRequest();
   }
   const sendHostText = (text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void => {
@@ -2139,25 +2133,25 @@ export function createBundledRealtimeProviderRuntime(
   function sendWaitingRequest(): void {
     if (waitingRequests.length === 0) return;
     const attemptId = runtime!.getOwnedAttemptId();
-    waitingRequests = waitingRequests.filter(waiting => waiting.attemptId === attemptId);
+    waitingRequests = waitingRequests.filter(waiting => waiting.attemptId === attemptId && waiting.followUp?.result.isUntold() !== false);
     // A muted PCM microphone sends nothing, not even the silence that ends a sound.
     const inputClosed = attemptId !== null && resourceAttempts.get(attemptId)?.microphoneMode === 'host_pcm' && mic.isMuted();
     if (spokenObservation) return;
     const speaking = projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking';
-    const isReady = ({ followUp }: typeof waitingRequests[number]) => followUp
+    const isReady = ({ followUp }: typeof waitingRequests[number]) => followUp && !followUp.result.isOvertaken()
       // Some providers need their last sound to end before a tool's reply begins.
       ? !(speaking && config.beforeToolContinuation) && runtime!.isTurnQuiet(inputClosed, followUp.responseId)
       : !speaking && runtime!.isTurnQuiet(inputClosed);
     for (let next = waitingRequests.find(isReady); next; next = waitingRequests.find(isReady)) {
-      waitingRequests.splice(waitingRequests.indexOf(next), 1);
-      if (next.admit?.() === false) continue;
       if (next.followUp) {
-        const { responseId, turnOrigin, personTurnSeq } = next.followUp;
-        const [first, ...rest] = [...encodeUntoldResult(next.followUp), config.encodeToolContinuation(responseId)];
-        void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq }).then(() => sendEvents(rest))
+        const { responseId, turnOrigin, personTurnSeq, toolNames, result } = next.followUp;
+        const [first, ...rest] = result.isOvertaken() ? config.encodeTextTurn(askToFinishRequest(toolNames)) : [config.encodeToolContinuation(responseId)];
+        void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq, followUp: result }).then(() => sendEvents(rest))
           .catch(async () => { await runtime!.fail('voice_tool_result_delivery_unrecoverable').catch(() => {}); });
         return;
       }
+      waitingRequests.splice(waitingRequests.indexOf(next), 1);
+      if (next.admit?.() === false) continue;
       const { text, continuesPersonTurn } = readVoiceHostText(next.text);
       const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
       if (events.length === 0) continue;
@@ -2424,8 +2418,7 @@ export function createBundledRealtimeProviderRuntime(
           ) {
             throw new Error('voice_transcript_attempt_ownership_mismatch');
           }
-          // A provider that answers a typed turn by itself has no request this could go with.
-          await sendEvents([...(events.length > 1 ? encodeUntoldResult() : []), ...events.slice(1)]);
+          await sendEvents(events.slice(1));
         } catch (error) {
           rejectAcceptanceBarrier(error);
           throw error;

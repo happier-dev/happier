@@ -3114,7 +3114,7 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
-  it('says that a tool result is untold until a reply that has it is heard', async () => {
+  it('keeps a tool result untold until its own reply is heard, whatever is answered in between', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const controller = createVoiceConversationController({
       adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
@@ -3129,68 +3129,55 @@ describe('VoiceConversationController', () => {
       fixture.emitControl(event);
       await new Promise(resolve => setTimeout(resolve, 0));
     };
-    expect(controller.hasUntoldResult()).toBe(false);
-    await emit({ type: 'response_created', responseId: 'other' });
-    controller.captureFollowUp(1);
-    // This reply began before the result came in.
-    await emit({ type: 'assistant_output_started', responseId: 'other' });
-    await emit({ type: 'response_finished', responseId: 'other' });
-    expect(controller.hasUntoldResult()).toBe(true);
-    // Its own reply tells it anyway; the reply to the next request's result has to be told.
-    expect(controller.hasUntoldResult({ personTurnSeq: 1 })).toBe(false);
-    controller.captureFollowUp(2);
-    expect(controller.hasUntoldResult({ personTurnSeq: 2 })).toBe(true);
-    await emit({ type: 'response_created', responseId: 'telling' });
-    expect(controller.hasUntoldResult()).toBe(true);
-    await emit({ type: 'assistant_output_started', responseId: 'telling' });
-    expect(controller.hasUntoldResult()).toBe(false);
-    controller.captureFollowUp();
-    controller.stopActiveResponse();
-    expect(controller.hasUntoldResult()).toBe(false);
-    controller.captureFollowUp();
-    controller.noteResultsTold();
-    expect(controller.hasUntoldResult()).toBe(false);
-    await controller.stop();
-  });
-
-  it('asks for a reply to a tool result when the open reply ended, unless something settled it since', async () => {
-    const fixture = createConnectionFixture('sdk_handle');
-    const controller = createVoiceConversationController({
-      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
-      machine: createMachineFixture().machine,
-      createConnection: async () => fixture.connection,
-      isSelectionCurrent: () => true,
-      onCanonicalEvent: async () => {},
-      clientRequestsResponses: true,
-    });
-    await controller.start({ controlSessionId: 'waiting-result' });
-    const emit = async (event: VoiceRealtimeJsonValue) => {
-      fixture.emitControl(event);
-      await new Promise(resolve => setTimeout(resolve, 0));
-    };
     await emit({ type: 'response_created', responseId: 'r1' });
     // The reply that used the tool is not one to wait for.
     expect(controller.isTurnQuiet(false, 'r1')).toBe(true);
+    const result = controller.captureFollowUp('r1');
+    await emit({ type: 'response_finished', responseId: 'r1' });
+    expect([result.isUntold(), result.isOvertaken()]).toEqual([true, false]);
+    const askFor = async (followUp: typeof result) => await controller.sendClientControl({}, { turnOrigin: 'synthetic', continuation: true, followUp });
+    await askFor(result);
+    await emit({ type: 'response_created', responseId: 'unheard' });
+    // The person goes on before a word of it, and the next reply is about that.
+    expect(controller.takeBackOpenReply()).toBe(true);
+    // Nothing goes in between the reply that is given up and the one that takes its place.
+    expect(controller.isTurnQuiet()).toBe(false);
     controller.noteResponseRequested();
-    expect(controller.isTurnQuiet(false, 'r1')).toBe(false);
-    await emit({ type: 'response_created', responseId: 'r2' });
-    const isDue = controller.captureFollowUp();
-    expect(controller.isTurnQuiet(false, 'r1')).toBe(false);
-    await emit({ type: 'response_finished', responseId: 'r2' });
-    expect(controller.isTurnQuiet(false, 'r1')).toBe(true);
-    // A note of the host's own does not tell the result.
-    await controller.sendClientControl({}, { turnOrigin: 'synthetic' });
-    expect(isDue()).toBe(true);
-    // A reply asked for after the result entered the conversation has it.
-    controller.noteResponseRequested();
-    expect(isDue()).toBe(false);
-    const stopped = controller.captureFollowUp();
-    expect(stopped()).toBe(true);
+    await emit({ type: 'response_finished', responseId: 'unheard' });
+    await emit({ type: 'response_created', responseId: 'other' });
+    const during = controller.captureFollowUp('r0');
+    expect(controller.isTurnQuiet(false, 'r0')).toBe(false);
+    await emit({ type: 'assistant_output_started', responseId: 'other' });
+    await emit({ type: 'response_finished', responseId: 'other' });
+    expect(controller.isTurnQuiet()).toBe(true);
+    for (const waiting of [result, during]) {
+      expect([waiting.isUntold(), waiting.isOvertaken()]).toEqual([true, true]);
+      await askFor(waiting);
+      await emit({ type: 'response_created', responseId: 'telling' });
+      expect(waiting.isUntold()).toBe(true);
+      await emit({ type: 'assistant_output_started', responseId: 'telling' });
+      expect(waiting.isUntold()).toBe(false);
+      await emit({ type: 'response_finished', responseId: 'telling' });
+    }
+    expect(controller.hasUntoldResult()).toBe(false);
+    // A reply that ends without a sound is not asked for again.
+    const silent = controller.captureFollowUp('other');
+    await askFor(silent);
+    await emit({ type: 'response_created', responseId: 'silent' });
+    expect(controller.hasUntoldResult()).toBe(true);
+    await emit({ type: 'response_finished', responseId: 'silent' });
+    expect(silent.isUntold()).toBe(false);
+    // Nor is one whose request the provider refused: asking on would never end.
+    const refused = controller.captureFollowUp('silent');
+    await askFor(refused);
+    await emit({ type: 'provider_error', code: 'provider_response_invalid', terminal: false });
+    expect(refused.isUntold()).toBe(false);
+    const stopped = controller.captureFollowUp('other');
     controller.stopActiveResponse();
-    expect(stopped()).toBe(false);
-    const ended = controller.captureFollowUp();
+    expect(stopped.isUntold()).toBe(false);
+    const ended = controller.captureFollowUp('other');
     await controller.stop();
-    expect(ended()).toBe(false);
+    expect(ended.isUntold()).toBe(false);
   });
 
   it('lets work a reply has begun finish when the person speaks on', async () => {

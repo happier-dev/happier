@@ -1602,9 +1602,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
           canCommitInput: () => false,
           // The call runs and nobody else has the turn.
           isTurnQuiet: () => true,
-          captureFollowUp: () => () => true,
+          captureFollowUp: () => ({ isUntold: () => true, isOvertaken: () => false, noteTold: () => {} }),
           hasUntoldResult: () => false,
-          noteResultsTold: () => {},
           getOwnedControlSessionId: vi.fn(() => 'voice-global'),
           getOwnedAttemptId: vi.fn(() => 1),
           requestReconnect,

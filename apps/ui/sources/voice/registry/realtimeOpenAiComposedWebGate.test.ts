@@ -1314,7 +1314,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('answers something else while long tools run, then tells all their results in one reply', async () => {
+  it('answers something else while long tools run, then tells each of their results', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
@@ -1361,12 +1361,16 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(asked().slice(before)).toEqual(['response.create', 'response.create', 'response.create']);
       ends('something else');
-      await vi.waitFor(() => expect(asked().slice(before)).toHaveLength(4));
-      expect(asked().at(-1)).toBe('response.create');
-      emit({ type: 'response.created', event_id: 'told_created', response: { id: 'told', status: 'in_progress' } });
-      ends('told');
+      // The service says nothing to a bare request after its own answer, so each names the result it is for.
+      for (const [told, requests] of [['one', 4], ['two', 5]] as const) {
+        await vi.waitFor(() => expect(asked().slice(before)).toHaveLength(requests));
+        expect(asked().at(-1)).toBe('response.create');
+        expect(sent().at(-2)).toMatchObject({ item: { role: 'user', content: [{ text: expect.stringContaining('action_execute') }] } });
+        emit({ type: 'response.created', event_id: `${told}_created`, response: { id: told, status: 'in_progress' } });
+        ends(told);
+      }
       await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' }));
-      expect(asked().slice(before)).toHaveLength(4);
+      expect(asked().slice(before)).toHaveLength(5);
     } finally {
       answersSessions.resolve(undefined);
       const lifecycle = getVoiceSessionLifecycleController();
@@ -1378,7 +1382,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('says with each request for a reply that a tool result was not told, only until it is', async () => {
+  it('gives a tool result nobody heard its own reply, once, behind the answer to newer words', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
@@ -1396,7 +1400,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const sent = () => socket.sent.map(frame => JSON.parse(frame));
       // What goes out with the request for a reply. Other notes, such as what is shared, come at their own time.
       const goesOut = (from: number) => sent().slice(from).flatMap(event => event.type === 'response.create' ? ['response.create']
-        : event.item?.role === 'system' && event.item.content[0].text.includes('has not been told') ? ['untold'] : []);
+        : event.item?.role === 'user' && event.item.content?.[0]?.text?.includes('before you answered it') ? ['the earlier result'] : []);
       const says = async (item: string) => {
         const from = socket.sent.length;
         emit({ type: 'input_audio_buffer.speech_started', item_id: item, event_id: `${item}_start` });
@@ -1421,10 +1425,16 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(await says('first')).toEqual(['response.create']);
       expect(await tells('first')).toEqual(['response.create']);
       // The person goes on before a word of the result was heard.
-      expect(await says('something else')).toEqual(['untold', 'response.create']);
-      // That reply only used a tool, so the first result is still untold beside the new one.
-      expect(await tells('something else')).toEqual(['untold', 'response.create']);
+      expect(await says('something else')).toEqual(['response.create']);
+      // The answer takes a tool first, and that result goes before the earlier one.
+      expect(await tells('something else')).toEqual(['response.create']);
+      const answered = socket.sent.length;
       ends('something else_telling');
+      await vi.waitFor(() => expect(goesOut(answered)).toEqual(['the earlier result', 'response.create']));
+      emit({ type: 'response.created', event_id: 'earlier_created', response: { id: 'earlier', status: 'in_progress' } });
+      ends('earlier');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(goesOut(answered)).toEqual(['the earlier result', 'response.create']);
       expect(await says('and more')).toEqual(['response.create']);
       // The steps of one request are told together at its end.
       expect(await tells('and more')).toEqual(['response.create']);
