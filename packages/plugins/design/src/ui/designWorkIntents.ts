@@ -11,6 +11,7 @@ import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
 import { designViewportSize } from './editor/designWorkProjection.js';
+import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
@@ -234,6 +235,10 @@ export function designMarkupHandoff(
       ? [
           `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
         ]
+      : []),
+    // A Session that builds this design would otherwise make the change in its code.
+    ...(existing && input.artifactId
+      ? [`Propose the change on this design with ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)}. Leave the project’s code as it is.`]
       : []),
   ].join('\n');
   return {
