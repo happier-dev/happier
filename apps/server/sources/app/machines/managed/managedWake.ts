@@ -759,6 +759,7 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
         updatedAt: Date;
         attempt: number;
         assignments: readonly Readonly<{ machineId: string }>[];
+        admittedPresetPlacement?: unknown;
     }>;
 }>): Promise<void> {
     const run = input.prefetchedRun ?? await tx.automationRun.findUnique({
@@ -776,9 +777,22 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
             updatedAt: true,
             attempt: true,
             assignments: { select: { machineId: true } },
+            admittedPresetPlacement: true,
         },
     });
     if (!run || run.accountId !== input.accountId || run.state !== 'queued' || run.claimedByMachineId !== null) return;
+    if (run.assignments.length === 0) {
+        // Its computer isn't made or bound yet: whoever makes it goes on.
+        const placement = readAutomationRunPresetPlacement({ admittedPresetPlacement: run.admittedPresetPlacement ?? null });
+        const { controllerMachineId: machineId, controllerInstallationId: installationId } = placement ?? {};
+        const controller = machineId === undefined ? null : await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true } });
+        if (!placement || (machineId !== undefined && (!controller || installationId === undefined))) return;
+        await publishManagedPresetAcquisitionWakeInTx(tx, { homeId: placement.homeId, presetId: placement.presetId,
+            ...(controller && machineId !== undefined && installationId !== undefined
+                ? { controller: { machineId, installationId, custodianAccountId: controller.accountId } }
+                : { hostedAccountId: run.accountId }) }, run.id);
+        return;
+    }
     const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
         actorAccountId: run.accountId, machineId,
         origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } },

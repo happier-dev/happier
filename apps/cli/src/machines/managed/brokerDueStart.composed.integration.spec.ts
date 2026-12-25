@@ -181,8 +181,10 @@ it('goes on with a Run that the person paused and continued', () => runOnBrokerC
 
 it('runs the steps for the end when the person stops a Run that is paused', () => runOnBrokerComputer('status first', 'stopped while paused'), 300_000);
 
+it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
+
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
-  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused'): Promise<void> {
+  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'): Promise<void> {
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const agentInstalls = course !== 'no Agent';
@@ -275,6 +277,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
         return JSON.stringify({ ok: true });
       }
       if (command.includes('enroll-remote')) {
+        if (course === 'paused while made') await pauseBeforeStart();
         const { bootstrapRegistration, managedEnrollment } = JSON.parse(stdin);
         const registration = ManagedBootstrapRegistrationV1Schema.parse(bootstrapRegistration);
         if (!('kind' in registration) || registration.kind !== 'hosted') throw new Error('Expected what the Broker signed');
@@ -379,11 +382,27 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
 
   // The Home's worker asks the Broker, which makes the computer. The computer enrolls with what the Broker signed.
+  const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
+  let pausedBeforeStart = false;
+  const pauseBeforeStart = async () => {
+    if (pausedBeforeStart) return;
+    pausedBeforeStart = true;
+    await personStorage.execute({ operation: 'pause', runId, expectedRevision: (await readRun()).revision });
+  };
+  const continueLater = async () => {
+    // Longer than two leases of the Run: nothing begins, and it still waits for the person.
+    await vi.waitFor(() => expect(pausedBeforeStart).toBe(true), { timeout: 60_000, interval: 100 });
+    await new Promise(resolve => setTimeout(resolve, 12_000));
+    expect(await readRun()).toMatchObject({ state: 'paused', claimedByMachineId: null, errorCode: null, workflowCustodyState: 'pending' });
+    expect(await db.session.count({ where: { accountId } })).toBe(0);
+    await personStorage.execute({ operation: 'resume', runId, expectedRevision: (await readRun()).revision });
+  };
+  if (course === 'paused while queued') await pauseBeforeStart();
   const errors: unknown[] = [];
   const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
   onTestFinished(() => worker.stop());
   const why = () => errors.map(error => error instanceof Error ? error.stack : String(error)).join('\n');
-  const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
+  if (course === 'paused while queued' || course === 'paused while made') await continueLater();
   await vi.waitFor(() => expect(online, why()).toBeDefined(), { timeout: 60_000, interval: 50 });
   await online;
   const machineId = await vi.waitFor(async () => {
@@ -468,6 +487,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await expect(reportRefusal!()).rejects.toMatchObject(refused);
     await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt } });
     expect(await readRun()).toMatchObject({ state: 'claimed', errorCode: null });
+    if (course === 'paused while installing') await pauseBeforeStart();
     installed = agentInstalls;
     return installed ? { ok: true, jobId: 'job', executionScope: 'machine' } : { ok: false, errorCode: 'native_effect_failed', error: 'offline',
       details: { jobId: 'job', outcome: { kind: 'failed', code: 'install_failed', stepId: 'download', message: 'offline' } } };
@@ -547,6 +567,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await (course === 'filtered' ? expectPersonTold(null) : expectPersonTold('Workflow failed', 'failed'));
     expect(web.state.created).toBe(1);
     return;
+  }
+
+  if (course === 'paused while installing') {
+    await continueLater();
+    expectResult();
   }
 
   // The Agent's process takes the one waiting task and writes its answer, sealed with the Session's key.
@@ -710,6 +735,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   expect(await working).toMatchObject({ state: 'succeeded' });
   expect(heartbeatRun).toHaveBeenCalled();
   expect(await readRun()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled', errorCode: null });
+  expect(await db.session.count({ where: { accountId } })).toBe(1);
   // The step's Agent has the person's account, for this one Session and readable on this computer only.
   const [lent] = await db.machineSecretGrant.findMany({ where: { sessionId } });
   const recipient = { machineId, installationId: scope.installationId, sessionId };

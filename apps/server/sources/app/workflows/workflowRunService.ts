@@ -4348,7 +4348,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
 async function controlWorkflowRun(params: Readonly<{
     accountId: string; runId: string; expectedRevision: number;
     authentication?: SessionAccessAuthentication;
-    transitions: readonly Readonly<{ eligibleStates: readonly WorkflowRunState[]; state: WorkflowRunState; clearClaim?: boolean; recordResume?: boolean }>[];
+    transitions: readonly Readonly<{ eligibleStates: readonly WorkflowRunState[]; state: WorkflowRunState; clearClaim?: boolean; recordResume?: boolean; beforeRoot?: boolean }>[];
 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
@@ -4364,6 +4364,7 @@ async function controlWorkflowRun(params: Readonly<{
             ? await readWorkflowRunFrontierContinuationsInTx(tx, [current]) : new Set<string>();
         const transitions = params.transitions.filter(transition => transition.eligibleStates.some(state => state === current.state)
             && (transition.state !== "paused" || controls.pause)
+            && (!transition.beforeRoot || current.workflowCheckpointEnvelope === null)
             && (!transition.recordResume || current.state !== "interrupted" || continuation.has(current.id)));
         if (transitions.length === 0) throw new WorkflowRunServiceError("ineligible_state");
         const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, params.runId, current);
@@ -4420,6 +4421,8 @@ async function controlWorkflowRun(params: Readonly<{
 export async function pauseWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number; authentication?: SessionAccessAuthentication }> & WorkflowLifecyclePoolInput) {
     const run = await controlWorkflowRun({ ...params, transitions: [
         { eligibleStates: ["queued", "waiting_for_review"], state: "paused", clearClaim: true },
+        // Its computer has taken it, but nothing of it has begun that could be finished first.
+        { eligibleStates: ["claimed"], state: "paused", clearClaim: true, beforeRoot: true },
         { eligibleStates: ["claimed", "running"], state: "pause_requested" },
     ] });
     return { run, intent: "pause_requested" as const };

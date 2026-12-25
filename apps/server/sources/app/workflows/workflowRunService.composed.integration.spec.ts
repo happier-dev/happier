@@ -3783,6 +3783,34 @@ describe("workflowRunService (integration)", () => {
         return await recoverWorkflowInvocationsOwner({ ...params, recoveries, checkpointEnvelope: checkpointEnvelope(params.accountId, params.runId, root.id, nextSequence), accountCurrentness: await accountCurrentness(params.accountId) });
     }
 
+    it("pauses a Run its computer took but hasn't begun, and Continue begins it exactly once", async () => {
+        const seeded = await seed();
+        const runId = randomUUID();
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
+        const claim = async () => (await claimAutomationRun({ accountId: seeded.accountId, machineId: seeded.machineId, leaseDurationMs: 60_000,
+            recipeFeaturePolicy: { workflowsEnabled: true } })).run!;
+        const begin = ({ attempt, revision }: Readonly<{ attempt: number; revision: number }>) => {
+            const rootId = randomUUID();
+            return initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, machineId: seeded.machineId, parentAttempt: attempt,
+                expectedRevision: revision, checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n), rootInvocation: { id: rootId,
+                    contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+        };
+        const taken = await claim();
+        const paused = await pauseWorkflowRun({ accountId: seeded.accountId, runId, expectedRevision: taken.revision });
+        expect(paused.run).toMatchObject({ state: "paused" });
+        await expect(begin(taken)).rejects.toMatchObject({ code: "currentness_conflict" });
+        expect(await claim()).toBeNull();
+        const continued = await resumeWorkflowRunBoundary({ accountId: seeded.accountId, runId, expectedRevision: paused.run.revision });
+        await expect(begin(taken)).rejects.toMatchObject({ code: "currentness_conflict" });
+        const again = await claim();
+        expect(again).toMatchObject({ id: runId, attempt: 2, revision: continued.run.revision + 1 });
+        await expect(begin(again)).resolves.toMatchObject({ initialization: "created", run: { state: "running" } });
+        expect(await db.workflowRunInvocation.count({ where: { runId } })).toBe(1);
+        // Once it has begun, its computer brings it to the next boundary.
+        await expect(pauseWorkflowRun({ accountId: seeded.accountId, runId, expectedRevision: again.revision + 1 }))
+            .resolves.toMatchObject({ run: { state: "pause_requested" } });
+    });
+
     it("admits a direct Run, initializes exactly one root, and commits a row fact without advancing parent revision", async () => {
         const seeded = await seed();
         const runId = randomUUID();

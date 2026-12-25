@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -40,6 +40,7 @@ import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBr
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { pauseWorkflowRun, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -54,7 +55,7 @@ import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/test
 import { createProductionWorkflowRunCoordinator } from '../../../../../cli/src/daemon/workflows/production';
 import { prepareWorkflowAcceptedWorkspaceTarget } from '../../../../../cli/src/daemon/workflows/resolveWorkflowWorkspace';
 import { bindRestrictedStartToCredentials } from '../../../../../cli/src/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
-import { runInstalledRestrictedWorkflowFirstStart } from '../../../../../cli/src/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
+import { createInstalledRestrictedWorkflowFirstStartWorker, runInstalledRestrictedWorkflowFirstStart } from '../../../../../cli/src/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import { finishArmedCreationSetup } from '../../../../../cli/src/machines/setup/armedCreationSetup';
 import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
 import { logger } from '../../../../../cli/src/ui/logger';
@@ -73,6 +74,12 @@ describe('a Broker-made computer\'s first start', () => {
     async function onBrokerGuest(script: (project: string) => string, exercise: (guest: Readonly<{
         /** The daemon takes its Run. Aborting the signal is the daemon stopping. */
         run(options?: Readonly<{ signal?: AbortSignal; presetId?: string; throws?: Error }>): Promise<unknown>;
+        /** The computer's own worker of its Run, as the daemon keeps it. */
+        work(leaseDurationMs: number): Readonly<{ worker: ReturnType<typeof createInstalledRestrictedWorkflowFirstStartWorker>; results: unknown[]; errors: unknown[] }>;
+        /** What the person presses. */
+        press(button: 'pause' | 'continue'): Promise<unknown>;
+        /** Happens when this computer's request to begin the Run's first step has left it and before the Home reads it. */
+        beforeItBegins(happens: () => Promise<void>): void;
         /** The folder the Workflow works in; nothing but setup makes it. */
         project: string;
         /** What the box brought the computer besides the start of the Workflow. */
@@ -190,7 +197,14 @@ describe('a Broker-made computer\'s first start', () => {
                 enableErrorHandlers(app);
                 enableAuthentication(app);
                 const sent: string[] = [];
+                let beginning: (() => Promise<void>) | undefined;
                 app.addHook('preValidation', async request => { sent.push(JSON.stringify([request.method, request.url, request.headers, request.body])); });
+                app.addHook('preHandler', async request => {
+                    if ((request.body as { operation?: unknown } | null)?.operation !== 'initialize') return;
+                    const happens = beginning;
+                    beginning = undefined;
+                    await happens?.();
+                });
                 registerExternalActionRoutes(app);
                 machinesRoutes(app);
                 accountRoutes(app);
@@ -210,8 +224,8 @@ describe('a Broker-made computer\'s first start', () => {
                     const unexpected = async (): Promise<never> => { throw new Error('This Run starts nothing'); };
                     host.setRPCHandlers({ spawnSession: unexpected, stopSession: async () => true, requestShutdown() {} });
                     const received: Array<RestrictedWorkflowFirstStart['creationSetup']> = [];
-                    await exercise({ project, received, content, presetId, runId,
-                        run: ({ signal, presetId: signedFor, throws } = {}) => runInstalledRestrictedWorkflowFirstStart({ serverId: configuration.activeServerId, homeId, accountId, machineId,
+                    const start = ({ signal, presetId: signedFor, throws }: NonNullable<Parameters<Parameters<typeof exercise>[0]['run']>[0]> = {}):
+                        Parameters<typeof runInstalledRestrictedWorkflowFirstStart>[0] => ({ serverId: configuration.activeServerId, homeId, accountId, machineId,
                             installationId, managedEnrollment: { managedId, requestId: runId }, leaseDurationMs: 120_000,
                             hostedDelegation: nativeRegistration.installationBinding.delegation, installationPublicFacts: installation,
                             loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(identity),
@@ -235,7 +249,20 @@ describe('a Broker-made computer\'s first start', () => {
                                         machineAdmissionTransport: unexpected, resolveExistingSessionConversation: async () => null,
                                         detachedRun: { actionExecutor: { execute: unexpected }, buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
                                 })(claim);
-                            } }),
+                            } });
+                    await exercise({ project, received, content, presetId, runId,
+                        run: options => runInstalledRestrictedWorkflowFirstStart(start(options)),
+                        work: leaseDurationMs => {
+                            const [results, errors]: [unknown[], unknown[]] = [[], []];
+                            const worker = createInstalledRestrictedWorkflowFirstStartWorker({ ...start(), leaseDurationMs, canStart: () => true,
+                                reportResult: result => { results.push(result); }, reportError: error => { errors.push(error); } });
+                            return { worker, results, errors };
+                        },
+                        beforeItBegins: happens => { beginning = happens; },
+                        press: async button => {
+                            const { revision: expectedRevision } = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                            return (await (button === 'pause' ? pauseWorkflowRun : resumeWorkflowRunBoundary)({ accountId, runId, expectedRevision })).run.state;
+                        },
                         left: async () => {
                             logger.warnLocalFile('the log is written here');
                             logger.flushSync();
@@ -314,6 +341,50 @@ describe('a Broker-made computer\'s first start', () => {
             // Half a setup isn't run again.
             expect(await readFile(join(guest.project, 'made'), 'utf8')).toBe(word);
             expect(await guest.runAtHome()).toEqual({ state: 'failed', errorCode: 'machine_setup_setup_failed', workflowInvocations: [{ lifecycle: 'failed' }] });
+        });
+    }, 120_000);
+
+    it.each([['before its computer noticed', 120_000], ['after its computer noticed', 1_000]])(
+        'lets setup finish when the Run is paused, and starts the Run once after Continue: setup ended %s', async (_when, leaseDurationMs) => {
+            await onBrokerGuest(project => `${makesTheProject(project)}; until [ -e ${JSON.stringify(join(project, 'go'))} ]; do sleep 0.1; done`, async guest => {
+                const { worker, results, errors } = guest.work(leaseDurationMs);
+                try {
+                    await worker.catchUp();
+                    await vi.waitFor(() => expect(existsSync(join(guest.project, 'made'))).toBe(true), { timeout: 60_000 });
+                    expect(await guest.press('pause')).toBe('paused');
+                    if (leaseDurationMs < 60_000) await new Promise(resolve => setTimeout(resolve, leaseDurationMs * 2));
+                    await writeFile(join(guest.project, 'go'), '');
+                    await worker.liveWorkProducer.read();
+                    expect(await guest.runAtHome()).toEqual({ state: 'paused', errorCode: null, workflowInvocations: [] });
+                    expect(await guest.press('continue')).toBe('queued');
+                    // The Home tells a connected computer of its Run in the same way.
+                    await worker.catchUp();
+                    await vi.waitFor(() => expect(results).toEqual([expect.objectContaining({ state: 'waiting_for_review' })]), { timeout: 30_000 })
+                        .catch(error => { throw new Error(`${String(errors)}`, { cause: error }); });
+                    expect(await readFile(join(guest.project, 'made'), 'utf8')).toBe(word);
+                    expect(await guest.runAtHome()).toMatchObject({ state: 'waiting_for_review', errorCode: null });
+                } finally { await worker.stop(); }
+            });
+        }, 120_000);
+
+    it('begins a Run once that was paused after its Home accepted the start and before the first step', async () => {
+        await onBrokerGuest(makesTheProject, async guest => {
+            const { worker, results, errors } = guest.work(120_000);
+            try {
+                guest.beforeItBegins(async () => { expect(await guest.press('pause')).toBe('paused'); });
+                await worker.catchUp();
+                await worker.liveWorkProducer.read();
+                expect(await guest.runAtHome()).toEqual({ state: 'paused', errorCode: null, workflowInvocations: [] });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: guest.runId }, select: { workflowAcceptedSnapshotEnvelope: true } }))
+                    .toEqual({ workflowAcceptedSnapshotEnvelope: expect.any(String) });
+                expect(results).toEqual([]);
+                expect(await guest.press('continue')).toBe('queued');
+                await worker.catchUp();
+                await vi.waitFor(() => expect(results).toEqual([expect.objectContaining({ state: 'waiting_for_review' })]), { timeout: 30_000 })
+                    .catch(error => { throw new Error(`${String(errors)}`, { cause: error }); });
+                expect(await readFile(join(guest.project, 'made'), 'utf8')).toBe(word);
+                expect(await guest.runAtHome()).toMatchObject({ state: 'waiting_for_review', errorCode: null });
+            } finally { await worker.stop(); }
         });
     }, 120_000);
 

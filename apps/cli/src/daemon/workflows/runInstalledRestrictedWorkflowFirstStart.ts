@@ -55,6 +55,8 @@ type ManagedFirstStart = Readonly<{
   /** Runs the setup that came inside the start, on this computer alone. Returns its error code, or null when it is done. */
   finishCreationSetup?: (setup: Readonly<{ creationSetup: NonNullable<RestrictedWorkflowFirstStart['creationSetup']>;
     delegation: RestrictedArmingDelegationV1; requestId: string; signal: AbortSignal }>) => Promise<string | null>;
+  /** The setup this process started. It goes on while a Pause takes the Run away, and Continue joins its result. */
+  creationSetupRun?: { result?: Promise<string | null> };
   /** Hands over what a Stop or an answered Wait needs to reach the Run while its steps are working. */
   onActive?: (run: ActiveAutomationRun) => void;
 }> & (
@@ -161,13 +163,17 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     signal?.throwIfAborted();
     input.onActive?.(active);
     const runSignal = AbortSignal.any([storageSignal, stop.signal]);
-    // Before anything looks at this computer: setup makes the folders and tools the steps expect. A Run taken a second
-    // time was interrupted, and half a setup isn't continued.
+    // Before anything looks at this computer: setup makes the folders and tools the steps expect. When this process
+    // hasn't started the setup of a Run taken a second time, it was interrupted, and half a setup isn't continued.
+    const setupRun = input.creationSetupRun ?? {};
     const creationSetupFailure = !parsed.creationSetup || !hostedDelegation ? null
-      : run.attempt > 1 || run.workflowAcceptedSnapshotEnvelope !== undefined ? 'machine_setup_setup_failed'
-        : input.finishCreationSetup ? await input.finishCreationSetup({ creationSetup: parsed.creationSetup,
-          delegation: hostedDelegation, requestId: runId, signal: runSignal })
-          : 'machine_setup_operation_unavailable';
+      : await (setupRun.result ??= run.attempt > 1 || run.workflowAcceptedSnapshotEnvelope !== undefined
+        ? Promise.resolve('machine_setup_setup_failed')
+        : input.finishCreationSetup ? input.finishCreationSetup({ creationSetup: parsed.creationSetup,
+          delegation: hostedDelegation, requestId: runId, signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+        }).catch(error => { delete setupRun.result; throw error; })
+          : Promise.resolve('machine_setup_operation_unavailable'));
+    lease.signal.throwIfAborted();
     return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
       attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
       definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
@@ -266,13 +272,14 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   let settled = false;
   let paused = false;
   let active: ActiveAutomationRun | null = null;
+  const creationSetupRun = {};
   const start = () => {
     if (!received || inFlight || settled || paused || signal.aborted) return;
     dispatchPending = false;
     announcedInFlight = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart() || paused || signal.aborted) return;
-      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, onActive: run => { active = run; } });
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, creationSetupRun, onActive: run => { active = run; } });
       transportUnknown = false;
       if (result === null) {
         if (announcedInFlight) dispatchPending = true;

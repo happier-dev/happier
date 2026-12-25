@@ -970,7 +970,7 @@ export async function readArmedWorkflowStartForRunInTx(
         && run.state === 'claimed' && run.claimedByMachineId === replay.machineId
         && run.leaseExpiresAt !== null && run.leaseExpiresAt <= replay.now;
     const firstStart = !replay?.requireClaim && (
-        (run.state === 'queued' && (run.attempt === 0 || approvedOccurrence)) || expiredFirstClaim
+        (run.state === 'queued' && (run.attempt === 0 || approvedOccurrence || run.workflowCheckpointEnvelope === null)) || expiredFirstClaim
     );
     const sameClaim = replay !== undefined && matchesFirstArmedWorkflowClaim(run, replay);
     if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {

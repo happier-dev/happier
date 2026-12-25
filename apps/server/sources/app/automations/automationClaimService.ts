@@ -1,5 +1,4 @@
 import { decodeStoredText } from '@/storage/storedContent';
-import { approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -559,8 +558,8 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
         AND: [eligibility, ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
-            OR: [{ state: "queued" as const, attempt: 0 }, { ...approvedWorkflowTriggerAdmissionWhere,
-                workflowAcceptedSnapshotEnvelope: null, state: "queued" as const },
+            // A person may have paused it after a computer took it and before it began.
+            OR: [{ state: "queued" as const, workflowCheckpointEnvelope: null },
             // A stopped computer takes its Run back once the lease has ended, also before it began.
             { state: "claimed" as const }, { workflowCheckpointEnvelope: { not: null } }] }] : [])],
     };
@@ -1421,7 +1420,7 @@ export async function claimAutomationRun(params: {
             }
 
             if (!exactRunId && candidateState === "queued" && (candidate.attempt === 0
-                || (candidate.causeTriggerKind === "pluginEvent" && candidate.workflowAcceptedSnapshotEnvelope === null))
+                || candidate.workflowCheckpointEnvelope === null)
                 && candidate.workflowCustodyState === "pending" && candidate.automationId !== null) {
                 const arm = await readArmedWorkflowStartForRunInTx(tx, { accountId: params.accountId, runId: candidate.id });
                 if (arm.status === "automation_rearm_required") {
