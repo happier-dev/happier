@@ -109,6 +109,9 @@ const credentials = { token: 'native-boundary-fixture', encryption: null };
 // bypass or a mocked policy decision. Default confirmation is tested separately.
 const allowedCommentActions = ActionsSettingsV1Schema.parse({ v: 1,
   approvalWaivedSurfaces: { 'reviews.comments.transition': ['agent'], 'reviews.comments.setDisposition': ['agent'] } });
+const askCommentActions = ActionsSettingsV1Schema.parse({ v: 1,
+  actions: { 'reviews.comments.transition': { approvalRequiredSurfaces: ['agent'] },
+    'reviews.comments.setDisposition': { approvalRequiredSurfaces: ['agent'] } } });
 const allowedPrAction = ActionsSettingsV1Schema.parse({ v: 1,
   approvalWaivedSurfaces: { 'scm.pullRequest.openOrReuse': ['agent'] } });
 
@@ -2338,8 +2341,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.launches).toEqual([]);
     expect(h.events).toEqual([]);
   });
-  it.each(['uphold', 'dismiss'] as const)('retains default human confirmation for Judge %s before the native mutation', async verdict => {
-    const h = harness({ judgeVerdicts: [{ commentId: 'finding-1', verdict, reason: 'Evidence',
+  it.each(['uphold', 'dismiss'] as const)('keeps the person\'s own Ask first for Judge %s before the native mutation', async verdict => {
+    // Starting the Run answers the default question (84270874eb2); an Ask the person set stays.
+    const h = harness({ actionsSettings: askCommentActions, judgeVerdicts: [{ commentId: 'finding-1', verdict, reason: 'Evidence',
       expectedServerRevision: 2, expectedState: 'open', clientMutationId: 'judge-r2', projectId: 'project' }],
       checks: [{ verdict: 'continue' }],
       commentWrite: async () => { throw new Error('Unapproved comment mutation'); },
