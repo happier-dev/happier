@@ -129,7 +129,7 @@ export function resolveSessionResourcesBodyState(detail: MachineProcessesScopedD
   if (detail?.state === 'unavailable' || connection === 'refused' || (!live && (!!failure || connection === 'offline' || connection === 'stale'))) return 'unavailable';
   if (detail?.state === 'empty') return 'empty';
   // The Machine stopped answering: "nothing is running" is no longer known, and the cause card offers Retry.
-  if (live && live.total.state === 'empty' && live.associatedOwners.length === 0) return connection === 'stale' ? 'unavailable' : 'empty';
+  if (live && live.total.state === 'empty' && live.associatedOwners.length === 0 && !live.sessionOwner?.hostedSession) return connection === 'stale' ? 'unavailable' : 'empty';
   return live ? 'answer' : 'loading';
 }
 const selectSessionAgentId = (session: Session | null) => session ? readSessionPresentationAgentId(session) : null;
@@ -374,6 +374,8 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
 
   const loading = bodyState === 'loading';
   const sessionEmpty = live?.total.state === 'empty';
+  // It runs in the shared process, which holds nothing that is this Session's alone: no figures, and Stop still ends it.
+  const sharedOnly = sessionEmpty && !!live?.sessionOwner?.hostedSession;
   if (bodyState === 'unavailable') return <ItemList testID="session-resources">{head}{unavailableCard}</ItemList>;
   if (bodyState === 'empty') {
     return (
@@ -400,12 +402,13 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                         description={t('session.rightPanel.resources.offlineReason')} />
                     ) : null}
                     <BareSectionContent>
-                      {sessionEmpty ? (
+                      {sessionEmpty && !sharedOnly ? (
                         <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
                       ) : (
                         <>
-                          <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
-                            held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />
+                          {sharedOnly ? <Text style={styles.quiet}>{t('session.rightPanel.resources.sharedProcess')}</Text>
+                            : <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
+                            held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />}
                           {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
                               edge (lab r3 tab-w340): space-between puts a lone wrapped item at the start. */}
                           <View style={styles.actions}>
@@ -424,12 +427,12 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                         </>
                       )}
                     </BareSectionContent>
-                    <View testID="session-resources-list" onPointerMove={onPointerMove} onTouchStart={onPointerMove}>
+                    {loading || items.length > 0 ? <View testID="session-resources-list" onPointerMove={onPointerMove} onTouchStart={onPointerMove}>
                       <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
                         accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
                         presentation="table" detail="none" scroll="page" preferredListRatio={1}
                         loading={loading} sort={{ ...sort, onChange: onSortChange }} selection={focusRequest ? { focusRequest } : {}} />
-                    </View>
+                    </View> : null}
                   </ItemGroup>
               </ProcessesRowNotesContext.Provider>
             </ProcessesShowDetailsContext.Provider>

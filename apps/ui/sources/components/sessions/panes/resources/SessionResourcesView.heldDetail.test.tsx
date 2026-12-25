@@ -64,6 +64,22 @@ it('offers only Session Stop when the live Resources owner is hosted and has no 
   } finally { await screen.unmount(); }
 });
 
+it('offers Session Stop when the Session runs in the shared process and has no process of its own', async () => {
+  const scene = SESSION_RESOURCES_SPECIMEN_SCENES['tab-shared-process']!;
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={null} cores={null} detail={scene.detail} connection="live" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    const stop = screen.findHostByTestId('session-resources-stop');
+    expect(stop).not.toBeNull();
+    expect(stop?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(screen.findHostByTestId('session-resources-kill-tree')).toBeNull();
+    expect(screen.findHostByTestId('session-resources-open-processes')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('session.rightPanel.resources.emptyTitle'));
+  } finally { await screen.unmount(); }
+});
+
 it('withdraws the CPU rate from an open Process Detail once the connection drops', async () => {
   const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
   const row = live?.state === 'live' ? live.sessionOwner?.members.find(member => member.name === 'vitest') : undefined;

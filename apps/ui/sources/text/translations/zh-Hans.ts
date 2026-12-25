@@ -9943,6 +9943,7 @@ export const zhHans: TranslationStructure = {
         sortHelp: "按已有读数排序。再次排序可更新顺序。",
         openInProcesses: "在进程中打开",
         emptyTitle: "此会话没有正在运行的内容",
+        sharedProcess: "此会话在 Happier 的共享进程中运行",
         emptyReason: "它会在你的下一条消息时重新开始，它运行的内容会连同各部分的用量显示在这里。",
         olderTitle: ({ machine }: { machine: string }) => `在 ${machine} 上更新 Happier 以查看此会话的进程`,
         olderReason: "会话会继续使用当前版本运行。",

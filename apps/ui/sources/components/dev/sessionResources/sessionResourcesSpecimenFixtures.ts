@@ -129,6 +129,11 @@ export const SESSION_RESOURCES_SPECIMEN_SCENES: Readonly<Record<string, SessionR
   'tab-loading': { detail: null, connection: 'live', machineName: 'build-box' },
   'tab-empty': { detail: MachineProcessesScopedDetailV1Schema.parse({ kind: 'detail', sessionId: SPECIMEN_SESSION_ID, platform: 'darwin',
     evidenceModel: 'tree_and_marker', state: 'empty' }), connection: 'live', machineName: 'MacBook Pro' },
+  // Runs in the shared process, which holds nothing of this Session alone.
+  'tab-shared-process': { detail: MachineProcessesScopedDetailV1Schema.parse({ kind: 'detail', sessionId: SPECIMEN_SESSION_ID, platform: 'linux',
+    evidenceModel: 'fenced', state: 'live', observedAtMs: OBSERVED, total: { state: 'empty' }, associatedOwners: [],
+    sessionOwner: { rowId: OWNER_ROW, owner: { kind: 'session', sessionId: SPECIMEN_SESSION_ID }, state: 'running', canStartAgain: false,
+      hostedSession: true, root: { ref: '4100:1', level: 'proven' }, members: [] } }), connection: 'live', machineName: 'build-box' },
   'tab-older': { detail: null, connection: 'live', machineName: 'build-box',
     failure: { ok: false, reason: 'older_happier' } },
   'tab-monitoring-off': { detail: MachineProcessesScopedDetailV1Schema.parse({ kind: 'detail', sessionId: SPECIMEN_SESSION_ID, platform: 'linux',

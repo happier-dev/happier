@@ -510,7 +510,12 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         scope: Scope | undefined): MachineProcessesScopedDetailV1 {
         const base = { kind: 'detail' as const, sessionId: request.sessionId, platform: options.platform,
             evidenceModel: options.platform === 'darwin' ? 'tree_and_marker' as const : 'fenced' as const };
-        const observed = scopedObservation(requester, scope, scope?.candidates);
+        const reading = scopedObservation(requester, scope, scope?.candidates);
+        // A Session in the shared process may have nothing to measure. It is running all the same, so its owner is still projected.
+        const observed = reading.state === 'empty' && scope && discovery === scope.discovery && latestRead?.status === 'ok'
+            ? { state: 'ready' as const, indexed: scope.discovery, scope, read: latestRead,
+                observedAtMs: latestMetricAtMs ?? latestRead.snapshot.capturedAtMs }
+            : reading;
         if (observed.state !== 'ready') return { ...base, ...observed };
         const selection = request.process;
         const projected = projectMachineProcesses(observed.read, { machineId: request.machineId, sessionId: request.sessionId, scope: 'happier',

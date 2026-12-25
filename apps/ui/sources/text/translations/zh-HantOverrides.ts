@@ -8724,6 +8724,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                   sortHelp: "依已有讀數排序。再次排序可更新順序。",
                   openInProcesses: "在程序中開啟",
                   emptyTitle: "此工作階段沒有正在執行的內容",
+                  sharedProcess: "此工作階段在 Happier 的共用程序中執行",
                   emptyReason: "它會在你的下一則訊息時重新開始，它執行的內容會連同各部分的用量顯示在這裡。",
                   olderTitle: ({ machine }: { machine: string }) => `在 ${machine} 上更新 Happier 以查看此工作階段的程序`,
                   olderReason: "工作階段會繼續使用目前的版本執行。",

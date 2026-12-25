@@ -423,6 +423,41 @@ it('batches missing owner labels across 20 member Sessions and reuses them in an
         ]);
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
+it('answers a Session in the shared process that has no process of its own, and only for its person', async () => {
+    const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
+    const host = { pid: 101, start: { startTimeMs: 101 }, ownerCreatedAtMs: 101, live: true };
+    const roots = ['mine', 'theirs'].map(sessionId => ({ ...host, hostedSession: true as const, owner: { kind: 'session' as const, sessionId },
+        requesterWorkAttributionV1: { ...authority, accountId: sessionId === 'mine' ? 'owner' : 'guest' } }));
+    const principal = { kind: 'uid' as const, value: '1000' };
+    boundary.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
+        rows: [100, 101].map(pid => ({ pid, ppid: pid === 100 ? 1 : 100, start: { startTimeMs: pid }, principal, name: 'happier',
+            memory: { bytes: pid, kind: 'rss' as const }, cpuTimeUs: null })) }));
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true, owner: { kind: 'happier' } }, ...roots ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+        monitoring: { mode: 'off', intervalMs: 2000 },
+    }), historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
+        requesterForOwner: (owner, source) => resolveProcessOwnerRequester(owner, source, { target: authority, custodianAccountId: 'owner' }) });
+    const read = async (accountId: string, sessionId: string) => {
+        const result = MachineProcessesScopedWatchResultV1Schema.parse(await view.watchScoped(
+            { ...authority, kind: 'detail', sessionId }, { accountId, custodianAccountId: 'owner' }));
+        if (!result.changed) throw new Error('Expected an answer');
+        return result.answer;
+    };
+    try {
+        await sampler.start();
+        for (const [accountId, sessionId] of [['owner', 'mine'], ['guest', 'theirs']] as const) {
+            expect.soft(await read(accountId, sessionId)).toMatchObject({ state: 'live', total: { state: 'empty' }, associatedOwners: [],
+                sessionOwner: { owner: { kind: 'session', sessionId }, hostedSession: true, members: [],
+                    root: { ref: expect.any(String), level: 'proven' } } });
+        }
+        expect(await read('guest', 'mine')).toMatchObject({ state: 'empty' });
+        expect(await read('owner', 'ended')).toMatchObject({ state: 'empty' });
+    } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
+});
 it('reads Machine grants once per discovery for a custodian broad watch across changed ticks', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);

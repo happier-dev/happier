@@ -10562,6 +10562,7 @@ localTailscale: {
         sortHelp: "取得済みの測定値で並べ替えています。もう一度並べ替えると順序が更新されます。",
         openInProcesses: "プロセスで開く",
         emptyTitle: "このセッションで実行中のものはありません",
+        sharedProcess: "このセッションは Happier の共有プロセスで動いています",
         emptyReason: "次のメッセージで再開し、実行したものと各部分の使用量がここに表示されます。",
         olderTitle: ({ machine }: { machine: string }) => `このセッションのプロセスを見るには ${machine} の Happier を更新してください`,
         olderReason: "セッションは現在のバージョンで動作し続けます。",

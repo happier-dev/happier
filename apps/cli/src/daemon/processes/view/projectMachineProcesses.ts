@@ -359,7 +359,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     }
     // A Session in the shared host may have no process of its own. It is running all the same, so it
     // keeps its row; a search over processes has nothing of it to match.
-    if (!options.candidates && !options.onDisclosedMember && !queryLower) for (const root of read.roots) {
+    if ((!options.candidates || request.sessionId) && !options.onDisclosedMember && !queryLower) for (const root of read.roots) {
         const native = index.byPid.get(root.pid);
         if (!root.hostedSession || !root.live || !native || !ownership.has(root.pid) || !equalProcessStart(root.start, native.start)
             || request.sessionId && !belongsToSession(root.owner, request.sessionId)) continue;

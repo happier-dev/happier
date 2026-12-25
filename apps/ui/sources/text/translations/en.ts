@@ -10944,6 +10944,7 @@ const enSession = {
       sortHelp: "Sorted using available readings. Sort again to update the order.",
       openInProcesses: "Open in Processes",
       emptyTitle: "Nothing is running for this session",
+      sharedProcess: "This session runs in Happier’s shared process",
       emptyReason: "It starts again on your next message, and what it runs shows up here with what each part uses.",
       olderTitle: ({ machine }: { machine: string }) => `Update Happier on ${machine} to see this session’s processes`,
       olderReason: "The session keeps working on the version it has.",
