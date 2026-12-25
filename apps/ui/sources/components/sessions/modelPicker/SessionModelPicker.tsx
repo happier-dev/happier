@@ -498,25 +498,25 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
 }
 
 /**
- * A source the person added from the picker a moment ago. When it has the model that is already chosen and this Agent
- * can use it there, that model goes on through it; with other models the pane stays open on them and nothing is
- * chosen; a source this Agent cannot use at all says so.
+ * Read the connection view for an empty source or one just added from the picker. A newly added source can take
+ * over the current model when it serves the same upstream model.
  */
-function useAddedSource(input: Readonly<{
+function useBrowsedSource(input: Readonly<{
     scope: SessionModelBrowseScope & Readonly<{ connectionId: string }>;
     picker: SessionModelPickerRenderProps;
     sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
     sharedMachine: boolean;
-    /** The source's answered models; absent while the answer is open. */
+    /** The source's answered models; absent while pending or refused. */
     groups: readonly SessionModelProjectionGroup[] | undefined;
     onExit: () => void;
 }>): Readonly<{ label: string | null; refusal: ProviderErrorV1 | null }> {
     const { groups, picker } = input;
     const added = input.scope.added === true;
     const { connectionId } = input.scope;
-    const connections = useProviderConnections({ enabled: added, serverId: input.sourceBrowse.serverId,
-        machineId: input.sharedMachine ? null : input.sourceBrowse.machineId });
-    const view = added ? connections.data?.connections.find(candidate => candidate.connectionId === connectionId) : undefined;
+    const readConnection = added || (groups !== undefined && !groups.some(group => group.rows.length > 0));
+    const connections = useProviderConnections({ enabled: readConnection, serverId: input.sourceBrowse.serverId,
+        machineId: input.sharedMachine ? null : input.sourceBrowse.machineId, connectionId });
+    const view = connections.data?.connections.find(candidate => candidate.connectionId === connectionId);
     const incompatible = view !== undefined && isProviderConnectionIncompatibleWithAgent(view, picker.agentTargetKey);
     const refusal = React.useMemo(() => incompatible
         ? createProviderErrorV1('provider_incompatible_with_agent', { connectionId }) : null, [connectionId, incompatible]);
@@ -547,7 +547,7 @@ function useAddedSource(input: Readonly<{
         settled.current = true;
         goOn(groups);
     }, [added, goOn, groups]);
-    return { refusal, label: view ? providerConnectionSourceLabel({ providerName: view.providerName, connectionName: view.displayName,
+    return { refusal, label: added && view ? providerConnectionSourceLabel({ providerName: view.providerName, connectionName: view.displayName,
         connectionRole: view.role, connectionDisplayNameMode: view.displayNameMode }) : null };
 }
 
@@ -571,17 +571,17 @@ function SessionModelSourceBrowse(props: Readonly<{
         sourceConnectionId: props.scope.connectionId,
         ...(picker.selected ? { currentSelection: picker.selected } : {}),
     });
-    const added = useAddedSource({ scope: props.scope, picker, sourceBrowse: props.sourceBrowse, sharedMachine,
-        groups: projection.status === 'success' ? projection.data?.groups : undefined, onExit: props.onExit });
-    const scope = React.useMemo(() => ({ scope: added.label ? { ...props.scope, label: added.label } : props.scope,
-        onExit: props.onExit, attachEntry: props.attachEntry }), [added.label, props.onExit, props.scope, props.attachEntry]);
     const gatewaySlotTitle = useGatewaySlotTitle(projection.data?.groups ?? EMPTY_PROJECTION_GROUPS, props.sourceBrowse.serverId);
     const sourceGroup = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId);
     const sourceAuthorization = sourceGroup?.authorization;
     // Another person's Machine that takes no sign-in isn't asked: these are the saved models, and a model it would have listed can be typed.
     const notAsked = sharedMachine && sourceAuthorization?.authorized === true && sourceGroup?.modelLoadAction === 'machine_required';
     const notes = React.useMemo(() => [...(notAsked ? [t('agentInput.model.sourceNotChecked')] : []), t('agentInput.model.nativeSubagentNote')], [notAsked]);
-    const authorizationError = sourceAuthorization?.authorized === false ? sourceAuthorization.error : null;
+    const projectionError = projection.error ?? (sourceAuthorization?.authorized === false ? sourceAuthorization.error : null);
+    const source = useBrowsedSource({ scope: props.scope, picker, sourceBrowse: props.sourceBrowse, sharedMachine,
+        groups: projection.status === 'success' && !projectionError ? projection.data?.groups : undefined, onExit: props.onExit });
+    const scope = React.useMemo(() => ({ scope: source.label ? { ...props.scope, label: source.label } : props.scope,
+        onExit: props.onExit, attachEntry: props.attachEntry }), [source.label, props.onExit, props.scope, props.attachEntry]);
     const favoriteEntries = React.useMemo(() => picker.favoriteEntries
         ?.filter(entry => readSessionModelRefProviderConnectionId(entry.ref) === props.scope.connectionId),
     [picker.favoriteEntries, props.scope.connectionId]);
@@ -596,11 +596,11 @@ function SessionModelSourceBrowse(props: Readonly<{
             declarationContext={picker.declarationContext}
             sourceBrowse={picker.sourceBrowse}
             nativeModels={EMPTY_NATIVE_MODELS}
-            providerGroups={added.refusal ? EMPTY_PROJECTION_GROUPS : projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
+            providerGroups={source.refusal ? EMPTY_PROJECTION_GROUPS : projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
             providerProtocols={picker.providerProtocols}
             providerProjectionAuthoritative={projection.status === 'success'}
             providerProjectionResolving={projection.status === 'pending'}
-            projectionError={added.refusal ?? projection.error ?? authorizationError}
+            projectionError={projectionError ?? source.refusal}
             projectionFailures={projection.refreshFailures}
             retryProjection={projection.refresh}
             projectionApproval={projection.pendingApproval}

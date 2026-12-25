@@ -659,6 +659,30 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it('explains why an existing Provider cannot be used by the selected Agent', async () => {
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const connectionId = GATEWAY;
+    rpc.state.responses[RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE] = createProviderConnectionsDescribeFixture({
+      connections: [createProviderConnectionViewFixture({
+        connectionId,
+        providerName: 'Custom Messages',
+        compatibility: [{ agentTargetKey, agentName: 'OpenCode', status: 'incompatible', reasons: ['no_compatible_protocol'] }],
+      })],
+    });
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey, groups: [] }));
+    const onSelect = vi.fn();
+    const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
+      request: { agentTargetKey, scope: { connectionId, label: 'Custom Messages' }, key: 1 }, taken: () => {}, browse: () => {},
+    }}><SessionModelPicker agentTargetKey={agentTargetKey} nativeModels={[]} providerGroups={[]}
+      providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} onSelect={onSelect} />
+    </SessionModelSourceBrowseHandoffContext.Provider>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('provider-error:provider_incompatible_with_agent')).not.toBeNull());
+    expect(screen.findByTestId('model-picker-overlay-empty')).toBeNull();
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   describe('after a provider was added from the picker', () => {
     const SOL = { vendor: 'openai', vendorModelId: 'gpt-6.1-sol' };
     const chosen = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' };
