@@ -144,7 +144,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         expect(await db.sessionTeamCredentialBinding.count({ where: { nativeManagedId: f.row.id } })).toBe(1);
     });
 
-    it('projects a controller-owned current native policy without a target binding and refuses a foreign signer', async () => {
+    it.each(['Session', 'Team credential'] as const)('projects a controller-owned current native policy, refuses a foreign signer and still asks for an empty one after its %s is deleted', async deletedOwner => {
         const f = await createNativeSessionTeamCredentialFixture();
         await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
             accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION }))).resolves.toEqual({ ok: true });
@@ -173,7 +173,9 @@ describe("planned Session Team credential selection (SQLite)", () => {
                 bindings: [{ safeFacet: prepared.binding.safeFacet }], desiredBindingKeys: [prepared.binding.safeFacet.bindingKey] }] });
             expect((await read(f.stranger.id)).statusCode).toBe(403);
             // Exercise the FK cascade, independently of the step-6 deletion UI.
-            await db.session.delete({ where: { id: f.session.id } });
+            if (deletedOwner === 'Session') await db.session.delete({ where: { id: f.session.id } });
+            else await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, { actorAccountId: f.custodian.id, resourceId: f.credential.id,
+                expectedRevision: f.credential.revision, authentication: TEST_TEAM_AUTHENTICATION }))).resolves.toEqual({ ok: true });
             const empty = await read();
             expect(empty.statusCode, empty.body).toBe(200);
             expect(empty.json()).toMatchObject({ nativeCredentialPolicies: [{ managedId: f.row.id,

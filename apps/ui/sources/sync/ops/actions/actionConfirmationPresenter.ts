@@ -19,6 +19,9 @@ import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { TeamCredentialResourceDeleteInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { mayProviderHoldTeamCredential, readTeamCredentialResourceApprovalProjection } from '@/sync/store/teams/teamsSnapshots';
 import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
@@ -122,8 +125,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const removedAccountKey = actionId === 'account.signOut' ? readRemovedAccountKey([accountContext.credentials])
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
         TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
+    const heldByProvider = actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
+      && mayProviderHoldTeamCredential(readTeamCredentialResourceApprovalProjection(accountContext.accountLifetime.scope,
+        TeamCredentialResourceDeleteInputV1Schema.safeParse(input).data?.resourceId ?? ''));
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
-      preview: reviewPreview, kind: 'confirmation', removedAccountKey, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
     const presentation = present(preview);
     const removedMember = actionId === TEAM_MEMBER_REMOVE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
     const rejoinNotice = removedMember?.success

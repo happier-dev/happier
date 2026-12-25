@@ -21113,6 +21113,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 action: '\u5220\u9664\u5171\u4eab\u51ed\u636e',
                 title: ({ name }: { name: string }) => `\u5220\u9664 ${name}\uff1f`,
                 body: '成员会立即失去访问权限。账号本身仍保持连接。已直接交付的内容无法清除。',
+                bodyHeldByProvider: '成员会立即失去通过 Happier 的访问权限。账号本身仍保持连接。如果服务商为云端电脑保存了此密钥，在 Happier 将其移除之前，它会一直留在那里。若要立即停用，请在创建该密钥的地方将其吊销。',
             },
             errors: {
                 featureDisabled: '\u6b64 Home \u4e0d\u63d0\u4f9b\u5171\u4eab\u51ed\u636e\u3002',

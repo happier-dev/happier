@@ -747,7 +747,7 @@ export function readTeamCredentialResourceCatalogs(scope: ServerAccountScope): r
 export function readTeamCredentialResourceApprovalProjection(
     scope: ServerAccountScope,
     resourceId: string,
-): Pick<TeamCredentialResourceSummaryV1, 'teamId' | 'displayName'> | null {
+): Pick<TeamCredentialResourceSummaryV1, 'teamId' | 'displayName' | 'deliveryPolicy'> | null {
     const exact = [...credentialResources.values()].find(snapshot => snapshot.resourceId === resourceId
         && credentialSnapshotMatches(snapshot, scope, snapshot.address));
     if (exact?.error && isAuthoritativeScopedSnapshotRefusal(exact.error)) return null;
@@ -757,6 +757,11 @@ export function readTeamCredentialResourceApprovalProjection(
     return (address ? readTeamCredentialResource(scope, address, resourceId) : null)
         ?? readTeamCredentialResourceCatalogs(scope).find(resource => resource.id === resourceId)
         ?? null;
+}
+
+/** Its sharer allowed handing the key to a cloud provider, which then keeps it outside the computer that uses it. */
+export function mayProviderHoldTeamCredential(resource: Pick<TeamCredentialResourceSummaryV1, 'deliveryPolicy'> | null | undefined): boolean {
+    return resource?.deliveryPolicy.preferredAllowedModes.includes('vendor-native') === true;
 }
 
 export function getTeamCredentialResourceSnapshot(

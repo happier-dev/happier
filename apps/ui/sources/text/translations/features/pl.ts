@@ -21265,6 +21265,7 @@ const polish: TeamsTranslationRoot = {
                 action: 'Usu\u0144 wsp\u00f3\u0142dzielone po\u015bwiadczenia',
                 title: ({ name }: { name: string }) => `Usun\u0105\u0107 ${name}?`,
                 body: 'Członkowie od razu tracą dostęp. Samo konto pozostaje połączone. Materiału dostarczonego już bezpośrednio nie można usunąć.',
+                bodyHeldByProvider: 'Członkowie od razu tracą dostęp przez Happier. Samo konto pozostaje połączone. Jeśli dostawca przechowuje ten klucz dla komputera w chmurze, pozostaje on tam, dopóki Happier go nie usunie. Aby zablokować go od razu, unieważnij klucz tam, gdzie został utworzony.',
             },
             errors: {
                 featureDisabled: 'Ten Home nie udost\u0119pnia wsp\u00f3\u0142dzielonych po\u015bwiadcze\u0144.',

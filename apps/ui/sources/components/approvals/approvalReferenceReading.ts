@@ -916,7 +916,7 @@ function credentialAudiencePrincipal(
         : { kind: 'teamMembership', id: reference.id, teamId };
 }
 
-function useApprovalTeamCredentialResource(resourceId: string | null, approvalServerId: string | null) {
+export function useApprovalTeamCredentialResource(resourceId: string | null, approvalServerId: string | null) {
     const { binding } = useServerCredentialAccountScopeBinding(resourceId ? approvalServerId : null);
     const scope = binding?.scope ?? null;
     const subscribe = React.useCallback((listener: () => void) => scope && resourceId

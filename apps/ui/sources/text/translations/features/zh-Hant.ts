@@ -21133,6 +21133,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 action: '\u522a\u9664\u5171\u7528\u6191\u8b49',
                 title: ({ name }: { name: string }) => `\u522a\u9664 ${name}\uff1f`,
                 body: '成員會立即失去存取權。帳號本身仍保持連線。已直接交付的內容無法清除。',
+                bodyHeldByProvider: '成員會立即失去透過 Happier 的存取權。帳號本身仍保持連線。如果服務商為雲端電腦保存了此金鑰，在 Happier 將其移除之前，它會一直留在那裡。若要立即停用，請在建立該金鑰的地方將其撤銷。',
             },
             errors: {
                 featureDisabled: '\u6b64 Home \u4e0d\u63d0\u4f9b\u5171\u7528\u6191\u8b49\u3002',

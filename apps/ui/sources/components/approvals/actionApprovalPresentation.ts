@@ -74,6 +74,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     formatPath?: ((path: string) => string) | null;
     /** The Account key this sign-out removes from this device: the recovery key itself, or a paired device's own key. */
     removedAccountKey?: 'recovery' | 'device' | null;
+    /** The shared credential being deleted may have been handed to a cloud provider, which keeps it until Happier removes it there. */
+    heldByProvider?: boolean;
 }>;
 
 /** Public presentation facts for the integration named by this incoming message. */
@@ -131,7 +133,7 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
-    approval?: ApprovalRequest['approval'] }>;
+    approval?: ApprovalRequest['approval']; heldByProvider?: boolean }>;
 
 function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);
@@ -528,7 +530,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
         : spec.id === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 ? t('settingsAccount.rotateRecoveryKeyConsequence')
-        : spec.id === 'teams.credentials.delete' ? t('teams.credentials.delete.body')
+        : spec.id === 'teams.credentials.delete' ? t(input.heldByProvider ? 'teams.credentials.delete.bodyHeldByProvider' : 'teams.credentials.delete.body')
         : spec.id === 'account.delete' ? [
             t('settingsAccount.deleteAccountConsequence'),
             t('homeGovernance.erasureTeamOwnershipConsequence'),

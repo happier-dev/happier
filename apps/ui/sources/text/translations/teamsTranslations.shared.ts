@@ -1447,6 +1447,7 @@ export const english = {
                 action: 'Delete shared credential',
                 title: ({ name }: { name: string }) => `Delete ${name}?`,
                 body: 'Members lose access immediately. The account itself stays connected. Material already delivered directly can’t be erased.',
+                bodyHeldByProvider: 'Members lose access through Happier immediately. The account itself stays connected. Where a provider holds this key for a cloud computer, it stays there until Happier has removed it. To stop it at once, revoke the key where it was made.',
             },
             errors: {
                 featureDisabled: 'This Home does not offer shared credentials.',

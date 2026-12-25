@@ -12,6 +12,7 @@ import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { ApprovalPreviewSummary } = await import('./ApprovalPreviewCard');
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
 const { applyTeamCredentialResource, resetTeamsSnapshotsForTests, teamCredentialExternalApiKeyObservations, teamCredentialExternalKeyObservationKey } = await import('@/sync/store/teams/teamsSnapshots');
 const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
@@ -135,6 +136,24 @@ it.each(['readable', 'other Account'] as const)('reviews a Team credential audie
         });
         await screen.pressByTestIdAsync('approvals.technical-details.header');
         for (const id of [resourceId, groupId, membershipId]) expect(screen.getTextContent()).toContain(id);
+    } finally { await screen.unmount(); }
+});
+
+it.each(['a provider may hold', 'only Happier hands out'] as const)('says before deleting a key %s what stays until it is removed there', async kind => {
+    const accountId = 'reviewer';
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://credential-delete.test', accountId,
+        teamsEnabled: true, credentialResourcesEnabled: true });
+    await harness.selectHomes([serverId]);
+    applyTeamCredentialResource({ scope: { serverId, accountId }, address: { serverId, teamId }, observedAt: 1,
+        resource: teamCredentialResourceFixture({ id: resourceId, teamId,
+            deliveryPolicy: { preferredAllowedModes: kind === 'a provider may hold' ? ['vendor-native', 'brokered'] : ['brokered'] } }) });
+    const actionId = 'teams.credentials.delete';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ resourceId, expectedRevision: 1 });
+    const screen = await renderScreen(<ApprovalPreviewSummary preview={{ summary: 'Remove the selected Team credential.' }}
+        request={{ actionId, actionArgs, status: 'open' }} serverId={serverId} />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toBe(
+            t(kind === 'a provider may hold' ? 'teams.credentials.delete.bodyHeldByProvider' : 'teams.credentials.delete.body')));
     } finally { await screen.unmount(); }
 });
 

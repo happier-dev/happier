@@ -21172,6 +21172,7 @@ const spanish: TeamsTranslationRoot = {
                 action: 'Eliminar credencial compartida',
                 title: ({ name }: { name: string }) => `\u00bfEliminar ${name}?`,
                 body: 'Los miembros pierden el acceso de inmediato. La cuenta sigue conectada. El material ya entregado directamente no se puede borrar.',
+                bodyHeldByProvider: 'Los miembros pierden de inmediato el acceso a través de Happier. La cuenta sigue conectada. Si un proveedor guarda esta clave para un equipo en la nube, seguirá allí hasta que Happier la haya quitado. Para detenerla ya, revoca la clave donde se creó.',
             },
             errors: {
                 featureDisabled: 'Este Home no ofrece credenciales compartidas.',

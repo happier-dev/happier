@@ -21173,6 +21173,7 @@ const japanese: TeamsTranslationRoot = {
                 action: '\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u3092\u524a\u9664',
                 title: ({ name }: { name: string }) => `${name} \u3092\u524a\u9664\u3057\u307e\u3059\u304b\uff1f`,
                 body: 'メンバーはすぐにアクセスできなくなります。アカウント自体の接続は維持されます。すでに直接渡されたものは消去できません。',
+                bodyHeldByProvider: 'メンバーは Happier 経由ではすぐにアクセスできなくなります。アカウント自体の接続は維持されます。プロバイダーがクラウドコンピューター用にこのキーを保持している場合は、Happier が削除するまでそこに残ります。すぐに止めるには、キーを作成した場所で失効させてください。',
             },
             errors: {
                 featureDisabled: '\u3053\u306e Home \u306f\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u306b\u5bfe\u5fdc\u3057\u3066\u3044\u307e\u305b\u3093\u3002',

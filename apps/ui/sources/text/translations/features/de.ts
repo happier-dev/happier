@@ -21044,6 +21044,7 @@ const german: TeamsTranslationRoot = {
                 action: 'Geteilte Zugangsdaten l\u00f6schen',
                 title: ({ name }: { name: string }) => `${name} l\u00f6schen?`,
                 body: 'Mitglieder verlieren den Zugriff sofort. Das Konto selbst bleibt verbunden. Bereits direkt zugestelltes Material lässt sich nicht löschen.',
+                bodyHeldByProvider: 'Mitglieder verlieren sofort den Zugriff über Happier. Das Konto selbst bleibt verbunden. Bewahrt ein Anbieter diesen Schlüssel für einen Cloud-Computer auf, bleibt er dort, bis Happier ihn entfernt hat. Um ihn sofort zu sperren, widerrufe den Schlüssel dort, wo er erstellt wurde.',
             },
             errors: {
                 featureDisabled: 'Dieses Home bietet keine geteilten Zugangsdaten an.',

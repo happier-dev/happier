@@ -19,7 +19,10 @@ import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSu
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useApprovalHomeLayoutItemReading, useApprovalReferenceReading } from './approvalReferenceReading';
+import { useApprovalHomeLayoutItemReading, useApprovalReferenceReading, useApprovalTeamCredentialResource } from './approvalReferenceReading';
+import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { TeamCredentialResourceDeleteInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { mayProviderHoldTeamCredential } from '@/sync/store/teams/teamsSnapshots';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID, readHomeLayoutApprovalEffect } from '@happier-dev/protocol/actions/specs/homeHub';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -50,7 +53,11 @@ export const ApprovalPreviewCard = React.memo(function ApprovalPreviewCard(props
 /** Hosts may place this sentence in their existing Request section while family facts stay in the shared body. */
 export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary(props: Readonly<{ preview: unknown; request?: ApprovalSummaryInput; serverId?: string | null }>) {
     const language = usePreferredLanguage();
-    const { request } = props;
+    const deletedCredential = TeamCredentialResourceDeleteInputV1Schema.safeParse(
+        props.request?.actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 ? props.request.actionArgs : null).data?.resourceId ?? null;
+    const heldByProvider = mayProviderHoldTeamCredential(useApprovalTeamCredentialResource(deletedCredential, props.serverId ?? null).resource);
+    const request = React.useMemo(() => props.request && heldByProvider ? { ...props.request, heldByProvider } : props.request,
+        [props.request, heldByProvider]);
     const settled = React.useMemo(() => request ? readSettledSessionTeamApproval(request) : null, [request]);
     const layoutEffect = React.useMemo(() => request?.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID
         ? readHomeLayoutApprovalEffect(request.actionArgs) : null, [request]);

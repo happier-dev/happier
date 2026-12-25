@@ -21250,6 +21250,7 @@ const catalan: TeamsTranslationRoot = {
                 action: 'Elimina la credencial compartida',
                 title: ({ name }: { name: string }) => `Vols eliminar ${name}?`,
                 body: 'Els membres perden l’accés immediatament. El compte continua connectat. El material ja lliurat directament no es pot esborrar.',
+                bodyHeldByProvider: 'Els membres perden immediatament l’accés a través de Happier. El compte continua connectat. Si un proveïdor guarda aquesta clau per a un ordinador al núvol, hi continua fins que Happier l’hagi tret. Per aturar-la de seguida, revoca la clau allà on es va crear.',
             },
             errors: {
                 featureDisabled: 'Aquest Home no ofereix credencials compartides.',

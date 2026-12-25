@@ -21237,6 +21237,7 @@ const italian: TeamsTranslationRoot = {
                 action: 'Elimina credenziale condivisa',
                 title: ({ name }: { name: string }) => `Eliminare ${name}?`,
                 body: 'I membri perdono subito l’accesso. L’account resta connesso. Il materiale già consegnato direttamente non può essere cancellato.',
+                bodyHeldByProvider: 'I membri perdono subito l’accesso tramite Happier. L’account resta connesso. Se un provider conserva questa chiave per un computer cloud, resta lì finché Happier non l’ha rimossa. Per bloccarla subito, revoca la chiave dove è stata creata.',
             },
             errors: {
                 featureDisabled: 'Questo Home non offre credenziali condivise.',

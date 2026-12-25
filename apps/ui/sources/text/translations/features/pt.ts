@@ -21222,6 +21222,7 @@ const portuguese: TeamsTranslationRoot = {
                 action: 'Eliminar credencial partilhada',
                 title: ({ name }: { name: string }) => `Eliminar ${name}?`,
                 body: 'Os membros perdem o acesso de imediato. A conta em si continua ligada. O material já entregue diretamente não pode ser apagado.',
+                bodyHeldByProvider: 'Os membros perdem de imediato o acesso através do Happier. A conta em si continua ligada. Se um provedor guardar esta chave para um computador na nuvem, ela fica lá até o Happier a remover. Para a bloquear já, revogue a chave onde foi criada.',
             },
             errors: {
                 featureDisabled: 'Este Home n\u00e3o oferece credenciais partilhadas.',

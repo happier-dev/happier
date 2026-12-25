@@ -21310,6 +21310,7 @@ const french: TeamsTranslationRoot = {
                 action: 'Supprimer l\u2019identifiant partag\u00e9',
                 title: ({ name }: { name: string }) => `Supprimer ${name}\u00a0?`,
                 body: 'Les membres perdent l’accès immédiatement. Le compte lui-même reste connecté. Les éléments déjà remis directement ne peuvent pas être effacés.',
+                bodyHeldByProvider: 'Les membres perdent immédiatement l’accès via Happier. Le compte lui-même reste connecté. Si un fournisseur conserve cette clé pour un ordinateur cloud, elle y reste jusqu’à ce que Happier l’ait retirée. Pour la bloquer tout de suite, révoquez la clé là où elle a été créée.',
             },
             errors: {
                 featureDisabled: 'Ce Home ne propose pas d\u2019identifiants partag\u00e9s.',
