@@ -27,7 +27,7 @@ async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', b
 function compareRoute(before: number, after: number, statistic: 'p95' | 'errorRate' | 'requests' = 'p95') {
   return compareWindows(basis, windows.map((window, index) => {
     const value = [before, after][index]!;
-    const measurements = { measure: statistic, unit: { p95: 'ms', errorRate: '1', requests: '{request}' }[statistic], basis: 'server_requests' as const, value, producers: [],
+    const measurements = { measure: statistic, unit: { p95: 'ms', errorRate: '1', requests: '{request}' }[statistic], basis: 'metric_points' as const, value, producers: [],
       window, completeness: 'complete' as const, reasons: [] };
     return { measurements, evidence: { status: 'up' as const, observedAt: 2000, measurements, evidence: { v: 1 as const, items: [] } } };
   }));

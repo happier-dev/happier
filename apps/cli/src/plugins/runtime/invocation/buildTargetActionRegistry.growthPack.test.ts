@@ -54,12 +54,19 @@ function accountCollectionFixture(options: Parameters<typeof createInMemoryAccou
     row?: Readonly<Record<string, JsonValue>>): PluginAccountStorageScope {
     const { collection, control } = createInMemoryAccountCollection(options);
     if (row) control.seed(row);
+    return accountStorageFixture(definition => {
+        if (!Object.is(definition, options.definition)) throw new Error(`Unexpected Collection: ${definition.id}`);
+        return { ...collection, put: unexpected };
+    });
+}
+
+/** Account storage with only the Collection operations a case needs. */
+function accountStorageFixture(open: (definition: Parameters<PluginAccountStorageScope['collection']>[0]) => object): PluginAccountStorageScope {
     return {
         get kv(): never { throw new Error('Expected Account Collection storage'); },
         collection(definition) {
-            if (!Object.is(definition, options.definition)) throw new Error(`Unexpected Collection: ${definition.id}`);
             // The schema-backed test adapter erases the checked declaration's type.
-            return { ...collection, put: unexpected } as unknown as PluginAccountCollectionForDefinition<typeof definition>;
+            return open(definition) as unknown as PluginAccountCollectionForDefinition<typeof definition>;
         },
     };
 }
@@ -123,7 +130,7 @@ async function actionFixture(options: {
     const reviews: TargetActionCurrentIntentRequest[] = [];
     const http = createStablePluginHttpHost({ adapter: { request, openWebSocket: unexpected } });
 
-    function targetFor(owner: string, accounts: readonly (typeof account)[], accountAccess = true) {
+    const targetFor = (owner: string, accounts: readonly (typeof account)[], accountAccess = true) => {
         const custody = createConnectedAccountPurposeBindingOwner({
             credentialOwnerAccountId: owner,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
@@ -146,7 +153,8 @@ async function actionFixture(options: {
                     configuration: { target: { kind: 'account', service, accountId: account.accountId, modeId } },
                     services: { http: { request } },
                 };
-                return materialize(material, credentialContext as Parameters<typeof materialize>[1], { signal });
+                // The fixture's context holds only what these descriptors read.
+                return materialize(material, credentialContext as unknown as Parameters<typeof materialize>[1], { signal });
             },
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
@@ -174,7 +182,7 @@ async function actionFixture(options: {
         });
         disposals.push(() => target.dispose());
         return target;
-    }
+    };
 
     // Both daemons can dispatch the real handler and hold the same provider profile ID.
     // The host must refuse the custodian inventory even when that reference resolves there.
@@ -269,7 +277,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             },
             storage: {
                 // Persistence is a fixture boundary. The real report queries the migrated SQLite database.
-                accountStorage: { bind: () => ({ collection: () => ({ get }) }) as PluginAccountStorageScope },
+                accountStorage: { bind: () => accountStorageFixture(() => ({ get })) },
                 daemonDatabase: { bind: () => ({ database: async () => sqlite.db,
                     databaseExists: async () => true,
                     acquireDatabase: async () => ({ database: sqlite.db, close: async () => {} }),
@@ -386,7 +394,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             secrets: owner => ({ token: token(owner), providerId: owner, scopes: 'tweet.write' }),
             request: async ({ url }) => providerResponse(url, providerStatus, providerStatus === 201
                 ? { data: { id: '101' } } : { detail: token(requester) }),
-            storage: { accountStorage: { bind: () => ({ collection: () => ({ put }) }) as PluginAccountStorageScope } },
+            storage: { accountStorage: { bind: () => accountStorageFixture(() => ({ put })) } },
         });
         await fixture.refuseForeign();
         const result = await fixture.invokeOwn();
@@ -435,14 +443,14 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             request: async ({ url, body, headers }) => {
                 const text = JSON.parse(new TextDecoder().decode(body)).text;
                 if (text === 'First variant') {
-                    expect(headers.authorization).toBe('Bearer ' + token(requester, sharedProfileId));
+                    expect(headers?.authorization).toBe('Bearer ' + token(requester, sharedProfileId));
                     return providerResponse(url, 201, { data: { id: '101' } });
                 }
                 expect(text).toBe('Second variant');
-                expect(headers.authorization).toBe('Bearer ' + token(requester, secondProfileId));
+                expect(headers?.authorization).toBe('Bearer ' + token(requester, secondProfileId));
                 return providerResponse(url, 429, { detail: 'Too many requests' });
             },
-            storage: { accountStorage: { bind: () => ({ collection: () => ({ put }) }) as PluginAccountStorageScope } },
+            storage: { accountStorage: { bind: () => accountStorageFixture(() => ({ put })) } },
         });
         await expect(fixture.invokeOwn()).resolves.toMatchObject({ status: 'executed', value: { targets: [
             { account: { accountId: sharedProfileId }, outcome: { status: 'published', posts: [{ id: '101' }] } },

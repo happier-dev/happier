@@ -3,7 +3,7 @@ import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import http, { createServer, type RequestOptions, type IncomingMessage } from 'node:http';
+import http, { createServer, type ClientRequest, type RequestOptions, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getActiveResourcesInfo } from 'node:process';
@@ -97,8 +97,10 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const address = web.address();
     if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
     const origin = `http://fathom.example:${address.port}`;
-    const send = http.request;
-    const connect = vi.spyOn(http, 'request').mockImplementation((options: RequestOptions, receive?: (message: IncomingMessage) => void) => {
+    // The product calls this one overload; the spy would otherwise be typed by the last one.
+    const sockets: { request(options: RequestOptions & { autoSelectFamily?: boolean }, receive?: (message: IncomingMessage) => void): ClientRequest } = http;
+    const send = sockets.request;
+    const connect = vi.spyOn(sockets, 'request').mockImplementation((options, receive) => {
         expect(options.hostname).toBe('fathom.example');
         expect(Number(options.port)).toBe(address.port);
         // Route only the validated fixture address to the local listener at the socket boundary.
@@ -159,6 +161,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
                 body: Buffer.from(JSON.stringify({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items }] }] })) };
         });
     const unavailable = createUnavailablePluginServices();
+    const unexpectedPlacement = async (): Promise<never> => { throw new Error('Unexpected Site placement'); };
     const gscRequests: string[] = [];
     const occurrenceId = 'seo-fixture-occurrence';
     const gscHttp = createStablePluginHttpHost({ adapter: {
@@ -203,7 +206,9 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         services: { logger, storage: { ...storage, account: accountStorage, daemon: { ...storage.daemon, async database() { return boundedDb; } } },
             http: gscHttp,
             // This local site has no placement record on its Home yet.
-            growthPlacement: { async read() { return null; } } as PluginTestServicesFixture['growthPlacement'],
+            growthPlacement: { async read() { return null; }, eraseSite: unexpectedPlacement, create: unexpectedPlacement,
+                move: unexpectedPlacement, importCloudPage: unexpectedPlacement, finishCloudImport: unexpectedPlacement,
+                listSiteRows: unexpectedPlacement, countSiteRows: unexpectedPlacement },
             connectedAccounts: { ...unavailable.connectedAccounts, async materialize(_purpose, input, options) {
                 return gscAccount.runtime.materialize!(input, {
                     signal: options?.signal ?? new AbortController().signal, services: { http: gscHttp },
@@ -304,7 +309,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     })).resolves.toMatchObject({ dailyRows: 0, queries: 0, pages: 0 });
     expect(gscRequests[0]).toBe(GSC_TOKEN_ORIGIN);
     expect(new Set(gscRequests)).toEqual(new Set([GSC_TOKEN_ORIGIN, GSC_API_ORIGIN]));
-    const network = seo.manifest.hostAccess?.required.find(access => access.id === 'gsc-api');
+    const network = seo.manifest.hostAccess?.required?.find(access => access.id === 'gsc-api');
     expect(network?.scope).toMatchObject({ targets: expect.arrayContaining([GSC_API_ORIGIN, GSC_TOKEN_ORIGIN]
         .map(origin => ({ kind: 'fixedOrigin', origin }))), methods: ['POST'] });
 

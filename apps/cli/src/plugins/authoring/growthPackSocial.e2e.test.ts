@@ -28,6 +28,7 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { buildTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
+import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -65,9 +66,11 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
     const account = { service: { pluginId: plugin.manifest.id, localId: 'x' }, accountId: 'owner-x' };
     const accountRefs = options.secondDestination ? [account, { ...account, accountId: 'owner-studio' }] : [account];
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected transport'); };
-    const descriptor = plugin.manifest.contributes.connectedAccountDescriptors.find(candidate => candidate.id === account.service.localId);
+    const manifest = readCanonicalPluginManifest(plugin.manifest);
+    if (!manifest) throw new Error('Social declares an invalid manifest');
+    const descriptor = manifest.contributes.connectedAccountDescriptors.find(candidate => candidate.id === account.service.localId);
     if (!descriptor) throw new Error('Missing X Account declaration');
-    const access = [...plugin.manifest.hostAccess.required, ...plugin.manifest.hostAccess.optional].find(candidate => candidate.id === SOCIAL_PURPOSE);
+    const access = [...manifest.hostAccess?.required ?? [], ...manifest.hostAccess?.optional ?? []].find(candidate => candidate.id === SOCIAL_PURPOSE);
     if (!access) throw new Error('Missing Social Connected Account purpose');
     const optionalAccess = createDefaultPluginAccessScopeRegistry().createSelection({
         pluginId: plugin.manifest.id, accessId: access.id, capability: access.capability, scope: access.scope, selectedAtMs: Date.now(),
@@ -169,7 +172,7 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     onTestFinished(() => kit.dispose());
     const pluginRoot = new URL('../../../../../packages/plugins/social/', import.meta.url);
-    const packagedResources = plugin.manifest.contributes.resources.filter(resource => !isDynamicPluginResourceContributionV2(resource));
+    const packagedResources = manifest.contributes.resources.filter(resource => !isDynamicPluginResourceContributionV2(resource));
     const resources = await Promise.all(packagedResources.map(async ({ path }) =>
         [path, await readFile(new URL(path, pluginRoot))] as const));
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -267,7 +270,7 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: stored.executionRecipe.workflow, encryption });
     if (opened.kind !== 'available' || !opened.definition.inlineDefinition) throw new Error('Missing stored Social Workflow');
     const { inlineDefinition: definition, inputs: constants } = opened.definition;
-    const declared = plugin.manifest.contributes.workflows.find(workflow => workflow.id === PUBLISH_SCHEDULED)?.definition;
+    const declared = plugin.manifest.contributes.workflows?.find(workflow => workflow.id === PUBLISH_SCHEDULED)?.definition;
     expect(declared).toBeDefined();
     expect(definition.blocks).toMatchObject(declared!.blocks);
     const [block] = definition.blocks;
