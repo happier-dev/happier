@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionConfigurationSnapshot, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { activate, PLUGIN_MANIFEST } from '../index.js';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderPublicHeadersV1Schema } from '@happier-dev/protocol';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -47,7 +49,7 @@ describe('Oh My Pi selected Provider binding', () => {
     const previous = process.env.HAPPIER_OH_MY_PI_PROVIDER_API_KEY;
     process.env.HAPPIER_OH_MY_PI_PROVIDER_API_KEY = 'fake-downstream-only';
     try {
-      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args) });
+      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args), on: () => undefined });
       // Native config resolves an environment reference once, preserving literal !/$ data.
       expect(process.env[headerKeys[0]]).toBe('selected');
       expect(process.env[headerKeys[1]]).toBe('!literal $HOME');
@@ -101,7 +103,7 @@ describe('Oh My Pi selected Provider binding', () => {
       if (materialized.kind !== 'configFile') throw new Error('Expected private extension');
       const registration: unknown[][] = [];
       const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
-      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args) });
+      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args), on: () => undefined });
       expect(registration).toEqual([['happier-provider', expect.objectContaining({ api: 'anthropic-messages',
         baseUrl: 'https://claude.example.test', apiKey: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', headers })]]);
       expect(materialized.files[0]!.utf8).not.toContain('fake-downstream-only');
@@ -138,11 +140,43 @@ describe('Oh My Pi selected Provider binding', () => {
       if (materialized.kind !== 'configFile') throw new Error('Expected private extension');
       const registration: unknown[][] = [];
       const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
-      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args) });
+      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args), on: () => undefined });
       expect(registration).toEqual([['happier-provider', expect.objectContaining({ api: 'openai-completions',
         baseUrl: 'http://127.0.0.1:11434/v1', apiKey: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', headers: {} })]]);
       expect(materialized.env).toContainEqual({ name: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', value: sent, source: 'provider' });
     } finally { await fixture.dispose(); }
+  });
+
+  // Lines as Oh My Pi 19.8.14 wrote them in a real conversation, without its other entries.
+  const change = (model: unknown, role = {}) => JSON.stringify({ type: 'model_change', id: '10f3a75f', parentId: '5fbe816f',
+    timestamp: '2026-12-25T18:04:30.681Z', runtime: { version: '19.8.14' }, model, ...role, resolvedModelIsFallback: false });
+  it.each([
+    { name: 'the models this conversation used', record: [change('happier-provider/earlier/model'),
+      change('happier-provider/earlier/model', { role: 'default' }), change('happier-provider/selected-model', { role: 'default' }), change('openai/own-model')].join('\n'),
+    added: ['earlier/model'] },
+    { name: 'nothing for a record of another form', record: ['"model_change"', 'null', change(7), '{"type":"model_change"'].join('\n'), added: null },
+    { name: 'nothing for a record it cannot read', record: null, added: null },
+  ])('registers beside the selected model when a conversation is reopened: $name', async ({ record, added }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'ohmypi-reopen-'));
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = fixture.registration('agents', 'ohmypi')?.providerBinding;
+      if (!adapter) throw new Error('Expected selected Provider adapter');
+      const materialized = await adapter.materialize(materializeInput(adapter, {}));
+      if (materialized.kind !== 'configFile') throw new Error('Expected private extension');
+      const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
+      const handlers = new Map<string, (event: unknown, context: unknown) => Promise<unknown>>();
+      const launch: [string, { models: { id: string }[] }][] = [];
+      await extension.default({ registerProvider: (...args: typeof launch[number]) => launch.push(args),
+        on: (name: string, handler: (event: unknown, context: unknown) => Promise<unknown>) => handlers.set(name, handler) });
+      const targetSessionFile = join(directory, 'conversation.jsonl');
+      if (record !== null) await writeFile(targetSessionFile, record);
+      const reopened: typeof launch = [];
+      await handlers.get('session_before_switch')?.({ type: 'session_before_switch', reason: 'resume', targetSessionFile },
+        { modelRegistry: { registerProvider: (...args: typeof launch[number]) => reopened.push(args) } });
+      const [provider, config] = launch[0]!;
+      expect(reopened).toEqual(added === null ? [] : [[provider, { ...config, models: [...config.models, ...added.map(id => ({ id, name: id }))] }]]);
+    } finally { await fixture.dispose(); await rm(directory, { recursive: true, force: true }); }
   });
 
   it.each(['create', 'resume'] as const)('launches the selected model on the native %s ACP route', async (kind) => {

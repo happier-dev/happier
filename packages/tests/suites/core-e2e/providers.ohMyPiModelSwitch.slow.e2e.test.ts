@@ -26,7 +26,7 @@ afterEach(async () => {
   try { await fixture?.stop(); } finally { await postgres?.stop(); }
 });
 
-it('keeps the existing custom Responses model after a refused change and applies NEXT to a new Session', async () => {
+it('changes the custom Responses model of a running Session and keeps it after a stop', async () => {
   const testDir = run.testDir('ohmypi-model-switch');
   const oldModel = 'fixture-old';
   const nextModel = 'fixture-next';
@@ -62,18 +62,27 @@ it('keeps the existing custom Responses model after a refused change and applies
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { appendFileSync, readFileSync } from 'node:fs';
 if (process.argv.includes('--version')) { console.log('omp 19.4.4'); process.exit(0); }
 if (process.argv.includes('models')) { console.log(JSON.stringify({ models: [] })); process.exit(0); }
 const flag = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
 const modelId = flag('--model');
 let availableModels = [];
 let providerConfiguration;
+let beforeSwitch;
+// The conversation's record. Like the real program, reopening restores the model named last in it.
+const recordPath = sessionId => ${JSON.stringify(testDir)} + '/' + sessionId + '.jsonl';
+const remember = (sessionId, model) => appendFileSync(recordPath(sessionId), JSON.stringify({ type: 'model_change', model, role: 'default' }) + '\\n');
+let currentModelId = modelId;
 const extension = flag('--extension');
 if (extension) {
   const { default: activate } = await import(pathToFileURL(extension).href);
-  activate({ registerProvider(provider, config) {
+  const registerProvider = (provider, config) => {
     providerConfiguration = config;
     availableModels = config.models.map(model => ({ modelId: provider + '/' + model.id, name: model.name }));
+  };
+  activate({ registerProvider, on(name, handler) {
+    if (name === 'session_before_switch') beforeSwitch = event => handler(event, { modelRegistry: { registerProvider } });
   } });
   if (!availableModels.some(model => model.modelId === modelId)) throw Error('Selected model missing from native configuration');
 }
@@ -82,13 +91,30 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
   let result = {};
-  if (method === 'initialize') result = { protocolVersion: 1, authMethods: [] };
+  if (method === 'initialize') result = { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } };
   if (method === 'session/new') {
-    result = { sessionId: randomUUID(), ...(modelId ? { models: { currentModelId: modelId, availableModels } } : {}) };
+    const sessionId = randomUUID();
+    if (modelId) remember(sessionId, modelId);
+    result = { sessionId, ...(modelId ? { models: { currentModelId, availableModels } } : {}) };
+  }
+  if (method === 'session/load') {
+    await beforeSwitch?.({ type: 'session_before_switch', reason: 'resume', targetSessionFile: recordPath(params.sessionId) });
+    currentModelId = JSON.parse(readFileSync(recordPath(params.sessionId), 'utf8').trim().split('\\n').at(-1)).model;
+    if (!availableModels.some(model => model.modelId === currentModelId)) {
+      send({ id, error: { code: -32603, message: 'Internal error: Could not restore model ' + currentModelId } });
+      continue;
+    }
+    result = { models: { currentModelId, availableModels } };
+  }
+  if (method === 'session/set_config_option' && params.configId === 'model') {
+    currentModelId = params.value;
+    remember(params.sessionId, currentModelId);
+    result = { configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: currentModelId,
+      options: availableModels.map(model => ({ value: model.modelId, name: model.name })) }] };
   }
   if (method === 'session/prompt') {
     const input = params.prompt.filter(block => block.type === 'text').map(block => block.text).join('\\n');
-    const model = providerConfiguration.models[0].id;
+    const model = currentModelId.slice(currentModelId.indexOf('/') + 1);
     const response = await fetch(providerConfiguration.baseUrl + '/responses', {
       method: 'POST', headers: { 'content-type': 'application/json',
         authorization: 'Bearer ' + process.env[providerConfiguration.apiKey] }, body: JSON.stringify({ model, input }),
@@ -172,12 +198,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 
   const original = await open(oldModel);
   const target = await answer(original, oldModel);
-  const refused = SessionModelTransitionResultV1Schema.parse(await callSessionScopedRpc({ ...target,
+  const changed = SessionModelTransitionResultV1Schema.parse(await callSessionScopedRpc({ ...target,
     method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION, payload: { v: 1, applyTiming: 'next_prompt',
       selection: { agentTargetKey, providerConnectionId: connectionId, modelId: nextModel } } }));
-  expect(refused).toMatchObject({ ok: false, status: 'unsupported',
+  expect(changed).toMatchObject({ ok: false, status: 'restart_required',
     activeSelection: { modelId: oldModel }, requestedSelection: { modelId: nextModel } });
-  await answer(original, oldModel);
-  await answer(await open(nextModel), nextModel);
-  expect(upstreamRequests).toEqual([oldModel, oldModel, nextModel]);
+  await answer(original, nextModel);
+  expect(await account.execute('session.stop', { sessionId: original })).toMatchObject({ ok: true });
+  await answer(original, nextModel);
+  expect(upstreamRequests).toEqual([oldModel, nextModel, nextModel]);
 });

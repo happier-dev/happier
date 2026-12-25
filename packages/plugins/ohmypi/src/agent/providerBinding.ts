@@ -44,10 +44,41 @@ export const OH_MY_PI_PROVIDER_BINDING_ADAPTER = {
     return {
       v: 1, kind: 'configFile', nativeHome: true,
       env: OH_MY_PI_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: name === SECRET_ENV_KEY ? credential : null, source: 'provider' as const })),
-      files: [{ relativePath: EXTENSION_PATH, utf8: `export default function(pi) { Object.assign(process.env, ${JSON.stringify(headerEnvironment)}); pi.registerProvider(${JSON.stringify(PROVIDER_ID)}, { ...${JSON.stringify(config)}, apiKey: ${JSON.stringify(SECRET_ENV_KEY)} }); }\n` }],
+      files: [{ relativePath: EXTENSION_PATH, utf8: providerExtensionSource(headerEnvironment, config) }],
     };
   },
 } satisfies AgentProviderBindingAdapter;
+
+/**
+ * Oh My Pi reopens a conversation on the model stored in it, before the host can choose another one,
+ * and refuses the conversation when that model isn't registered. So the models this conversation used
+ * are registered beside the selected one while it is reopened. The host then sets the selected model.
+ * Only model names are read. An unreadable record adds nothing and Oh My Pi's own answer stands.
+ */
+function providerExtensionSource(headerEnvironment: Readonly<Record<string, string>>, config: Readonly<Record<string, unknown>>): string {
+  return `import { readFile } from 'node:fs/promises';
+const provider = ${JSON.stringify(PROVIDER_ID)};
+const config = { ...${JSON.stringify(config)}, apiKey: ${JSON.stringify(SECRET_ENV_KEY)} };
+export default function(pi) {
+  Object.assign(process.env, ${JSON.stringify(headerEnvironment)});
+  pi.registerProvider(provider, config);
+  pi.on('session_before_switch', async (event, context) => {
+    if (!event.targetSessionFile) return;
+    const earlier = new Set();
+    const record = await readFile(event.targetSessionFile, 'utf8').catch(() => '');
+    for (const line of record.split('\\n')) {
+      if (!line.includes('"model_change"')) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry?.type === 'model_change' && typeof entry.model === 'string' && entry.model.startsWith(provider + '/')) earlier.add(entry.model.slice(provider.length + 1));
+    }
+    for (const { id } of config.models) earlier.delete(id);
+    if (earlier.size > 0) context.modelRegistry.registerProvider(provider, { ...config,
+      models: [...config.models, ...[...earlier].map(id => ({ id, name: id }))] });
+  });
+}
+`;
+}
 
 export function ohMyPiProviderLaunch(binding: AgentSessionProviderBinding | undefined): Readonly<{ args: readonly string[]; requiredFiles: readonly string[] }> {
   if (!binding) return { args: [], requiredFiles: [] };
