@@ -12,18 +12,19 @@
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
 # --queue-first takes the next place on a worker before all runs of its size that wait without it.
-# --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
+# --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout. 0.2,
+# installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
 # and sends --script runs to a worker unless --local is given. happier.workerConfig names the JSON file that lists the
-# workers; --workers=FILE names another one.
+# workers; --workers=FILE names another one. A checkout named with --repo that does not set the first has it from this one.
 
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
   where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
-  root=$(cd "$root/../../.." && pwd -P) || exit 1
+  root=$(cd "$root/../../.." && pwd -P) || exit 1; own_root=$root
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
   for one in "$@"; do
     case "$one" in
@@ -63,7 +64,7 @@ parse() {
   if [ -n "$cwd" ]; then cd "$root" && cd "$cwd" || exit 1; fi
   # Agents' shells often lack the user's own bin directory.
   if ! command -v pnpm >/dev/null 2>&1 && [ -x "${HOME-}/.local/bin/pnpm" ]; then export PATH="$HOME/.local/bin:$PATH"; fi
-  direct=$(git -C "$root" config --bool happier.directTests 2>/dev/null)
+  direct=$(git -C "$root" config --bool happier.directTests 2>/dev/null || git -C "$own_root" config --bool happier.directTests 2>/dev/null)
   # Inside a run, in CI and without bash the command simply starts.
   if [ -n "${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}${HAPPIER_HSTACK_EXECUTION-}" ] || [ -z "${BASH_VERSION-}" ]; then direct=''; fi
   if [ -n "${CI-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] || [ "${HSTACK_RUNNING-}" = worker ]; then where=here; fi
@@ -166,6 +167,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  [ "$limit" = 16G ] && more='' || more=' With --large it may use 16 GB.'
   if systemctl --user show-environment >/dev/null 2>&1; then
     # The system may kill one process of a run for memory, and the rest then looks like a failed test.
     # The scope counts such kills; the shell in it reads the number.
@@ -173,7 +175,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
       --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -p OOMPolicy=continue -- bash -c '
         "$@"; status=$?
         grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events" 2>/dev/null || exit "$status"
-        echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result." >&2
+        echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result.'"$more"'" >&2
         exit 137' hstack-run "$@"
     stop="systemctl --user stop $unit.scope"
   else
@@ -233,7 +235,7 @@ run_here() {
   export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}" VITE_CONFIG_NATIVE_IGNORE_WARNING=true
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
-  VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum <"$root/node_modules/.pnpm/lock.yaml" 2>/dev/null | tr ' ' -)"
+  VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"
   export VITEST_FS_MODULE_CACHE_PATH
   mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   if [ -z "$(find "$state/trimmed-cache" -mmin -10 2>/dev/null)" ]; then
@@ -513,6 +515,9 @@ $temporary" "$@" </dev/null
 }
 
 run_there() {
+  if [ -f "$root/yarn.lock" ] && [ ! -f "$root/pnpm-lock.yaml" ]; then
+    say '0.2 runs only on this computer, large groups on GitHub; leave out --worker, --target and --base'; exit 64
+  fi
   [ -n "$config" ] || config=$(git -C "$root" config --path happier.workerConfig) || { say 'no workers: git config happier.workerConfig FILE'; exit 1; }
   folder=$(pwd -P); case "$folder" in "$root") folder=. ;; "$root"/*) folder=${folder#"$root"/} ;; *) folder=. ;; esac
   own=$(mktemp -d "${TMPDIR:-/tmp}/hs-send.XXXXXX") || exit 1

@@ -266,6 +266,37 @@ test('a worker gets the files that a partial checkout leaves out, from its commi
   assert.equal(second.stdout, 'edited againlinked\nhere', second.stderr);
 });
 
+/** A second repository, as another version of this one has it: without settings of its own. */
+function otherRepository({ repo, base }) {
+  const path = join(base, 'other');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
+  execFileSync('git', ['clone', '-q', repo, path]);
+  return path;
+}
+
+test('a checkout installed with yarn is not sent to a worker', t => {
+  const fixture = checkout(t);
+  const other = otherRepository(fixture);
+  rmSync(join(other, 'pnpm-lock.yaml'));
+  writeFileSync(join(other, 'yarn.lock'), '');
+  for (const option of ['--worker', '--target=w', '--base=HEAD']) {
+    const result = fixture.run(`--repo=${other}`, option, '--', 'echo', 'started');
+    assert.deepEqual([result.status, result.stdout], [64, '']);
+    assert.equal(result.stderr, '[hstack-exec] 0.2 runs only on this computer, large groups on GitHub; leave out --worker, --target and --base\n');
+  }
+  assert.equal(existsSync(join(fixture.base, 'asked')), false, 'no worker was asked');
+  assert.equal(existsSync(join(other, '.git/direct-tests')), false);
+  assert.equal(fixture.run(`--repo=${other}`, '--', 'echo', 'started').stdout, 'started\n');
+});
+
+test('a run in a checkout without settings has the memory limit of the checkout its launcher is in', { skip }, t => {
+  const fixture = checkout(t);
+  const other = otherRepository(fixture);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: fixture.repo });
+  const result = fixture.run(`--repo=${other}`, '--', 'sh', '-c', 'cat "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.max"');
+  assert.equal(result.stdout.trim(), String(8 * 2 ** 30), result.stderr);
+});
+
 test('an edit made and taken back while files are copied does not stay on the worker', { skip }, t => {
   const { run, write, base, repo } = checkout(t);
   const rsync = execFileSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
@@ -357,7 +388,7 @@ test('a run that lost a process to its memory limit says so instead of failing l
   execFileSync('git', ['config', 'happier.directTestMemory', '200M'], { cwd: repo });
   const result = run('--', 'sh', '-c', 'node -e "Buffer.alloc(6e8, 1)"; echo "1 failed"; exit 1');
   assert.equal(result.status, 137, result.stderr);
-  assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result/);
+  assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result\. With --large it may use 16 GB\.\n/);
   assert.doesNotMatch(run('--', 'sh', '-c', 'exit 1').stderr, /OUT OF MEMORY/);
   assert.equal(run('--large', '--', 'node', '-e', 'Buffer.alloc(6e8, 1)').status, 0, 'a large run may use more');
 });
