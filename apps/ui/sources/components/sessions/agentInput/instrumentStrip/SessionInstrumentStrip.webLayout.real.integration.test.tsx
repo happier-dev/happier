@@ -174,6 +174,31 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('gives a refused start its own row when the draft actions would press it into a narrow column', async () => {
+    const refusal = 'DB_PASSWORD is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 850 }}>
+          <SessionInstrumentStrip
+            connectionStatus={{ text: refusal, color: '#b60', dotColor: '#b60', wrapText: true, action: { label: 'Retry', onPress: () => {} } }}
+            statusTrailingActions={<View testID="draft-actions" style={{ width: 510, height: 24 }} />}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 1440, height: 844 },
+      texts: [refusal, 'Retry'],
+      settle: (replay) => act(replay),
+    });
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.right - sentence.left).toBeGreaterThan(600);
+    expect(layout.rect('draft-actions').top).toBeGreaterThanOrEqual(sentence.bottom - 0.5);
+  });
+
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);

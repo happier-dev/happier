@@ -42,6 +42,8 @@ const COMPACT_WIDTH = 360;
 const COLLAPSE_WIDTH = 300;
 /** About four letters and an ellipsis: with less, the status says nothing and takes the strip's first row instead. */
 const READABLE_STATUS_WIDTH = 48;
+/** Two lines of the status text. A sentence that wraps further beside others takes the strip's first row. */
+const STATUS_BESIDE_OTHERS_MAX_HEIGHT = 40;
 
 /**
  * One item of the collapsible cluster. A narrow strip takes its width back from the items that
@@ -263,10 +265,23 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
     const statusTakesRow = lineStacks || crowdedRowContent === rowContent;
     // A word of up to eight letters ("Ready") is narrower than that by itself.
-    const onStatusTextLayout = (event: LayoutChangeEvent) => {
-        if (availableWidth !== null && event.nativeEvent.layout.width < READABLE_STATUS_WIDTH
-            && (props.connectionStatus?.text.length ?? 0) > 8) setCrowdedRowContent(rowContent);
+    const giveCrampedStatusItsRow = ({ width, height }: Readonly<{ width: number; height: number }>) => {
+        if ((width < READABLE_STATUS_WIDTH && (props.connectionStatus?.text.length ?? 0) > 8)
+            || (props.connectionStatus?.wrapText === true && height > STATUS_BESIDE_OTHERS_MAX_HEIGHT)) setCrowdedRowContent(rowContent);
     };
+    // The first measurement of the text can arrive before the strip's own width, and an unchanged one is not reported
+    // again. A narrow strip then shortens its actions and badges, which measures the text anew.
+    const statusTextBeforeWidth = React.useRef<Readonly<{ width: number; height: number }> | null>(null);
+    const onStatusTextLayout = (event: LayoutChangeEvent) => {
+        if (availableWidth === null) statusTextBeforeWidth.current = event.nativeEvent.layout;
+        else giveCrampedStatusItsRow(event.nativeEvent.layout);
+    };
+    React.useLayoutEffect(() => {
+        if (availableWidth === null || statusTextBeforeWidth.current === null) return;
+        if (!shouldCompactStatusRowActions(availableWidth)) giveCrampedStatusItsRow(statusTextBeforeWidth.current);
+        statusTextBeforeWidth.current = null;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the strip learns its width
+    }, [availableWidth]);
 
     const entranceEnabled = motion.entrance.kind === 'travel' && !motion.reduceMotion;
 
@@ -452,14 +467,16 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         </View>
                     ) : null}
                     {props.connectionStatus.action && props.connectionStatus.secondaryAction ? (
-                        <TextLinkButton
-                            testID={props.connectionStatus.secondaryAction.testID ?? 'agent-input-connection-secondary'}
-                            tone="quiet"
-                            size="meta"
-                            label={props.connectionStatus.secondaryAction.label}
-                            onPress={props.connectionStatus.secondaryAction.onPress}
-                            disabled={props.connectionStatus.secondaryAction.disabled}
-                        />
+                        <View>
+                            <TextLinkButton
+                                testID={props.connectionStatus.secondaryAction.testID ?? 'agent-input-connection-secondary'}
+                                tone="quiet"
+                                size="meta"
+                                label={props.connectionStatus.secondaryAction.label}
+                                onPress={props.connectionStatus.secondaryAction.onPress}
+                                disabled={props.connectionStatus.secondaryAction.disabled}
+                            />
+                        </View>
                     ) : null}
                     {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
                         before the sentence, so a long side question never squeezes the Session's own status. */}
