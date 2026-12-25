@@ -37,9 +37,10 @@ import {
     subscribeWorkspaceSyncConflicts,
 } from '@/sync/domains/sessionHandoff/workspaceSyncConflictStore';
 import { projectLoadedWorkspaceSyncConflicts, buildReviewedWorkspaceSyncResolution, isReviewedWorkspaceSyncResolutionCurrent, resolveWorkspaceSyncComparisonText } from '@/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel';
-import { useWorkspaceSyncRelationshipSummaries, resolveWorkspaceSyncStatusScope, resolveWorkspaceSyncSummaryStateLabel } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
+import { resolveWorkspaceSyncStatusScope, resolveWorkspaceSyncSummaryStateLabel } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { refreshWorkspaceSyncStatuses } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import { formatWorkspaceSyncRelationshipTitle, presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { useNamedWorkspaceSyncSummaries } from './useNamedWorkspaceSyncSummaries';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
@@ -228,7 +229,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const summaries = useWorkspaceSyncRelationshipSummaries(props.resource.hubWorkspaceRefId, props.resource.serverId ?? undefined);
+    const summaries = useNamedWorkspaceSyncSummaries(props.resource.hubWorkspaceRefId, props.resource.serverId ?? undefined);
     const relationshipKey = summaries.map((summary) => [
         summary.relationshipId,
         summary.relationship.controllerMachineId,
@@ -417,7 +418,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const accountBinding = accountBindings.values().next().value;
     const endpointLabel = (workspaceRefId: string) => {
         const endpoint = endpointFor(workspaceRefId);
-        return endpoint ? `${endpoint.machineName ?? endpoint.workspaceRef?.machineId ?? workspaceRefId} · ${endpoint.label}` : workspaceRefId;
+        return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, endpoint.label].filter(Boolean).join(' · ') : workspaceRefId;
     };
     const endpointRoot = (workspaceRefId: string) => endpointFor(workspaceRefId)?.workspaceRef?.rootPath ?? null;
     const consequenceLines = (consequence: Readonly<{

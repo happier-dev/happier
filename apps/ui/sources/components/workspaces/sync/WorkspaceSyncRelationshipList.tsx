@@ -28,8 +28,8 @@ import {
 import {
     resolveWorkspaceSyncStatusScope,
     resolveWorkspaceSyncSummaryStateLabel,
-    useWorkspaceSyncRelationshipSummaries,
 } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
+import { useNamedWorkspaceSyncSummaries } from './useNamedWorkspaceSyncSummaries';
 import {
     getWorkspaceSyncStatusSnapshot,
     refreshWorkspaceSyncStatus,
@@ -299,7 +299,7 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
 export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRelationshipList(
     props: WorkspaceSyncRelationshipListProps,
 ) {
-    const summaries = useWorkspaceSyncRelationshipSummaries(props.workspaceRefId, props.serverId);
+    const summaries = useNamedWorkspaceSyncSummaries(props.workspaceRefId, props.serverId);
     const localMachineId = useLocalDaemonControl().status?.machineId ?? null;
     // Hosted by Session Info, the list tells it whether this folder is known to sync nowhere yet, from the
     // Account rows it already reads; no folder means no answer.

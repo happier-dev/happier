@@ -4,9 +4,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceSyncConflictInspectRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { createCapturingLegendListMock, pressTestInstance, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceSyncHarness, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createWorkspaceSyncStatusWatchBoundary } from '@/dev/testkit/harness/workspaceSyncStatusWatchBoundary';
 
 const statusWatches = createWorkspaceSyncStatusWatchBoundary();
@@ -319,6 +322,34 @@ describe('workspace conflict comparison', () => {
         await screen.unmount();
     });
 
+    it('names a server folder by its server, never by an id', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const controller = { machineId: 'machine-a', installationId: 'installation-a' };
+        const seeded = storage.getState().projectAccountRows;
+        applyProjectAccountRowsFixture(storage, { relationships: [...(seeded?.relationships ?? [])],
+            workspaceRefs: (seeded?.workspaceRefs ?? []).map(ref => ref.id === 'hub'
+                ? { v: 2 as const, kind: 'managed' as const, id: 'hub', serverId: ref.serverId, managedId: 'server-1', controller, rootPath: '/hub', createdAtMs: 1 } : ref) });
+        const provider = { pluginId: 'happier.machine.ssh', localId: 'ssh' };
+        workspace.home.answer(workspace.serverId, `POST ${managedMachineActionEndpointPathV1('machines.managed.list')}`, { body: { machines: [ManagedMachineV1Schema.parse({
+            id: 'server-1', homeId: workspace.serverIdentityId, custodianAccountId: workspace.accountId,
+            launch: { provider, schemaVersion: 1, name: 'Walk server', choices: {} }, controller, enrolledMachineId: 'server-machine', allocation: 'bound',
+            resource: { contributionRef: provider, schemaVersion: 1, value: {} }, bootstrapInstalled: true,
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false })] } });
+        machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return { status: 'page', relationshipId: 'link-1', totalCount: 1,
+                nextCursor: null, conflicts: [conflict('first.txt')] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) return inspection(input.payload.path ?? 'first.txt', input.payload.preview?.workspaceRefId);
+            throw new Error(`Unexpected RPC ${input.method}`);
+        });
+        const screen = await renderScreen(<WorkspaceSyncConflictDetailsView resource={{ kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub',
+            workspaceRefId: 'spoke', controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: 'first.txt' }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Walk server · /hub'));
+        expect(screen.getTextContent()).not.toContain('hub · /hub');
+        await screen.unmount();
+    });
     it('names a link whose status read failed the way its row does, never as still checking', async () => {
         machineRpc.mockImplementation(async (input: { method: string }) => {
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) throw new Error('controller unreachable');
