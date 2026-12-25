@@ -90,27 +90,28 @@ export function resolveAgentNativeSpawnDefinitiveRejection(input: Readonly<{
     return rejectNativeSelection('session_mode_not_selectable');
   }
 
-  // Provider-bound models are validated by the existing Provider catalog
-  // authority below. Native static facts must not override that catalog.
-  if (input.selection.providerConnectionId != null || input.agentId === null) {
-    return { ok: true };
-  }
-
-  const sessionModeDescriptor = getAgentSessionModeDescriptor(input.agentId);
+  const sessionModeDescriptor = input.agentId !== null && acpSessionModeId != null && acpSessionModeId !== 'default'
+    ? getAgentSessionModeDescriptor(input.agentId)
+    : null;
   if (
-    acpSessionModeId != null
-    && sessionModeDescriptor != null
+    sessionModeDescriptor != null
     && (sessionModeDescriptor.source === 'none' || sessionModeDescriptor.semantics === 'none')
   ) {
     return rejectNativeSelection('session_mode_not_selectable');
   }
 
-  const modelId = input.selection.modelId;
+  // A Provider connection owns model admission independently of the Agent's session modes.
+  if (input.selection.providerConnectionId != null || input.agentId === null) {
+    return { ok: true };
+  }
+
+  const { modelId, modelSelection } = input.selection;
   if (input.sourceModel !== undefined) {
     const sourceModel = ProviderModelDescriptorV1Schema.safeParse(input.sourceModel);
     return sourceModel.success && sourceModel.data.id === modelId
       ? { ok: true } : rejectNativeSelection('model_not_selectable');
   }
+  if (modelSelection && isSessionModelRefSourceBound(modelSelection)) return { ok: true };
   if (modelId === undefined || modelId === 'default') return { ok: true };
   if (typeof modelId !== 'string' || modelId.trim().length === 0) return rejectNativeSelection('model_not_selectable');
 
@@ -142,7 +143,7 @@ export async function resolveCurrentProviderSpawnDefinitiveRejection(input: Read
   const projected = authoredRef ? projectSessionModelRefToExecutionModelSelection(authoredRef) : undefined;
   const selection = projected?.modelSelection ? { ...input.selection, ...projected.modelSelection } : input.selection;
   const native = resolveAgentNativeSpawnDefinitiveRejection({
-    agentId: authoredRef && isSessionModelRefSourceBound(authoredRef) ? null : input.agentId,
+    agentId: input.agentId,
     selection,
   });
   if (!native.ok) return { ok: false };

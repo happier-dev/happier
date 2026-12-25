@@ -97,6 +97,33 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
       .resolves.toEqual({ ok: false });
   });
 
+  const modeless = { agentId: 'pi', agentTargetKey: 'agent:happier.agent.pi/pi' } as const;
+  const connectedAccountModel = {
+    source: 'connected_account' as const,
+    agentTargetKey: modeless.agentTargetKey,
+    purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'inference' },
+    endpointTemplateId: 'openai',
+    modelId: 'offered-model',
+  };
+  it.each([
+    { source: 'native', modelSelection: undefined },
+    { source: 'connected account', modelSelection: connectedAccountModel },
+  ])('accepts the default mode and refuses a named one for an Agent without modes on a $source model', async ({ modelSelection }) => {
+    await expect(resolveCurrentProviderSpawnDefinitiveRejection({
+      ...modeless, selection: { modelSelection, acpSessionModeId: 'default' },
+    })).resolves.toEqual({ ok: true, ref: modelSelection ?? null });
+    await expect(resolveCurrentProviderSpawnDefinitiveRejection({
+      ...modeless, selection: { modelSelection, acpSessionModeId: 'plan' },
+    })).resolves.toEqual({ ok: false });
+  });
+
+  it('refuses a named mode for an Agent without modes on a Provider connection', () => {
+    expect(resolveAgentNativeSpawnDefinitiveRejection({
+      agentId: modeless.agentId,
+      selection: { providerConnectionId: 'pc_gateway', modelId: 'offered-model', acpSessionModeId: 'plan' },
+    })).toMatchObject({ ok: false, launchError: { failureCause: { providerErrorCode: 'session_mode_not_selectable' } } });
+  });
+
   it('uses an offered Provider model instead of a static native model catalog while retaining mode and syntax checks', () => {
     const input = { agentId: 'qwen', selection: { modelId: 'team-only-model', providerConnectionId: null },
       sourceModel: { id: 'team-only-model', name: 'Team model' } };
