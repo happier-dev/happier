@@ -993,7 +993,7 @@ describe('CLI Session target composition', () => {
         })) } });
         // Each Session is read for its computer first, so known placements run in parallel, and then for its own answer.
         expect(leafReads).toEqual([...ids, ...ids]);
-        expect(patchedSessionIds).toEqual(ids);
+        expect([...patchedSessionIds].sort()).toEqual(ids);
       } else {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
         expect(leafReads).toEqual([]);
