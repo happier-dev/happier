@@ -296,7 +296,7 @@ export default {
           icon: 'voice',
           title: '“Wait, not Nora. Send it to Anton.”',
           text: 'Start talking and it stops where it is. It tells you what’s done and what isn’t, and carries on with the change.',
-          pic: { ...pic('paused', [620, 90, 2240, 1690], undefined, PAUSED_ALT), narrow: { ...onPhone('paused', [12, 960, 756, 690]), alt: PAUSED_ALT } },
+          pic: { ...pic('paused', [620, 90, 2240, 1690], undefined, PAUSED_ALT), narrow: { ...onPhone('paused', [20, 960, 740, 684]), alt: PAUSED_ALT } },
         },
         {
           station: 'Take over',
@@ -310,7 +310,7 @@ export default {
           icon: 'lock',
           title: 'Sending, buying and deleting wait for you',
           text: 'Happier shows who it goes to and what it says. Say “send it”, edit it, or leave it as a draft.',
-          pic: { ...pic('voice/use-send', [620, 90, 2240, 1690], undefined, SEND_ALT), narrow: { ...onPhone('send', [12, 1200, 756, 440]), alt: SEND_ALT } },
+          pic: { ...pic('voice/use-send', [620, 90, 2240, 1690], undefined, SEND_ALT), narrow: { ...onPhone('send', [20, 1200, 740, 440]), alt: SEND_ALT } },
         },
       ],
     },
