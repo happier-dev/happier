@@ -119,6 +119,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
         /** When a changed history may be read again. */ readableAt?: number;
+        /** Set while the task waits for that time. */ resting?: boolean;
         /** Set while the task reads. */ releaseWork?: () => void;
     };
     const active = new Map<string, Lifetime>();
@@ -724,7 +725,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 if (life.dirty && !continuation && life.readableAt !== undefined) {
                     const rest = life.readableAt - performance.now();
                     // Changes that arrive meanwhile join this read. Stop ends the rest.
-                    if (rest > 0) await wait(rest, undefined, { signal: life.controller.signal }).catch(() => {});
+                    if (rest > 0) {
+                        life.resting = true;
+                        await wait(rest, undefined, { signal: life.controller.signal }).catch(() => {});
+                        life.resting = false;
+                    }
                     if (!isActive(life)) break;
                 }
                 const readNow = life.dirty;
@@ -952,11 +957,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         }
                     }
                 }
-                // Looking again also reads an allowed source again whose last reading failed.
-                const changedConsented = sources.filter(source => source.consented
-                    && (updates.has(source.sourceId) || active.get(source.sourceId)?.subscription?.retirementSignal?.aborted
-                        || source.error !== undefined && !active.get(source.sourceId)?.task))
-                    .map(source => source.sourceId);
+                // Looking again also reads an allowed source again whose last reading failed. It never waits for that reading's rest.
+                const changedConsented = sources.filter(source => {
+                    if (!source.consented) return false;
+                    const life = active.get(source.sourceId);
+                    return updates.has(source.sourceId) || life?.subscription?.retirementSignal?.aborted
+                        || source.error !== undefined && (!life?.task || life.resting);
+                }).map(source => source.sourceId);
+                const importing = new Set(changedConsented.filter(sourceId => active.get(sourceId)?.importRun
+                    || requireSource(sourceId).latestImport?.status === 'failed'));
                 // A failed look names no folder. Once discovery stops reporting it, it is not a source with custody.
                 const settledRefusals = new Set(sources.filter(source => source.error !== undefined && source.root === null
                     && !source.consented && !source.pendingCount && source.coverageSequence === undefined && !fileCounts.has(source.sourceId)).map(source => source.sourceId));
@@ -973,8 +982,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }, changedConsented);
                 else await Promise.all(changedConsented.map(retire));
                 // Inventory disappearance is not permission to drop custody or an override.
-                // Reading again after a failed import is that import's next try, so its result replaces the failure.
-                await Promise.all(changedConsented.map(sourceId => activate(sourceId, requireSource(sourceId).latestImport?.status === 'failed')));
+                // Reading again after a failed or unfinished import is that import's next try, so its result is the import's.
+                await Promise.all(changedConsented.map(sourceId => activate(sourceId, importing.has(sourceId))));
                 return sources.map(source => {
                     const discoveredFileCount = fileCounts.get(source.sourceId);
                     return { ...view(source), ...(discoveredFileCount === undefined ? {} : { discoveredFileCount }) };

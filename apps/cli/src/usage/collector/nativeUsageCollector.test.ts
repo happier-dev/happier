@@ -1,6 +1,7 @@
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -1302,6 +1303,41 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(source.sourceId))[0].consent).toBe('enabled');
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
+    it('reads a failed source at once when it is looked for, although a change to it waits for its rest', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-failed-rest-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        let readable = false;
+        let changed: () => void = () => {};
+        const collector = createNativeUsageCollector({ authority, storage, store,
+            budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [{ agent: { pluginId: 'fixture.agent', localId: 'agent' },
+                source: { kind: 'fixture' }, sourceKey: 'root', root: directory, supported: true }],
+            resolveRoot: async () => { throw new Error('No root edit'); },
+            // The Agent's server is the external boundary: it refuses only after a wait, so the next read rests nine times as long.
+            readAccounting: async () => {
+                if (readable) return { ok: true, value: { outcome: 'unchanged' } };
+                await delay(1_000);
+                changed();
+                return { ok: true, value: { outcome: 'read_failed' } };
+            },
+            subscribeSource: async (_source, onChange) => { changed = () => onChange(undefined, undefined); return { dispose() {} }; },
+            publishNativeBatch: async () => ({ acknowledgedCount: 0 }),
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        const view = async (sourceId: string) => (await collector.get(sourceId))[0];
+        try {
+            const [source] = await collector.discover();
+            await collector.setConsent(source.sourceId, true);
+            await vi.waitFor(async () => expect(await view(source.sourceId)).toMatchObject({ status: 'error', errorCode: 'read_failed' }), { timeout: 3_000 });
+            readable = true;
+            await collector.discover();
+            await vi.waitFor(async () => expect(await view(source.sourceId))
+                .toMatchObject({ status: 'ready', latestImport: { status: 'complete' } }), { timeout: 3_000 });
+        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+
     it('reads an allowed source again when it is looked for after its reading failed', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-failed-read-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
