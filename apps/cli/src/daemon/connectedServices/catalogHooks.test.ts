@@ -358,7 +358,7 @@ describe('connected-service catalog hooks', () => {
     });
     await expect(getConnectedServiceStateSharingDescriptor('gemini')).resolves.toMatchObject({
       providerId: 'gemini',
-      providerSupportStatus: 'unsupported',
+      providerSupportStatus: 'supported',
       authIsolation: {
         mode: 'process_env',
         secretEntries: expect.arrayContaining(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI']),
@@ -366,10 +366,10 @@ describe('connected-service catalog hooks', () => {
     });
     await expect(getConnectedServiceStateSharingDescriptor('opencode')).resolves.toMatchObject({
       providerId: 'opencode',
-      providerSupportStatus: 'unsupported',
+      providerSupportStatus: 'supported',
       authIsolation: {
         mode: 'process_env',
-        secretEntries: expect.arrayContaining(['OPENCODE_AUTH_CONTENT', 'auth.json']),
+        secretEntries: expect.arrayContaining(['OPENCODE_AUTH_CONTENT', 'opencode/auth.json']),
       },
     });
     await expect(getConnectedServiceStateSharingDescriptor('kilo')).resolves.toBeNull();

@@ -15,17 +15,8 @@ const {
     >(async () => []),
 }));
 
-vi.mock('axios', async () => {
-    const actual = await vi.importActual<typeof import('axios')>('axios');
-    return {
-        ...actual,
-        default: {
-            ...actual.default,
-            get: (...args: unknown[]) => axiosGetMock(...args),
-        },
-        get: (...args: unknown[]) => axiosGetMock(...args),
-    };
-});
+// Requests that carry a sign-in go through this one HTTP client.
+vi.mock('@/api/client/credentialAxios', () => ({ default: { get: (...args: unknown[]) => axiosGetMock(...args) } }));
 
 vi.mock('@/api/client/loopbackUrl', () => ({
     resolveLoopbackHttpUrl: (value: string) => value,

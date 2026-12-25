@@ -32,6 +32,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     // Exact-PID teardown observes identity directly, so the same OS boundary also refuses that read.
     if (enumeration.denied && /^\/proc\/\d+\/stat$/u.test(String(args[0]))) throw new Error('process observation unavailable');
     return actual.open(...args);
+  }, readFile: (...args: Parameters<typeof actual.readFile>) => {
+    if (enumeration.denied && /^\/proc\/\d+\/stat$/u.test(String(args[0]))) throw new Error('process observation unavailable');
+    return actual.readFile(...args);
+  } };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+    if (enumeration.denied && /^\/proc\/\d+\/stat$/u.test(String(args[0]))) throw new Error('process observation unavailable');
+    return actual.readFileSync(...args);
   } };
 });
 vi.mock('@happier-dev/cli-common/process', async (importOriginal) => {

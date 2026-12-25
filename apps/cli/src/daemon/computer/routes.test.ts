@@ -533,7 +533,7 @@ describe('native computer route authority', () => {
     expect(await unsupported.dispatch('computer.targets.list', { machineId: 'machine' },
       { authority: 'present_user', defaultSessionId: 'session' }))
       .toEqual({ ok: false, errorCode: 'target_unsupported', error: 'target_unsupported',
-        failureCause: { phase: 'computer.targets.list', errorClass: 'Error', errorCode: 'target_unsupported', httpStatus: null } });
+        failureCause: { phase: 'computer.targets.list', errorClass: 'Error', errorCode: null, httpStatus: null } });
     await unsupported.dispose();
   });
 

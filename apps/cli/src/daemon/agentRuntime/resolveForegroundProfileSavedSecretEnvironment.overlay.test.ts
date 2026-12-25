@@ -331,13 +331,19 @@ describe('resolveSecretReferenceOverlayEnvironment', () => {
     }
   });
 
-  it('refuses wrong and missing shared revisions identically for Profile, Run and Project', () => {
+  it('refuses a wrong shared revision identically for Profile, Run and Project, and a missing one for a Profile', () => {
+    // A Run carries its Preset's reference without a revision: the launch opens the current one.
+    expect(resolveSecretReferenceOverlayEnvironment(withSavedSecretMaterializer({ accountSettings: {}, settingsSecretsReadKeys: [],
+      savedSecretResources: resources, secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: overlayBoundRef } } } })))
+      .toEqual({ ANTHROPIC_API_KEY: 'overlay-value' });
+    // Only the secret in question is required: a second, missing one would be named first.
+    const single = { ...profile, envVarRequirements: profile.envVarRequirements?.filter(({ name }) => name === 'ANTHROPIC_API_KEY') };
     for (const revision of [6, undefined]) {
       const binding: SecretReferenceOverlayV1 = { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: overlayBoundRef, ...(revision === undefined ? {} : { revision }) } } };
       for (const resolve of [
-        () => resolveSecretReferenceOverlayEnvironment(withSavedSecretMaterializer({ accountSettings: {}, settingsSecretsReadKeys: [], savedSecretResources: resources, secretReferenceOverlay: binding })),
-        () => resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({ profile, accountSettings: {}, settingsSecretsReadKeys: [], foregroundSatisfiedSecretRequirementNames: [], savedSecretResources: resources, secretReferenceOverlay: binding })),
-        () => resolveProjectSecretReferenceEnvironment(withSavedSecretMaterializer({ requirements: profile.envVarRequirements ?? [], accountSettings: {}, settingsSecretsReadKeys: [], savedSecretResources: resources, secretReferenceOverlay: binding })),
+        ...(revision === undefined ? [] : [() => resolveSecretReferenceOverlayEnvironment(withSavedSecretMaterializer({ accountSettings: {}, settingsSecretsReadKeys: [], savedSecretResources: resources, secretReferenceOverlay: binding }))]),
+        () => resolveForegroundProfileSavedSecretEnvironment(withSavedSecretMaterializer({ profile: single, accountSettings: {}, settingsSecretsReadKeys: [], foregroundSatisfiedSecretRequirementNames: [], savedSecretResources: resources, secretReferenceOverlay: binding })),
+        ...(revision === undefined ? [] : [() => resolveProjectSecretReferenceEnvironment(withSavedSecretMaterializer({ requirements: single.envVarRequirements ?? [], accountSettings: {}, settingsSecretsReadKeys: [], savedSecretResources: resources, secretReferenceOverlay: binding }))]),
       ]) {
         let failure: unknown;
         try { resolve(); } catch (error) { failure = error; }

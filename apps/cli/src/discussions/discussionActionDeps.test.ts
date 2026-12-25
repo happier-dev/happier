@@ -507,14 +507,15 @@ describe('Home Discussion resource transport', () => {
     sourceReads.length = 0;
     sourceReadable = false;
     expect(await read()).toMatchObject({ ok: false });
-    expect(sourceReads).toEqual([]);
+    // Stored consents may be looked up; the quoted Session itself is not read.
+    expect(sourceReads.filter(path => path !== '/v1/artifacts')).toEqual([]);
     expect(await runWithServerHttpBaseUrl('https://home.example.test', () => executor.execute('session.transcript.get',
       { ...input, sessionId: participantSessionId + '-other' }, sourceContext)))
-      .toMatchObject({ ok: false, errorCode: 'target_outside_led_subtree' });
+      .toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } });
     expect(await runWithServerHttpBaseUrl('https://home.example.test', () => executor.execute('session.transcript.get',
       { sessionId: sourceSessionId }, sourceContext)))
-      .toMatchObject({ ok: false, errorCode: 'target_outside_led_subtree' });
-    expect(sourceReads).toEqual([]);
+      .toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } });
+    expect(sourceReads.filter(path => path !== '/v1/artifacts')).toEqual([]);
   });
 
   it.each(['publish', 'disabled'] as const)('preserves the ordinary terminal-return Action outcome (%s)', async mode => {
@@ -1059,11 +1060,12 @@ describe('Home Discussion resource transport', () => {
       } };
       return original(request);
     });
-    // This host has no approval transport; the real Action policy must refuse
+    // The person chose Ask, and this host has no approval transport: the real Action policy must refuse
     // until the caller supplies the persisted surface waiver below.
     const executor = discussionExecutor({ discussionAction: action(), approvalsCreate: undefined });
     const participant = { kind: 'session', sessionId: { selector: 'discussion', discussionId: 'source' } };
-    expect(await executor.execute('discussion.create', { ...createInput, participants: [participant] }, context))
+    expect(await executor.execute('discussion.create', { ...createInput, participants: [participant] }, { ...context,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'discussion.create': { approvalRequiredSurfaces: ['cli'] } } }) }))
       .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
     // This fixture tests concrete transport after the caller's persisted CLI

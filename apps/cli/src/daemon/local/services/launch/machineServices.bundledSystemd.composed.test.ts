@@ -136,6 +136,7 @@ describe('bundled systemd Machine services', () => {
                 input: target, context }));
             expect(discovery).toMatchObject({ kind: 'snapshot', failures: [
                 { adapter: { pluginId: 'happier.machine.services', localId: 'compose' }, code: 'compose_docker_tool_unavailable' },
+                { adapter: { pluginId: 'happier.machine.services', localId: 'docker-container' }, code: 'plugin_exec_system_tool_unavailable' },
             ], candidates: [
                 { adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'user/worker.service', observation: { phase: 'running' } },
                 { nativeResourceId: 'system/system-worker.service' },

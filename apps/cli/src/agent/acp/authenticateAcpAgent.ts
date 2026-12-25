@@ -83,7 +83,6 @@ export async function authenticateAcpAgent(params: Readonly<{
   } finally {
     clearTimeout(initializeTimer);
     if (onAbort) params.signal?.removeEventListener('abort', onAbort);
-    child.stderr?.removeListener('data', params.onStderr);
     connection?.close();
     try {
       await terminateProcessTree(child);
@@ -95,6 +94,8 @@ export async function authenticateAcpAgent(params: Readonly<{
       }
       throw cleanupError;
     } finally {
+      // The Agent's last words can arrive after its answer: a sign-in address or why it refused.
+      child.stderr?.removeListener('data', params.onStderr);
       await connection?.closed.catch(() => {});
     }
   }
