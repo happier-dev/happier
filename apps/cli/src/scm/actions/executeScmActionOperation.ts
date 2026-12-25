@@ -178,12 +178,15 @@ const workEvidenceUnavailable = { success: false as const, errorCode: SCM_OPERAT
 async function runLocalScmAction(params: ExecuteScmActionOperationParams & Readonly<{
     actionId: LocalScmActionId;
 }>): Promise<unknown> {
-    const routeBase = {
+    const folderRoute = {
         workingDirectory: params.workingDirectory,
         ...(params.accessPolicy ? { accessPolicy: params.accessPolicy } : {}),
-        ...(params.repositoryPolicy ? { repositoryPolicy: params.repositoryPolicy } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.registry ? { registry: params.registry } : {}),
+    } as const;
+    const routeBase = {
+        ...folderRoute,
+        ...(params.repositoryPolicy ? { repositoryPolicy: params.repositoryPolicy } : {}),
     } as const;
     const runMutation: RunMutation = params.runMutation ?? (async (operation) => await operation());
 
@@ -210,7 +213,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
 
     switch (params.actionId) {
         case 'scm.suggestion.apply':
-            return runMutation(() => applySuggestions(params.input as scm.ScmSuggestionApplyRequest, { ...routeBase, repositoryPolicy: undefined }));
+            return runMutation(() => applySuggestions(params.input as scm.ScmSuggestionApplyRequest, folderRoute));
         case 'scm.hostingRepository.get':
             return readScmHostingRepository({
                 selector: (params.input as ScmHostingRepositoryGetRequestV1).selector,
