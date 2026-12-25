@@ -1,6 +1,6 @@
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 
-import { locateDocPassageThreadV1, locateDocPassageV1, selectCurrentDocEditProposalV1, selectDocPassageThreadAnchorMessageV1,
+import { locateDocPassageThreadV1, locateDocPassageV1, selectCurrentDocEditProposalsV1, selectDocPassageThreadAnchorMessageV1,
   type DocPassageThreadLocationV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
@@ -109,18 +109,17 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   const anchor = selectDocPassageThreadAnchorMessageV1(ordered.filter(message => message.content !== null));
   const passage = readDiscussionContentPassage(anchor?.content) ?? original;
   const replies = ordered.filter((message) => message !== root);
-  const proposals = ordered.filter(
-    (message) =>
-      message.content !== null &&
-      'kind' in message.content &&
-      message.content.kind === 'doc_edit_proposal',
+  const proposals = ordered.flatMap((message) =>
+    message.content !== null && 'kind' in message.content && message.content.kind === 'doc_edit_proposal'
+      ? [{ seq: message.seq, message, docArtifactId: message.content.proposal.target.ref.artifactId }] : [],
   );
   // Each suggestion keeps its own disposition: the edit in the revision being read is the one
   // accepted into it, whether or not a later suggestion on the same words is still open.
   const { location, quote, quoteRevision, acceptedProposal } = locateDocPassageThreadV1({ target: passage,
     source, revision, messages: ordered });
   // Accepted placement remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
-  const proposal = selectCurrentDocEditProposalV1(proposals);
+  const proposal = selectCurrentDocEditProposalsV1(proposals, (entry) => entry.docArtifactId)
+    .get(passage.ref.artifactId)?.message ?? null;
   const open = (proposal?.docEditProposalDispositionV1?.state ?? 'open') === 'open' ? proposal : null;
   const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
     ? open.content.proposal : null;

@@ -29,7 +29,7 @@ import {
 } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1,
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
-import { selectCurrentDocEditProposalV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { useDiscussionTaskSources } from './useDiscussionTaskSources';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -1341,12 +1341,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const newestSendableAnswerId = React.useMemo(() => messageTimelineItems.reduce<string | null>((newest, item) =>
         item.kind === 'human_message' && canSendDiscussionReply(item.message, replySendSessionId) ? item.message.id : newest, null),
     [messageTimelineItems, replySendSessionId]);
-    // A suggestion a later one in this thread replaced is history: it no longer asks its author to redo it.
+    // A suggestion a later one on the same Doc replaced is history: it no longer asks its author to redo it.
     const supersededProposals = React.useMemo(() => {
         const proposals = messageTimelineItems.flatMap(item => item.kind === 'human_message' && item.message.content
-            && isDiscussionDocEditProposalContentV1(item.message.content) ? [item.message] : []);
-        const current = selectCurrentDocEditProposalV1(proposals);
-        return new Set(proposals.filter(proposal => proposal !== current).map(proposal => proposal.id));
+            && isDiscussionDocEditProposalContentV1(item.message.content)
+            ? [{ id: item.message.id, seq: item.message.seq, docArtifactId: item.message.content.proposal.target.ref.artifactId }] : []);
+        const current = selectCurrentDocEditProposalsV1(proposals, proposal => proposal.docArtifactId);
+        return new Set(proposals.filter(proposal => current.get(proposal.docArtifactId) !== proposal).map(proposal => proposal.id));
     }, [messageTimelineItems]);
     const openRun = React.useCallback((item: Extract<DiscussionTimelineItem, { kind: 'agent_activity_reference' }>) => {
         const runId = item.entry.runId ?? item.subagent.runRef?.runId;

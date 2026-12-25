@@ -501,6 +501,37 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await decisions()).toEqual([]);
     });
 
+    it('keeps asking about a suggestion when a later one is about another Doc', async () => {
+        const { owner, passage, request } = await fixture();
+        const other = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Other', kind: 'markdown' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'again / again!' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!other.ok) throw new Error(other.error);
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+        if (!created.ok) throw new Error(created.error);
+        const suggest = async (target: typeof passage) => {
+            const posted = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId: created.value.discussion.id,
+                request: { localId: randomUUID(), mentionedAccountIds: [],
+                    replyTarget: { kind: 'doc_passage', doc: { ref: target.ref, revision: target.revision } },
+                    content: { t: 'plain', v: { kind: 'doc_edit_proposal', proposal: {
+                        target, baseRevision: target.revision, before: target.quote, after: 'once more', reason: 'Clarify',
+                    } } } } });
+            if (!posted.ok) throw new Error(posted.error);
+            return posted.value.message.id;
+        };
+        const replaced = await suggest(passage);
+        const first = await suggest(passage);
+        const second = await suggest({ ...passage, ref: { ...passage.ref, artifactId: other.artifact.id },
+            revision: { headerVersion: other.artifact.headerVersion, bodyVersion: other.artifact.bodyVersion } });
+        const read = await readDiscussionAttention({ authentication, actorAccountId: owner.id });
+        if (!read.ok) throw new Error(read.error);
+        const decisions = read.value.discussions.flatMap(entry => entry.occurrences)
+            .filter(occurrence => occurrence.type === 'decision').map(occurrence => occurrence.message.id);
+        expect([...decisions].sort()).toEqual([first, second].sort());
+        expect(decisions).not.toContain(replaced);
+    });
+
     it.each(['first comment', 'reply'] as const)('settles the addressed Doc %s with one invited Session proposal before final completion', async entry => {
         const { owner, reader, doc, passage, request } = await fixture();
         const grantSourceAccess = (accessLevel: 'view' | 'edit') => inTx(tx => setArtifactAccessGrantInTx(tx, {

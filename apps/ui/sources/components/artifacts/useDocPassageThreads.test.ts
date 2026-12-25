@@ -461,7 +461,8 @@ describe('Doc passage thread demand', () => {
             .map((item: unknown) => ({ isViewable: true, item }));
         await act(async () => shell.props.onViewableItemsChanged({ viewableItems: visible.slice(0, 2) }));
         await waitForHomeGovernance(() => {
-            expect(screen.findByTestId('discussion-proposal-committed-root.current')).not.toBeNull();
+            // The later suggestion on this Doc replaces the first; the one on another Doc replaces neither.
+            expect(screen.findByTestId('discussion-proposal-committed-root.replaced')).not.toBeNull();
             expect(screen.findByTestId('discussion-proposal-committed-2.current')).not.toBeNull();
         });
         expect.soft(reads('doc-b') - before.b).toBe(0);
@@ -474,10 +475,13 @@ describe('Doc passage thread demand', () => {
         expect.soft(pages('doc-a') - before.countA).toBe(1);
         expect.soft(pages('doc-b') - before.countB).toBe(1);
 
-        homes.artifacts(scope.serverId).replaceStoredRow({ ...stored, bodyVersion: 2, updatedAt: 2 });
+        // The words the suggestion replaces are gone from the next version.
+        const rewritten = await createAccountArtifactStoredEnvelope({ mode: 'plain', header: { kind: 'artifact.legacy', title: 'Review' }, body: { body: 'Rewritten' } });
+        if (!rewritten) throw new Error('Expected the real Plain Artifact codec');
+        homes.artifacts(scope.serverId).replaceStoredRow({ ...stored, ...rewritten, bodyVersion: 2, updatedAt: 2 });
         await act(async () => publishHomeAccountChange(scope.serverId, ['doc-a'], { changeKinds: ['artifact'] }));
         await waitForHomeGovernance(() => {
-            expect(screen.findByTestId('discussion-proposal-committed-root.movedOn')).not.toBeNull();
+            expect(screen.findByTestId('discussion-proposal-committed-root.replaced')).not.toBeNull();
             expect(screen.findByTestId('discussion-proposal-committed-2.movedOn')).not.toBeNull();
         });
         expect.soft(reads('doc-a') - before.a).toBe(2);

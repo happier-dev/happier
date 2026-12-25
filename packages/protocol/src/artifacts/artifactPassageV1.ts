@@ -20,9 +20,19 @@ export function selectDocPassageThreadAnchorMessageV1<M extends Pick<DiscussionO
   return anchor;
 }
 
-/** A later suggested edit replaces the ones before it in its Discussion for good, open or decided. */
-export function selectCurrentDocEditProposalV1<M extends Readonly<{ seq: number }>>(proposals: readonly M[]): M | null {
-  return proposals.reduce<M | null>((current, proposal) => !current || proposal.seq > current.seq ? proposal : current, null);
+/**
+ * A later suggested edit replaces the ones before it on the same Doc in its Discussion for good, open or decided.
+ * A Discussion holds one place per Doc (re-attaching moves it), so the Doc names what a suggestion replaces.
+ */
+export function selectCurrentDocEditProposalsV1<M extends Readonly<{ seq: number }>>(
+  proposals: readonly M[], docArtifactId: (proposal: M) => string): ReadonlyMap<string, M> {
+  const current = new Map<string, M>();
+  for (const proposal of proposals) {
+    const doc = docArtifactId(proposal);
+    const latest = current.get(doc);
+    if (!latest || proposal.seq > latest.seq) current.set(doc, proposal);
+  }
+  return current;
 }
 
 function refuse(code: string): never { throw Object.assign(new Error(code), { code }); }

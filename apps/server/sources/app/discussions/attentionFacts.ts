@@ -1,5 +1,5 @@
 import type { AccountStatus, Prisma } from "@prisma/client";
-import { selectCurrentDocEditProposalV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussions/models';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -13,7 +13,7 @@ import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscuss
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
-import type { DiscussionArtifactSource } from './docPassages';
+import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
 import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
@@ -295,9 +295,17 @@ export async function readDiscussionAttention(input: Readonly<{
         const proposalRows = openDocProposalDiscussionIds.length ? await tx.discussionMessage.findMany({
             where: { discussionId: { in: openDocProposalDiscussionIds },
                 docEditProposalDispositionV1: { not: getActivePrismaRuntime().DbNull } },
-            select: { id: true, discussionId: true, seq: true } }) : [];
-        const currentDocProposalIds = new Map(openDocProposalDiscussionIds.map(id =>
-            [id, selectCurrentDocEditProposalV1(proposalRows.filter(row => row.discussionId === id))?.id]));
+            select: { id: true, discussionId: true, seq: true, replyTargetV1: true } }) : [];
+        const proposalSources = await resolveDiscussionDocSourcesBatchInTx(tx, openDocProposalDiscussionIds.map(discussionId => ({
+            discussionId, messages: proposalRows.filter(row => row.discussionId === discussionId) })));
+        if (!proposalSources.ok) return proposalSources;
+        const currentDocProposalIds = new Set(openDocProposalDiscussionIds.flatMap(discussionId => {
+            const proposals = proposalRows.flatMap(row => {
+                const source = row.discussionId === discussionId ? proposalSources.value.get(discussionId)?.get(row.id) : null;
+                return source && isDocSource(source) ? [{ id: row.id, seq: row.seq, docArtifactId: source.ref.artifactId }] : [];
+            });
+            return [...selectCurrentDocEditProposalsV1(proposals, proposal => proposal.docArtifactId).values()].map(proposal => proposal.id);
+        }));
         for (const discussion of summaries.value) {
             const sourceRows = selectedByDiscussion.get(discussion.id)!;
             const readable = readableGroups.value.get(discussion.id)!;
@@ -308,7 +316,7 @@ export async function readDiscussionAttention(input: Readonly<{
                 const disposition = message.docEditProposalDispositionV1;
                 const source = readable.docSources.get(message.id);
                 let decision = false;
-                const replaced = isDocSource(source) && currentDocProposalIds.get(discussion.id) !== message.id;
+                const replaced = isDocSource(source) && !currentDocProposalIds.has(message.id);
                 if (disposition?.state === 'open' && source && !replaced) {
                     let admitted = decisions.get(source.ref.artifactId);
                     if (!admitted) {
