@@ -286,6 +286,23 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
     });
   });
 
+  it.each(['model-active', 'model-next'])('reopens a closed Agent for %s instead of refusing it', async modelId => {
+    const activeSelection = provider('pc_closed_agent', 'model-active');
+    const authorize = createSessionModelTransitionAuthorizer({
+      sessionId: 'session-closed-agent', machineId: 'machine-a', agentId: 'opencode',
+      agentTargetKey: activeSelection.agentTargetKey, nativeModelApplyPolicy: 'restart_session',
+      readActiveTarget: () => active(activeSelection, { runtimeBindingBasis: externalRuntimeBindingBasis(activeSelection) }),
+      // A refused reopen left the runner without an open Agent.
+      authorizeProviderTarget: async () => {
+        throw Object.assign(new Error('Runner Agent session runtime authority has not been claimed'),
+          { code: 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING' });
+      },
+    });
+    await expect(authorize(provider('pc_closed_agent', modelId))).resolves.toMatchObject({
+      selection: { modelId }, policy: 'restart_session', providerBinding: null,
+    });
+  });
+
   it('does not retain the active Provider materialization when restart-only reauthorization changes the runtime basis', async () => {
     const selection = provider('pc_restart_only', 'model-active');
     const basis = externalRuntimeBindingBasis(

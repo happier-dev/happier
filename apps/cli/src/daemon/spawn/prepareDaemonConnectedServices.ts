@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { TransitionConnectedServiceAdmission } from '@/session/agentTransition/failedFirstLaunch';
@@ -9,11 +8,9 @@ import { prepareDaemonAgentIsolationIdentity, type PreparedDaemonAgentIsolationI
 export type { PrepareAgentIsolationMember } from './prepareDaemonAgentIsolationIdentity';
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
-import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 
 import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
-import { createAllowedEnvKeySet, isAllowedEnvKey } from '@/utils/env/envKeyAllowlist';
-import { mergeProcessEnv, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type {
     SessionSyncPendingInputServerContractResult,
@@ -68,7 +65,6 @@ import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/p
 import type { SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { expandSpawnProfileEnvironment } from './resolveSpawnChildEnvironment';
 import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 
 type SpawnCredentials = NonNullable<Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['credentials']>;
@@ -142,8 +138,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     onCredentialPreflightRefused?: () => void;
     transitionAccountAdmission?: TransitionConnectedServiceAdmission;
     managedPurpose?: Pick<PreparedManagedPurposeLaunch, 'agentConnectedServices'>;
-    providerMaterialization?: SessionProviderBindingMetadataV1['materialization'];
-    profileEnvironmentVariables?: Readonly<Record<string, string>>;
     normalizedExistingSessionId: string;
     requestedSessionId: string;
     effectiveResume: string;
@@ -500,62 +494,24 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     }
 
     const requiresRequesterNativeHome = Boolean(agentLaunchTarget || !allowNativeAccountCredentials);
-    const providerNativeHomeDescriptor = !auth && !requiresRequesterNativeHome && materializationIdentity
-        && input.providerMaterialization === 'spawnEnv'
-        ? await catalogEntry?.getConnectedServiceStateSharingDescriptor?.() : null;
-    const providerNativeHome = providerNativeHomeDescriptor?.providerSupportStatus === 'supported'
-        ? providerNativeHomeDescriptor.nativeHome : undefined;
-    let providerHomeSource: ProcessEnvInput | undefined;
-    if (providerNativeHome) {
-        const profileEnvironment = expandSpawnProfileEnvironment(
-            input.profileEnvironmentVariables ?? options.environmentVariables ?? {}, options.profileId, input.processEnv,
-        );
-        const homeKeys = createAllowedEnvKeySet([providerNativeHome.environmentKey]);
-        let explicitHome: string | undefined;
-        const profileEntries = Object.entries(profileEnvironment);
-        for (let index = profileEntries.length - 1; index >= 0; index -= 1) {
-            const entry = profileEntries[index];
-            if (!entry || !isAllowedEnvKey(entry[0], homeKeys)) continue;
-            explicitHome = entry[1].trim();
-            break;
-        }
-        // Keep a valid explicit home. The committed materialization identity
-        // otherwise gives the Agent the same native home after Stop.
-        if (!explicitHome || !isAbsolute(explicitHome)) {
-            providerHomeSource = stripUnsetEnvironmentVariables(
-                mergeProcessEnv({ baseEnv: input.processEnv, explicitEnv: profileEnvironment }),
-                [
-                    ...(explicitHome === undefined ? [] : [providerNativeHome.environmentKey]),
-                    ...(providerNativeHome.sourceEnvironmentKey ? [providerNativeHome.sourceEnvironmentKey] : []),
-                ],
-            );
-        }
-    }
-
-    if (!auth && input.catalogAgentId && (requiresRequesterNativeHome || providerHomeSource)) {
+    // A Provider start keeps the person's own home: its conversations stay where a start on their own sign-in
+    // looks for them, and that sign-in is there when they leave the Provider.
+    if (!auth && input.catalogAgentId && requiresRequesterNativeHome) {
         try {
             const isolated = await materializeConnectedServicesForSpawn({ agentId: input.catalogAgentId,
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
                 materializationKey, activeServerDir: input.activeServerDir ?? configuration.activeServerDir,
                 baseDir: input.connectedServicesMaterializationBaseDir, sessionDirectory: options.directory,
-                recordsByServiceId: new Map(), allowNativeAccountState: Boolean(providerHomeSource),
+                recordsByServiceId: new Map(), allowNativeAccountState: false,
                 retainedForSession: !allowNativeAccountCredentials && Boolean(input.normalizedExistingSessionId),
-                ...(providerHomeSource ? { processEnv: providerHomeSource, nativeHomeOnly: true, signal: input.signal } : {}),
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),
-                accountSettings: input.accountSettingsSnapshot?.settings
-                    ?? (providerHomeSource ? getActiveAccountSettingsSnapshot()?.settings : null) ?? null });
+                accountSettings: input.accountSettingsSnapshot?.settings ?? null });
             if (!isolated) throw new Error('agent_native_home_unavailable');
             auth = { ...isolated, cleanupOnFailure: isolated.cleanupOnFailure ?? null,
                 cleanupOnExit: isolated.cleanupOnExit ?? null,
-                connectedServicesBindings: (providerHomeSource && admittedBindings.data) || { v: 2, bindingsByServiceId: {} },
-                qualifiedPurposeBindingSnapshot: null };
-        } catch (error) {
-            if (providerHomeSource) {
-                return { ok: false, result: error instanceof ConnectedServiceMaterializationBlockedError
-                    ? buildConnectedServiceMaterializationSpawnErrorResult({ agentId: input.catalogAgentId, diagnostics: error.diagnostics })
-                    : projectSpawnValidationFailure('connected_service_resolution_failed', 'Agent native home unavailable') };
-            }
+                connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
+        } catch {
             return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE) };
         }
     }

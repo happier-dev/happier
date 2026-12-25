@@ -447,7 +447,9 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
     } catch (error) {
       if (
         error instanceof Error
-        && error.message === 'provider_connection_invalid'
+        && (error.message === 'provider_connection_invalid'
+          // No Agent is open, as after a refused reopen: opening it again authorizes the selection.
+          || (error as { code?: unknown }).code === 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING')
       ) {
         return restartTarget();
       }

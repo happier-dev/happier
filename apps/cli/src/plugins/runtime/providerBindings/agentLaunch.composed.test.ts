@@ -18,8 +18,7 @@ import { createStablePluginExecService } from '@/plugins/runtime/invocation/serv
 import { materializeCapturedAgentProviderBinding } from './adapter';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
-import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
-import { ApiClient } from '@/api/api';
+import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
@@ -102,7 +101,6 @@ for (const scenario of cases) {
       let observedSubscription: Readonly<{ dispose(): void }> | undefined;
       let accountHost: ReturnType<typeof createStablePluginConnectedAccountsHost> | undefined;
       let registryFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
-      let cleanupConnectedHome: (() => void | Promise<void>) | undefined;
       try {
         const registration = host.registration('agents', scenario.agentId);
         const adapter = registration?.providerBinding;
@@ -140,32 +138,17 @@ for (const scenario of cases) {
           else baseValues[row.name] = row.value;
         }
         let values = baseValues;
-        let prepareConnectedLaunch: ((resume: boolean) => Promise<Record<string, string>>) | undefined;
+        // The folder a start hands Gemini; it holds the conversations for every later start.
+        let resolveHome: ((resume: boolean) => Promise<Record<string, string>>) | undefined;
         if (scenario.agentId === 'gemini') {
           registryFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: [parsed.manifest.id] } });
-          const credentials = { token: 'provider-session-owner-test-token', encryption: null };
-          const connectedLaunch = {
-            credentials, api: await ApiClient.create(credentials), activeServerDir: join(dir, 'server'),
-            connectedServicesMaterializationBaseDir: join(dir, 'materials'), connectedServiceRefreshCoordinator: null,
-            processEnv: { HOME: nativeHome, USERPROFILE: nativeHome, TEST_NATIVE_HOME: nativeHome }, catalogAgentId: 'gemini' as const,
-            pluginRuntimeRegistry: registryFixture.registry, providerMaterialization: prepared.materialization,
-            options: { directory: dir, connectedServices: { v: 2 as const, bindingsByServiceId: {} },
-              connectedServiceMaterializationIdentityV1: { v: 1 as const, id: 'csm_provider-composed', createdAt: 1 } },
-          };
-          prepareConnectedLaunch = async resume => {
-            const profileEnvironmentVariables: Record<string, string> = !checksResume ? { GEMINI_CLI_HOME: '${TEST_NATIVE_HOME}' }
-              : resume && launchCase === 'blank-home-resume' ? { GEMINI_CLI_HOME: ' ' } : {};
-            const result = await prepareDaemonConnectedServices({ ...connectedLaunch,
-              profileEnvironmentVariables,
-              normalizedExistingSessionId: resume ? 'session' : '', requestedSessionId: resume ? '' : 'session',
-              effectiveResume: resume ? 'native-session' : '' });
-            if (!result.ok) throw new Error(JSON.stringify(result.result));
-            cleanupConnectedHome = result.auth?.cleanupOnExit ?? undefined;
-            return { ...(profileEnvironmentVariables.GEMINI_CLI_HOME === ' ' ? { GEMINI_CLI_HOME: ' ' } : {}), ...result.auth?.env };
-          };
-          values = { ...baseValues, ...await prepareConnectedLaunch(kind === 'resume') };
-          if (!checksResume) expect(values.GEMINI_CLI_HOME).toBe(nativeHome);
+          const { gemini } = registryFixture.registry.contributes.catalogEntriesById;
+          resolveHome = async resume => await resolveAgentNativeHomeLaunchEnvironment({ agent: gemini, settings: {},
+            environment: { HOME: nativeHome, USERPROFILE: nativeHome,
+              ...(!checksResume ? { GEMINI_CLI_HOME: nativeHome } : resume && launchCase === 'blank-home-resume' ? { GEMINI_CLI_HOME: ' ' } : {}) } });
+          values = { ...baseValues, ...await resolveHome(kind === 'resume') };
+          expect(values.GEMINI_CLI_HOME).toBe(nativeHome);
         }
         const signal = new AbortController().signal;
         publications = createNativeAgentSessionPublications({ agentId: scenario.agentId, session: null,
@@ -249,7 +232,7 @@ for (const scenario of cases) {
           admittedRequest = { ...request, launchEnvironment: { values, unset: [...unset, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'] } };
         }
         session = await runtime.sessions.open(admittedRequest, contextFixture.context);
-        if (checksResume && prepareConnectedLaunch) {
+        if (checksResume && resolveHome) {
           const send = async (target: AgentSessionRuntime, inputId: string) => {
             const ended = new Promise<void>(resolve => {
               const watcher = target.watch(event => {
@@ -265,9 +248,7 @@ for (const scenario of cases) {
           await send(session, 'first');
           await session.dispose();
           session = undefined;
-          await cleanupConnectedHome?.();
-          cleanupConnectedHome = undefined;
-          const resumedValues = { ...baseValues, ...await prepareConnectedLaunch(true) };
+          const resumedValues = { ...baseValues, ...await resolveHome(true) };
           session = await runtime.sessions.open({ ...admittedRequest, kind: 'resume', providerSessionId: 'native-session',
             launchEnvironment: { values: resumedValues, unset: [...unset, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'] } }, contextFixture.context);
           await send(session, 'second');
@@ -312,7 +293,6 @@ for (const scenario of cases) {
           try { await contextFixture?.dispose(); }
           finally {
             observedSubscription?.dispose(); publications?.dispose(); accountHost?.retire(); cleanup?.();
-            await cleanupConnectedHome?.();
             await registryFixture?.dispose();
             await host.dispose();
           }

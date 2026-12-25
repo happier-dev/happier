@@ -114,7 +114,8 @@ describe('Claude reopening a conversation without a chosen model', () => {
     { name: "keeps the conversation's own Claude model", lastModel: 'claude-haiku-4-5', settings: { model: 'sonnet' }, launched: null },
     { name: "keeps a name that the person's own gateway can serve", lastModel: 'vendor/second',
       settings: { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } }, launched: null },
-  ].flatMap(row => [{ ...row, unified: false }, { ...row, unified: true }]))('$name (terminal: $unified)', async ({ lastModel, settings, launched, unified }) => {
+  ].flatMap(row => [false, true].flatMap(unified => [null, 'default'].map(modelId => ({ ...row, unified, modelId })))))(
+    '$name (terminal: $unified, choice: $modelId)', async ({ lastModel, settings, launched, unified, modelId }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-claude-own-model-'));
     const project = join(directory, 'project');
     const configDir = join(directory, 'profile');
@@ -132,6 +133,8 @@ describe('Claude reopening a conversation without a chosen model', () => {
         { type: 'assistant', uuid: 'a2', parentUuid: 'a1', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'Refused' }] } },
       ].map(row => JSON.stringify({ isSidechain: false, sessionId: sourceId, cwd: project, ...row })).join('\n') + '\n');
       runtime = await fixture.open({ kind: 'resume', sessionId: 'happier-parent', cwd: project, providerSessionId: sourceId,
+        configuration: { mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+          model: { value: modelId, updatedAtMs: 0, ...(modelId ? { selectionSource: 'explicit' as const } : {}) } },
         launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] } });
       void send(runtime, 'turn', 'Go on');
       const readArgs = () => unified ? fixture.readTerminalArgs() : fixture.launches[0];

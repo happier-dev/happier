@@ -767,7 +767,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   // The admitted runner has a data-only Agent declaration. Resolve its local
   // native home here and carry it through the existing explicit launch scope.
   const nativeHomeEnvironment = params.nativeAccountSettings && params.allowNativeAccountCredentials !== false
-    && !params.memberAgentCliLaunch && !params.providerBindingContext
+    && !params.memberAgentCliLaunch
     ? stripSessionControlEnvOverrides(await resolveAgentNativeHomeLaunchEnvironment({
         agent: await readCatalogEntry(),
         settings: params.nativeAccountSettings,
@@ -776,7 +776,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       }))
     : {};
   explicitEnvKeysForChild.push(...Object.keys(nativeHomeEnvironment));
-  let extraEnvForChild = { ...nativeHomeEnvironment, ...extraEnv };
+  // The home a chosen account or Preset names stays; the ordinary one fills a missing or blank value.
+  let extraEnvForChild = { ...extraEnv, ...Object.fromEntries(Object.entries(nativeHomeEnvironment)
+    .filter(([name]) => !extraEnv[name]?.trim())) };
   const literalReplacementEnvironmentKeys = new Set<string>();
   delete extraEnvForChild.TMUX_SESSION_NAME;
   delete extraEnvForChild.TMUX_TMPDIR;

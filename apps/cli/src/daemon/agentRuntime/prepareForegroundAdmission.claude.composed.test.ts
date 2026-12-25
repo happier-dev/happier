@@ -22,7 +22,7 @@ import { ForegroundAgentRuntimeAdmissionResponseV1Schema } from './foregroundAdm
 import { createForegroundPurposeOwnerFixture } from './prepareForegroundAdmission.connectedServices.testkit';
 
 describe('Claude foreground admission through the applied runtime', () => {
-  it.each([true, false])('applies Account retention to a credential-less Provider home (explicit native override: %s)', async explicitOverride => {
+  it.each([true, false])("keeps the person's own Claude folder for a Provider start in the terminal (explicit native override: %s)", async explicitOverride => {
     await withForegroundProviderFixture({ agentId: 'claude', accountPluginSettings: {
       'happier.agent.claude': { claudeSessionRetentionV1: { mode: 'days', days: 365 } },
     } }, async fixture => {
@@ -48,9 +48,10 @@ describe('Claude foreground admission through the applied runtime', () => {
           foregroundSatisfiedProfileSecretRequirementNames: [] });
         expect(claimed).toMatchObject({ ok: true });
         if (!claimed.ok) throw new Error(claimed.error.code);
-        expect(claimed.environment.HAPPIER_CLAUDE_NATIVE_CONFIG_DIR).toBe(native);
-        expect(JSON.parse(await readFile(join(claimed.environment.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8')))
-          .toMatchObject({ cleanupPeriodDays: 365, theme: 'dark' });
+        // Their own sign-in and conversations are there when they leave the Provider.
+        expect(claimed.environment.CLAUDE_CONFIG_DIR ?? native).toBe(native);
+        // The daemon applies the Account's retention to that folder itself; a start does not write to it.
+        expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8'))).toEqual({ cleanupPeriodDays: 7, theme: 'dark' });
       } finally { environment.restore(); vi.mocked(homedir).mockImplementation(actualOs.homedir); }
     });
   });

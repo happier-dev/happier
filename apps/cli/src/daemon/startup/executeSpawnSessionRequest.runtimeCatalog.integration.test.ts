@@ -612,7 +612,9 @@ async function prepareAdmittedAgentStart(agentId: string, sessionId: string, acc
 
 async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
   providerCleanupFailure?: Error;
+  materialization?: 'engineConfig' | 'spawnEnv';
 }> = {}) {
+  const materialization = input.materialization ?? 'engineConfig';
   const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
   const runtimeBindingBasis = {
     v: 1,
@@ -638,7 +640,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
     },
     prepared: {
       v: 1,
-      materialization: 'engineConfig',
+      materialization,
       adapterBindingKey: 'gateway',
     },
     adapterVersion: 1,
@@ -666,7 +668,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
         suppressConnectedServiceIds: [],
         ownedEnvKeys: ['PROVIDER_KEY'],
       },
-      materialization: 'engineConfig',
+      materialization,
       applyPolicy: 'live',
       supportsFreeformModelIds: true,
     },
@@ -697,7 +699,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
     connectionRevision: 2,
     model,
     protocol: 'openai-responses' as const,
-    materialization: 'engineConfig' as const,
+    materialization,
     adapterBindingKey: 'gateway',
     compatibilityFingerprint,
     bindingSecurityFingerprint,
@@ -4133,7 +4135,7 @@ describe('executeSpawnSessionRequest', () => {
       vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockImplementation(actual.shouldResolveConnectedServiceAuthForSpawn);
     }
     if ('modelSelection' in asked) {
-      await configureProviderBoundExistingSessionSpawn();
+      await configureProviderBoundExistingSessionSpawn({ materialization: 'spawnEnv' });
       hoisted.resolveSpawnBackendIdentity.mockReset().mockResolvedValue({ ok: true, normalizedExistingSessionId: '', effectiveResume: '',
         effectiveBackendTargetV2: input.options.backendTarget, sessionAttachPayload: null, catalogAgentId: 'opencode' });
       hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockReset().mockResolvedValue({
@@ -4152,7 +4154,15 @@ describe('executeSpawnSessionRequest', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
       },
     );
-    const agent = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent;
+    const launch = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0];
+    // A later start on OpenCode's own sign-in looks for the conversation in the person's own folder.
+    if ('modelSelection' in asked) {
+      const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+      const environments = vi.mocked(resolveSpawnChildEnvironment).mock.calls;
+      expect(environments).not.toHaveLength(0);
+      for (const [child] of environments) expect(child.connectedServiceAuth?.env ?? {}).not.toHaveProperty('XDG_DATA_HOME');
+    }
+    const agent = launch?.terminalPresentation?.runtimeDescriptorV1?.agent;
     if (serverBaseUrl) expect(agent).toMatchObject({ backendMode: 'server', serverBaseUrl, serverBaseUrlExplicit: true });
     else expect(agent ?? {}).not.toHaveProperty('serverBaseUrl');
   });

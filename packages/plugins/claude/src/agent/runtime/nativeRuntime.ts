@@ -48,6 +48,7 @@ import type {
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
 import { resolveClaudeOwnModelAfterProvider } from './ownModelAfterProvider.js';
+import { readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
 import { projectClaudeImageInputRefusal } from './providerOperations.js';
 import type {
   ClaudeRuntimePromptSendMeta,
@@ -1637,7 +1638,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       : undefined,
   ]);
   const providerModel = request.providerBinding?.model;
-  const initialModelId = providerModel?.id ?? request.configuration?.model.value ?? null;
+  const initialModelId = providerModel?.id ?? readClaudeRuntimeConfigModelUpdate(request.configuration?.model.value) ?? null;
   const requestedEffort = request.configuration?.options.reasoning_effort?.value;
   const initialEffort = input.supportsEffort === true ? resolveClaudeEffortForModel({
     modelId: initialModelId,

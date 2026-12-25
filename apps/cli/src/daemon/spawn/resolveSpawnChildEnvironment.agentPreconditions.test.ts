@@ -224,6 +224,13 @@ describe('daemon Agent preconditions', () => {
     expect(local.EXPORTED_SETTING).toBe('exported');
     // Gemini has a key picked through its Preset; Pi and Oh My Pi have nothing picked.
     expect(local.GOOGLE_API_KEY).toBe(agentId === 'gemini' ? undefined : 'synthetic-exported-key');
+    if (agentId !== 'gemini') {
+      const nativeAccountSettings = { [agentId === 'pi' ? 'piAgentDir' : 'ohMyPiAgentDir']: join(fixture.happyHomeDir, 'agent-directory-setting') };
+      const chosen = join(fixture.happyHomeDir, 'chosen-home');
+      // The home of a chosen account or Preset is the start's own; an exported or configured one doesn't replace it.
+      expect((await prepare({ nativeAccountSettings, connectedServiceAuth: { env: { [homeKey]: chosen }, cleanupOnFailure: null, cleanupOnExit: null } }))[homeKey]).toBe(chosen);
+      expect((await prepare({ nativeAccountSettings, profileEnvironmentVariables: { [homeKey]: chosen } }))[homeKey]).toBe(chosen);
+    }
     const guest = { home: '/guest/home', holderPath: '/guest/happier-session-holder',
       lifetime: new AbortController().signal,
       openChannel: () => { throw new Error('Unbound Session preparation should not open a guest channel'); } };
@@ -232,6 +239,8 @@ describe('daemon Agent preconditions', () => {
     for (const name of [homeKey, 'EXPORTED_SETTING', 'GOOGLE_API_KEY']) expect(delivered).not.toHaveProperty(name);
     if (agentId === 'gemini') {
       expect((await prepare({ processEnv: { ...processEnv, GEMINI_CLI_HOME: undefined } }))[homeKey]).toBe(fixture.happyHomeDir);
+      expect((await prepare({ processEnv: { ...processEnv, GEMINI_CLI_HOME: undefined },
+        profileEnvironmentVariables: { ...params.profileEnvironmentVariables, GEMINI_CLI_HOME: ' ' } }))[homeKey]).toBe(fixture.happyHomeDir);
       const explicitHome = join(fixture.happyHomeDir, 'profile-native-home');
       expect((await prepare({ profileEnvironmentVariables: { ...params.profileEnvironmentVariables, GEMINI_CLI_HOME: explicitHome } }))[homeKey]).toBe(explicitHome);
       // With nothing picked Gemini reads the exported key here, but no exported key crosses to a managed target.

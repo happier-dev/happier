@@ -39,6 +39,7 @@ import {
   resolveClaudeEffortForModel,
 } from '../../reasoningEffort.js';
 import { resolveClaudeOwnModelAfterProvider } from '../../ownModelAfterProvider.js';
+import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { readClaudeTerminalRuntimeSelection } from './selection.js';
 import { CLAUDE_CODE_MODE_ENV, resolveClaudeCodeModeEligibility } from '../../codeModeEligibility.js';
 
@@ -147,7 +148,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     [CLAUDE_CODE_MODE_ENV]: codeMode.active ? '1' : '0',
   });
   const initialModelId = input.request.providerBinding?.model.id
-    ?? input.request.configuration?.model.value
+    ?? readClaudeRuntimeConfigModelUpdate(input.request.configuration?.model.value)
     ?? null;
   const providerModel = input.request.providerBinding?.model;
   const requestedEffort = input.request.configuration?.options.reasoning_effort?.value;

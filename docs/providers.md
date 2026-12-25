@@ -2187,6 +2187,13 @@ Provider. Codex continues in a fork; Pi and Grok select their own model
 themselves. While the own default is selected, any model the Agent reports is the
 chosen one and never counts as model drift.
 
+A Provider start by the person themselves uses the Agent's ordinary native home,
+as a start on their own sign-in does. The conversation therefore stays in one place
+across Stop, and the own sign-in is there again once the Provider's environment is
+gone. Agents whose Provider settings are files get those from a private home that is
+part of the Provider's launch and linked to the same conversations. After a refused
+reopen no Agent is open; the next message or model choice opens it again.
+
 Copilot writes a private temporary providers file, Droid writes private temporary
 custom-model settings referencing a child-only access-token environment value,
 and CodeBuddy supplies its native process configuration through environment

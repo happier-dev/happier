@@ -1643,17 +1643,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ? (sessionPurposeBindingSnapshot?.fileMaterializationPurposes ?? [])
                   .filter(scope => sessionPurposeBindingLease?.resolvePurposeBinding(scope.purpose) !== null)
               : [];
-            const providerRequiresNativeHome = !agentLaunchTarget
-              && boundNativeHomeFilePurposes.length === 0
-              && stateSharingDescriptor?.providerSupportStatus === 'supported'
-              && Boolean(stateSharingDescriptor.nativeHome)
-              && Boolean(activeProviderLaunch);
             if (
               sessionPurposeBindingSnapshot
               && !agentLaunchTarget
               && !connectedServiceAuth
               && boundNativeHomeFilePurposes.length === 0
-              && !providerRequiresNativeHome
               && sessionPurposeBindingLease
               && (
                 (sessionPurposeBindingSnapshot.environmentUses?.length ?? 0) > 0
@@ -1721,7 +1715,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ]);
             }
             if (!connectedServiceAuth && (
-              agentLaunchTarget || boundNativeHomeFilePurposes.length > 0 || providerRequiresNativeHome
+              agentLaunchTarget || boundNativeHomeFilePurposes.length > 0
             )) {
               if (!dependencies.connectedServicesMaterializationBaseDir) {
                 throw new Error('Foreground Connected Account materialization authority is unavailable');
@@ -1747,7 +1741,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 sessionDirectory: request.directory, agentLaunchTarget,
                 requesterWorkAttributionV1: requester?.attribution,
                 recordsByServiceId: new Map(), allowNativeAccountState: !agentLaunchTarget && !requester,
-                ...(providerRequiresNativeHome ? { nativeHomeOnly: true } : {}),
                 accountSettings: readAccountSettingsSnapshot()?.rawSettings ?? null,
                 vendorResumeId: request.vendorResumeId ?? null,
                 runtimeDescriptorV1: request.runtimeDescriptorV1,
