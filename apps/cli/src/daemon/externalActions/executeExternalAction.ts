@@ -75,6 +75,7 @@ import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControl
   savedProviderDescribeTargetV1, type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
+import { readRequestPluginChangesV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -758,7 +759,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     hasProtectedLogsOperands = opened.resourceContinuation !== undefined || opened.machineServiceLogsGeneration !== undefined;
     prepare = (response) => timeApprovalPhaseSync('approval.external.response_prepare', () => {
       const prepared = prepareExternalActionResponseV2({ binding, request, execution: response.execution,
-        executedMachineId: input.currentMachineId, material, randomBytes });
+        executedMachineId: input.currentMachineId, material, randomBytes,
+        pluginChanges: readRequestPluginChangesV1(requesterContext?.invocation?.requesterPolicy?.pluginData ?? []) });
       return { kind: 'response', response: prepared.response, prepared };
     });
   } else {

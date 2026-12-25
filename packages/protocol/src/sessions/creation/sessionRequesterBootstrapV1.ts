@@ -13,6 +13,7 @@ import { listRequesterRoleIdsV1 } from '../../prompts/roles/requesterRolesV1.js'
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { RequestPluginDataV1Schema, type RequestPluginDataV1 } from '../../plugins/data/requestPluginDataV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -211,6 +212,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     approvalRequired: z.ZodMiniBoolean;
     actionChoices: z.ZodMiniOptional<typeof RequesterActionChoicesV1Schema>;
     projectRows: z.ZodMiniOptional<typeof ProjectRequestRowsV1Schema>;
+    pluginData: z.ZodMiniOptional<z.ZodMiniArray<typeof RequestPluginDataV1Schema>>;
     sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
     approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{ artifactId: z.ZodMiniString; actionId: typeof ActionIdSchema }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
@@ -282,6 +284,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     actionChoices: z.optional(RequesterActionChoicesV1Schema),
     /** The person's folders on that computer, which can't open their Project rows itself. */
     projectRows: z.optional(ProjectRequestRowsV1Schema),
+    /** What plugins saved in the person's Account and need for this one request there. */
+    pluginData: z.optional(z.array(RequestPluginDataV1Schema)),
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
     /** The one Ask this decide call approves, whose Action these Settings still allow. */
@@ -366,6 +370,7 @@ type RequesterPolicyProjection = Readonly<{
   /** The receiver can't open these Settings, so the choices travel with the decision. */
   settingsWithheld?: boolean;
   projectRows?: ProjectRequestRowsV1;
+  pluginData?: readonly RequestPluginDataV1[];
   invocation?: ExternalActionRequesterInvocationV1;
   /** The Ask a decide call approves, and the surface its Action was asked from. */
   approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
@@ -417,7 +422,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
     : args);
   if (!projection || !args.requesterPolicy) return projection;
-  const { requestId, input, settings, settingsVersion, settingsWithheld, projectRows, invocation = projection, approvedAsk } = args.requesterPolicy;
+  const { requestId, input, settings, settingsVersion, settingsWithheld, projectRows, pluginData, invocation = projection, approvedAsk } = args.requesterPolicy;
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
@@ -446,7 +451,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: { settings: sentSettings, settingsVersion } } : {}),
-    ...(projectRows ? { projectRows } : {}) } };
+    ...(projectRows ? { projectRows } : {}), ...(pluginData?.length ? { pluginData: [...pluginData] } : {}) } };
 }
 
 function projectRequesterInvocation(args: RequesterInvocationProjection): ExternalActionRequesterInvocationV1 | null {

@@ -476,6 +476,15 @@ Action with its mounted UI. Triage uses this for explicit compose requests.
 The person reviews and submits the resulting editable New Session draft.
 If the App is unavailable, the Action returns a typed client error.
 
+In unreleased 0.3, your plugin can also work with its saved Account data on a computer
+that another person shared, for someone whose Account is encrypted. That computer can't open
+the Account. Declare one Account Action with `surfaces: ['plugin']`, `execution.invokingUi: true`
+and `execution.requestDataFor`, which lists your `actions`, `resources` and
+`serviceLaunchEnvironments` that need saved data. The person's App runs it before each of them and
+expects `{ kv: [...] }`, the Account KV keys to send along. Changes your work makes to
+those keys come back and are saved by the App. If the person changed the same key
+meanwhile, theirs stays and they are told.
+
 ## Approval for a direct UI write (development)
 
 The unreleased 0.3 host API lets a direct Account write respect the same approval

@@ -58,6 +58,8 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
+import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
+import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
 import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -710,7 +712,18 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
 
 /** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
 export async function executeOriginalAccountActionTransport(params: OriginalAccountActionTransportParams): Promise<ActionExecuteResult> {
-    return await saveOpenedProjects(params, await executeOriginalAccountActionTransportWithAdmission(params));
+    return await executeAndSaveOnDevice(params);
+}
+
+/** Another person's computer can't write to this person's Account: what the work opened or changed of it is saved here. */
+async function executeAndSaveOnDevice(params: OriginalAccountActionTransportParams,
+    admitted?: Parameters<typeof executeOriginalAccountActionTransportWithAdmission>[1]): Promise<ActionExecuteResult> {
+    const pluginData: RequestPluginDataExchange = { sent: [], changes: [] };
+    const result = await saveOpenedProjects(params, await executeOriginalAccountActionTransportWithAdmission(params, admitted, pluginData));
+    if (!pluginData.changes.length) return result;
+    const { saveRequestPluginChanges } = await import('@/sync/api/plugins/data/requestPluginData');
+    // The work is done there: this save outlives the screen that asked, never the Account.
+    return await saveRequestPluginChanges({ accountLifetime: params.account.accountOnlyLifetime }, pluginData, result);
 }
 
 async function saveOpenedProjects({ account, binding, approvedAsk }: Pick<OriginalAccountActionTransportParams, 'account' | 'binding' | 'approvedAsk'>, result: ActionExecuteResult) {
@@ -895,7 +908,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
 }
 
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
-    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>): Promise<ActionExecuteResult> {
+    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>, pluginData?: RequestPluginDataExchange): Promise<ActionExecuteResult> {
     const { account, binding } = params;
     if (params.onHostResourceFrame && binding.target.kind === 'machine') {
         const local = dispatchDemoRpc<ActionExecuteResult>({ target: { kind: 'machine', id: binding.target.machineId },
@@ -1130,6 +1143,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 && readsProjectRequestRowsV1(runs.actionId, runs.input)
                 ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, runs.actionId, params.signal) : undefined;
+            const pluginWork = pluginData && recipientTransport && foreignGuest && binding.target.kind === 'machine'
+                ? readRequestPluginWorkV1({ actionId: binding.actionId, input, resource: params.resourceContinuation?.params.resource }) : null;
+            if (pluginData && pluginWork && binding.target.kind === 'machine') {
+                const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
+                const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
+                    { machineId: binding.target.machineId, projectRows, signal: params.signal });
+                if ('ok' in data) return data;
+                pluginData.sent = data;
+            }
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
                 authentication: binding.authentication, context: params.requesterContext ?? {
@@ -1139,7 +1161,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 },
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld,
-                    ...(projectRows ? { projectRows } : {}),
+                    ...(projectRows ? { projectRows } : {}), ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}),
                     invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
@@ -1818,7 +1840,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
 
     function readSuccessfulResponse(payload: unknown): ActionExecuteResult {
-        if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope }) ?? failure(invalid);
+        if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope,
+            onPluginChanges: changes => { if (pluginData) pluginData.changes = changes; } }) ?? failure(invalid);
         return readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
     }
 }
@@ -2135,6 +2158,6 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.signal ? { signal: params.signal } : {}),
     };
     // Managed placement can change the invocation's target and request identity.
-    return await saveOpenedProjects(transport, await executeOriginalAccountActionTransportWithAdmission(transport, workflowPlacement ? undefined
-        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined }));
+    return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
+        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined });
 }

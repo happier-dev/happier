@@ -12,6 +12,7 @@ import { localCaptureBackground } from './background.js';
 import { productionFindingEventParts } from './telemetry/productionFindingEvent.js';
 import { createDatabaseFindingCheckpointAction } from './telemetry/databaseFindings.js';
 import { telemetryExceptionManifestParts, telemetryExceptionSourceContribution } from './exceptions/contribution.js';
+import { CAPTURE_LAUNCH_ENVIRONMENT_ID } from './configuration.js';
 import { TELEMETRY_ACCOUNT_DEFINITION } from './exceptions/serviceFacts.js';
 import { TELEMETRY_OPEN_ISSUES_FIELD } from './exceptions/serviceFactIds.js';
 import { configureProjectCapture, createCaptureActions, createCapturePublicActionProducers, type CaptureSourceAdmission, type CaptureSourceInput } from './actions.js';
@@ -188,7 +189,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   },
  ],
 
- serviceLaunchEnvironments: { 'capture-launch': { declaration: { environmentNames: [...LOCAL_CAPTURE_ENVIRONMENT_NAMES] }, runtime: createLocalCaptureContribution({
+ serviceLaunchEnvironments: { [CAPTURE_LAUNCH_ENVIRONMENT_ID]: { declaration: { environmentNames: [...LOCAL_CAPTURE_ENVIRONMENT_NAMES] }, runtime: createLocalCaptureContribution({
   environmentNames: LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, acquireLocalCapture: localCaptureBackground.acquireLocalCapture,
  }) } },
 });

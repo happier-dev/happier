@@ -51,6 +51,13 @@ describe('plugin executable contribution target grammar', () => {
     }
   });
 
+  it('lets an App-side Action name the Machine work it prepares the Account data for', () => {
+    const execution = { target: 'account', invokingUi: true, account: { artifactId: 'account-runtime', exportName: 'activate' },
+      requestDataFor: { actions: ['capture/configure'], resources: ['capture-queries'], serviceLaunchEnvironments: ['capture-launch'] } };
+    expect(PluginActionExecutionV2Schema.parse(execution)).toEqual(execution);
+    expect(PluginActionExecutionV2Schema.safeParse({ ...execution, requestDataFor: { actions: ['not an id'] } }).success).toBe(false);
+  });
+
   it('declares Environment approval independently of contextual placement scopes', () => {
     const action = {
       id: 'preview-status', title: localized, scopes: ['global'], surfaces: ['agent'],

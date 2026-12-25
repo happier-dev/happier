@@ -2433,6 +2433,18 @@ person's sign-in can't ask: on a Restricted Machine, or when it was started with
 an API key. It leaves out tools and setup steps that the person hasn't agreed to
 before.
 
+A plugin that runs there and needs something it saved in the person's Account gets
+it the same way (`requesterPolicy.pluginData`). The plugin names the keys with an
+Action that runs in the person's own App (`execution.requestDataFor`, see
+[Plugin platform](plugin-platform.md)); the App reads exactly those keys and sends
+them inside the sealed request. When the work there changes one, the change comes
+back in the sealed answer and the App saves it with the person's own sign-in, so
+the Home still checks who may write. The App saves only keys it sent, with the
+version it sent. If the person changed one meanwhile, theirs stays, and they
+are told that the other change was not saved. The person who owns that Machine can
+see what was sent, and can return any value for a key that was sent. Plain Accounts
+and the person's own Full Machines send none of this. Telemetry uses it for the saved Capture choice.
+
 The list of declared services there is a plain read. It names the Session and the
 id of the person's own Project for its folder (`workspaceRef`); the Machine takes
 the folder from the Session's record and answers without the commands. A service

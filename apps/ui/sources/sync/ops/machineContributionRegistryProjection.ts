@@ -68,6 +68,8 @@ import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
+import { readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -1092,6 +1094,11 @@ function projectObservedMachinePluginActionResult(operation: ActionOperationSnap
     return { supported: true, result: projectMachinePluginActionExecutionResponse(terminal) };
 }
 
+async function isEncryptedAccount(serverId: string, signal?: AbortSignal): Promise<boolean> {
+    const account = await captureLazyActionAccountContext(serverId, signal);
+    try { return await account.resolveAccountMode(signal) === 'e2ee'; } finally { account.dispose(); }
+}
+
 export async function machinePluginStructuredMessageActionExecute(
     machineId: string,
     opts: Readonly<MachinePluginActionExecuteOptions & {
@@ -1146,6 +1153,11 @@ export async function machinePluginStructuredMessageActionExecute(
         const machineUseRead = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
+        // Its computer can't open this person's saved data, and only the sealed request carries it.
+        const carriesPluginData = !!machineRequest && !!mounted && !!action && !selectedRead && !!opts.accountLifetime
+            && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
+            && readsRequestPluginData(opts.accountLifetime.scope, { kind: 'actions', contribution: action, input: null })
+            && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal);
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
         const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
@@ -1157,11 +1169,12 @@ export async function machinePluginStructuredMessageActionExecute(
                 && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseRead || environmentDatabase || environmentTelemetry) {
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseRead || carriesPluginData
+            || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !machineUseRead && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
+                : !machineUseRead && !carriesPluginData && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);

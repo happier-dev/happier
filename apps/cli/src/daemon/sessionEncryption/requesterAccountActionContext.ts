@@ -8,6 +8,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { StoredCredentials } from '@/persistence';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -96,6 +97,11 @@ export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionEx
 }
 export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExecutionAuthorizationV1): WorkspaceSyncRequestRowsV1 | undefined {
   return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
+}
+
+/** What plugins saved in the person's Account, opened by their own App for this one request. Every reader gets the same objects. */
+export function readRequestPluginData(authorization?: ExternalActionExecutionAuthorizationV1): readonly RequestPluginDataV1[] {
+  return readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
 }
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');

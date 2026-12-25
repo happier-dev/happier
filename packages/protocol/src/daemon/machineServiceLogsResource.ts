@@ -7,7 +7,7 @@ import { DeploymentHealthCurrentInputV1Schema, DeploymentStageLogsReadInputV1Sch
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '../actions/actionInvokeInput.js';
 import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
 import { DatabaseWorktreeTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../databases/databaseResourceIdentityV1.js';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1, DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../databases/databaseResourceIdentityV1.js';
 import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFieldResourceInputV1 } from '../collections/filter/pluginListFilterFieldV1.js';
@@ -108,6 +108,14 @@ export function projectTelemetryCaptureResourceDemandV1(
   if (action === TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return projectTelemetryCaptureTrendDemandV1(reference);
   const entry = Object.entries(DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1).find(([, id]) => id === action);
   return entry ? { view: entry[0], input, windowMs: reference.windowMs } : null;
+}
+
+/** The declared capture Resource this reference reads, with the operands it gets there. */
+export function bindTelemetryCaptureResourceV1(reference: PluginUiTelemetryCaptureReadReferenceV1) {
+  const launchInput = projectTelemetryCaptureResourceDemandV1(reference);
+  const { pluginId, contributionId } = DATABASE_CAPTURE_RESOURCE_REF_V1;
+  return launchInput && { launchInput, resource: { pluginId,
+    localId: reference.worktreeStatus ? DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1 : contributionId } };
 }
 
 /** Native identity only. The original logs Action remains the admission owner. */

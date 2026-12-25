@@ -25,6 +25,7 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
+import { RequestPluginChangesV1Schema, type RequestPluginChangesV1 } from '../plugins/data/requestPluginDataV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../plugins/ui/selectedActionInput.js';
 import type { ExternalActionRequesterInvocationV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
@@ -153,6 +154,8 @@ const responseShape = () => ({
     encodeBase64(decodeBase64(value, 'base64url'), 'base64url') === value
   ))),
   execution: ExternalActionExecutionResultV1Schema,
+  /** What plugins changed there of the person's saved data; their App saves it, also after a failure. */
+  pluginChanges: z.optional(z.array(RequestPluginChangesV1Schema)),
 });
 const ResponseSchema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, responseShape())), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, responseShape())),
@@ -594,14 +597,14 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
 /** Applies the result limit once and seals the outcome in the frame of its authenticated request. */
 export function prepareExternalActionResponseV2(params: ResponseSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; request: ExternalActionRequestEnvelopeV2;
-  executedMachineId: string; execution: unknown;
+  executedMachineId: string; execution: unknown; pluginChanges?: readonly RequestPluginChangesV1[];
 }>): PreparedExternalActionResponseEnvelope & Readonly<{ response: ExternalActionResponseEnvelopeV2 }> {
   const projected = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: params.binding.actionId,
     requestId: params.binding.requestId, execution: params.execution });
   const payload = ResponseSchema.parse({ ...params.binding, v: 2, direction: 'response',
     executedMachineId: params.executedMachineId,
     requestPayloadDigest: computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [params.request.payload.c]),
-    execution: projected.response.execution });
+    execution: projected.response.execution, ...(params.pluginChanges?.length ? { pluginChanges: params.pluginChanges } : {}) });
   const response: ExternalActionResponseEnvelopeV2 = { v: 2, actionId: payload.actionId, requestId: payload.requestId,
     payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
       framing: { requestCiphertext: params.request.payload.c }, payload }) } };
@@ -612,6 +615,7 @@ export function prepareExternalActionResponseV2(params: ResponseSealOptions & Re
 export function openExternalActionResponseV2(params: Readonly<{
   envelope: unknown; binding: ExternalActionEncryptionBindingV2;
   request: ExternalActionRequestEnvelopeV2; material: Material;
+  onPluginChanges?(changes: readonly RequestPluginChangesV1[]): void;
 }>): ActionExecuteResult | null {
   try {
     const envelope = ExternalActionResponseEnvelopeV2Schema.parse(params.envelope);
@@ -629,6 +633,7 @@ export function openExternalActionResponseV2(params: Readonly<{
     if (measureSerializedValidatedStrictPluginJsonUtf8Bytes({ v: 1, actionId: decoded.data.actionId,
       requestId: decoded.data.requestId, execution: decoded.data.execution }, 'externalActionResponse',
       EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) return null;
+    if (decoded.data.pluginChanges) params.onPluginChanges?.(decoded.data.pluginChanges);
     return readExternalActionResponseExecutionV1(decoded.data);
   } catch { return null; }
 }

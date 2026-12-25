@@ -106,6 +106,15 @@ export const PluginActionExecutionV2Schema = lazyZodSchema(() => z.discriminated
         role: PluginContributionOperationRoleV1Schema,
       })),
     })),
+    /**
+     * This plugin's Machine work that reads its Account data. On a computer without the person's encryption key,
+     * their App runs this Action first, and what it names travels inside the sealed request.
+     */
+    requestDataFor: z.optional(z.strictObject({
+      actions: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
+      resources: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
+      serviceLaunchEnvironments: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
+    })),
   }),
   z.strictObject({
     target: z.literal('client'),

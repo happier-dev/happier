@@ -1126,7 +1126,7 @@ function parseActionExecutionTargetFast(value: unknown): PluginContributionRegis
     return keyCount === 1 ? DAEMON_REGISTRATION_TARGET : null;
   }
   if (target === 'account') {
-    if (record.agentInvokingUi !== undefined) {
+    if (record.agentInvokingUi !== undefined || record.requestDataFor !== undefined) {
       const parsed = PluginActionDeclaredExecutionV2Schema.safeParse(value);
       return parsed.success && parsed.data.target === 'account'
         ? Object.freeze({ realm: 'account' as const, ...parsed.data.account })

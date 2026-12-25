@@ -3168,6 +3168,18 @@ When the person selects the Prepared Review operation, its reconstructed
 input returns to the daemon that holds the parent so ordinary Machine
 Action admission retains the Session caller and permission policy.
 
+An Account Action with `invokingUi: true` can also declare
+`execution.requestDataFor` in 0.3 development source, and then has
+`surfaces: ['plugin']`. Another person's computer can't open an encrypted
+Account, so the App runs this Action itself before it sends one of the listed
+`actions`, `resources` or `serviceLaunchEnvironments` there. Its input is
+`{ actionId | resourceId, input }`, or `{ serviceLaunchEnvironmentId, input: {
+projects } }`; its result is `{ kv }`, the Account KV keys that work needs.
+On that computer `services.storage.account.kv` then reads and writes just those keys;
+the App saves the changes afterwards. Nobody else can run the Action, it asks
+nothing, and its typed failure ends the request before anything is sent. Plain
+Accounts and the person's own Full computers never run it.
+
 The receiving daemon runs the Account plugin runtime and resolves selected
 Connected Account credentials through the incumbent purpose owner. Native mobile
 and desktop HTTP hosts retain direct Account execution when no subject Machine is

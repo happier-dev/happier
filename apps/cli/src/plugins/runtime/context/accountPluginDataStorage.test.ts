@@ -14,6 +14,8 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
     createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequestPluginChangesV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
@@ -3043,6 +3045,49 @@ describe('Account plugin Data storage host', () => {
             lifetime.abort();
             get.mockRestore();
         }
+    });
+
+    it('reads and changes only what the person\'s own App sent along to a computer without their key', async () => {
+        const accountId = 'encrypted-guest';
+        const unexpected = vi.fn(async (): Promise<never> => { throw new Error('Nothing is asked of the Home'); });
+        const lifetime = new AbortController();
+        const host = createAccountPluginDataStorageHost({
+            contracts: [admitted], readCredentials: async () => encryptedCredentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://installed.example.test', http: { get: unexpected, post: unexpected },
+        });
+        const sent = { pluginId: PLUGIN_ID, kv: [
+            { key: 'capture', entry: { version: 4, value: false } }, { key: 'never-saved', entry: null }] };
+        const bind = (pluginData: typeof sent[]) => {
+            const authorization = { binding: { accountId, custodianAccountId: 'installed' }, requesterAccountProjection: {
+                [requesterActionContext]: { savedSecretOperationContext: {}, credentials: plainCredentials, serverHttpBaseUrl: 'https://data.example.test',
+                    invocation: { requesterPolicy: { pluginData } } } } };
+            const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: lifetime.signal, isOccurrenceCurrent: () => true,
+                requester: { accountId, approvalContext: { externalActionExecutionAuthorization: authorization } as never } });
+            if (!account) throw new Error('Expected Account Data host binding');
+            return account;
+        };
+        try {
+            const account = bind([{ ...sent, pluginId: 'example.other', kv: [{ key: 'theirs', entry: null }] }, sent]);
+            expect(await account.kv.get('capture')).toEqual({ version: 4, value: false });
+            expect(await account.kv.get('never-saved')).toBeNull();
+            await account.kv.transaction(async tx => {
+                const saved = await tx.get('capture');
+                await tx.set('capture', true, { expectedVersion: saved?.version ?? 'absent' });
+            });
+            // A second binding of the same request, such as a watched page that reads again.
+            expect(await bind([sent]).kv.get('capture')).toEqual({ version: 5, value: true });
+            expect(readRequestPluginChangesV1([sent])).toEqual([
+                { pluginId: PLUGIN_ID, kv: [{ key: 'capture', sentVersion: 4, entry: { version: 5, value: true } }] }]);
+            await expect(account.kv.set('capture', false, { expectedVersion: 4 })).rejects.toMatchObject({ code: 'plugin_account_kv_conflict' });
+            for (const use of [
+                () => account.kv.get('not-sent'),
+                () => account.kv.set('not-sent', true, { expectedVersion: 'absent' }),
+                () => account.kv.get('theirs'),
+                () => account.kv.list(),
+            ]) await expect(use()).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect(unexpected).not.toHaveBeenCalled();
+        } finally { lifetime.abort(); }
     });
 
     it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {

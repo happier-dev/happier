@@ -1,8 +1,8 @@
 import { readDaemonSourceDeclarations } from './daemonSourceDeclarations';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
-import { projectTelemetryCaptureResourceDemandV1,
+import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { bindTelemetryCaptureResourceV1,
     type PluginUiDatabaseConnectionReadReferenceV1, type PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -373,12 +373,11 @@ function bindNativeCaptureResource(registry: ResolvedExecutablePluginRuntimeRegi
     const callerPluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
     const occurrence = registry.readPluginOccurrenceId?.(callerPluginId)
         ?? registry.contributes.occurrenceIdsByPluginId?.[callerPluginId];
-    const launchInput = projectTelemetryCaptureResourceDemandV1(reference);
-    if (!launchInput || !occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
-    const localId = reference.worktreeStatus
-        ? DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1 : DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId;
+    const bound = bindTelemetryCaptureResourceV1(reference);
+    if (!bound || !occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
+    const { launchInput, resource } = bound;
     return { callerPluginId, expectedCallerOccurrenceId: occurrence,
-        resource: { pluginId: callerPluginId, localId },
+        resource,
         context: { kind: 'surface' as const, launchInput,
             // The exact Account, operands and window share one producer between watch and read.
             mountInstanceKey: `telemetry-capture:${createHash('sha256').update(createCanonicalJsonSigningInput([accountId, launchInput])).digest('hex')}` },

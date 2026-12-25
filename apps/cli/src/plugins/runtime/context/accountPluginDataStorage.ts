@@ -98,10 +98,11 @@ import { isWriterClaimLayoutRefusal, type PluginCompatibilityDiagnostic } from '
 import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type ExternalActionInnerDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { changeRequestPluginKvV1, readRequestPluginKvV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { PluginAccountStorageRequester, StablePluginAccountStorageHost } from './storage';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import {
@@ -532,6 +533,9 @@ function asJsonObject(value: JsonValue): Readonly<Record<string, JsonValue>> | n
         ? value as Readonly<Record<string, JsonValue>>
         : null;
 }
+
+const accountKeyElsewhere = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
+    "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
 
 /**
  * Account KV logical-key semantics live in the Protocol owner so the daemon and
@@ -1038,8 +1042,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 }
                 // Somebody working on another person's computer: their sign-in is here, their encryption key never is.
                 if (transport && current.encryption === null) {
-                    throw dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
-                        "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
+                    throw accountKeyElsewhere();
                 }
                 if (currentness.rotatedContentKeyFingerprint) {
                     // API-token admission currently carries only the predecessor key.
@@ -1552,6 +1555,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             prepareCollectionWriterClaim,
             post,
             request,
+            sentPluginData: readRequestPluginData(authorization).find(data => data.pluginId === lifecycle.pluginId),
         });
     };
 
@@ -2327,6 +2331,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 readLayoutRefusal,
                 post,
                 request,
+                sentPluginData: sent,
             } = createBoundRequestContext(lifecycle, binding.requester);
             // Binding a service performs no publication. The daemon publishes
             // declarations explicitly; real Collection demand claims here.
@@ -2546,6 +2551,18 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 return 'updated';
             };
 
+            const readKvSnapshot = async (operationSignal?: AbortSignal, fresh?: boolean): Promise<AccountKvObservedRow | AccountKvSnapshot> => {
+                if (!sent) return await readAccountKvSnapshot(operationSignal, fresh);
+                const values = [...readRequestPluginKvV1(sent)].flatMap(([key, entry]) => entry ? [[key, entry] as const] : []);
+                return { row: cloneAccountKvRow({ v: 1, values: Object.fromEntries(values) }), expectedRevision: 'absent' };
+            };
+            /** Nobody let this computer read what wasn't sent, and it can't tell whether it exists. */
+            const admitKvKey = (key: string): string => {
+                const normalized = normalizeAccountKvKey(key);
+                if (sent && !readRequestPluginKvV1(sent).has(normalized)) throw accountKeyElsewhere();
+                return normalized;
+            };
+
             const createAccountKvScope = (): AccountKvService => {
                 const assertKvTransactionNotNested = (): void => {
                     if ((accountKvTransactionContext.getStore()?.size ?? 0) > 0) {
@@ -2557,11 +2574,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     operationSignal?: AbortSignal,
                 ): Promise<T> => {
                     await assertBoundCurrent(lifecycle, operationSignal);
-                    const snapshot = await readAccountKvSnapshot(operationSignal);
+                    const snapshot = await readKvSnapshot(operationSignal);
                     const row = cloneAccountKvRow(snapshot.row);
+                    const written = new Set<string>();
                     const transactionSignals = new Set<AbortSignal>();
                     let active = true;
-                    let mutated = false;
                     const assertTransactionActive = async (signal?: AbortSignal): Promise<void> => {
                         if (!active) {
                             throw dataError(ACCOUNT_KV_INVALID_CODE, 'Account KV transaction handle is no longer active');
@@ -2575,7 +2592,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const transaction: AccountKvTransaction = Object.freeze({
                         async get<TValue extends JsonValue = JsonValue>(key: string, options?: Readonly<{ signal?: AbortSignal }>) {
                             await assertTransactionActive(options?.signal);
-                            const normalizedKey = normalizeAccountKvKey(key);
+                            const normalizedKey = admitKvKey(key);
                             const entry = accountKvEntryAt(row, normalizedKey);
                             return entry ? toAccountKvEntry<TValue>(entry) : null;
                         },
@@ -2584,14 +2601,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             signal?: AbortSignal;
                         }>) {
                             await assertTransactionActive(options?.signal);
-                            const normalizedKey = normalizeAccountKvKey(key);
+                            const normalizedKey = admitKvKey(key);
                             const previous = assertAccountKvExpectedVersion(
                                 row,
                                 normalizedKey,
                                 options.expectedVersion,
                             );
                             const version = setAccountKvEntry(row, normalizedKey, value, previous);
-                            mutated = true;
+                            written.add(normalizedKey);
                             return Object.freeze({ version });
                         },
                         async delete(key: string, options: Readonly<{
@@ -2599,7 +2616,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             signal?: AbortSignal;
                         }>) {
                             await assertTransactionActive(options?.signal);
-                            const normalizedKey = normalizeAccountKvKey(key);
+                            const normalizedKey = admitKvKey(key);
                             const previous = assertAccountKvExpectedVersion(
                                 row,
                                 normalizedKey,
@@ -2609,7 +2626,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 throw dataError(ACCOUNT_KV_CONFLICT_CODE, 'Account KV key is absent');
                             }
                             const version = deleteAccountKvEntry(row, normalizedKey, previous);
-                            mutated = true;
+                            written.add(normalizedKey);
                             return Object.freeze({ version, deleted: true as const });
                         },
                     });
@@ -2625,7 +2642,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 ...transactionSignals,
                             ]);
                         await assertBoundCurrent(lifecycle, commitSignal);
-                        if (mutated) {
+                        if (written.size > 0) {
+                            if (!('credentials' in snapshot)) {
+                                for (const key of written) changeRequestPluginKvV1(sent!, key, row.values[key]!);
+                                return result;
+                            }
                             await inAccountKvRowAlgebraAsync(async () => await commitPluginAccountKvMutationV1({
                                 snapshot,
                                 pendingRow: row,
@@ -2646,8 +2667,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 return Object.freeze({
                     async get<TValue extends JsonValue = JsonValue>(key: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) {
                         await assertBoundCurrent(lifecycle, options?.signal);
-                        const normalized = normalizeAccountKvKey(key);
-                        const snapshot = await readAccountKvSnapshot(options?.signal, options?.fresh);
+                        const normalized = admitKvKey(key);
+                        const snapshot = await readKvSnapshot(options?.signal, options?.fresh);
                         const entry = accountKvEntryAt(snapshot.row, normalized);
                         return entry ? toAccountKvEntry<TValue>(entry) : null;
                     },
@@ -2681,6 +2702,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         // page through the Protocol row owner so the daemon and the
                         // direct Plugin UI client cannot disagree about ordering,
                         // cursor identity, or tombstone visibility.
+                        if (sent) throw accountKeyElsewhere();
                         inAccountKvRowAlgebra(() => listPluginAccountKvEntriesV1({
                             row: createEmptyAccountKvRow(),
                             revision: -1,

@@ -210,7 +210,9 @@ export async function executeCapturedScopeContributedAction(
         ...(request.context.invocationServices?.managedBootstrapCredential
             ? { managedBootstrapCredential: request.context.invocationServices.managedBootstrapCredential } : {}),
         ...(request.context.actionRequestId ? { actionRequestId: request.context.actionRequestId } : {}),
-        invocationSurface: 'ui', hostAction, actionAccountLifetime: accountLifetime, pluginUiProjection: readProjection(),
+        // Only the host runs a `requestDataFor` Action; people, Agents and commands never see it.
+        ...(request.context.surface === 'plugin' && resolved?.action.execution.target === 'account' && resolved.action.execution.requestDataFor
+            ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime, pluginUiProjection: readProjection(),
         ...(followsAccountPublication ? { readPluginUiProjection: readProjection } : {}),
         ...(resolved || capturedClientDeclaration ? { resolveContributedAction: readCurrentAction } : {
             settleAcquiredAccountClientAction: async expectedAction => {

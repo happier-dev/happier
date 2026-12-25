@@ -224,6 +224,15 @@ export type PluginActionExecutionV2 =
                 role: string;
             }>;
         }>;
+        /**
+         * This plugin's Machine work that reads its Account data. On a computer without the person's encryption
+         * key, their App runs this Action first and sends what it names inside the sealed request.
+         */
+        requestDataFor?: Readonly<{
+            actions?: readonly string[];
+            resources?: readonly string[];
+            serviceLaunchEnvironments?: readonly string[];
+        }>;
     }>
     | Readonly<{
         target: 'client';
