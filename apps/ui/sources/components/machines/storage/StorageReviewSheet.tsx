@@ -53,6 +53,7 @@ import { StorageVerdictPill } from './StorageItemRow';
 import {
   buildStorageReview,
   selectStorageReviewApply,
+  selectStorageReviewApplyAfterStop,
   selectStorageReviewTicks,
   type StorageReview,
   type StorageReviewMode,
@@ -137,6 +138,9 @@ function StorageReviewBody(props: ReviewProps) {
   );
   const [mode, setMode] = React.useState<StorageReviewMode>('trash');
   const [applying, setApplying] = React.useState(false);
+  // Closing the sheet while a session is still stopping leaves every item where it is.
+  const closed = React.useRef(false);
+  React.useEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
   const [applyFailed, setApplyFailed] = React.useState<MachineStorageFailure | SessionActionOperationResult | 'approval' | null>(null);
   // The sheet hugs its content, then keeps the tallest height it reached while open (a re-check never shrinks it).
   const [heldHeight, setHeldHeight] = React.useState(0);
@@ -180,9 +184,14 @@ function StorageReviewBody(props: ReviewProps) {
   const reviewedVolumes = new Set(review?.going.filter(row => selected.has(row.itemId)).map(row => row.volumeId));
   const lowSpaceVolume = props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)
     && resolveMachineDiskAttentionKindV1({ totalBytes: volume.totalBytes, availableBytes: volume.freeBytes }, props.nearlyFullThreshold) !== null) ?? null;
-  const headline = lowSpaceVolume ?? selectStorageHeadlineVolume(props.summary);
-  const ghostVolume =
-    headline && plan ? { ...headline, pileBytes: plan.allocatedBytes, pileFreesBytes: plan.freesBytes } : headline;
+  const machineVolume = selectStorageHeadlineVolume(props.summary);
+  // The disk something goes from, so its bar shows what this review changes.
+  const headline = lowSpaceVolume
+    ?? (machineVolume && reviewedVolumes.has(machineVolume.volume.volumeId) ? machineVolume
+      : props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)) ?? machineVolume);
+  const onHeadline = headline ? plan?.onVolume(headline.volume.volumeId) : undefined;
+  const ghostVolume = headline && onHeadline
+    ? { ...headline, pileBytes: onHeadline.allocatedBytes, pileFreesBytes: onHeadline.freesBytes } : headline;
   const toggle = (itemId: string) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -194,6 +203,7 @@ function StorageReviewBody(props: ReviewProps) {
     if (!review || !plan || plan.count === 0) return;
     setApplying(true);
     setApplyFailed(null);
+    let items = plan.items;
     if (plan.holders.length > 0) {
       const stopped = await stopStorageHolders(props.serverId, plan.holders);
       if (stopped !== 'stopped') {
@@ -201,20 +211,27 @@ function StorageReviewBody(props: ReviewProps) {
         setApplyFailed(stopped);
         return;
       }
-      // Stopping changes the reviewed holder facts. Show the fresh review for
-      // confirmation: its opaque token may also cover changes beyond that stop.
+      // Stopping changes the reviewed facts and their tokens. The person already
+      // answered for these items; only a loss they were not shown asks again.
       const refreshed = await check([...refs]);
-      setApplying(false);
+      if (closed.current) return;
       if (!refreshed.ok) {
+        setApplying(false);
         setApplyFailed(refreshed);
         return;
       }
       const nextReview = buildStorageReview(refreshed.value, props.summary.volumes);
       setReview(nextReview);
-      setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }));
-      return;
+      const next = selectStorageReviewApplyAfterStop(review, selected, nextReview, mode);
+      if (!next) {
+        setApplying(false);
+        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }));
+        return;
+      }
+      setSelected(new Set(next.items.map((item) => item.ref.itemId)));
+      items = next.items;
     }
-    const result = await props.apply(mode, plan.items);
+    const result = await props.apply(mode, items);
     setApplying(false);
     if (result.ok) onClose();
     else if (result.reason !== 'declined') setApplyFailed(result);
@@ -227,6 +244,10 @@ function StorageReviewBody(props: ReviewProps) {
 
   const onRun = useEventCallback(() => {
     void run();
+  });
+  const onCancel = useEventCallback(() => {
+    closed.current = true;
+    onClose();
   });
   const hasReview = review !== null;
   const freesBytes = plan?.freesBytes ?? 0;
@@ -254,7 +275,7 @@ function StorageReviewBody(props: ReviewProps) {
         size="normal"
         display="inverted"
         title={t('common.cancel')}
-        onPress={onClose}
+        onPress={onCancel}
       />
       <RoundButton
         testID="machine-storage-review-confirm"
@@ -268,7 +289,7 @@ function StorageReviewBody(props: ReviewProps) {
         onPress={onRun}
       />
     </View>
-  ) : null, [hasReview, styles.footer, styles.sum, styles.grow, styles.sumStrong, phone, freesBytes, onClose, mode, applying, confirmDisabled, confirmTitle, onRun]);
+  ) : null, [hasReview, styles.footer, styles.sum, styles.grow, styles.sumStrong, phone, freesBytes, onCancel, mode, applying, confirmDisabled, confirmTitle, onRun]);
   const { setChrome } = props;
   // One count story: once the check keeps some where they are, the title counts what goes out of what was
   // checked, as the Going and Staying sections and the action do.
@@ -339,6 +360,7 @@ function StorageReviewBody(props: ReviewProps) {
             homeDir={props.homeDir}
             selected={selected.has(row.itemId)}
             mode={mode}
+            disabled={applying}
             onToggle={() => toggle(row.itemId)}
             showDivider={index < review.going.length - 1}
           />
@@ -443,6 +465,7 @@ function StorageReviewBody(props: ReviewProps) {
               ]}
               activeTabId={mode}
               onSelectTab={setMode}
+              disabled={applying}
             />
           }
         />
@@ -497,6 +520,7 @@ const ReviewRow = React.memo(function ReviewRow(
     homeDir: string | undefined;
     selected: boolean;
     mode: StorageReviewMode;
+    disabled: boolean;
     onToggle: () => void;
     showDivider: boolean;
   }>,
@@ -525,6 +549,7 @@ const ReviewRow = React.memo(function ReviewRow(
         verdict: chip.label,
       })}
       leftElement={<SelectionCheckGlyph state={props.selected ? 'checked' : 'unchecked'} />}
+      disabled={props.disabled}
       onPress={props.onToggle}
       showChevron={false}
       title={name}

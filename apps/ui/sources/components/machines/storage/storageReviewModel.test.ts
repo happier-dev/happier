@@ -10,6 +10,7 @@ import {
   buildStorageReview,
   describeStorageApplyResult,
   selectStorageReviewApply,
+  selectStorageReviewApplyAfterStop,
   selectStorageReviewTicks,
 } from './storageReviewModel';
 
@@ -162,6 +163,39 @@ describe('the review sheet model (plan 40 STO-12, lab rs R)', () => {
     // `size()` allocates one byte more than it frees; the pile legend reads allocated, the total reads frees.
     expect(plan.allocatedBytes).toBe(11_200 + 1 + 9_800 + 1);
     expect(plan.freesBytes).toBe(11_200 + 9_800);
+  });
+
+  it('counts for one disk only what goes from that disk', () => {
+    const model = buildStorageReview(review(), volumes);
+    const plan = selectStorageReviewApply(model, new Set(['pnpm', 'nm', 'ext']), 'delete');
+    expect(plan.freesBytes).toBe(22_000);
+    expect(plan.onVolume('mac')).toEqual({ allocatedBytes: 21_002, freesBytes: 21_000 });
+    expect(plan.onVolume('work')).toEqual({ allocatedBytes: 1_001, freesBytes: 1_000 });
+  });
+
+  describe('after the holding Session stopped', () => {
+    const held = { code: 'in_use' as const, detail: { sessionId: 's1' } };
+    const changed = { code: 'changed_files' as const, detail: { count: 3 } };
+    const live = (loses: StorageItemCheckV1['loses'], reason: StorageItemCheckV1['reason'], verdict: StorageItemCheckV1['verdict'] = 'keep') =>
+      buildStorageReview({ ...review(), items: [
+        check('live', '/Users/l/dev/live', 100, verdict, { reason, loses }),
+        check('nm', '/Users/l/dev/nm', 50),
+      ] }, volumes);
+    const after = (before: ReturnType<typeof live>, next: ReturnType<typeof live>) =>
+      selectStorageReviewApplyAfterStop(before, new Set(['live']), next, 'trash');
+
+    it('takes the same items when nothing more is lost than the person confirmed', () => {
+      expect(after(live([held], held), live([], { code: 'stopped' }, 'safe'))?.items.map((item) => item.ref.itemId)).toEqual(['live']);
+      expect(after(live([held, changed], held), live([changed], changed))?.count).toBe(1);
+    });
+
+    it('asks again when something more would be lost, the item no longer goes or a Session still holds it', () => {
+      expect(after(live([held], held), live([changed], changed))).toBeNull();
+      expect(after(live([held, changed], held), live([{ ...changed, detail: { count: 4 } }], changed))).toBeNull();
+      expect(after(live([held], held), live(undefined, { code: 'not_rebuildable' }, 'caution'))).toBeNull();
+      expect(after(live([held], held), live([], held, 'forbidden'))).toBeNull();
+      expect(after(live([held], held), live([held], held))).toBeNull();
+    });
   });
 
   it('deletes now every ticked item, including those on a disk without a Trash, with no verdict claim', () => {

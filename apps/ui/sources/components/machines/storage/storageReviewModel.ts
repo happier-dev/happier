@@ -66,6 +66,8 @@ export type StorageReviewApply = Readonly<{
   allocatedBytes: number;
   /** What they free (the total, the dock's quantity). */
   freesBytes: number;
+  /** The part of both amounts that is on one disk, for that disk's bar. */
+  onVolume: (volumeId: string) => Readonly<{ allocatedBytes: number; freesBytes: number }>;
   /**
    * The sessions holding an in-use item the person still has ticked (each `in_use` reason names its
    * holder), once each: "Stop the session and remove" stops these before anything moves (R42.1).
@@ -177,7 +179,15 @@ export function selectStorageReviewApply(
         }
       : { ref: row.check.ref, expect: row.check.expect },
   );
-  const frees = acting.reduce((sum, row) => sum + row.freesBytes, 0);
+  const sumOf = (rows: readonly StorageReviewRow[]) => ({
+    allocatedBytes: rows.reduce((sum, row) => sum + row.allocatedBytes, 0),
+    // Per-root exclusivity omits a hardlink whose other name is in another
+    // selected root. The daemon measured that full union, so reuse it when
+    // the selection still contains every reviewed root.
+    freesBytes: rows.length === review.going.length
+      ? review.totalFreesBytes
+      : Math.min(rows.reduce((sum, row) => sum + row.freesBytes, 0), review.totalFreesBytes),
+  });
   return {
     items,
     withoutTrash:
@@ -185,13 +195,31 @@ export function selectStorageReviewApply(
         ? ticked.filter((row) => !row.trashAvailable).map((row) => row.itemId)
         : [],
     count: items.length,
-    allocatedBytes: acting.reduce((sum, row) => sum + row.allocatedBytes, 0),
-    // Per-root exclusivity omits a hardlink whose other name is in another
-    // selected root. The daemon measured that full union, so reuse it when
-    // the selection still contains every reviewed root.
-    freesBytes: acting.length === review.going.length ? review.totalFreesBytes : Math.min(frees, review.totalFreesBytes),
+    ...sumOf(acting),
+    onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
     holders: holdingSessions(acting),
   };
+}
+
+/**
+ * "Stop the session and remove" is one answer: what to take once the sessions have stopped, or null when
+ * the fresh check shows more than the person confirmed (a new loss, an item that stays, a session still in it).
+ */
+export function selectStorageReviewApplyAfterStop(
+  reviewed: StorageReview,
+  selected: ReadonlySet<string>,
+  refreshed: StorageReview,
+  mode: StorageReviewMode,
+): StorageReviewApply | null {
+  const confirmed = selectStorageReviewApply(reviewed, selected, mode);
+  const next = selectStorageReviewApply(refreshed, new Set(confirmed.items.map((item) => item.ref.itemId)), mode);
+  if (next.count !== confirmed.count || next.holders.length > 0) return null;
+  const lossesOf = (row: StorageReviewRow) =>
+    (row.loses.length > 0 ? row.loses : row.verdict !== 'safe' ? [row.reason] : []).map((reason) => JSON.stringify(reason));
+  const before = new Map(reviewed.going.map((row) => [row.itemId, lossesOf(row)]));
+  const taken = new Set(next.items.map((item) => item.ref.itemId));
+  return refreshed.going.every((row) => !taken.has(row.itemId)
+    || lossesOf(row).every((loss) => before.get(row.itemId)?.includes(loss))) ? next : null;
 }
 
 /** What happened, per item: the count shown is the set acted on (STO-13). */

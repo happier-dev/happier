@@ -1960,7 +1960,14 @@ describe('MachineStorageTab', () => {
         expect(moved).toEqual(['tmp-held']);
     });
 
-    it('stops the session holding an in-use worktree, then reviews its changed facts before removal (R42.1)', async () => {
+    it.each([
+        ['removes it after the one question', []],
+        ['leaves it when the sheet is cancelled meanwhile', 'cancelled'],
+        ['asks again when more would be lost than was shown', [{ code: 'changed_files', detail: { count: 3 } }]],
+    ] as const)('stops the session holding an in-use worktree and %s (R42.1)', async (_name, meanwhile) => {
+        const cancelled = meanwhile === 'cancelled';
+        const foundAfterStop = cancelled ? [] : meanwhile;
+        const asksAgain = foundAfterStop.length > 0;
         const path = '/Users/leeroy/dev/happier/.dev/worktree/live';
         const pile = [resolved({ itemId: 'wt-live', path }), resolved({ itemId: 'wt-kept', path: `${path}-kept` })];
         const order: string[] = [];
@@ -1979,9 +1986,9 @@ describe('MachineStorageTab', () => {
                 case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK:
                     if (stopped) order.push('check-stopped');
                     return {
-                    items: [{ ref: pile[0], expect: stopped ? 'expect-stopped' : 'expect-live', verdict: stopped ? 'safe' : 'keep',
-                        reason: stopped ? { code: 'stopped' } : { code: 'in_use', detail: { sessionId: 'sess-1' } },
-                        loses: stopped ? [] : [{ code: 'in_use', detail: { sessionId: 'sess-1' } }], size: size(2 * GB), absorbs: [] },
+                    items: [{ ref: pile[0], expect: stopped ? 'expect-stopped' : 'expect-live', verdict: stopped && !asksAgain ? 'safe' : 'keep',
+                        reason: stopped ? foundAfterStop[0] ?? { code: 'stopped' } : { code: 'in_use', detail: { sessionId: 'sess-1' } },
+                        loses: stopped ? foundAfterStop : [{ code: 'in_use', detail: { sessionId: 'sess-1' } }], size: size(2 * GB), absorbs: [] },
                         { ref: pile[1], expect: 'expect-kept', verdict: 'safe', reason: { code: 'stopped' }, size: size(2 * GB), absorbs: [] }],
                     staying: [], countedOnceBytes: 0, totalFreesBytes: 4 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
                 case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE:
@@ -2006,10 +2013,22 @@ describe('MachineStorageTab', () => {
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-live'); });
         expect(sheet.getTextContent()).toContain('Stop the session and remove');
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-kept'); });
-        await act(async () => { sheet.pressByTestId('machine-storage-review-confirm'); });
-        await act(async () => { await vi.waitFor(() => expect(order).toEqual(['stop:sess-1', 'check-stopped'])); });
-        expect(close).not.toHaveBeenCalled();
-        await act(async () => { sheet.pressByTestId('machine-storage-review-confirm'); });
+        await act(async () => {
+            sheet.pressByTestId('machine-storage-review-confirm');
+            if (cancelled) sheet.pressByTestId('machine-storage-review-cancel');
+        });
+        if (cancelled) {
+            await vi.waitFor(async () => { await act(async () => {}); expect(order).toEqual(['stop:sess-1', 'check-stopped']); });
+            await act(async () => {});
+            expect(order).toEqual(['stop:sess-1', 'check-stopped']);
+            return;
+        }
+        if (asksAgain) {
+            await vi.waitFor(async () => { await act(async () => {}); expect(sheet.getTextContent()).toContain('3 files with changes'); });
+            expect(order).toEqual(['stop:sess-1', 'check-stopped']);
+            expect(close).not.toHaveBeenCalled();
+            await act(async () => { sheet.pressByTestId('machine-storage-review-confirm'); });
+        }
         await act(async () => { await vi.waitFor(() => expect(close).toHaveBeenCalled()); });
         expect(order).toEqual(['stop:sess-1', 'check-stopped', 'move']);
         expect(resolveSessionAutoResumeAdmissionV1({ metadata: readSessionOwnerMetadataView(storage.getState().sessions['sess-1']),
