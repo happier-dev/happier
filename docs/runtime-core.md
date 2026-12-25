@@ -1791,7 +1791,9 @@ A terminal that ends before publication, because the person quit or continued in
 the app before the first message, has no conversation to follow and keeps its own
 result. Session retirement before publication fails admission closed. A refused
 follow binding stops the launched terminal through its existing cancellation
-signal; waiting for identity adds no timer.
+signal; waiting for identity adds no timer. The follow of a hosted Session starts
+once the Home has stored that identity, because the daemon admits it by the stored
+Session.
 
 If the Home is away when a fresh terminal's follow binds, the terminal stays open.
 The committed-rows read waits for the Session's next connection

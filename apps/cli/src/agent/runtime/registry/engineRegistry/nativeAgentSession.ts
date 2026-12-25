@@ -2698,6 +2698,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     if (target.status === 'unavailable') return target;
                     // Home answers here; record an identity it was away for.
                     recordIdentity(request.providerSessionId);
+                    // The follow is admitted by the identity Home stored for this Session, which is still being
+                    // written when the terminal reports it. A linked Session already carries its identity.
+                    if (boundExternalSessionSource?.remoteSessionId !== request.providerSessionId) {
+                        await hostRuntimeParams.waitForProviderSessionIdPublication?.(request.providerSessionId, request.signal);
+                    }
                     return await configuredExternalSessions
                         .followTranscript(
                             target,
@@ -3260,7 +3265,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         if (!terminalTranscriptFollowService) {
                             throw new HostTerminalTranscriptFollowAdmissionError('plugin_external_follow_unavailable', 'bind', false);
                         }
-                        await hostRuntimeParams.waitForProviderSessionIdPublication?.(request.providerSessionId, signal);
                         const result = await terminalTranscriptFollowService.bindProviderSession({
                             agentId: identity.agentId,
                             providerSessionId: request.providerSessionId,

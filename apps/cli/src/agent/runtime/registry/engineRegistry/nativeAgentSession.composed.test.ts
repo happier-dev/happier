@@ -16587,6 +16587,8 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         externalSessionProviderOps?: BackendExecutionSurfaces['externalSession'];
         /** Canonical `externalSessionV1` link authority already on the Session. */
         linkedExternalSession?: Readonly<Record<string, unknown>>;
+        /** Settles once Home has stored the native identity. */
+        waitForSavedIdentity?: () => Promise<void>;
         /** Exact-generation physical follow for a resolved configured target. */
         externalSessionFollow?: (request: Readonly<{
             ref: Readonly<{ agentId: string; sourceId: string; remoteSessionId: string }>;
@@ -16775,6 +16777,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
             runWithTerminalModelSelection,
+            ...(options.waitForSavedIdentity ? { waitForProviderSessionIdPublication: options.waitForSavedIdentity } : {}),
         } as never);
         const modeLoop = (await created.prepareStartupPresentation?.())?.terminalRemoteModeLoop
             ?? created.terminalRemoteModeLoop;
@@ -17091,8 +17094,15 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         const validateSource = vi.fn<NonNullable<NonNullable<BackendExecutionSurfaces['externalSession']>['validateSource']>>(
             async ({ source }) => ({ ok: true as const, source }),
         );
+        // Home reads the followed conversation's identity from the Session it
+        // stored; on a busy computer that write is still under way here.
+        let identitySaved = false;
         const harness = await createTerminalFollowHarness({
             agentId: 'acme-demand-created-source-agent',
+            waitForSavedIdentity: async () => {
+                await new Promise<void>(resolve => setTimeout(resolve, 20));
+                identitySaved = true;
+            },
             configuredSources: [{
                 sourceKind: 'terminal',
                 terminalFollow: { userRowClassification: 'explicitV1' },
@@ -17118,11 +17128,11 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             providerSessionFollow: async () => {
                 throw new Error('Configured follow must use its exact source');
             },
-            externalSessionFollow: async () => ({
+            externalSessionFollow: async () => identitySaved ? {
                 status: 'following' as const,
                 startingCursor: 'cursor-demand',
                 subscription: { dispose: async () => undefined },
-            }),
+            } : { status: 'unavailable' as const, code: 'invalid_request' },
             launch: async () => ({ type: 'control_returned' as const, reason: 'pending_input' as const }),
         });
         const sourceMaterializationsBeforeDemand = validateSource.mock.calls.length;
