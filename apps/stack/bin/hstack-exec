@@ -286,7 +286,7 @@ probe_worker() { # caller size docker|- places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
-  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
+  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs 20"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
   [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return

@@ -442,7 +442,7 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   t.after(() => first.kill());
   while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of disk free, needs 20/);
+  assert.match(second.stderr, /w: 19 GB of disk left \(23 free, less what runs that just started will write\), needs 20/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
   // Runs that name their tests write less, so less is kept for them.
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 6', 'a.test.mjs');
@@ -470,7 +470,7 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   t.after(() => waiting.kill());
   let said = '';
   await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/taken: .*\n/.test(said)) resolve(); }));
-  assert.match(said, /full: 19 GB of disk free, needs 20\n/);
+  assert.match(said, /full: 19 GB of disk left \(19 free, .*\), needs 20\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
   // When a reason changes, it says so again; other numbers alone are no news.
