@@ -171,7 +171,7 @@ describe('Session access exact Account transport', () => {
         let repeatedItemCount = 1;
         let activeRecordReads = 0;
         let maximumActiveRecordReads = 0;
-        let recordPresent = true;
+        let firstRecordResponse: (() => Response) | undefined;
         let mode: 'plain' | 'encrypted' = 'plain';
         let current = true;
         env.request.mockImplementation(async (url) => {
@@ -219,10 +219,11 @@ describe('Session access exact Account transport', () => {
                 await Promise.resolve();
                 activeRecordReads--;
                 const localId = address.searchParams.get('localId');
-                return new Response(JSON.stringify({ record: recordPresent ? {
+                if (localId === 'visual' && firstRecordResponse) return firstRecordResponse();
+                return new Response(JSON.stringify({ record: {
                     id: `row-${localId}`, revision: recordRevision, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
                     content: { t: 'plain', v: storedItem }, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
-                } : null }));
+                } }));
             }
             throw new Error(`Unexpected public consequence request ${address.pathname}`);
         });
@@ -304,10 +305,26 @@ describe('Session access exact Account transport', () => {
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 1, networkVisualCount: 1 });
         recordRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
-        recordPresent = false;
-        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
-        recordPresent = true;
-        recordRevision = revision; mode = 'encrypted';
+        // Removed and published again under the same ID: a new record, shown only at its own place.
+        repeated = true;
+        recordRevision = repeatedRevision = 'ssr1.AAAACHN5c3JlY18yAAAAAg';
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'ready', visualCount: 1, networkVisualCount: 1 });
+        recordRevision = repeatedRevision = revision;
+        repeatedItemId = 'second-visual';
+        storedItem = { ...item, source: { ...item.source,
+            requestedCapabilities: { networkOrigins: ['https://data.example'] } } };
+        firstRecordResponse = () => Response.json({ record: null });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({ status: 'ready',
+            visualCount: 1, networkVisualCount: 1, policies: [{ network: 'origins', networkOrigins: ['https://data.example'] }] });
+        firstRecordResponse = () => Response.json({ code: 'plugin_session_not_found' }, { status: 404 });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({ status: 'unavailable' });
+        firstRecordResponse = () => Response.json({ record: {
+            id: 'row-visual', revision, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'visual' },
+            content: { t: 'plain', v: {} }, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+        } });
+        await expect(client.readPublicVisualNetworkConsequence()).resolves.toEqual({ status: 'unavailable' });
+        firstRecordResponse = undefined;
+        mode = 'encrypted';
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });
         current = false;
         await expect(client.readPublicVisualNetworkConsequence()).resolves.toMatchObject({ status: 'unavailable' });

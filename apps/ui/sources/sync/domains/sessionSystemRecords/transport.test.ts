@@ -140,7 +140,7 @@ describe('strict host System Record transport', () => {
         let response = new Response(JSON.stringify({ record: null }));
         // Fetch is the network boundary; the transport and strict parsers remain real.
         const transport = createSessionSystemRecordTransport({ scope, request: async () => response });
-        expect(await transport.read(session, address)).toEqual({ status: 'not_found' });
+        expect(await transport.read(session, address)).toEqual({ status: 'not_found', recordAbsent: true });
         response = new Response(JSON.stringify({ error: 'denied', code: 'plugin_session_record_forbidden' }), { status: 403 });
         expect(await transport.read(session, address)).toEqual({ status: 'forbidden' });
         response = new Response(JSON.stringify({ error: 'disabled', code: 'plugin_session_record_feature_disabled' }), { status: 404 });

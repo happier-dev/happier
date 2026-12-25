@@ -10,7 +10,8 @@ import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/
 
 export type SessionSystemRecordFetchResult<T> =
     | Readonly<{ status: 'ok'; value: T }>
-    | Readonly<{ status: Exclude<SessionBoardSimpleFailureCodeV1, 'server_error'> | 'feature_disabled' }>
+    | Readonly<{ status: Exclude<SessionBoardSimpleFailureCodeV1, 'server_error' | 'not_found'> | 'feature_disabled' }>
+    | Readonly<{ status: 'not_found'; recordAbsent?: true }>
     | Readonly<{ status: 'server_error'; retryable: boolean }>;
 export type SessionSystemRecordTransportOptions = Readonly<{
     scope: ServerAccountScope;
@@ -86,7 +87,8 @@ export function createSessionSystemRecordTransport(options: SessionSystemRecordT
             const parsed = SessionSystemRecordStoredReadResponseSchema.safeParse(result.value);
             if (!parsed.success) return { status: 'invalid_response' };
             const record = parsed.data.record;
-            if (!record) return { status: 'not_found' };
+            // Only a successful exact read can establish that the record is absent.
+            if (!record) return { status: 'not_found', recordAbsent: true };
             if (record.address.owner !== 'host' || record.address.namespace !== address.namespace || record.address.kind !== address.kind || record.address.localId !== address.localId) return { status: 'invalid_response' };
             return { status: 'ok', value: record };
         },

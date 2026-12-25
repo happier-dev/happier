@@ -5,12 +5,12 @@ import { readSessionTranscriptSurfaceItemReferencesV1 } from '@happier-dev/proto
 import type { UiSurfaceNetworkPolicyV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { isWidgetDefinitionPubliclyRenderableV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
-import { SESSION_BOARD_GET_MAX_LIMIT_V1, SessionBoardGetResultV1Schema } from '@happier-dev/protocol/sessions/board/actions';
+import { SESSION_BOARD_GET_MAX_LIMIT_V1 } from '@happier-dev/protocol/sessions/board/actions';
 import { readSessionVisualCapabilitiesV1 } from '@happier-dev/protocol/sessions/board';
-import { isSessionSystemRecordRevisionAtLeastAcknowledged } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRevision';
+import { isSessionSystemRecordRevisionAtLeastAcknowledged, parseSessionSystemRecordRevision } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRevision';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createSessionSystemRecordRepository } from '@/sync/domains/sessionSystemRecords/repository';
-import { createSessionBoardActionAdapter } from './sessionBoardActions';
+import { openSessionSurfaceItemRecord } from '@/sync/domains/sessionSystemRecords/codec';
+import { createSessionSystemRecordTransport } from '@/sync/domains/sessionSystemRecords/transport';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -90,61 +90,53 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                 beforeSeq = page.nextBeforeSeq;
             }
             const projection = readPublishedSessionVisualMessages(messages);
-            const items = new Map<string, Readonly<{ reference: NonNullable<ReturnType<typeof readSessionTranscriptSurfaceItemReferencesV1>>[number]; occurrences: number }>>();
-            let visualCount = 0;
+            // Every acknowledgement of an item; one published again after its removal has a new record identity.
+            const items = new Map<string, unknown[]>();
             for (const message of messages) {
                 const references = readSessionTranscriptSurfaceItemReferencesV1(message.reference) ?? [];
                 for (const visual of projection.get(message.id) ?? []) if (visual.status === 'available') {
                     const reference = references[visual.referenceIndex];
                     if (!reference) return { status: 'unavailable' as const };
-                    const previous = items.get(reference.itemId);
-                    let latestReference = reference;
-                    if (previous) {
-                        if (isSessionSystemRecordRevisionAtLeastAcknowledged(previous.reference.itemRevision, reference.itemRevision)) {
-                            latestReference = previous.reference;
-                        } else if (!isSessionSystemRecordRevisionAtLeastAcknowledged(reference.itemRevision, previous.reference.itemRevision)) {
-                            return { status: 'unavailable' as const };
-                        }
-                    }
-                    items.set(reference.itemId, { reference: latestReference, occurrences: (previous?.occurrences ?? 0) + 1 });
-                    visualCount++;
+                    items.set(reference.itemId, [...items.get(reference.itemId) ?? [], reference.itemRevision]);
                 }
             }
-            const repository = createSessionSystemRecordRepository({ scope: authority.scope, request: authority.request });
-            try {
-                const board = createSessionBoardActionAdapter({ scope: authority.scope,
-                    session: { serverId: authority.scope.serverId, sessionId: options.sessionId }, request: authority.request,
-                    repository, contentContext, capabilities: { readTranscript: true, editSessionRecords: false }, ownsSession: false, boardEnabled: false });
-                const policies: UiSurfaceNetworkPolicyV1[] = [];
-                let networkVisualCount = 0;
-                const referencedItems = [...items.values()];
-                // Exact reads share the Board Action's existing item/page bound.
-                for (let offset = 0; offset < referencedItems.length; offset += SESSION_BOARD_GET_MAX_LIMIT_V1) {
-                    const batch = referencedItems.slice(offset, offset + SESSION_BOARD_GET_MAX_LIMIT_V1);
-                    assertCurrent();
-                    const read = await board({ actionId: 'session.board.get', input: {
-                        sessionId: options.sessionId, itemIds: batch.map(({ reference }) => reference.itemId),
-                    },
-                        context: { serverId: authority.scope.serverId }, signal });
-                    assertCurrent();
-                    const parsed = SessionBoardGetResultV1Schema.safeParse(read);
-                    if (!parsed.success || parsed.data.incomplete || parsed.data.sessionId !== options.sessionId
-                        || parsed.data.serverId !== authority.scope.serverId || !parsed.data.capabilities.readTranscript) return { status: 'unavailable' as const };
-                    const rowsById = new Map(parsed.data.items.map(row => [row.itemId, row]));
-                    for (const { reference, occurrences } of batch) {
-                        const row = rowsById.get(reference.itemId);
-                        if (!row?.item || !isSessionSystemRecordRevisionAtLeastAcknowledged(row.revision, reference.itemRevision)) return { status: 'unavailable' as const };
-                        if (row.item.destination !== 'transcript' && row.item.destination !== 'both') return { status: 'unavailable' as const };
-                        const policy = publicItemNetwork(row.item);
-                        if (policy && policy.network !== 'none') {
-                            networkVisualCount += occurrences;
-                            if (!policies.some(existing => JSON.stringify(existing) === JSON.stringify(policy))) policies.push(policy);
-                        }
+            const records = createSessionSystemRecordTransport({ scope: authority.scope, request: authority.request });
+            const address = { serverId: authority.scope.serverId, sessionId: options.sessionId };
+            const policies: UiSurfaceNetworkPolicyV1[] = [];
+            let visualCount = 0;
+            let networkVisualCount = 0;
+            const referencedItems = [...items];
+            // Keep the existing parallel read batch size for addressed Board items.
+            for (let offset = 0; offset < referencedItems.length; offset += SESSION_BOARD_GET_MAX_LIMIT_V1) {
+                const batch = referencedItems.slice(offset, offset + SESSION_BOARD_GET_MAX_LIMIT_V1);
+                assertCurrent();
+                const reads = await Promise.all(batch.map(([itemId]) => records.read(address,
+                    { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId }, signal)));
+                assertCurrent();
+                const opened = await Promise.all(reads.map(read => read.status === 'ok'
+                    ? openSessionSurfaceItemRecord(read.value, contentContext) : null));
+                assertCurrent();
+                for (const [index, [, revisions]] of batch.entries()) {
+                    const read = reads[index]!;
+                    if (read.status === 'not_found' && read.recordAbsent) continue;
+                    const item = opened[index];
+                    if (read.status !== 'ok' || item?.status !== 'ready') return { status: 'unavailable' as const };
+                    // The public page shows this record only where the acknowledgement names it.
+                    const recordId = parseSessionSystemRecordRevision(read.value.revision)?.id;
+                    const shown = revisions.filter(revision => parseSessionSystemRecordRevision(revision)?.id === recordId);
+                    if (shown.length === 0 || !shown.every(revision =>
+                        isSessionSystemRecordRevisionAtLeastAcknowledged(read.value.revision, revision))) return { status: 'unavailable' as const };
+                    const occurrences = shown.length;
+                    if (item.value.destination !== 'transcript' && item.value.destination !== 'both') return { status: 'unavailable' as const };
+                    visualCount += occurrences;
+                    const policy = publicItemNetwork(item.value);
+                    if (policy && policy.network !== 'none') {
+                        networkVisualCount += occurrences;
+                        if (!policies.some(existing => JSON.stringify(existing) === JSON.stringify(policy))) policies.push(policy);
                     }
                 }
-                assertCurrent();
-                return { status: 'ready' as const, visualCount, networkVisualCount, policies };
-            } finally { repository.retire(); }
+            }
+            return { status: 'ready' as const, visualCount, networkVisualCount, policies };
         }));
     } catch { return { status: 'unavailable' }; }
 }
