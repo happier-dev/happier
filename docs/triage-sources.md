@@ -2002,8 +2002,10 @@ for reviews, single comments and replies. A forge supplies its Action input, its
 result schema and the wording only it has. When an answer leaves it open whether
 something was published, including one this build cannot read, the entry is read
 again and the control stays disabled until the entry is reopened. A refusal
-before sending does neither. After a complete success the step closes with its
-result beside the publish entry.
+because the entry changed reads it again too, so the open step shows the new
+commits and that they need a round first; any other refusal before sending does
+neither. After a complete success the step closes with its result beside the
+publish entry.
 
 Each finding shows the comment it posts, from the Protocol owner that builds the
 posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last

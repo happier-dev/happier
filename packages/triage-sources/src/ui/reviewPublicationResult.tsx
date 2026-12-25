@@ -65,6 +65,11 @@ function summaryLandedWithoutVerdict(publication: ReviewCommentPublicationResult
   return verdict !== null && verdict.kind !== 'published' && 'externalRef' in verdict && verdict.externalRef !== undefined;
 }
 
+/** The service answered that the entry is no longer what this page shows. */
+function refusedAsChanged(reason: string): boolean {
+  return ['base_advanced', 'head_advanced', 'start_advanced', 'state_changed'].includes(reason.replaceAll('-', '_'));
+}
+
 /**
  * The one answer, for every service, to "may this have changed the entry?" (then it is read again) and "must it be
  * reloaded before another press?" (then the control is held). An error may follow a dispatch, so it is read again;
@@ -77,8 +82,9 @@ export function triageReviewPublicationEffect(
     case 'none':
     case 'approval':
     case 'declined':
-    case 'notSent':
-    case 'rejected': return { mayHaveChanged: false, mustReload: false };
+    case 'notSent': return { mayHaveChanged: false, mustReload: false };
+    // Reading it again is what shows the new commits and what to do about them.
+    case 'rejected': return { mayHaveChanged: refusedAsChanged(reading.reason), mustReload: false };
     case 'failed': return { mayHaveChanged: true, mustReload: false };
     case 'unknown':
     case 'unreadable': return { mayHaveChanged: true, mustReload: true };
@@ -105,16 +111,10 @@ function publishedCompletely(reading: ReviewPublicationReading): boolean {
 const KEY = 'plugins.triage.publication';
 
 function rejectionTitle(reason: string, forge: string, text: PluginTranslate): string {
-  switch (reason.replaceAll('-', '_')) {
-    case 'base_advanced':
-    case 'head_advanced':
-    case 'start_advanced':
-      return text(`${KEY}.rejected.changed`, 'Nothing was published because the pull request changed');
-    case 'unsupported_anchor':
-      return text(`${KEY}.rejected.anchor`, '{forge} cannot place one of these comments safely', { forge });
-    default:
-      return text(`${KEY}.rejected`, 'Nothing was published because the review no longer passed its preflight checks');
-  }
+  if (refusedAsChanged(reason)) return text(`${KEY}.rejected.changed`, 'Nothing was published because the pull request changed');
+  return reason.replaceAll('-', '_') === 'unsupported_anchor'
+    ? text(`${KEY}.rejected.anchor`, '{forge} cannot place one of these comments safely', { forge })
+    : text(`${KEY}.rejected`, 'Nothing was published because the review no longer passed its preflight checks');
 }
 
 type VerdictKind = ReviewCommentPublicationVerdictV1['kind'];
