@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 // The daemon's control route is another process; it answers with the real home preparation or a lent account's home.
 const daemon = vi.hoisted(() => ({
@@ -17,13 +18,16 @@ import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSession
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { configuration } from '@/configuration';
+import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
+import type { ExecutionRunProviderLaunchRequest } from './providerLaunch';
 
 const AGENTS = [['opencode', 'XDG_DATA_HOME'], ['codex', 'CODEX_HOME'], ['claude', 'CLAUDE_CONFIG_DIR']] as const;
 const OPENAI_CODEX_ACCOUNT_SERVICE_ID = 'happier.agent.codex/openai-codex';
@@ -55,7 +59,9 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-async function openRun(input: Readonly<{ agentId: string; computerOwner: string; encryptionMode?: 'plain' | 'e2ee'; lent?: true }>) {
+type RunInput = Readonly<{ agentId: string; computerOwner: string; encryptionMode?: 'plain' | 'e2ee'; lent?: true; ownProvider?: true }>;
+
+async function provisionRun(input: RunInput) {
   const { agentId } = input;
   const sessionId = `session-${agentId}-${input.computerOwner}-${input.encryptionMode}-${input.lent}`;
   const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId,
@@ -65,6 +71,7 @@ async function openRun(input: Readonly<{ agentId: string; computerOwner: string;
     machineAdmission: { custodianAccountId: input.computerOwner, role: 'use', encryptionMode: input.encryptionMode ?? 'plain' } });
   const stopped = new Error('Stopped at the Agent boundary');
   let launch: ReturnType<typeof buildLaunchEnvironment> | undefined;
+  let chosenProvider: ExecutionRunProviderLaunchRequest | undefined;
   const resolution = { backendId: agentId, agentId, provenance: 'first_party', backend: { id: agentId, agentId },
     agent: { id: agentId, provenance: 'first_party', catalogEntry: findCatalogEntry(agentId as CatalogAgentId) },
     engineAdapter: { runtimeCore: { createExecutionRunBackend(options: CreateCliExecutionRunBackendParams) {
@@ -72,14 +79,27 @@ async function openRun(input: Readonly<{ agentId: string; computerOwner: string;
       throw stopped;
     } } }, executionSurfaces: {}, diagnostics: [] };
   const run = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: configuration.happyHomeDir, scope: 'session_owned',
-    runId: `run-${sessionId}`, backendId: agentId, permissionMode: 'default', connectedServices: input.lent ? lentBindings : null,
+    runId: `run-${sessionId}`, backendId: agentId, permissionMode: 'default',
+    ...(input.ownProvider ? { backendTarget: { kind: 'builtInAgent', agentId }, modelSelection: ProviderBoundModelRefSchema.parse({
+      agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: 'pc_own', modelId: 'own-model' }),
+      resolveAccountSettingsSnapshot: Object.assign(async () => null, { admittedAccountScopeKey: 'account:guest' }),
+      // The daemon opens the chosen Provider.
+      providerLaunch: { prepareLaunch: async request => { chosenProvider = request; throw stopped; } } }
+      : { connectedServices: input.lent ? lentBindings : null }),
     start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
     engineRegistry: { resolveForBackendId: async () => resolution,
-      contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
-  await runInHostedSessionScope({ environment: { ...process.env,
+      contributions: input.ownProvider ? runtime.registry.contributes
+        : { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
+  const failure: unknown = await runInHostedSessionScope({ environment: { ...process.env,
     ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
     [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path } },
-  async () => { await expect(run.provisionRuntime()).rejects.toBe(stopped); });
+  async () => await run.provisionRuntime().then(() => null, (error: unknown) => error));
+  return { failure, stopped, launch, chosenProvider };
+}
+
+async function openRun(input: RunInput) {
+  const { failure, stopped, launch } = await provisionRun(input);
+  expect(failure).toBe(stopped);
   if (!launch) throw new Error('The Agent boundary was not reached');
   return launch.values;
 }
@@ -102,4 +122,38 @@ it.each(AGENTS)("starts %s in the ordinary home when the computer is the person'
 it("keeps a guest's background Run on the account lent to it", async () => {
   expect(await openRun({ agentId: 'codex', computerOwner: 'computer-owner', lent: true })).toMatchObject({ CODEX_HOME: '/lent-account/codex-home' });
   expect(daemon.prepare).toHaveBeenCalledTimes(1);
+});
+
+/** Only the Home's answers are made up: this person's Settings and their default account for one more purpose of Codex. */
+function answerAsHome(mode: 'plain' | 'e2ee') {
+  const scope = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: 'codex', contributions: runtime.registry.contributes })
+    ?.authorizedPurposes.find(({ serviceRefs }) => serviceRefs[0] && !serviceRefs[0].localId.startsWith('openai-codex'));
+  const service = scope?.serviceRefs[0];
+  if (!scope || !service) throw new Error('Codex declares no other purpose');
+  const home = vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v2/account/settings') return { status: 200,
+      data: { version: 7, content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: 'sealed' } } };
+    if (path.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, settingsVersion: 7,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain',
+      v: { key: 'purposes', value: { v: 1, bindings: [{ purpose: scope.purpose, target: { kind: 'group', service, groupId: 'own-group' } }] } } } } };
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  onTestFinished(() => home.mockRestore());
+  return { [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'group', groupId: 'own-group' } };
+}
+
+it("starts a guest's background Run on the Provider they chose although their default accounts can't be read there", async () => {
+  answerAsHome('e2ee');
+  const { failure, stopped, chosenProvider } = await provisionRun({ agentId: 'codex', computerOwner: 'computer-owner', encryptionMode: 'e2ee', ownProvider: true });
+  expect(failure).toBe(stopped);
+  expect(chosenProvider?.connectedServices).toBeNull();
+});
+
+it('keeps the default accounts a plain guest has for other purposes beside the Provider they chose', async () => {
+  const defaults = answerAsHome('plain');
+  const { failure, stopped, chosenProvider } = await provisionRun({ agentId: 'codex', computerOwner: 'computer-owner', ownProvider: true });
+  expect(failure).toBe(stopped);
+  expect(chosenProvider?.connectedServices?.bindingsByServiceId).toMatchObject(defaults);
 });

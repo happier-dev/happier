@@ -1,7 +1,7 @@
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
-import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
 import type { AgentId } from '@happier-dev/agents';
@@ -33,6 +33,7 @@ import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -322,7 +323,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             const usesProviderAccount = opts.modelSelection && 'source' in opts.modelSelection;
             const connectedServicesSelection = usesProviderAccount
                 ? null
-                : await resolveConnectedServicesSelection(opts.connectedServices);
+                : await resolveConnectedServicesSelection(opts.connectedServices).catch(async (error: unknown) => {
+                    // An encrypted guest's default accounts can't be read there. A Provider they chose starts without them.
+                    if (error instanceof ConnectedServicesDefaultUnavailableError && error.catalogReason === 'encryption-material-unavailable'
+                        && !opts.connectedServicesDefaultServiceIds?.length && opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection)
+                        && await isSignedInOnAnotherPersonsComputer()) return null;
+                    throw error;
+                });
             const prepareRunTeamCredentialProviderBinding = opts.teamCredentialModel
                 ? opts.prepareRunTeamCredentialProviderBinding
                     ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
