@@ -187,15 +187,15 @@ describe('approved pairing link reveal', () => {
       await vi.waitFor(() =>
         expect(modal.boundary?.spies.show).toHaveBeenCalledOnce(),
       );
-      const shown = modal.boundary?.spies.show.mock.calls[0]?.[0] as {
-        props: { url: string };
-      };
-      expect(shown.props.url).toMatch(/pair/);
+      const props: unknown = modal.boundary?.spies.show.mock.calls[0]?.[0]?.props;
+      if (typeof props !== 'object' || props === null || !('url' in props) || typeof props.url !== 'string') {
+        throw new Error('Expected the pairing link in the shown modal');
+      }
+      const { url } = props;
+      expect(url).toMatch(/pair/);
       const requesterResult = await requested;
-      expect(JSON.stringify(requesterResult)).not.toContain(shown.props.url);
-      expect(home.artifacts(serverId).readPlainBody(artifactId)).not.toContain(
-        shown.props.url,
-      );
+      expect(JSON.stringify(requesterResult)).not.toContain(url);
+      expect(home.artifacts(serverId).readPlainBody(artifactId)).not.toContain(url);
       await hook.unmount();
     } finally {
       releaseStatus();
