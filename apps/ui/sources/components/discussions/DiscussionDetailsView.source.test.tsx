@@ -37,6 +37,8 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { t } = await import('@/text');
+const { Modal } = await import('@/modal');
+const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => {
@@ -45,6 +47,47 @@ afterEach(async () => {
     connection = undefined;
     await homes.reset();
     pushed.mockClear();
+});
+
+it('leaves the person in the list without an error when their removal is asked about and declined', async () => {
+    const serverUrl = 'https://discussion-remove-declined.test';
+    const serverIdentityId = 'srv_discussion_remove_declined';
+    const serverId = resolveServerProfileScopeIdForIdentifier(
+        await homes.addHome({ name: 'Review Home', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true }));
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, '/v1/discussions/committed-thread/participants', { body: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', participants: [],
+        grants: [{ principal: { kind: 'account', accountId: 'bob' }, accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 1, display: { name: 'Bob' } }],
+    }) });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', request: createSessionReadBatchFetchBoundary(homes.request) });
+    await prepareSessionDraftPersistenceStorage();
+    getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+        'discussion.access.grants.remove': { approvalRequiredSurfaces: ['ui'] },
+    } }) });
+    const created = await createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' }).create({
+        creationLocalId: 'remove-room', messageLocalId: 'remove-first', title: 'Release discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Hello.' }] } });
+    if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+    vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: created.value.discussion.id }} active /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release discussion'));
+    await screen.pressByTestIdAsync('discussion-participants-toggle');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bob'));
+    const bob = (kind: string) => screen.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+        && node.props.testID.includes(kind) && node.props.testID.endsWith('bob')).map(node => String(node.props.testID))[0];
+    if (!bob('-remove:')) await screen.pressByTestIdAsync(bob('-level:') ?? 'no-row-for-bob');
+    await screen.pressByTestIdAsync(bob('-remove:') ?? 'no-remove-for-bob');
+    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+    await flushHookEffects();
+    expect(homes.requests.some(request => request.path.includes('/access') && request.method !== 'GET')).toBe(false);
+    expect(screen.getTextContent()).toContain('Bob');
+    expect(bob('-retry:')).toBeUndefined();
 });
 
 it.each(['readable', 'deferred', 'alias', 'foreign_home', 'archived', 'missing', 'denied', 'key_unavailable', 'retired', 'phone'] as const)(

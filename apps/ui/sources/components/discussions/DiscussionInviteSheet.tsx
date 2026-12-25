@@ -246,6 +246,15 @@ function useDiscussionInviteController(
             issue: undefined,
           };
         }
+        // Asked first and declined, or still waiting for the answer: nothing changed, and nothing failed.
+        if (outcome?.kind === 'approval_request_created')
+          return {
+            ...previous,
+            operations,
+            issue: { code: outcome.kind, message: t('approvals.status.open'), retryable: false },
+          };
+        if (outcome?.kind === 'failed' && outcome.errorCode === 'approval_canceled')
+          return { ...previous, operations };
         return {
           ...previous,
           operations: {
