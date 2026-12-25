@@ -6,7 +6,7 @@ import { renderReportSnapshotHtml } from './reportHtmlRenderer';
 
 export type ReportSnapshotArtifactRenderResult =
   | Readonly<{ kind: 'rendered'; html: string; attachments: readonly NotificationAttachment[] }>
-  | Readonly<{ kind: 'unavailable'; errorCode: 'report_render_encryption_unsupported' | 'report_snapshot_unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; errorCode: 'report_render_disclosure_required' | 'report_snapshot_unavailable' }>;
 
 /**
  * Artifact access has already authorized and opened the bytes for the requester. The renderer only
@@ -17,7 +17,7 @@ export async function renderReportSnapshotArtifact(input: Readonly<{
   body: Uint8Array;
 }>): Promise<ReportSnapshotArtifactRenderResult> {
   if (input.encryptionMode !== 'plain') {
-    return { kind: 'unavailable', errorCode: 'report_render_encryption_unsupported' };
+    return { kind: 'unavailable', errorCode: 'report_render_disclosure_required' };
   }
   try {
     const envelope = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(input.body));

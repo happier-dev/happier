@@ -231,7 +231,7 @@ async function executeBoundHomeDomainAction(
                 ...internalHeaders,
                 ...(bound.body !== undefined ? { "content-type": "application/json" } : {}),
             },
-            ...(bound.body !== undefined ? { payload: bound.body } : {}),
+            ...(bound.body !== undefined ? { payload: JSON.stringify(bound.body) } : {}),
         }),
     );
     const parsedBody = injected.body.length > 0 ? tryParseJson(injected.body) : null;

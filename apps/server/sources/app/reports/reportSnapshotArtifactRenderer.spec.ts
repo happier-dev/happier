@@ -29,6 +29,6 @@ it('renders exactly one plain Artifact snapshot and refuses encrypted Artifact b
     kind: 'rendered', html: expect.stringContaining('Sales'), attachments: [expect.objectContaining({ cid: 'board-report-chart.png', mime: 'image/png' })],
   });
   await expect(renderReportSnapshotArtifact({ encryptionMode: 'e2ee', body: new Uint8Array([1, 2, 3]) })).resolves.toEqual({
-    kind: 'unavailable', errorCode: 'report_render_encryption_unsupported',
+    kind: 'unavailable', errorCode: 'report_render_disclosure_required',
   });
 });

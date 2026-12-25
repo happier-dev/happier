@@ -10,6 +10,7 @@ import { readPlansConfig } from '@/app/plans/plansConfig';
 import { openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { isBackupVaultInReadGraceInTx, markBackupVaultAttachedInTx, readBackupVaultPrefixInTx } from './lifecycle';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 
 import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
@@ -39,7 +40,8 @@ const RequestSchema = z.union([
 export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }>): void {
     app.post('/v1/account/backup-vault/preview-consent', {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { body: HostedTermsAcceptanceSchema, response: { 200: BackupVaultPreviewConsentSchema } },
+        schema: { body: HostedTermsAcceptanceSchema, response: { 200: BackupVaultPreviewConsentSchema,
+            403: AccountRouteAuthenticationForbiddenResponseSchema, 503: z.looseObject({ error: z.string() }) } },
     }, async (request, reply) => {
         if (request.authAuthority !== 'present_user') return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         const key = readPreviewConsentKeys(deps.env)?.active ?? readLegacyServerMasterSecret(deps.env);

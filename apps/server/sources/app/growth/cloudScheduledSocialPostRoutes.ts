@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 
 import type { Fastify } from '@/app/api/types';
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
 import { createHostedGrowthStore, type CloudScheduledSocialPost } from './growthStore';
 
 const postParams = z.strictObject({ scheduledPostId: z.string().min(1) });
@@ -60,13 +61,14 @@ export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
                 : created.error === 'scheduled_occurrence_mismatch' ? 400 : 409;
             return reply.code(status).send({ error: created.error });
         }
-        return reply.code(201).send({ value, revision: created.revision });
+        return reply.code(201).send(admitResponse(SocialScheduledPostRowWireV1Schema, { value, revision: created.revision }));
     });
 
     app.get(base, {
         preHandler: app.authenticate,
         schema: { querystring: listQuery, response: { 200: SocialScheduledPostListWireV1Schema } },
-    }, async request => createHostedGrowthStore(request.userId).listScheduledSocialPosts(request.query));
+    }, async request => admitResponse(SocialScheduledPostListWireV1Schema,
+        await createHostedGrowthStore(request.userId).listScheduledSocialPosts(request.query)));
 
     app.get(`${base}/:scheduledPostId`, {
         preHandler: app.authenticate,
@@ -75,7 +77,7 @@ export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
         } },
     }, async (request, reply) => {
         const row = await createHostedGrowthStore(request.userId).readScheduledSocialPost(request.params.scheduledPostId);
-        return row ? reply.code(200).send(row) : reply.code(404).send({ error: 'scheduled_post_not_found' });
+        return row ? reply.code(200).send(admitResponse(SocialScheduledPostRowWireV1Schema, row)) : reply.code(404).send({ error: 'scheduled_post_not_found' });
     });
 
     app.put(`${base}/:scheduledPostId`, {
@@ -90,7 +92,7 @@ export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
             return reply.code(400).send({ error: 'scheduled_occurrence_mismatch' });
         }
         const result = await createHostedGrowthStore(request.userId).putAuthoringScheduledSocialPost(value, request.body.expectedRevision);
-        return result.ok ? reply.code(200).send({ value, revision: result.revision })
+        return result.ok ? reply.code(200).send(admitResponse(SocialScheduledPostRowWireV1Schema, { value, revision: result.revision }))
             : reply.code(result.error === 'scheduled_occurrence_mismatch' ? 400 : 409).send({ error: result.error });
     });
 
