@@ -2,6 +2,7 @@ import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readProjectDefinitionFile } from './nativeDefinitionFiles';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
+import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { ProjectDetectedApplicationV1Schema, type ProjectDetectedApplicationV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
@@ -110,7 +111,9 @@ type DiscoveryEntries = Awaited<ReturnType<ReturnType<typeof currentWorkspaceSou
 /**
  * Shared passive inventory walk; never follows directory symlinks or traverses dependency/build output.
  * Inside a repository, paths its SCM ignores (Git's standard exclude sources, with tracked
- * force-added files kept) are not opened. A folder with no repository keeps the full walk.
+ * force-added files kept) are not opened. A folder with no repository keeps the full walk, except the
+ * person's home folder and what lies above it: a Session often runs there, but everything the person
+ * keeps isn't one project, and walking it takes minutes. Only the folder's own files count.
  */
 async function walkNativeDiscovery(root: string | readonly string[], options: Readonly<{ scmRegistry?: ScmBackendRegistry }> | undefined,
     onDirectory: (directory: string, entries: DiscoveryEntries, isIgnored: (name: string) => boolean) => Promise<void>): Promise<void> {
@@ -124,6 +127,7 @@ async function walkNativeDiscovery(root: string | readonly string[], options: Re
         const entries = await currentWorkspaceSource().readdir(directory).catch(() => null);
         const child = (name: string) => relativePath ? `${relativePath}/${name}` : name;
         await onDirectory(directory, entries, name => ignored.has(child(name)));
+        if (relativePath === '' && isCanonicalAbsolutePathInsideRoot(identity, resolveHomeDirFromEnvironment())) return;
         for (const entry of entries ?? []) {
             if (entry.isDirectory() && isNativePackageDiscoveryDirectory(entry.name) && !ignored.has(child(entry.name))) {
                 const childDirectory = join(directory, entry.name);

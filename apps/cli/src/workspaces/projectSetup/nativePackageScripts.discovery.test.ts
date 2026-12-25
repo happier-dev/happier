@@ -51,3 +51,22 @@ it('retains only input-root identities while scanning overlapping native package
         await rm(outside, { recursive: true, force: true });
     }
 });
+
+it('reads only the own files of the home folder and of folders above it, and still walks a project inside', async () => {
+    const above = await mkdtemp(join(tmpdir(), 'happier-package-home-'));
+    const home = join(above, 'person');
+    const project = join(home, 'shop');
+    const nested = join(project, 'packages', 'web');
+    try {
+        await mkdir(nested, { recursive: true });
+        for (const directory of [above, home, project, nested]) await writeFile(join(directory, 'package.json'), '{}');
+        vi.stubEnv('HOME', home);
+        vi.stubEnv('USERPROFILE', home);
+        expect(await collectNativePackageDirectories(home)).toEqual([home]);
+        expect(await collectNativePackageDirectories(above)).toEqual([above]);
+        expect(await collectNativePackageDirectories([home, project])).toEqual([home, project, nested]);
+    } finally {
+        vi.unstubAllEnvs();
+        await rm(above, { recursive: true, force: true });
+    }
+});
