@@ -493,7 +493,7 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         const [otherHome, replacedHome] = boundary.serverIds as [string, string, string];
         const oldAccountId = boundary.accountId(replacedHome);
         const screen = await mount(homes(otherHome, replacedHome));
-        let pending: Promise<void> | undefined;
+        let pending: Promise<unknown> | undefined;
         try {
             await screen.ready(otherHome, replacedHome);
             const oldCursor = screen.state.current?.statesByServerId[replacedHome]?.nextCursor;

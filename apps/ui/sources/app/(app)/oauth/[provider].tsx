@@ -1385,7 +1385,8 @@ function OAuthProviderReturnBody() {
                                 // Welcome already offers every way in to the Home it shows, so a person who only cancelled goes back there.
                                 const startedOnWelcome = failure === 'cancelled' && /^\/(?:\?|$)/.test(retry.returnTo)
                                     && !auth.credentials && getServerProfileById(getActiveServerSnapshot().serverId)?.id === home.id;
-                                authenticationReturnTo = startedOnWelcome ? admitInternalRouteHref(retry.returnTo) : buildHomeRecoveryHref(retry);
+                                if (startedOnWelcome) authenticationReturnTo = admitInternalRouteHref(retry.returnTo);
+                                else authenticationReturnTo = buildHomeRecoveryHref(retry);
                                 if (failure !== 'cancelled') homeRetry = retry;
                             }
                         }
