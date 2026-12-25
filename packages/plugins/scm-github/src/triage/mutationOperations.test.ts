@@ -1983,8 +1983,7 @@ describe('GitHub pull-request review publication', () => {
     it('still crawls review comments when a verdict response accompanies reused reconcile entries', async () => {
       const stub = transportFor({
         reads: [pullRequestBody(), pullRequestBody()],
-        entryInstructions: ['reconcile'],
-        verdictInstruction: 'dispatch',
+        claimInstructions: { entries: ['reconcile'], verdict: 'dispatch' },
         write: json(reviewRecord(reviewBody), 200),
         reviewPublicationReads: [[reviewRecord(reviewBody)]],
         reviewCommentPublicationReads: [[commentRecord(commentBody)]],

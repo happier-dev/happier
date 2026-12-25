@@ -129,9 +129,13 @@ function isGitExecutable(bin: string): boolean {
     return path.basename(bin).toLowerCase().replace(/\.exe$/, '') === 'git';
 }
 
-/** Git skips optional writes such as status stat refresh and keeps locks required by the command. */
+/**
+ * Git skips optional writes such as status stat refresh and keeps locks required by the command.
+ * A working-tree diff refreshes the index despite that option, so it is told not to.
+ */
 function scmProcessArgs({ bin, args }: ScmCommandInput): string[] {
-    return isGitExecutable(bin) ? ['--no-optional-locks', ...args] : args;
+    if (!isGitExecutable(bin)) return args;
+    return ['--no-optional-locks', ...(args[0] === 'diff' ? ['-c', 'diff.autoRefreshIndex=false'] : []), ...args];
 }
 
 const scmCommandRunner = new AsyncLocalStorage<Readonly<{ runner: ScmCommandRunner; requester: boolean }>>();

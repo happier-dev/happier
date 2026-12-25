@@ -140,6 +140,22 @@ const probeScmExecutableAvailable: typeof probeCanonicalScmExecutableAvailable =
         } finally { rmSync(cwd, { recursive: true, force: true }); }
     });
 
+    it('reads a working-tree diff without writing the index or naming a file that only looks changed', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-diff-index-'));
+        try {
+            initRepo(cwd);
+            const index = join(cwd, '.git', 'index');
+            const originalIndex = readFileSync(index);
+            // Git rewrites the index when a tracked file has new times and the same content.
+            utimesSync(join(cwd, 'a.txt'), 946684800, 946684800);
+
+            for (const args of [['diff'], ['diff', '--numstat', '-z'], ['diff', 'HEAD', '--']]) {
+                expect(await runScmCommand({ bin: 'git', cwd, args })).toMatchObject({ success: true, stdout: '' });
+                expect(readFileSync(index).equals(originalIndex)).toBe(true);
+            }
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
 describe('runScmCommand output limits', () => {
     it('pushes with the invoking hosted Session global Git configuration', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happier-scm-session-push-'));

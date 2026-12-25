@@ -118,7 +118,7 @@ describe('gitCheckpointAdapter runtime services', () => {
                 baseRefSource: 'message_start', attributionScope: 'unknown' });
             expect(result.success).toBe(true);
             if (!result.success) throw new Error(result.error);
-            const diffs = vi.mocked(spawn).mock.calls.filter(([, args]) => Array.isArray(args) && args[0] === 'diff');
+            const diffs = vi.mocked(spawn).mock.calls.filter(([, args]) => Array.isArray(args) && args.includes('diff'));
             expect(diffs).toHaveLength(1);
             expect(result.contentConfidence).toBe('exact');
             expect(result.files).toHaveLength(paths.length);
@@ -132,15 +132,16 @@ describe('gitCheckpointAdapter runtime services', () => {
             const empty = await gitCheckpointAdapter.diff({ context, baseRef: refs.messageStart, finalRef: refs.messageStart,
                 baseRefSource: 'message_start', attributionScope: 'unknown' });
             expect(empty).toMatchObject({ success: true, files: [], contentConfidence: 'exact' });
-            expect(vi.mocked(spawn).mock.calls.filter(([, args]) => Array.isArray(args) && args[0] === 'diff')).toHaveLength(1);
+            // The same endpoint twice has no changes, so Git isn't asked.
+            expect(vi.mocked(spawn).mock.calls.filter(([, args]) => Array.isArray(args) && args.includes('diff'))).toHaveLength(0);
 
             // Make only the external patch command fail; inventory still comes
             // from real Git and must remain visible with honest missing evidence.
             vi.mocked(spawn).mockImplementation((...args) => {
                 const [command, commandArgs, options] = args;
                 if (options?.cwd === repoRoot && Array.isArray(commandArgs)
-                    && commandArgs[0] === 'diff' && commandArgs.includes('--patch')) {
-                    return spawnImplementation(command, [commandArgs[0], '--happier-invalid-patch-option', ...commandArgs.slice(1)], options);
+                    && commandArgs.includes('diff') && commandArgs.includes('--patch')) {
+                    return spawnImplementation(command, commandArgs.flatMap(arg => arg === 'diff' ? [arg, '--happier-invalid-patch-option'] : [arg]), options);
                 }
                 return spawnImplementation(...args);
             });
