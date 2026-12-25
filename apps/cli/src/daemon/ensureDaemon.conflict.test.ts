@@ -1,5 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -27,6 +30,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
         'HAPPIER_WEBAPP_URL',
         'HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS',
         'HAPPIER_DAEMON_START_WAIT_POLL_MS',
+        'PATH',
     ]);
 
     beforeEach(() => {
@@ -225,47 +229,56 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
 
     it('logs installed background service conflicts to file instead of stdout when console output is muted', async () => {
         await withTempDir('happier-ensure-daemon-service-conflict-muted-', async (homeDir) => {
+            const happierHomeDir = join(homeDir, '.happier');
+            const binDir = join(homeDir, 'bin');
+            mkdirSync(binDir, { recursive: true });
+            writeFileSync(join(binDir, 'systemctl'), 'fixture', 'utf8');
+
             envScope.patch({
-                HAPPIER_HOME_DIR: homeDir,
+                HAPPIER_HOME_DIR: happierHomeDir,
+                HAPPIER_ACTIVE_SERVER_ID: 'cloud',
+                HAPPIER_SERVER_URL: 'https://api.happier.dev',
+                HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://api.happier.dev',
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
                 HAPPIER_DAEMON_STARTUP_SOURCE: '',
                 HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+                HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
+                HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir,
+                HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                PATH: process.env.PATH ? `${binDir}${delimiter}${process.env.PATH}` : binDir,
             });
             vi.resetModules();
-            vi.doMock('@/daemon/controlClient', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/daemon/controlClient')>();
-                return {
-                    ...actual,
-                    inspectDaemonRunningStateAndCleanupStaleState: vi.fn(async () => ({ status: 'not-running' as const })),
-                    isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
-                };
-            });
-            vi.doMock('@/daemon/ownership/daemonServiceInventory', async (importOriginal) => {
-                const actual = await importOriginal<typeof import('@/daemon/ownership/daemonServiceInventory')>();
-                return {
-                    ...actual,
-                    evaluateDaemonStartupServiceConflict: vi.fn(async () => ({
-                        kind: 'installed-background-service-conflict' as const,
-                        services: [{
-                            serverId: 'cloud',
-                            name: 'Cloud',
-                            relayUrl: 'https://cloud.example.test',
-                            installed: true,
-                            path: '/tmp/happier-daemon.service',
-                            platform: 'linux' as const,
-                            mode: 'user' as const,
-                            happierHomeDir: homeDir,
-                            releaseChannel: 'stable' as const,
-                            label: 'happier-daemon.service',
-                            targetMode: 'default-following' as const,
-                        }],
-                    })),
-                };
-            });
 
-            const [{ ensureDaemonRunningForSessionCommand }, { logger }] = await Promise.all([
+            const [
+                { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths },
+                { ensureDaemonRunningForSessionCommand },
+                { logger },
+            ] = await Promise.all([
+                import('@/daemon/service/cli'),
                 import('@/daemon/ensureDaemon'),
                 import('@/ui/logger'),
             ]);
+
+            const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
+            const paths = resolveDaemonServicePaths(runtime);
+            mkdirSync(dirname(paths.installedPath), { recursive: true });
+            writeFileSync(
+                paths.installedPath,
+                renderSystemdServiceUnit({
+                    description: 'Happier Daemon',
+                    execStart: ['/Users/tester/.happier/cli/current/happier', 'daemon', 'start-sync'],
+                    env: {
+                        HAPPIER_HOME_DIR: runtime.happierHomeDir,
+                        HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+                        HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                        HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+                    },
+                    wantedBy: 'default.target',
+                }),
+                'utf8',
+            );
 
             const output = captureConsoleText();
             const releaseConsole = logger.muteConsole('provider terminal');
@@ -283,6 +296,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
             expect(spawnDetachedDaemonStartSyncMock).not.toHaveBeenCalled();
             expect(output.text()).toBe('');
             expect(logText).toContain('A background service is already installed');
+            expect(logText).toContain(paths.installedPath);
             expect(logText).toContain('happier service start');
         });
     });
