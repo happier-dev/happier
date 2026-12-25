@@ -24,7 +24,7 @@ fn preserves_tls_failures_wrapped_by_the_connector() {
 #[tokio::test]
 async fn required_proxy_receives_the_exact_connect_authority_and_its_own_authorization() {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+    let proxy_uri: Uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_origin = format!("https://{}", upstream.local_addr().unwrap());
     let upstream_authority = upstream.local_addr().unwrap().to_string();
@@ -37,7 +37,9 @@ async fn required_proxy_receives_the_exact_connect_authority_and_its_own_authori
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth(),
         Arc::new(|_| Ok(())),
-        Some(HomeHttpsProxy { url: proxy_uri, authorization: Some(authorize_proxy) }),
+        Arc::new(move |_| Ok(Some(HomeHttpsProxy {
+            url: proxy_uri.clone(), authorization: Some(authorize_proxy.clone()),
+        }))),
     ).await.unwrap();
     let port = forwarder.port().unwrap();
     let (stop, current) = watch::channel(false);
@@ -64,6 +66,69 @@ async fn required_proxy_receives_the_exact_connect_authority_and_its_own_authori
     let mut response = String::new();
     local.read_to_string(&mut response).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+    assert!(response.contains("x-happier-home-client-certificate-failure: client_certificate_proxy_required"), "{response}");
+    stop.send(true).unwrap();
+    job.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn each_new_connection_takes_the_route_the_system_names_at_that_moment() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_uri: Uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+    let home = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home_authority = home.local_addr().unwrap().to_string();
+    let network = Arc::new(Mutex::new(Ok(Some(HomeHttpsProxy { url: proxy_uri, authorization: None }))));
+    let current_network = network.clone();
+    let forwarder = HomeHttpsForwarder::bind(
+        format!("https://{home_authority}").parse().unwrap(),
+        HeaderValue::from_static("test-capability"),
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth(),
+        Arc::new(|_| Ok(())),
+        Arc::new(move |_| current_network.lock().unwrap().clone()),
+    ).await.unwrap();
+    let port = forwarder.port().unwrap();
+    let (stop, current) = watch::channel(false);
+    let (closed, _) = oneshot::channel();
+    let job = tokio::spawn(forwarder.run(current, closed));
+    let ask = || async move {
+        let mut local = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        local.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nx-happier-home-client-certificate-admission: test-capability\r\nConnection: close\r\n\r\n").await.unwrap();
+        local
+    };
+
+    // The company network: the Home's TLS starts inside the proxy's tunnel.
+    let _through_proxy = ask().await;
+    tokio::select! {
+        connection = proxy.accept() => {
+            let (mut stream, _) = connection.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") { headers.push(stream.read_u8().await.unwrap()); }
+            assert!(headers.starts_with(format!("CONNECT {home_authority} HTTP/1.1\r\n").as_bytes()));
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 0x16, "expected the Home's TLS handshake");
+        }
+        _ = home.accept() => panic!("the required proxy was bypassed"),
+    }
+
+    // Another network without a proxy: the next connection goes straight to the Home.
+    *network.lock().unwrap() = Ok(None);
+    let _direct = ask().await;
+    tokio::select! {
+        connection = home.accept() => assert_eq!(connection.unwrap().0.read_u8().await.unwrap(), 0x16),
+        _ = proxy.accept() => panic!("a proxy of the previous network was used"),
+    }
+
+    // A proxy this App can't use is named, and nothing goes around it.
+    *network.lock().unwrap() = Err(());
+    let mut refused = ask().await;
+    let mut response = String::new();
+    tokio::select! {
+        read = refused.read_to_string(&mut response) => { read.unwrap(); }
+        _ = home.accept() => panic!("an unusable proxy was bypassed"),
+    }
     assert!(response.contains("x-happier-home-client-certificate-failure: client_certificate_proxy_required"), "{response}");
     stop.send(true).unwrap();
     job.await.unwrap().unwrap();

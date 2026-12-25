@@ -6,6 +6,8 @@ mod macos;
 mod windows;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple_proxy;
 
 use std::collections::HashMap;
 use std::io;
@@ -15,7 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use happier_iroh_core::home_https_forwarder::identity::{client_config, SignWithPlatform};
-use happier_iroh_core::home_https_forwarder::{HomeHttpsForwarder, HomeHttpsProxy, HomeHttpsUpstreamPool};
+use happier_iroh_core::home_https_forwarder::{
+    HomeHttpsForwarder, HomeHttpsProxy, HomeHttpsUpstreamPool, ResolveHomeHttpsProxy,
+};
 use http::{HeaderValue, Uri};
 use rustls::pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
@@ -88,6 +92,17 @@ impl std::fmt::Display for IdentityError {
 
 impl std::error::Error for IdentityError {}
 
+/// The proxy the operating system names for one address.
+#[cfg_attr(test, derive(Debug))]
+#[derive(Clone, PartialEq, Eq)]
+pub struct SystemHomeProxy {
+    pub url: String,
+    pub authorization: Option<String>,
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub use apple_proxy::resolve as resolve_system_home_proxy;
+
 pub struct ManagedHomeProxy<'a> {
     pub url: &'a str,
     pub authorization: Option<&'a str>,
@@ -101,7 +116,6 @@ struct ManagedBinding {
     proxy: Option<HomeHttpsProxy>,
 }
 
-type DirectRoute = dyn Fn(&Uri) -> bool + Send + Sync;
 type OnClose = dyn Fn(&str) + Send + Sync;
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
@@ -223,14 +237,15 @@ pub fn prepare_managed_home_https(
         }
         (current.sign)(scheme, transcript)
     });
-    start_binding(origin, identity, Arc::new(|_| true), Arc::new(|_| {}), Some(binding))
+    let proxy = binding.proxy.clone();
+    start_binding(origin, identity, Arc::new(move |_| Ok(proxy.clone())), Arc::new(|_| {}), Some(binding))
         .map_err(|code| match code {
             "client_certificate_expired" => IdentityError::Expired,
             _ => IdentityError::Unavailable,
         })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn resolve_proxy(proxy: ManagedHomeProxy<'_>) -> Result<HomeHttpsProxy, IdentityError> {
     let url = proxy.url.parse::<Uri>().map_err(|_| IdentityError::ProxyRequired)?;
     if !matches!(url.scheme_str(), Some("http" | "https"))
@@ -263,13 +278,18 @@ pub(crate) fn start(
     schemes: &[u16],
     expires_at_ms: u64,
     sign: Arc<SignWithPlatform>,
-    direct_route: Arc<DirectRoute>,
     on_close: Arc<OnClose>,
 ) -> Result<ForwarderMetadata, &'static str> {
     start_binding(
         origin.parse::<Uri>().map_err(|_| "client_certificate_unavailable")?,
         PlatformIdentity { chain, schemes: schemes.to_vec(), expires_at_ms, sign },
-        direct_route,
+        Arc::new(|address| {
+            let proxy = resolve_system_home_proxy(&address.to_string()).map_err(|_| ())?;
+            proxy.map(|proxy| resolve_proxy(ManagedHomeProxy {
+                url: &proxy.url,
+                authorization: proxy.authorization.as_deref(),
+            })).transpose().map_err(|_| ())
+        }),
         on_close,
         None,
     )
@@ -278,7 +298,7 @@ pub(crate) fn start(
 fn start_binding(
     origin: Uri,
     identity: PlatformIdentity,
-    direct_route: Arc<DirectRoute>,
+    resolve_proxy: Arc<ResolveHomeHttpsProxy>,
     on_close: Arc<OnClose>,
     managed: Option<ManagedBinding>,
 ) -> Result<ForwarderMetadata, &'static str> {
@@ -298,13 +318,11 @@ fn start_binding(
     let capability = URL_SAFE_NO_PAD.encode(random);
     let mut admission = HeaderValue::from_str(&capability).map_err(|_| "client_certificate_unavailable")?;
     admission.set_sensitive(true);
-    let admit_upstream = Arc::new(move |url: &Uri| {
+    let admit_upstream = Arc::new(move |_: &Uri| {
         if binding_expired(expires_at_ms) { return Err("client_certificate_expired"); }
-        if !direct_route(url) { return Err("client_certificate_proxy_required"); }
         Ok(())
     });
-    let proxy = managed.as_ref().and_then(|binding| binding.proxy.clone());
-    let listener = runtime().block_on(HomeHttpsForwarder::bind(origin, admission, config, admit_upstream, proxy))
+    let listener = runtime().block_on(HomeHttpsForwarder::bind(origin, admission, config, admit_upstream, resolve_proxy))
         .map_err(|_| "client_certificate_unavailable")?;
     let port = listener.port().map_err(|_| "client_certificate_unavailable")?;
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);

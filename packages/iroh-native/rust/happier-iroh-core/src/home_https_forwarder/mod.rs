@@ -24,7 +24,7 @@ use crate::stream::pump_bidirectional;
 
 pub mod identity;
 mod proxy;
-pub use proxy::HomeHttpsProxy;
+pub use proxy::{HomeHttpsProxy, ResolveHomeHttpsProxy};
 use proxy::{HomeHttpsConnector, ProxyConnectFailure};
 
 #[cfg(test)]
@@ -88,7 +88,7 @@ impl HomeHttpsForwarder {
         capability: HeaderValue,
         tls: rustls::ClientConfig,
         admit_upstream: Arc<AdmitUpstream>,
-        proxy: Option<HomeHttpsProxy>,
+        resolve_proxy: Arc<ResolveHomeHttpsProxy>,
     ) -> io::Result<Self> {
         if origin.scheme() != Some(&Scheme::HTTPS)
             || origin.authority().is_none_or(|authority| authority.as_str().contains('@'))
@@ -101,7 +101,7 @@ impl HomeHttpsForwarder {
             .with_tls_config(tls)
             .https_only()
             .enable_http1()
-            .wrap_connector(HomeHttpsConnector::new(proxy)?);
+            .wrap_connector(HomeHttpsConnector::new(resolve_proxy));
         let upstream = Arc::new(HomeHttpsUpstreamPool::new(connector));
         Ok(Self {
             listener,

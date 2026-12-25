@@ -310,7 +310,7 @@ the listed links first.
 
 ### Native app handoff
 
-In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests reached a certificate-enforcing gateway from both apps over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. The iOS development certificate transport was verified on a direct route and currently refuses a connection when the system requires a proxy. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
+In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests reached a certificate-enforcing gateway from both apps over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. iOS also follows the system's proxy, proxy script and exceptions, and never goes around a proxy it can't use. That was tested with the iOS simulator's network system, not yet in the app on a network that requires a proxy. SOCKS proxies aren't supported. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
 
 Use **Remove** on the saved Home's device certificate card to clear its certificate association. When signed in, your Action policy controls approval. When signed out, the App asks before removing the certificate.
 

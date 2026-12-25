@@ -43,7 +43,7 @@ struct Lease {
     scope: String,
     address: Url,
     reference: String,
-    proxy: Option<proxy::Proxy>,
+    proxy: Option<native::SystemHomeProxy>,
 }
 
 #[derive(Clone, Default)]
@@ -84,7 +84,7 @@ fn prepare(
     address: &Url,
     reference: &str,
     previous: Option<&str>,
-) -> Result<(ForwarderMetadata, Option<proxy::Proxy>), IdentityError> {
+) -> Result<(ForwarderMetadata, Option<native::SystemHomeProxy>), IdentityError> {
     if !exact_https_origin(address, origin) {
         return Err(IdentityError::Unavailable);
     }
@@ -93,7 +93,7 @@ fn prepare(
     let metadata = native::prepare_managed_home_https(
         &exact,
         reference,
-        proxy.as_ref().map(proxy::Proxy::as_native),
+        proxy.as_ref().map(proxy::as_native),
         previous,
     )?;
     Ok((metadata, proxy))

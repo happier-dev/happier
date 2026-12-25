@@ -1,26 +1,21 @@
 //! The protected transport uses the operating user's destination-specific proxy route.
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use base64::Engine;
-use happier_iroh_native::home_https::{IdentityError, ManagedHomeProxy};
+use happier_iroh_native::home_https::{IdentityError, ManagedHomeProxy, SystemHomeProxy};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Proxy {
-    url: String,
-    authorization: Option<String>,
-}
-
-impl Proxy {
-    pub(super) fn as_native(&self) -> ManagedHomeProxy<'_> {
-        ManagedHomeProxy {
-            url: &self.url,
-            authorization: self.authorization.as_deref(),
-        }
+pub(super) fn as_native(proxy: &SystemHomeProxy) -> ManagedHomeProxy<'_> {
+    ManagedHomeProxy {
+        url: &proxy.url,
+        authorization: proxy.authorization.as_deref(),
     }
 }
 
-fn parse_proxy(route: &str) -> Result<Option<Proxy>, IdentityError> {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn parse_proxy(route: &str) -> Result<Option<SystemHomeProxy>, IdentityError> {
     if route == "direct://" {
         return Ok(None);
     }
@@ -51,13 +46,19 @@ fn parse_proxy(route: &str) -> Result<Option<Proxy>, IdentityError> {
         .map_err(|_| IdentityError::ProxyRequired)?;
     url.set_username("")
         .map_err(|_| IdentityError::ProxyRequired)?;
-    Ok(Some(Proxy {
+    Ok(Some(SystemHomeProxy {
         url: url.into(),
         authorization,
     }))
 }
 
-pub(super) fn resolve(target: &Url) -> Result<Option<Proxy>, IdentityError> {
+#[cfg(target_os = "macos")]
+pub(super) fn resolve(target: &Url) -> Result<Option<SystemHomeProxy>, IdentityError> {
+    happier_iroh_native::home_https::resolve_system_home_proxy(target.as_str())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn resolve(target: &Url) -> Result<Option<SystemHomeProxy>, IdentityError> {
     parse_proxy(&resolve_system(target)?)
 }
 
@@ -73,12 +74,6 @@ fn resolve_system(target: &Url) -> Result<String, IdentityError> {
         .map(ToString::to_string)
         .ok_or(IdentityError::ProxyRequired)
 }
-
-#[cfg(target_os = "macos")]
-#[path = "proxy_macos.rs"]
-mod macos;
-#[cfg(target_os = "macos")]
-use macos::resolve_system;
 
 #[cfg(target_os = "windows")]
 #[path = "proxy_windows.rs"]

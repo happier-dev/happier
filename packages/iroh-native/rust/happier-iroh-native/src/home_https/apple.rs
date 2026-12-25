@@ -8,7 +8,6 @@ use serde_json::json;
 use crate::{c_request_string, parse_json, response};
 
 type Sign = extern "C" fn(*mut c_void, u16, *const u8, usize, *mut u8, usize) -> usize;
-type Direct = extern "C" fn(*const c_char) -> bool;
 type Close = extern "C" fn(*mut c_void, *const c_char);
 type Release = extern "C" fn(*mut c_void);
 
@@ -54,7 +53,6 @@ pub extern "C" fn happier_home_https_start(
     request: *const c_char,
     context: *mut c_void,
     sign: Sign,
-    direct: Direct,
     close: Close,
     release: Release,
 ) -> *mut c_char {
@@ -67,16 +65,13 @@ pub extern "C" fn happier_home_https_start(
             return json!({"status": "failed", "code": "client_certificate_unavailable"});
         };
         signer.signature_capacity = request.signature_capacity;
-        let route = Arc::new(move |url: &http::Uri| {
-            CString::new(url.to_string()).is_ok_and(|url| direct(url.as_ptr()))
-        });
         let signer = Arc::new(signer);
         let signing_owner = signer.clone();
         let sign = Arc::new(move |scheme, transcript: &[u8]| signing_owner.sign(scheme, transcript));
         let on_close = Arc::new(move |handle: &str| {
             if let Ok(handle) = CString::new(handle) { close(signer.context as *mut c_void, handle.as_ptr()); }
         });
-        match super::start(&request.origin, chain, &request.schemes, request.expires_at_ms, sign, route, on_close) {
+        match super::start(&request.origin, chain, &request.schemes, request.expires_at_ms, sign, on_close) {
             Ok(metadata) => json!(metadata),
             Err(code) => json!({"status": "failed", "code": code}),
         }

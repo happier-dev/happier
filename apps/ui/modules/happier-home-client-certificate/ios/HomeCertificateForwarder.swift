@@ -1,16 +1,14 @@
-import CFNetwork
 import Foundation
 import ObjectiveC
 
 private typealias SignCallback = @convention(c) (UnsafeMutableRawPointer, UInt16, UnsafePointer<UInt8>, Int, UnsafeMutablePointer<UInt8>, Int) -> Int
-private typealias DirectCallback = @convention(c) (UnsafePointer<CChar>) -> Bool
 private typealias CloseCallback = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>) -> Void
 private typealias ReleaseCallback = @convention(c) (UnsafeMutableRawPointer) -> Void
 
 @_silgen_name("happier_home_https_start")
 private func startNativeForwarder(
   _ request: UnsafePointer<CChar>, _ signer: UnsafeMutableRawPointer, _ sign: SignCallback,
-  _ direct: DirectCallback, _ close: CloseCallback, _ release: ReleaseCallback
+  _ close: CloseCallback, _ release: ReleaseCallback
 ) -> UnsafeMutablePointer<CChar>?
 
 @_silgen_name("happier_home_https_stop")
@@ -79,13 +77,6 @@ struct HomeCertificateForwarder {
               signature.count <= capacity else { return 0 }
         signature.copyBytes(to: output, count: signature.count)
         return signature.count
-      }, { raw in
-        guard let url = URL(string: String(cString: raw)),
-              let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
-              let proxies = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]]
-        else { return false }
-        let first = proxies.first?[kCFProxyTypeKey as String] as? String
-        return first == kCFProxyTypeNone as String
       }, { raw, handle in
         Unmanaged<SigningContext>.fromOpaque(raw).takeUnretainedValue().onClosed(String(cString: handle))
       }, { raw in
