@@ -72,7 +72,7 @@ test.describe('ui e2e: server override reachability', () => {
     };
     await reachHomeWelcome();
     await expect(page.getByTestId('welcome-primary-start')).toBeVisible({ timeout: 120_000 });
-    await expect(page.getByTestId('welcome-login-provider').first()).toBeVisible();
+    await expect(page.getByTestId('welcome-login-key-entry')).toBeVisible();
     await expect(page.getByTestId('welcome-auth-blocked-retry')).toHaveCount(0);
 
     // The persisted Home is already focused on reload. The supplied address
@@ -80,7 +80,7 @@ test.describe('ui e2e: server override reachability', () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await reachHomeWelcome();
     await expect(page.getByTestId('welcome-primary-start')).toBeVisible({ timeout: 120_000 });
-    await expect(page.getByTestId('welcome-login-provider').first()).toBeVisible();
+    await expect(page.getByTestId('welcome-login-key-entry')).toBeVisible();
     await expect(page.getByTestId('welcome-account-service-recovery')).toHaveCount(0);
   });
 });

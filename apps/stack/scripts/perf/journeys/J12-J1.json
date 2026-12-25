@@ -42,12 +42,12 @@
     {
       "op": "browser",
       "when": "cold",
-      "args": ["wait", "[data-testid=\"brand-hero-get-started\"], [data-testid=\"welcome-login-provider\"]"]
+      "args": ["wait", "[data-testid=\"brand-hero-get-started\"], [data-testid=\"welcome-login-key-entry\"]"]
     },
     {
       "op": "browser",
       "when": "cold",
-      "args": ["click", "[data-testid=\"brand-hero-get-started\"], [data-testid=\"welcome-login-provider\"]"]
+      "args": ["click", "[data-testid=\"brand-hero-get-started\"], [data-testid=\"welcome-login-key-entry\"]"]
     },
     {
       "op": "restore",

@@ -760,7 +760,7 @@ describe('WelcomeDecisionPanel', () => {
         };
         const welcome = await renderPanel(options).screenPromise;
         expect(welcome.findByTestId('welcome-primary-start')).toBeTruthy();
-        expect(welcome.findByTestId('welcome-login-provider')).toBeNull();
+        expect(welcome.findByTestId('welcome-login-provider-github')).toBeNull();
         await welcome.unmount();
 
         const { callbacks, screenPromise } = renderPanel(options, undefined, true, true);
@@ -1459,6 +1459,20 @@ describe('WelcomeDecisionPanel', () => {
                 expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
                     execution: expect.objectContaining({ kind: 'email_password', action: 'login' }),
                 }));
+                await screen.unmount();
+            });
+        });
+
+        it('gives the key and the provider beside the leading way each a name of its own', async () => {
+            const provider: typeof keyAndEmail = [{
+                method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+                action: { id: 'login', mode: 'keyless' }, execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+            }];
+            await withHistory({ returning: true, method: 'email_password' }, async () => {
+                const { screenPromise } = renderPanel({ authenticationActions: [...keyAndEmail, ...provider] });
+                const screen = await screenPromise;
+                expect(screen.findAllByTestId('welcome-login-key-entry').length).toBeGreaterThan(0);
+                expect(screen.findAllByTestId('welcome-login-provider-github').length).toBeGreaterThan(0);
                 await screen.unmount();
             });
         });

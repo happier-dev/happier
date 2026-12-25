@@ -161,7 +161,7 @@ function describeAction(
                 return { ...frame, testID: `welcome-${presentation.slug}`, title: presentation.title,
                     subtitle: presentation.description, browserChoice, certificateSource, iconName: presentation.iconName };
             }
-            const fallbackId = index === 0 ? 'welcome-provider-primary' : 'welcome-login-provider';
+            const fallbackId = index === 0 ? 'welcome-provider-primary' : `welcome-login-${presentation.slug}`;
             const testID = newAccount ? 'restore-new-account' : serviceMethod
                 ? kind === 'key_entry' || kind === 'generated_key' ? 'welcome-account-service-key' : `welcome-account-service-provider-${request.method.id}`
                 : newHere ? 'welcome-primary-start'
