@@ -218,7 +218,6 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     let support: 'unknown' | 'supported' | 'unavailable' = 'unknown';
     let pending = false;
     let signature: string | null = null;
-    let unacknowledgedDeclarationMayBeApplied = false;
     let admitted = new Set<string>();
     let admittedLocations = new Set<string>();
     let admittedArtifacts = new Set<string>();
@@ -269,19 +268,10 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         if (signature === nextSignature) return;
         if (support === 'unavailable') {
             settleEdits([]);
-            // A timed-out/malformed acknowledgement does not reveal whether the Home
-            // committed the declaration. Do not probe again, but clear that possible
-            // declaration once when this host stops presenting every Session.
-            if (ids.length === 0 && locations.length === 0 && watchLocations.length === 0 && unacknowledgedDeclarationMayBeApplied) {
-                transport.send(VISIBLE_EVENT, { v: 1, sessionIds: [] });
-                unacknowledgedDeclarationMayBeApplied = false;
-                signature = nextSignature;
-            }
             return;
         }
         signature = nextSignature;
         pending = true;
-        unacknowledgedDeclarationMayBeApplied = true;
         const issuedGeneration = generation;
         handle.beginDeclaration(ids, locations);
         const payload = {
@@ -291,21 +281,28 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             ...(includePendingEdits ? { pendingMessageEdits } : {}),
             ...(watchLocations.length > 0 ? { artifactLocations: watchLocations } : {}),
         };
+        const settleRefused = () => {
+            settleEdits([]);
+            stop();
+            admitted.clear();
+            admittedLocations.clear();
+            admittedArtifacts.clear();
+            clearArtifactSnapshots();
+        };
+        // A lost or malformed answer doesn't say whether the Home applied the declaration, so the
+        // next visibility change declares again: others never keep seeing this person where they were.
+        const settleInconclusive = () => {
+            settleRefused();
+            support = 'unknown';
+            handle.setStatus('unavailable');
+        };
         void transport.sendWithAck(VISIBLE_EVENT, payload).then((raw) => {
             if (disposed || issuedGeneration !== generation) return;
             const parsed = SessionHumanPresenceVisibleReplaceResultV1Schema.safeParse(raw);
             if (!parsed.success) {
-                settleEdits([]);
-                // A malformed or absent reply is inconclusive transport evidence, not
-                // proof about the Home. Stop probing this generation.
-                stop();
-                support = 'unavailable';
-                admittedArtifacts.clear();
-                clearArtifactSnapshots();
-                handle.setStatus('unavailable');
+                settleInconclusive();
                 return;
             }
-            unacknowledgedDeclarationMayBeApplied = false;
             if (!parsed.data.ok) {
                 if (watchLocations.length > 0 && parsed.data.errorCode === 'INVALID_REQUEST') {
                     // Older Homes reject the optional Artifact field. One ordinary
@@ -315,12 +312,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
                     clearArtifactSnapshots();
                     return;
                 }
-                settleEdits([]);
-                stop();
-                admitted.clear();
-                admittedLocations.clear();
-                admittedArtifacts.clear();
-                clearArtifactSnapshots();
+                settleRefused();
                 if (parsed.data.errorCode === 'UNSUPPORTED_VERSION') {
                     support = 'unavailable';
                     handle.setStatus('unsupported');
@@ -354,12 +346,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
                 : !admittedLocations.has(typing.target.discussionId))) stop();
         }).catch(() => {
             if (disposed || issuedGeneration !== generation) return;
-            stop();
-            support = 'unavailable';
-            admittedArtifacts.clear();
-            clearArtifactSnapshots();
-            settleEdits([]);
-            handle.setStatus('unavailable');
+            settleInconclusive();
         }).finally(() => {
             if (disposed || issuedGeneration !== generation) return;
             pending = false;
@@ -424,7 +411,6 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         admittedArtifacts.clear();
         artifactPresenceUnsupported = false;
         clearArtifactSnapshots();
-        unacknowledgedDeclarationMayBeApplied = false;
         if (!connected) {
             // A retired transport cannot acknowledge a new acquire. Admitted
             // declarations have no pending callback and remain desired on reconnect.
@@ -470,10 +456,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             computer: readComputerUiFocusState().computer, focused: false, sessionIds: [],
         } satisfies UiFocusStateV1);
         stop();
-        if (connected && (support === 'supported' || unacknowledgedDeclarationMayBeApplied)) {
-            transport.send(VISIBLE_EVENT, { v: 1, sessionIds: [] });
-            unacknowledgedDeclarationMayBeApplied = false;
-        }
+        if (connected && support !== 'unavailable') transport.send(VISIBLE_EVENT, { v: 1, sessionIds: [] });
         disposed = true;
         clearArtifactSnapshots();
         generation++;

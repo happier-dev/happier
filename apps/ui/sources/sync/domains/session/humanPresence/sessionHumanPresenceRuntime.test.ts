@@ -351,33 +351,32 @@ describe('human presence runtime', () => {
         await settle();
         expect(sent.at(-1)?.[1]).toEqual({v:1,sessionIds:['s']});
     });
-    it('stops probing after inconclusive acknowledgement failure until reconnect', async () => {
+    it('declares the next visible Session after a lost acknowledgement, so nobody stays shown in the one they left', async () => {
         markSessionSurfaceVisible('s', 'a'); cleanup.push(() => markSessionSurfaceHidden('s', 'a'));
         const {socket,sent} = transport();
-        const request = vi.fn(async () => { throw new Error('operation has timed out'); });
+        // The Home applies the declaration of 's', but its first answer never arrives.
+        const request = vi.fn(async (event: string, payload: unknown) => {
+            const answer = await socket.sendWithAck(event, payload);
+            if (request.mock.calls.length === 1) throw new Error('operation has timed out');
+            return answer;
+        });
         cleanup.push(attachSessionHumanPresenceSocket({serverId:'a',accountId:'self',transport:{...socket,sendWithAck:request}}));
         await settle();
         expect(sessionHumanPresenceStore.read({serverId:'a',sessionId:'s'}).status).toBe('unavailable');
-        markSessionSurfaceVisible('other', 'a'); cleanup.push(() => markSessionSurfaceHidden('other', 'a'));
+        // Nothing changed: the same declaration isn't repeated, and typing never rides an unadmitted set.
         reportSessionTypingEdit({serverId:'a',sessionId:'s'}, true);
         await settle();
-        expect(request).toHaveBeenCalledTimes(1);
-        expect(sent).toEqual([]);
+        expect(sent).toHaveLength(1);
 
-        // The server may have applied the declaration even when its acknowledgement
-        // was lost. Backgrounding must therefore send one best-effort empty
-        // replacement without treating it as another support probe.
-        Object.defineProperty(AppState, 'currentState', {value:'background', configurable:true});
-        hostChanged?.();
+        markSessionSurfaceVisible('other', 'a'); cleanup.push(() => markSessionSurfaceHidden('other', 'a'));
+        markSessionSurfaceHidden('s', 'a');
         await settle();
-        expect(request).toHaveBeenCalledTimes(1);
-        expect(sent).toEqual([['session-human-presence:visible-replace',{v:1,sessionIds:[]}]]);
-
-        socket.change(false); socket.change(true); await settle();
-        expect(request).toHaveBeenCalledTimes(2);
+        expect(sent.at(-1)).toEqual(['session-human-presence:visible-replace',{v:1,sessionIds:['other']}]);
+        socket.snapshot({v:1,sessionId:'other',observedAt:1,viewers:[]});
+        expect(sessionHumanPresenceStore.read({serverId:'a',sessionId:'other'}).status).toBe('live');
     });
 
-    it('best-effort clears the last visible surface after an inconclusive acknowledgement', async () => {
+    it('clears the last visible surface after an inconclusive acknowledgement', async () => {
         markSessionSurfaceVisible('s', 'a');
         let surfaceVisible = true;
         cleanup.push(() => {
@@ -396,8 +395,9 @@ describe('human presence runtime', () => {
         surfaceVisible = false;
         await settle();
 
-        expect(request).toHaveBeenCalledTimes(1);
-        expect(sent).toEqual([['session-human-presence:visible-replace',{v:1,sessionIds:[]}]]);
+        expect(sent).toEqual([]);
+        expect(request).toHaveBeenLastCalledWith('session-human-presence:visible-replace', {v:1,sessionIds:[]});
+        expect(request).toHaveBeenCalledTimes(2);
     });
 
     it('ignores an old acknowledgement and snapshots after socket replacement', async () => {
