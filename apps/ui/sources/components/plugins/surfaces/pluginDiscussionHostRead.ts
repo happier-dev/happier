@@ -3,21 +3,21 @@ import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plu
 import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+export async function resolvePluginDiscussionRepository(lifetime: ServerAccountScopeLifetime) {
+    // The Action client reaches plugin composition, so resolve it on demand.
+    const { getDiscussionRepository, readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+    const existing = readRegisteredDiscussionRepository(lifetime.scope, lifetime.scope);
+    if (existing) return existing;
+    const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+    return getDiscussionRepository({ scope: lifetime.scope, address: lifetime.scope,
+        accountLifetime: lifetime,
+        client: createDiscussionClient({ scope: lifetime.scope, availability: 'available' }) });
+}
+
 /** Content-free observation over the incumbent AccountChange and Resource owners. */
 export function createPluginDiscussionHostReadStore(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }>): PluginUiResourceStore {
-    const repository = async () => {
-        // Resolve on demand: the Action client reaches plugin composition too,
-        // so importing it while constructing that composition forms a cycle.
-        const { getDiscussionRepository, readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
-        const existing = readRegisteredDiscussionRepository(input.lifetime.scope, input.lifetime.scope);
-        if (existing) return existing;
-        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
-        return getDiscussionRepository({ scope: input.lifetime.scope, address: input.lifetime.scope,
-            accountLifetime: input.lifetime,
-            client: createDiscussionClient({ scope: input.lifetime.scope, availability: 'available' }) });
-    };
     const discussionIdFor = async (resource: Parameters<PluginUiResourceStore['getEntry']>[0]): Promise<string> => {
         if (typeof resource === 'string' || !('hostRead' in resource) || resource.hostRead !== 'discussion.get') {
             throw Object.assign(new Error('Unsupported Discussion host read'), { code: 'unsupported_method', retryable: false });
@@ -28,7 +28,7 @@ export function createPluginDiscussionHostReadStore(input: Readonly<{
     return createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
         async readResource(resource, options) {
             const discussionId = await discussionIdFor(resource);
-            const result = await (await repository()).readSummaryObservation(discussionId, options?.signal);
+            const result = await (await resolvePluginDiscussionRepository(input.lifetime)).readSummaryObservation(discussionId, options?.signal);
             if (result.kind !== 'succeeded') {
                 const code = result.kind === 'failed' ? result.errorCode : result.kind;
                 throw Object.assign(new Error(code), {
@@ -41,7 +41,7 @@ export function createPluginDiscussionHostReadStore(input: Readonly<{
         },
         async watchResource(resource, listener, options) {
             const discussionId = await discussionIdFor(resource);
-            const owner = await repository();
+            const owner = await resolvePluginDiscussionRepository(input.lifetime);
             const unmount = owner.mount({ discussionId, projection: 'summary' });
             const unwatch = owner.subscribeSummaryObservation(discussionId, messageSeqs => {
                 if (input.lifetime.isCurrent()) listener({ kind: 'invalidated', ...(messageSeqs ? { messageSeqs } : {}) });

@@ -16,7 +16,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
 import { DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
-import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
+import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { readableDesignMessage, type DesignHandoff } from '../designMessages.js';
@@ -375,12 +375,11 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
         finally { setPending(false); }
     };
     if (!pills.length && !changeReaction) return null;
-    const toggle = ({ reaction, viewerToken }: Pick<(typeof pills)[number], 'reaction' | 'viewerToken'>) => void run(() => changeReaction!(viewerToken
-        ? { operation: 'remove', equalityToken: viewerToken }
-        : { operation: 'add', reaction }));
+    const toggle = (reaction: (typeof pills)[number]['reaction']) =>
+        changeReaction!(resolveMessageReactionToggle(pills, reaction).change);
     return (
         <div className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
-            {pills.map(({ key, reaction, count, mine, viewerToken, actorIds }) => {
+            {pills.map(({ key, reaction, count, mine, actorIds }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
                 const summary = `${label}, ${sayCount(count, ['plugins.design.ui.1Reaction', '1 reaction'], ['plugins.design.ui.reactions2', '{count} reactions'])}${mine ? say('plugins.design.ui.includingYours', ', including yours') : ''}`;
                 const expression = reaction.kind === 'unicode' ? label
@@ -389,7 +388,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                 if (changeReaction) {
                     return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
                         aria-pressed={mine} aria-label={mine ? say('plugins.design.ui.removeReaction', 'Remove reaction {reaction}, {count}', { reaction: label, count }) : say('plugins.design.ui.addReaction', 'Add reaction {reaction}, {count}', { reaction: label, count })} title={who}
-                        disabled={pending} onClick={() => toggle({ reaction, viewerToken })}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
+                        disabled={pending} onClick={() => void run(() => toggle(reaction))}>{expression}{count > 1 ? ` ${count}` : ''}</button></div>;
                 }
                 return (
                     <span key={key} role="listitem" className={mine ? 'mine' : undefined} aria-label={summary} title={who}>
@@ -407,13 +406,13 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                             {DISCUSSION_QUICK_REACTIONS.map((emoji) => {
                                 const own = pills.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
                                 return <button key={emoji} type="button" aria-label={emoji} aria-pressed={Boolean(own)}
-                                    onClick={() => { close(); toggle(own ?? { reaction: { kind: 'unicode', emoji }, viewerToken: null }); }}>{emoji}</button>;
+                                    onClick={() => { close(); void run(() => toggle({ kind: 'unicode', emoji })); }}>{emoji}</button>;
                             })}
                             {pickReaction ? <button type="button" className="more" aria-label={say('plugins.design.ui.moreReactions', 'More reactions')} aria-haspopup="dialog" onClick={() => {
                                 close();
                                 void run(async () => {
                                     const picked = await pickReaction();
-                                    if (picked && picked.kind !== 'linked_gif') await changeReaction({ operation: 'add', reaction: picked });
+                                    if (picked && picked.kind !== 'linked_gif') await toggle(picked);
                                 });
                             }}><DesignIcon name="plus" size={14} /></button> : null}
                         </div>

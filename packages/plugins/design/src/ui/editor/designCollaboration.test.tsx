@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ContextType } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -13,7 +13,7 @@ import { editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
 import { readDesignHandoff } from '../designMessages.js';
 import { DesignCanvasEditor, type DesignCanvasEditorProps } from './DesignCanvasEditor.js';
-import { buildDesignCommentParts, designPresenceViewers, designProposedFrame, type DesignCommentThread, type DesignProposalReviewItem } from './designCollaboration.js';
+import { DesignDiscussionDemand, type DesignReactionChange, buildDesignCommentParts, designPresenceViewers, designProposedFrame, type DesignCommentThread, type DesignProposalReviewItem } from './designCollaboration.js';
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,18 +26,22 @@ afterEach(() => {
 const account = (accountId: string, name: string) => ({ accountId, name, firstName: null, lastName: null, username: null, avatarUrl: null });
 const proposalRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'p1' } as const;
 
-async function mount(props: Partial<DesignCanvasEditorProps>) {
+async function mount(props: Partial<DesignCanvasEditorProps>, discussionDemand?: ContextType<typeof DesignDiscussionDemand>) {
     const container = document.createElement('div');
     document.body.append(container);
     containers.push(container);
     const root = createRoot(container);
     await act(async () => {
-        root.render(<DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} />);
+        root.render(<DesignDiscussionDemand.Provider value={discussionDemand ?? null}>
+            <DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} />
+        </DesignDiscussionDemand.Provider>);
     });
     const button = (name: string) => [...container.querySelectorAll('button')].find((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').includes(name));
     return { container, button,
         update: (next: Partial<DesignCanvasEditorProps>) => act(async () => {
-            root.render(<DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} {...next} />);
+            root.render(<DesignDiscussionDemand.Provider value={discussionDemand ?? null}>
+                <DesignCanvasEditor work={createPricingWork()} title="Checkout redesign" chrome="studio" onEdit={vi.fn()} readCode={async () => ''} {...props} {...next} />
+            </DesignDiscussionDemand.Provider>);
         }),
         unmount: () => act(async () => root.unmount()),
     };
@@ -52,6 +56,38 @@ async function writeNote(parent: Element, text: string) {
 }
 
 describe('Design collaboration', () => {
+    it('removes my custom reaction when I reopen More and choose it again', async () => {
+        const work = createPricingWork();
+        const reaction = { kind: 'pack_asset', packId: 'team', assetId: 'ship', version: 'v1', label: 'Ship' } as const;
+        const thread: DesignCommentThread = {
+            id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+            where: 'Pricing', resolved: false, parent: { messageId: 'm1' },
+            messages: [{ id: 'm1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false }, text: 'Ready?', at: '10:14' }],
+        };
+        let reactions: NonNullable<DesignCommentThread['messages'][number]['reactions']> = [];
+        const changeReaction = vi.fn(async (_discussion: string, _message: string, change: DesignReactionChange) => {
+            reactions = change.operation === 'remove' ? reactions.filter(row => row.equalityToken !== change.equalityToken)
+                : [{ actorId: 'me', equalityToken: 'my-token', reaction: change.reaction }];
+        });
+        const editor = await mount({ work, comments: [thread], initialSelection: null,
+            expressionHost: { openExpressionPicker: async () => reaction } },
+        { viewerAccountId: 'me', changeReaction, openThread: () => undefined });
+        onTestFinished(editor.unmount);
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const choose = async () => {
+            await act(async () => editor.container.querySelector<HTMLButtonElement>('.reactions button.react')!.click());
+            await act(async () => editor.button('More reactions')!.click());
+            await editor.update({ comments: [{ ...thread, messages: [{ ...thread.messages[0]!, reactions }] }] });
+        };
+        await choose();
+        expect(editor.button('Remove reaction')).toBeDefined();
+        await choose();
+        expect(editor.button('Remove reaction')).toBeUndefined();
+        expect(changeReaction.mock.calls.map(([, , change]) => change)).toEqual([
+            { operation: 'add', reaction }, { operation: 'remove', equalityToken: 'my-token' },
+        ]);
+    });
+
     it.each(['studio', 'touch'] as const)('shows the feedback target with the shared canvas selection and clears it on close (%s)', async (chrome) => {
         const work = createPricingWork();
         const layerId = layerIdByName(work, 'pricing-page', 'Start a Team');

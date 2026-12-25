@@ -2046,14 +2046,14 @@ export function createDiscussionRepository(options: Readonly<{
         },
         /**
          * One reaction change on a committed message. The server answers with that message's settled fact set, which
-         * replaces the retained one; the thread is not reread, and a refusal leaves the retained reactions as they were.
+         * replaces the retained one. The client opens context on demand when the thread has none.
          */
         async mutateReaction(discussionId: string, messageId: string,
-            change: Parameters<DiscussionRepositoryClient['mutateReaction']>[2], signal?: AbortSignal) {
+            change: Parameters<DiscussionRepositoryClient['mutateReaction']>[2], signal?: AbortSignal):
+            ReturnType<DiscussionRepositoryClient['mutateReaction']> {
             const operation = captureOperation(discussionId);
-            const context = snapshot.threads[discussionId]?.summary;
-            if (!context) return { kind: 'failed', errorCode: 'discussion_content_unavailable' } as const;
-            const outcome = await client.mutateReaction(context, messageId, change, signal);
+            const context = snapshot.threads[discussionId]?.summary ?? undefined;
+            const outcome = await client.mutateReaction(context ?? discussionId, messageId, change, signal);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
             if (outcome.kind === 'failed') invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
             if (outcome.kind !== 'succeeded') return outcome;

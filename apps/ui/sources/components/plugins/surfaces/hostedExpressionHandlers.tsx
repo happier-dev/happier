@@ -20,6 +20,7 @@ import { readAccountSettingsForScope } from '@/sync/domains/state/accountSetting
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiHandlers } from './createPluginSurfaceHostApi';
+import { resolvePluginDiscussionRepository } from './pluginDiscussionHostRead';
 
 function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
     mode: 'compose' | 'react';
@@ -126,11 +127,10 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (!options?.activeHostedWebUi) return createPluginSurfaceHostApiError('inactive_surface');
         const parsed = DiscussionReactionMutationInputV1Schema.safeParse(request.payload);
         if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
-        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const repository = await resolvePluginDiscussionRepository(accountLifetime);
         if (!canRespond() || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
         const { discussionId, messageId, change } = parsed.data;
-        const outcome = await createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' })
-            .mutateReaction(discussionId, messageId, change, options.signal);
+        const outcome = await repository.mutateReaction(discussionId, messageId, change, options.signal);
         if (outcome.kind === 'failed') return createPluginSurfaceHostApiError(outcome.errorCode, [], undefined, {
             requestId: outcome.requestId, failureCause: outcome.failureCause,
         });

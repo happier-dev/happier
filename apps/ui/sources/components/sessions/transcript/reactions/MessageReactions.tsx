@@ -10,6 +10,7 @@ import {
   formatExpressionFallbackV1,
   type PackAssetExpressionRefV1,
 } from '@happier-dev/protocol/expressions/expressionRefV1';
+import { resolveMessageReactionToggle } from '@happier-dev/plugin-ui/data';
 import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,
@@ -135,13 +136,7 @@ export function useMessageReactionToggle(
   const toggle = React.useCallback(
     async (reaction: MessageReactionV1) => {
       if (busy) return;
-      const key = messageReactionKey(reaction);
-      const own = pillsRef.current.find(
-        (pill) => pill.key === key && pill.mine && pill.viewerToken,
-      );
-      const change: MessageReactionChange = own?.viewerToken
-        ? { operation: 'remove', equalityToken: own.viewerToken }
-        : { operation: 'add', reaction };
+      const { key, change } = resolveMessageReactionToggle(pillsRef.current, reaction);
       await settle(change,
         change.operation === 'add'
           ? { key, operation: 'add', reaction }

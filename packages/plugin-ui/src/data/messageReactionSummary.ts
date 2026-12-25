@@ -30,6 +30,15 @@ export function messageReactionKey(reaction: MessageReactionV1): string {
     : `pack_asset:${packAssetKey(reaction)}`;
 }
 
+export function resolveMessageReactionToggle(pills: readonly MessageReactionPillModel[], reaction: MessageReactionV1) {
+  const key = messageReactionKey(reaction);
+  const own = pills.find(pill => pill.key === key && pill.mine && pill.viewerToken);
+  const change = own?.viewerToken
+    ? { operation: 'remove', equalityToken: own.viewerToken } as const
+    : { operation: 'add', reaction } as const;
+  return { key, change };
+}
+
 export function summarizeMessageReactions(
   reactions: readonly OpenedMessageReactionV1[],
   viewerAccountId: string | null,
