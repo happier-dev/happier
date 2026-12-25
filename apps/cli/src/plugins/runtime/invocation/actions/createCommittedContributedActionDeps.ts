@@ -12,7 +12,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { projectActionAutomationChoices } from '@happier-dev/protocol/actions/actionCatalog';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readHostReviewedChildOperationV1, readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { inputTypeResourceReference } from '@happier-dev/protocol/inputs/runtime';
 import { PluginActionExecutionV2Schema, resolvePluginActionExecutionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -305,7 +305,9 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
           ...(input.observePluginExecution ? { observePluginExecution: input.observePluginExecution } : {}),
           surface,
           invocationSurface: context.mountedHostedUiAction ? 'ui' : surface,
+          // An Action calls its reviewed child as a plugin would. A Run's own step stays the step, also with a person's yes.
           ...(readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
+            && !readHostReviewedChildOperationV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)?.approvedBy
             ? { admittedPluginActionSurface: 'plugin' as const } : {}),
           ...(mountedSelectedActionInput ? {
             selectedActionInputCarrier: mountedSelectedActionInput.carrier,

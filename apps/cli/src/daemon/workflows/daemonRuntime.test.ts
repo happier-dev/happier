@@ -175,10 +175,11 @@ import {
 // production-composition cases in this file; shutdown is terminal.
 afterAll(async () => { await pluginReloadController.shutdown(); });
 
-it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'client-placed', 'machine-placed', 'account-ask', 'account-ask-declined', 'account-ask-guest', 'account-ask-restart', 'account-ask-wrapped', 'account-ask-direct-admission'] as const)('resolves a %s Action step through the production Workflow daemon without a Session', async scenario => {
+it.each(['manual', 'person-started', 'person-started-machine-placed', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'client-placed', 'machine-placed', 'account-ask', 'account-ask-declined', 'account-ask-guest', 'account-ask-restart', 'account-ask-wrapped', 'account-ask-direct-admission'] as const)('resolves a %s Action step through the production Workflow daemon without a Session', async scenario => {
   const isGuest = scenario === 'guest' || scenario === 'account-ask-guest';
   const isClient = scenario === 'client-placed';
-  const isMachine = scenario === 'machine-placed';
+  const isPersonStarted = scenario === 'person-started' || scenario === 'person-started-machine-placed';
+  const isMachine = scenario === 'machine-placed' || scenario === 'person-started-machine-placed';
   const restarts = scenario === 'account-ask-restart';
   const wrapsAction = scenario === 'account-ask-wrapped';
   const startsDirectly = scenario === 'account-ask-direct-admission';
@@ -277,7 +278,7 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
   }] };
   const scheduledFor = 1_800_000_000_000;
   const triggerId = 'account-step-schedule';
-  const origin = scenario === 'scheduled' || isClient || isMachine ? { kind: 'automation', automationId: 'account-step-automation',
+  const origin = scenario === 'scheduled' || isClient || scenario === 'machine-placed' ? { kind: 'automation', automationId: 'account-step-automation',
     cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerKind: 'schedule', triggerRevision: 1,
       occurredAt: scheduledFor, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
       evidence: { scheduledFor } }),
@@ -286,13 +287,14 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
     mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
     acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: origin.kind === 'automation' ? 'trigger' : 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null,
       frozenChildren: {}, inputs: {}, machineId, materializedLeaves: [{ sourceKey: '$root', blockId: 'lookup', kind: 'action',
-        actionId: stepActionId, selection: {}, executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' }, actionInput: {},
-        actionContract: { inputSchema: { type: 'object' }, outputSchema: {} },
+        actionId: stepActionId, selection: {}, executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' }, actionInput: isPersonStarted ? input : {},
+        actionContract: { inputSchema: { type: 'object' }, outputSchema: {}, ...(isPersonStarted ? { secretInputPaths: [] } : {}) },
       }], source: origin.kind === 'automation' ? { kind: 'automation', automationId: origin.automationId } : { kind: 'inline' },
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: tmpdir(), checkoutRootPath: tmpdir() } },
       ...(origin.kind === 'direct' ? { origin: { ...origin,
-        ...(asks ? { authenticatedStarterV1: { requestRef: runId, requester: { serverId, accountId } } } : {}),
+        ...(asks || isPersonStarted ? { authenticatedStarterV1: { requestRef: runId, requester: { serverId, accountId } } } : {}),
+        ...(isPersonStarted ? { actionPolicy: { surface: 'cli', authority: 'present_user' } } : {}),
       } } : {}),
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     }),
