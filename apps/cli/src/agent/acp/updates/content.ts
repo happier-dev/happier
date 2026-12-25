@@ -84,10 +84,16 @@ export function getAcpMetaFromArgs(args: Record<string, unknown>): Record<string
   return asRecord(args._acp);
 }
 
+export function readTerminalOutputData(meta: unknown): string | null {
+  const data = asRecord(asRecord(meta)?.terminal_output)?.data;
+  return typeof data === 'string' && data.length > 0 ? data : null;
+}
+
 export function extractMeta(update: SessionUpdate): Record<string, unknown> | null {
-  const meta = update.meta;
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
-  return meta as Record<string, unknown>;
+  const meta = asRecord(update.meta);
+  if (meta) return meta;
+  const data = readTerminalOutputData(update._meta);
+  return data === null ? null : { terminal_output: { data } };
 }
 
 export function hasMeaningfulToolUpdate(update: SessionUpdate): boolean {

@@ -17,7 +17,19 @@ function writeFakeAcpAgentScript(params: { dir: string }): string {
       send({ jsonrpc: '2.0', id, result });
     }
 
-    function sendToolCallUpdateCompletedWithOutputInRawInput() {
+    function sendCompletedToolUpdates() {
+      const terminal = {
+        sessionUpdate: 'tool_call_update', kind: 'execute', status: 'completed',
+        meta: { terminal_output: { data: 'final chunk' } },
+      };
+      for (const update of [
+        { ...terminal, toolCallId: 'terminal-complete-exec' },
+        { ...terminal, toolCallId: 'explicit-exec', output: { stdout: 'explicit' } },
+        { ...terminal, toolCallId: 'input-exec', rawInput: [{ type: 'text', text: 'run this' }] },
+      ]) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'test-session', update } });
+      }
+
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -83,7 +95,7 @@ function writeFakeAcpAgentScript(params: { dir: string }): string {
 
         if (method === 'session/prompt') {
           ok(id, {});
-          setTimeout(sendToolCallUpdateCompletedWithOutputInRawInput, 10);
+          setTimeout(sendCompletedToolUpdates, 10);
           continue;
         }
 
@@ -100,7 +112,7 @@ function writeFakeAcpAgentScript(params: { dir: string }): string {
 }
 
 describe('AcpBackend tool_call_update kind inference', () => {
-  it('infers execute tool kind for command-like output embedded in rawInput when kind is missing', async () => {
+  it('preserves terminal metadata and explicit output through the SDK and infers execute from command-like rawInput', async () => {
     await withTempDir('happier-acp-kind-inference-', async (dir) => {
       const scriptPath = writeFakeAcpAgentScript({ dir });
       let backendForCleanup: AcpBackend | undefined;
@@ -128,15 +140,12 @@ describe('AcpBackend tool_call_update kind inference', () => {
         await backend.sendPrompt(started.sessionId, 'hi');
         await backend.waitForResponseComplete(5_000);
 
-        expect(toolResults.length).toBeGreaterThan(0);
-        const last = toolResults[toolResults.length - 1]!;
-
-        // Without inference this would be 'unknown'.
-        expect(last.toolName).toBe('execute');
-
-        // Without output extraction fallback this would be ''.
-        expect(last.result).not.toBe('');
-        expect(Array.isArray((last.result as any)?.output)).toBe(true);
+        expect(toolResults).toMatchObject([
+          { toolName: 'execute', result: { stdout: 'final chunk' } },
+          { toolName: 'execute', result: { stdout: 'explicit' } },
+          { toolName: 'execute', result: { stdout: 'final chunk' } },
+          { toolName: 'execute', result: { output: expect.any(Array) } },
+        ]);
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

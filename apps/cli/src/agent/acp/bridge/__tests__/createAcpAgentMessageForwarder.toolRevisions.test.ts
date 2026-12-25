@@ -100,44 +100,80 @@ describe('ACP update lifecycle → stable transcript revision integration', () =
     });
   });
 
-  it('publishes a terminal-only call before its streamed terminal output', () => {
-    const sent: Array<{ body: ACPMessageData; localId?: string }> = [];
+  function createTerminalContext() {
+    const sent: ACPMessageData[] = [];
     const forwarder = createAcpAgentMessageForwarder({
       provider: 'cursor',
       makeId: () => 'random-id',
-      sendAcp: (_provider, body, options) => sent.push({ body, localId: options?.localId }),
+      sendAcp: (_provider, body) => sent.push(body),
     });
-    const ctx = createContext(forwarder.forward);
+    return { ctx: createContext(forwarder.forward), sent };
+  }
 
+  it.each([
+    { finalData: 'last', stdout: 'first last' },
+    { finalData: 'first last', stdout: 'first last' },
+    { finalData: undefined, stdout: 'first ' },
+  ])('keeps streamed output when completion carries $finalData', ({ finalData, stdout }) => {
+    const { ctx, sent } = createTerminalContext();
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'terminal-only-exec', kind: 'execute' };
     handleToolCallUpdate({
-      sessionUpdate: 'tool_call_update',
-      toolCallId: 'terminal-only-exec',
-      kind: 'execute',
+      ...update,
       status: 'in_progress',
-      meta: { terminal_output: { data: 'first chunk' } },
+      meta: { terminal_output: { data: 'first ' } },
     }, ctx);
 
-    expect(sent.map((entry) => entry.body.type)).toEqual(['tool-call', 'tool-result']);
-  });
-
-  it('retains terminal output carried by a completed terminal-only update', () => {
-    const sent: Array<{ body: ACPMessageData; localId?: string }> = [];
-    const forwarder = createAcpAgentMessageForwarder({
-      provider: 'cursor',
-      makeId: () => 'random-id',
-      sendAcp: (_provider, body, options) => sent.push({ body, localId: options?.localId }),
-    });
-    const ctx = createContext(forwarder.forward);
+    expect(sent).toMatchObject([
+      { type: 'tool-call' },
+      { type: 'tool-result', output: { stdoutChunk: 'first ', _stream: true, _terminal: true } },
+    ]);
 
     handleToolCallUpdate({
+      ...update,
+      status: 'completed',
+      ...(finalData === undefined ? {} : { meta: { terminal_output: { data: finalData } } }),
+    }, ctx);
+
+    const result = sent.at(-1);
+    expect(result).toMatchObject({ type: 'tool-result', output: { stdout, _terminal: true } });
+    expect(result).not.toHaveProperty('output.stdoutChunk');
+    expect(result).not.toHaveProperty('output._stream');
+  });
+
+  it('publishes a completed terminal-only update once as final stdout', () => {
+    const { ctx, sent } = createTerminalContext();
+    const completion = {
       sessionUpdate: 'tool_call_update',
       toolCallId: 'terminal-complete-exec',
       kind: 'execute',
       status: 'completed',
       meta: { terminal_output: { data: 'final chunk' } },
+    };
+    handleToolCallUpdate(completion, ctx);
+    handleToolCallUpdate(completion, ctx);
+
+    expect(sent).toMatchObject([
+      { type: 'tool-call' },
+      { type: 'tool-result', callId: completion.toolCallId, output: { stdout: 'final chunk', _terminal: true } },
+    ]);
+    expect(sent[1]).not.toMatchObject({ isError: true });
+    expect(sent[1]).not.toHaveProperty('output.stdoutChunk');
+    expect(sent[1]).not.toHaveProperty('output._stream');
+  });
+
+  it.each(['same update', 'earlier update'])('prefers explicit stdout from the %s over terminal metadata', (source) => {
+    const { ctx, sent } = createTerminalContext();
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'explicit-exec', kind: 'execute' };
+    const rawOutput = { stdout: 'explicit' };
+    if (source === 'earlier update') handleToolCallUpdate({ ...update, status: 'in_progress', rawOutput }, ctx);
+    handleToolCallUpdate({
+      ...update,
+      status: 'completed',
+      ...(source === 'same update' ? { rawOutput } : {}),
+      meta: { terminal_output: { data: 'metadata' } },
     }, ctx);
 
-    expect(sent.map((entry) => entry.body.type)).toEqual(['tool-call', 'tool-result']);
+    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: rawOutput });
   });
 
   it('preserves exact opaque call ids instead of collapsing whitespace-distinct identities', () => {

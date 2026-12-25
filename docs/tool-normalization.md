@@ -65,6 +65,12 @@ At the **CLI boundary** (before events become “session messages”), tool call
 
 This is the **preferred** normalization path.
 
+### ACP terminal output (development source)
+
+The CLI forwards progress as `stdoutChunk` with `_stream: true`. On completion, explicit output takes priority. If only `meta.terminal_output.data` supplies the text, the CLI publishes the full `stdout` so clients close the tool row. `_terminal` identifies the source.
+
+A final value that starts with all previously streamed text replaces it. Otherwise the CLI appends the final value. A provider that repeats the entire prefix as a genuine new chunk can therefore lose that repetition. An explicit `rawOutput.stdout` removes the ambiguity.
+
 ### Codex local-control: where tool events come from
 
 Codex local-control is intentionally different from Claude local-control:
