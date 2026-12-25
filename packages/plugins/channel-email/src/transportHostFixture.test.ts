@@ -216,21 +216,10 @@ describe('email core with an external contributed raw transport', () => {
   it('authenticates the selected contributed mailbox during setup without inventing an outbound cap', async () => {
     const f = await fixture();
     try {
-      await expect(f.invoke(ids.setup, { ...config, credentialRef: { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox } }))
-        .resolves.toMatchObject({ providerConnectionKey: `email:${mailbox}`, setupGuidance: { steps: [
-          { title: expect.objectContaining({ fallback: expect.any(String) }) },
-          { title: expect.objectContaining({ fallback: expect.any(String) }), copyableValues: [
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '993' },
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '587' },
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '465' },
-          ] },
-          { title: expect.objectContaining({ fallback: expect.any(String) }) },
-          { title: expect.objectContaining({ fallback: expect.any(String) }), copyableValues: [
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'authenticationResults' },
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'exchangeOrganization' },
-          ] },
-          { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
-        ] } });
+      const setup = await f.invoke(ids.setup, { ...config, credentialRef: { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox } });
+      expect(setup).toMatchObject({ providerConnectionKey: `email:${mailbox}` });
+      // The mailbox was just read with these settings: no step is left to show.
+      expect(setup).not.toHaveProperty('setupGuidance');
     } finally { await f.dispose(); }
   });
 

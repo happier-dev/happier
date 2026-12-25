@@ -558,11 +558,11 @@ function ingressTerminalAttentionLabel(
 ): string {
   switch (row.reason) {
     case 'actorUnattributable':
-      return t('plugins.channels.surface.ingressDropUnverifiedSender', 'Dropped because the sender could not be verified.');
+      return t('plugins.channels.surface.ingressDropUnverifiedSender', 'Not passed on: Happier couldn’t tell who wrote it.');
     case 'actorNotAllowed':
-      return t('plugins.channels.surface.ingressDropSenderNotAllowed', 'Dropped because the sender is not allowed.');
+      return t('plugins.channels.surface.ingressDropSenderNotAllowed', 'Not passed on: this person isn’t let in.');
     case 'botSenderDisabled':
-      return t('plugins.channels.surface.ingressDropAutomatedSender', 'Dropped because automated senders are not allowed.');
+      return t('plugins.channels.surface.ingressDropAutomatedSender', 'Not passed on: a bot or an automatic reply wrote it.');
     default:
       return t(
         row.category === 'recoverable'
@@ -1158,15 +1158,15 @@ function connectionPolicyOutcome(
   t: Translate,
 ): string {
   const overlap = presentation.overlapSafety === 'safe'
-    ? t('plugins.channels.surface.connectionReviewOverlapSafe', 'Switching delivery methods is designed to avoid duplicate provider delivery.')
+    ? t('plugins.channels.surface.connectionReviewOverlapSafe', 'You can change how messages arrive later without getting them twice.')
     : presentation.overlapSafety === 'providerExclusive'
-      ? t('plugins.channels.surface.connectionReviewOverlapExclusive', 'The provider permits only one active delivery method, so switching may briefly pause incoming messages.')
-      : t('plugins.channels.surface.connectionReviewOverlapDestructive', 'Changing delivery methods replaces the provider setup and can interrupt incoming messages.');
+      ? t('plugins.channels.surface.connectionReviewOverlapExclusive', 'The app allows only one way at a time to receive messages. If you change it later, messages may stop for a moment.')
+      : t('plugins.channels.surface.connectionReviewOverlapDestructive', 'If you change how messages arrive later, the app’s setup is replaced and messages can be interrupted.');
   const replay = presentation.replayContinuity === 'checkpointed'
-    ? t('plugins.channels.surface.connectionReviewReplayCheckpointed', 'After an interruption, Happier can continue from its saved position.')
+    ? t('plugins.channels.surface.connectionReviewReplayCheckpointed', 'Happier continues where it stopped.')
     : presentation.replayContinuity === 'sessionBound'
-      ? t('plugins.channels.surface.connectionReviewReplaySession', 'Continuity lasts only while the selected machine process remains available.')
-      : t('plugins.channels.surface.connectionReviewReplayNone', 'Messages sent during an interruption may not be recoverable.');
+      ? t('plugins.channels.surface.connectionReviewReplaySession', 'Happier continues where it stopped, as long as the selected machine keeps running.')
+      : t('plugins.channels.surface.connectionReviewReplayNone', 'Messages sent during an interruption may be lost.');
   return `${overlap} ${replay}`;
 }
 
@@ -1214,7 +1214,7 @@ function ConnectionPreparationReview(props: Readonly<{
         ))}
         <Item
           testID={`${props.testID}-continuity`}
-          title={props.t('plugins.channels.surface.connectionReviewContinuity', 'Continuity')}
+          title={props.t('plugins.channels.surface.connectionReviewContinuity', 'If something interrupts it')}
           subtitle={connectionPolicyOutcome(props.presentation, props.t)}
         />
       </ItemGroup>
@@ -1384,21 +1384,16 @@ function bindingTargetKindLabel(kind: BindingTargetKind, t: Translate): string {
 }
 
 function bindingInputModeLabel(mode: BindingInputMode, t: Translate): string {
-  if (mode === 'directMentionsOnly') {
-    return t('plugins.channels.surface.bindingInputDirectMentionsOnly', 'Direct mentions only');
-  }
-  if (mode === 'addressedMessages') {
-    return t('plugins.channels.surface.bindingInputAddressedMessages', 'Addressed messages');
-  }
-  return t('plugins.channels.surface.bindingInputAllAllowedMessages', 'All allowed messages');
+  const label = BINDING_INPUT_MODE_LABEL_KEY[mode];
+  return t(label.key, label.fallback);
 }
 
 function bindingDeliveryModeLabel(mode: BindingDeliveryMode, t: Translate): string {
   if (mode === 'repliesOnly') {
-    return t('plugins.channels.surface.bindingDeliveryRepliesOnly', 'Replies only');
+    return t('plugins.channels.surface.bindingCreateRepliesOnly', 'Answers only');
   }
   if (mode === 'mirrorSession') {
-    return t('plugins.channels.surface.bindingDeliveryMirrorSession', 'Mirror Session');
+    return t('plugins.channels.surface.bindingCreateMirrorSession', 'The whole session');
   }
   if (mode === 'finalResult') {
     return t('plugins.channels.surface.bindingDeliveryFinalResult', 'Final result');
@@ -1408,8 +1403,8 @@ function bindingDeliveryModeLabel(mode: BindingDeliveryMode, t: Translate): stri
 
 function bindingCreateLinkPreviewPolicyLabel(value: string, t: Translate): string {
   return value === 'providerDefault'
-    ? t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'Provider default')
-    : t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Suppress previews');
+    ? t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'As the app does it')
+    : t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Don’t show them');
 }
 
 function bindingCreateSenderFeedbackLabel(value: string, t: Translate): string {
@@ -3932,11 +3927,11 @@ function BindingEditConfirmationSummary(props: Readonly<{
           { label: t('plugins.channels.surface.bindingCreateTarget', 'Target'), value: targetLabel },
           ...(draft.target.kind === 'session' ? [
             {
-              label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'Session delivery'),
+              label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
               value: bindingDeliveryModeLabel(draft.target.policy.deliveryMode, t),
             },
             {
-              label: t('plugins.channels.surface.bindingCreatePermissionCeiling', 'Permission ceiling'),
+              label: t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do'),
               value: bindingPermissionIntentLabel(draft.target.policy.permissionCeiling, t),
             },
           ] : draft.target.kind === 'discussion' ? [
@@ -3960,7 +3955,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             })),
           ]),
           ...(draft.target.kind === 'session' ? [{
-            label: t('plugins.channels.surface.bindingCreateApprovals', 'Approvals'),
+            label: t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat'),
             value: bindingApprovalAudienceLabel(draft.target, t),
           }] : []),
           {
@@ -4092,11 +4087,11 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
   const approvalPrincipalIds = props.target.policy.approvals.kind === 'enabled'
     ? props.target.policy.approvals.principalIds
     : undefined;
-  const deliveryLabel = props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'Session delivery');
-  const ceilingLabel = props.t('plugins.channels.surface.bindingCreatePermissionCeiling', 'Permission ceiling');
-  const approvalsLabel = props.t('plugins.channels.surface.bindingCreateApprovals', 'Approvals');
-  const scopeLabel = props.t('plugins.channels.surface.bindingCreateApprovalsScope', 'Maximum approval scope');
-  const audienceLabel = props.t('plugins.channels.surface.bindingCreateApprovalsAudience', 'Approval audience');
+  const deliveryLabel = props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back');
+  const ceilingLabel = props.t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do');
+  const approvalsLabel = props.t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat');
+  const scopeLabel = props.t('plugins.channels.surface.bindingCreateApprovalsScope', 'How long an approval lasts');
+  const audienceLabel = props.t('plugins.channels.surface.bindingCreateApprovalsAudience', 'Who may approve');
   const newSessionLabel = props.t('plugins.channels.surface.bindingCreateNewSessionCommand', 'Allow /new');
   // One decision per row: a switch or a short segmented choice beside its
   // name, the five-way ceiling as a field. The rows join their owner's sheet
@@ -4110,8 +4105,8 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
         presentation="segmented"
         label={deliveryLabel}
         options={[
-          { value: 'repliesOnly', label: props.t('plugins.channels.surface.bindingCreateRepliesOnly', 'Replies only') },
-          { value: 'mirrorSession', label: props.t('plugins.channels.surface.bindingCreateMirrorSession', 'Mirror Session') },
+          { value: 'repliesOnly', label: props.t('plugins.channels.surface.bindingCreateRepliesOnly', 'Answers only') },
+          { value: 'mirrorSession', label: props.t('plugins.channels.surface.bindingCreateMirrorSession', 'The whole session') },
         ]}
         value={props.target.policy.deliveryMode}
         disabled={props.disabled}
@@ -4347,7 +4342,7 @@ function BindingSessionTargetPolicyControls(
   return (
     <ItemGroup
       testID="channels-binding-target-policy"
-      title={props.t('plugins.channels.surface.bindingEditTargetPolicy', 'Session target policy')}
+      title={props.t('plugins.channels.surface.bindingEditTargetPolicy', 'In the session')}
     >
       <BindingSessionTargetPolicyRows {...props} />
     </ItemGroup>
@@ -6693,7 +6688,7 @@ function BindingCreateJourney(props: Readonly<{
       ],
       resolverStale: [
         props.t('plugins.channels.surface.bindingCreateStaleTitle', 'Something changed in the meantime'),
-        props.t('plugins.channels.surface.bindingCreateStaleDescription', 'Refresh binding details and make a new selection.'),
+        props.t('plugins.channels.surface.bindingCreateStaleDescription', 'Refresh, then choose again.'),
       ],
       resolverNotReady: [
         props.t('plugins.channels.surface.bindingCreateNotReadyTitle', 'The provider isn’t ready yet'),
@@ -6920,7 +6915,7 @@ function BindingCreateJourney(props: Readonly<{
                   <Stack grow>
                     <Form.TextField
                       testID="channels-binding-create-endpoint-query"
-                      label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Conversation search')}
+                      label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name or address')}
                       value={endpointQuery}
                       onChange={setEndpointQuery}
                       disabled={actionLocked}
@@ -6937,7 +6932,7 @@ function BindingCreateJourney(props: Readonly<{
               )}
               {feedbackContent}
               {endpointCandidates.length > 0 ? (
-                <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Endpoint candidates')}>
+                <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
                   {endpointCandidates.map((candidate) => (
                     <List.Item
                       key={`${candidate.kind}:${candidate.id}`}
@@ -6978,7 +6973,7 @@ function BindingCreateJourney(props: Readonly<{
             <Stack gap="small">
               <Heading
                 level={2}
-                value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose an allowed sender')}
+                value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose who may write')}
                 focusTarget={stageFocusTarget}
               />
               <Row gap="small" align="flex-end">
@@ -7002,7 +6997,7 @@ function BindingCreateJourney(props: Readonly<{
               {feedbackContent}
               <BindingPrincipalChoices
                 testID="channels-binding-create-principal-candidates"
-                label={props.t('plugins.channels.surface.bindingCreatePrincipalCandidates', 'Allowed sender candidates')}
+                label={props.t('plugins.channels.surface.bindingCreatePrincipalCandidates', 'People found')}
                 candidates={principalCandidates.flatMap((candidate) => (
                   bindingCreatePrincipalSelection(principalQuery, candidate) === undefined ? [] : [candidate]
                 ))}
@@ -7074,11 +7069,11 @@ function BindingCreateJourney(props: Readonly<{
                     subtitle={pairingRequired
                       ? props.t(
                         'plugins.channels.surface.bindingCreateRouterPairingSubtitle',
-                        'The person who pairs starts in one sender group',
+                        'The person who sends the code starts in a group',
                       )
                       : props.t(
                         'plugins.channels.surface.bindingCreateRouterSubtitle',
-                        'Everyone you allowed starts in one sender group',
+                        'Everyone you let in starts in the same group',
                       )}
                     disabled={actionLocked}
                     onPress={() => {
@@ -7226,7 +7221,7 @@ function BindingCreateJourney(props: Readonly<{
               ) : null}
               <Form.Toggle
                 testID="channels-binding-create-allow-bots"
-                label={props.t('plugins.channels.surface.bindingCreateAllowBots', 'Allow bot senders')}
+                label={props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write')}
                 value={allowBotSenders}
                 disabled={actionLocked}
                 onChange={setAllowBotSenders}
@@ -7244,8 +7239,8 @@ function BindingCreateJourney(props: Readonly<{
                 testID="channels-binding-create-link-preview"
                 label={props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews')}
                 options={[
-                  { value: 'suppress', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Suppress previews') },
-                  { value: 'providerDefault', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'Provider default') },
+                  { value: 'suppress', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Don’t show them') },
+                  { value: 'providerDefault', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'As the app does it') },
                 ]}
                 value={linkPreviewPolicy}
                 disabled={actionLocked}
@@ -7513,15 +7508,15 @@ function BindingCreateJourney(props: Readonly<{
                     },
                     ...(target.kind === 'session' ? [
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'Session delivery'),
+                        label: props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
                         value: bindingDeliveryModeLabel(deliveryMode, props.t),
                       },
                       {
-                        label: props.t('plugins.channels.surface.bindingCreatePermissionCeiling', 'Permission ceiling'),
+                        label: props.t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do'),
                         value: bindingPermissionIntentLabel(permissionCeiling, props.t),
                       },
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateApprovals', 'Approvals'),
+                        label: props.t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat'),
                         value: createSessionTarget === undefined
                           ? props.t('plugins.channels.surface.bindingCreateApprovalsOff', 'Off')
                           : bindingApprovalAudienceLabel(createSessionTarget, props.t),
@@ -7529,7 +7524,7 @@ function BindingCreateJourney(props: Readonly<{
                       {
                         label: props.t('plugins.channels.surface.bindingCreateNewSessionCommand', 'Allow /new'),
                         value: newSessionDraft === undefined
-                          ? props.t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Do not create a new Session')
+                          ? props.t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Off')
                           : props.t('plugins.channels.surface.bindingCreateNewSessionEnabled', 'Create a new Session'),
                       },
                     ] : target.kind === 'discussion' ? [
@@ -7580,7 +7575,7 @@ function BindingCreateJourney(props: Readonly<{
                       },
                     ]),
                     {
-                      label: props.t('plugins.channels.surface.bindingCreateAllowBots', 'Allow bot senders'),
+                      label: props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write'),
                       value: allowBotSenders
                         ? props.t('plugins.channels.surface.bindingCreateAllowBotsAllowed', 'Allowed')
                         : props.t('plugins.channels.surface.bindingCreateAllowBotsBlocked', 'Blocked'),
@@ -7594,10 +7589,10 @@ function BindingCreateJourney(props: Readonly<{
                       value: bindingCreateSenderFeedbackLabel(senderFeedback, props.t),
                     },
                     ...(currentConnection?.selectedTransport === 'durablePush' ? [{
-                      label: props.t('plugins.channels.surface.bindingCreateWebhookBoundary', 'Webhook trust boundary'),
+                      label: props.t('plugins.channels.surface.bindingCreateWebhookBoundary', 'How messages are checked'),
                       value: props.t(
                         'plugins.channels.surface.bindingCreateWebhookBoundaryDurablePush',
-                        'Uses this connection’s host-verified webhook endpoint. The Happier server receives and verifies each raw provider delivery before it is sealed.',
+                        'The app sends them to your Home, which checks that they are genuine before it stores them.',
                       ),
                     }] : []),
                   ]}
@@ -7652,9 +7647,9 @@ type BindingPolicyFields = Readonly<{
 }>;
 
 const BINDING_INPUT_MODE_LABEL_KEY: Readonly<Record<BindingInputMode, Readonly<{ key: string; fallback: string }>>> = {
-  directMentionsOnly: { key: 'plugins.channels.surface.bindingCreateInputDirect', fallback: 'Direct mentions only' },
-  addressedMessages: { key: 'plugins.channels.surface.bindingCreateInputAddressed', fallback: 'Addressed messages' },
-  allAllowedMessages: { key: 'plugins.channels.surface.bindingCreateInputAll', fallback: 'All allowed messages' },
+  directMentionsOnly: { key: 'plugins.channels.surface.bindingCreateInputDirect', fallback: 'Only when the bot is mentioned' },
+  addressedMessages: { key: 'plugins.channels.surface.bindingCreateInputAddressed', fallback: 'Mentions and replies to the bot' },
+  allAllowedMessages: { key: 'plugins.channels.surface.bindingCreateInputAll', fallback: 'Every message from people you let in' },
 };
 
 /** One option list for every incoming-message chooser on this surface. */
@@ -7785,7 +7780,7 @@ function BindingPolicyControls(props: Readonly<{
 }>): React.ReactElement {
   const { fields, onChange } = props;
   const enabledLabel = props.t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on');
-  const allowBotsLabel = props.t('plugins.channels.surface.bindingCreateAllowBots', 'Allow bot senders');
+  const allowBotsLabel = props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write');
   const linkPreviewLabel = props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews');
   const senderFeedbackLabel = props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on');
   const inputModeLabel = props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages');
@@ -7890,8 +7885,8 @@ function BindingPolicyControls(props: Readonly<{
             presentation="segmented"
             label={linkPreviewLabel}
             options={[
-              { value: 'suppress', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Suppress previews') },
-              { value: 'providerDefault', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'Provider default') },
+              { value: 'suppress', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Don’t show them') },
+              { value: 'providerDefault', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'As the app does it') },
             ]}
             value={fields.linkPreviewPolicy}
             disabled={props.disabled}
@@ -8765,7 +8760,7 @@ function BindingEditJourney(props: Readonly<{
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateEndpoint', 'Choose a conversation')} focusTarget={stageFocusTarget} />
           <Text tone="secondary" value={props.t('plugins.channels.surface.bindingEditEndpointReselection', 'Search the current provider before changing this conversation.')} />
           <Form.TextField
-            label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Conversation search')}
+            label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name or address')}
             value={endpointQuery}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onChange={setEndpointQuery}
@@ -8777,7 +8772,7 @@ function BindingEditJourney(props: Readonly<{
             onPress={() => { void searchEndpoints(); }}
           />
           {endpointCandidates.length === 0 ? null : (
-            <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Endpoint candidates')}>
+            <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
               {endpointCandidates.map((candidate) => (
                 <List.Item
                   key={`${candidate.kind}:${candidate.id}`}
@@ -8806,7 +8801,7 @@ function BindingEditJourney(props: Readonly<{
       ) : null}
       {stage === 'principal' ? (
         <Stack gap="small">
-          <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose allowed senders')} focusTarget={stageFocusTarget} />
+          <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose who may write')} focusTarget={stageFocusTarget} />
           <Form.TextField
             label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
             value={principalQuery}
@@ -8821,7 +8816,7 @@ function BindingEditJourney(props: Readonly<{
           />
           <BindingPrincipalChoices
             testID="channels-binding-edit-principal-candidates"
-            label={props.t('plugins.channels.surface.bindingCreatePrincipalCandidates', 'Allowed sender candidates')}
+            label={props.t('plugins.channels.surface.bindingCreatePrincipalCandidates', 'People found')}
             candidates={principalCandidates.filter(isBindingEditorPrincipalCandidate)}
             selected={selectedPrincipals}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
@@ -14119,10 +14114,10 @@ function ProviderSetupPicker(props: Readonly<{
           <Banner
             testID="channels-provider-setup-remediation"
             tone="warning"
-            title={props.t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish provider setup')}
+            title={props.t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish the setup')}
             description={props.t(
               'plugins.channels.surface.providerSetupRemediationDescription',
-              'Finish the provider setup before creating a connection.',
+              'Something is left to do before you can create the connection.',
             )}
           />
           {feedback === 'remediationFailed' ? (
@@ -14502,7 +14497,7 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
     <Stack gap="small" testID="channels-provider-setup-guidance">
       <Heading
         level={4}
-        value={t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish provider setup')}
+        value={t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish the setup')}
       />
       <SetupSteps steps={[...(providerSteps ?? summarySteps), verifyStep]} />
     </Stack>

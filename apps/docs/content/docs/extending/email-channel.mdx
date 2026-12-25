@@ -30,24 +30,26 @@ even when the Session runs elsewhere.
 
 ## Connect IMAP and SMTP
 
-Create the **Email IMAP + SMTP** Connected Account (`email-imap-smtp`) first.
+Create the **Email account** Connected Account (`email-imap-smtp`) first.
 Choose `password` for a host that supports password authentication; enter the
 password or app password in that Account, not a route or prompt. Completing the
 Account checks both IMAP and SMTP login before saving the credentials.
 
-Set the mailbox address, IMAP TLS host and port (normally 993), SMTP submission
-host and port (normally 587 with `starttls`, or 465 with `tls` when your host
-supports it). The username defaults to the mailbox address. The inbox defaults
+Set the mailbox address, the incoming mail server (IMAP) and its port (normally
+993), and the outgoing mail server (SMTP) and its port (normally 587 with
+`starttls`, or 465 with `tls` when your host supports it). Happier picks the
+encryption that fits the port when you leave it empty. The username defaults to the mailbox address. The inbox defaults
 to `INBOX`; the Sent folder is discovered when omitted, or you can name it.
 
 For a self-hosted server with a private or self-signed certificate, paste its CA
-certificate into **Custom TLS CA certificate (PEM)** (`tlsCaPem`). This Account
+certificate into **Your own server certificate (PEM)** (`tlsCaPem`). This Account
 option applies to both IMAP and SMTP; certificate and hostname verification stay
 enabled. Leaving it empty uses the standard trusted certificate authorities.
 
 Then open **Settings → Channels → Connections**, create an Email
-connection, select the Connected Account and its machine, and enter the same
-mailbox address. Choose the trust strategy below and test the connection.
+connection, select the email account and its machine, and enter the same
+mailbox address. Under **How senders are checked**, choose the strategy
+described below, then select **Check mailbox**.
 Mailbox passwords and application secrets remain in Connected Accounts.
 
 Only the configured inbox is polled. IMAP IDLE wakes the receiver for new mail;
@@ -86,7 +88,7 @@ never resend automatically.
 
 ### Microsoft 365 app-only setup
 
-Use `microsoft-app-only` for Exchange Online. An administrator completes these
+Choose **Microsoft 365 through an Entra app** (`microsoft-app-only`) for Exchange Online. An administrator completes these
 steps once for the mailbox:
 
 1. In the Microsoft Entra admin center, register a single-tenant application.
@@ -138,12 +140,14 @@ An address in a router group is necessary but insufficient: the email core must
 authenticate the top-level sender. Forwarded bodies and attached messages are
 untrusted content, even when their forwarder is trusted.
 
-- `exchangeOrganization` requires exactly one
+- **Microsoft Exchange, mail inside your organization** (`exchangeOrganization`)
+  requires exactly one
   `X-MS-Exchange-Organization-AuthAs: Internal`, an `AuthSource` matching the
   configured `authSource`, and a `Sender` address equal to `From`. Inspect a real
   internal message's raw IMAP headers before choosing it; some paths do not expose
   all of those markers.
-- `authenticationResults` reads only the topmost `Authentication-Results` header.
+- **Any other mail server** (`authenticationResults`) reads only the topmost
+  `Authentication-Results` header.
   Its authserv-id must equal the configured `authservId`, and DMARC must pass with
   `header.from` equal to the From domain, or DKIM must pass with `header.d` equal
   to it. This implementation uses exact domain alignment. It never searches lower

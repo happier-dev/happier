@@ -128,36 +128,14 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
         externalUrl: 'https://resend.com/docs/webhooks/emails/received',
         requiredPermissionsLabel: 'A Resend key with access to received emails and a paired IMAP and SMTP mailbox.',
         steps: [
-          { title: { key: 'channels.email.guide.resend.forward', fallback: 'Keep original messages in the paired mailbox and forward a copy to Resend, preserving From and Message-ID.' } },
-          { title: { key: 'channels.email.guide.resend.key', fallback: 'Save the Resend API key with your Email IMAP + SMTP Connected Account.' } },
-          { title: { key: 'channels.email.guide.resend.webhook', fallback: 'Point the Resend email.received webhook to the connection endpoint and configure its provider-issued signing secret.' } },
+          { title: { key: 'channels.email.guide.resend.forward', fallback: 'Keep receiving mail in your mailbox, and forward a copy of each to Resend. The sender and the Message-ID must stay unchanged.' } },
+          { title: { key: 'channels.email.guide.resend.webhook', fallback: 'In Resend, add a webhook for “email.received” with this connection’s address, and save the signing secret it shows with the connection.' } },
         ],
       },
     } : {
       supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
       overlapSafety: 'safe', replayContinuity: 'checkpointed',
-      setupGuidance: {
-        externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
-        requiredPermissionsLabel: 'Authenticated IMAP and SMTP access, verified TLS, and receiving-server authentication markers for the selected trust strategy.',
-        steps: [
-          { title: { key: 'channels.email.guide.hosts', fallback: 'Get your mailbox address and IMAP and SMTP host names from your mail administrator' } },
-          { title: { key: 'channels.email.guide.tls', fallback: 'Use verified TLS: IMAP implicit TLS, and SMTP STARTTLS or implicit TLS as supported by your host' },
-            externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
-            copyableValues: [
-              { label: { key: 'channels.email.guide.imapPort', fallback: 'IMAP TLS port' }, value: '993' },
-              { label: { key: 'channels.email.guide.starttlsPort', fallback: 'SMTP STARTTLS port' }, value: '587' },
-              { label: { key: 'channels.email.guide.implicitPort', fallback: 'SMTP implicit TLS port' }, value: '465' },
-            ] },
-          { title: { key: 'channels.email.guide.save', fallback: 'Save the hosts, ports, TLS mode and mailbox authentication in an Email IMAP + SMTP Connected Account; supply a custom CA certificate when your host requires it' } },
-          { title: { key: 'channels.email.guide.trust', fallback: 'Choose a trust strategy supported and protected by your receiving mail server' },
-            copyableValues: [
-              { label: { key: 'channels.email.guide.authResults', fallback: 'Authentication-Results strategy' }, value: 'authenticationResults' },
-              { label: { key: 'channels.email.guide.exchange', fallback: 'Exchange strategy' }, value: 'exchangeOrganization' },
-            ] },
-          { title: { key: 'channels.email.guide.authserv', fallback: 'Copy the actual receiving server’s authserv-id into authservId, or its Exchange AuthSource into authSource; never guess these values' },
-            externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
-        ],
-      },
+      // The mailbox has just been read with these settings: nothing is left to do elsewhere.
     }),
   });
 }

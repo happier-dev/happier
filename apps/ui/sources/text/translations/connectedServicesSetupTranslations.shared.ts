@@ -114,6 +114,6 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         sheetPurposeUnavailable: 'This plugin’s account purpose is unavailable. Reopen the source after the plugin loads.',
         sheetSelectionRequired: 'Choose this account from the machine setup that requested it.',
         sheetProfileUnavailable: 'The loaded credentials belong to a different account. Reopen Credentials in the current account.',
-        accountNeededFirst: ({ account }) => `This needs a ${account}, and none is connected yet.`,
+        accountNeededFirst: ({ account }) => `You need this first: ${account}. None is connected yet.`,
         connectAccount: ({ account }) => `Connect ${account}`,
     } } satisfies Pick<Readonly<Record<string, ConnectedServicesSetupTranslation>>, "en">;
