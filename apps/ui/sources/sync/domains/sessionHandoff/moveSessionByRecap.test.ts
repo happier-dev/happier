@@ -70,9 +70,30 @@ describe('moveSessionByRecap', () => {
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
     });
 
+    it('writes on the moved Session which secrets its start sent, and nothing for a start that was refused', async () => {
+        const secrets = { machineId: BENS, installationId: 'installation-ben', resourceIds: ['tool-key'] };
+        for (const accepted of [true, false, 'without secrets'] as const) {
+            const written: unknown[] = [];
+            const world = sessionWorld();
+            await world.move(BENS, { updateMetadata: async (_update, sentSecrets) => { written.push(sentSecrets); },
+                startThere: async (_moved, from) => {
+                    if (!('movesSession' in from)) throw new Error('Expected a move');
+                    await from.movesSession.leave();
+                    if (accepted === true) from.movesSession.onSecretsSent?.(secrets);
+                    return accepted ? { ok: true, sessionId: 'session-1' } : { ok: false, errorCode: 'cancelled', errorMessage: 'cancelled' };
+                } });
+            expect(written).toEqual(accepted ? [undefined, accepted === true ? secrets : null] : [undefined]);
+        }
+    });
+
     it('comes back to a folder or computer the Agent never worked in with a recap of everything', async () => {
         const world = sessionWorld({ machineId: BENS, path: '/home/ben/app', moveRecapV1: { v: 1, machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
-        await world.move(OWN, { targetPath: '/home/ada/other' });
+        await world.move(OWN, { targetPath: '/home/ada/other', updateMetadata: async (update, sentSecrets) => {
+            const next = update(world.metadata());
+            expect(next.machineId).toBe(OWN);
+            expect(sentSecrets).toBeNull();
+            world.write(next);
+        } });
         expect(world.metadata().moveRecapV1).toEqual({ v: 1, machineId: OWN, path: '/home/ada/other' });
     });
 

@@ -746,6 +746,7 @@ import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/stru
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
+import type { SessionSentSecretsUpdateV1 } from '@happier-dev/cli-common/sessionMetadata';
 import type { SessionMetadataInactiveModelIntentExpectationV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { mayHaveRetainedPreviewEnrollmentV1, type AutomationDefinitionDetail, type AutomationV3ClearRunHistoryResponse, type AutomationV3RunListResponse, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
@@ -6396,6 +6397,7 @@ class Sync {
             mutationIntent?: 'rename_session';
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;
+            sentSecrets?: SessionSentSecretsUpdateV1;
             onMetadataCommitted?: (revision: number) => void;
             /** Reuse the key this share opened, bound to its exact served envelope. */
             openedSessionKey?: Pick<TransferableSessionKey, 'envelope' | 'dataKey'>;
@@ -6867,6 +6869,7 @@ class Sync {
             mutationIntent: options?.mutationIntent,
             expectedMetadataRevision: options?.expectedMetadataRevision,
             botPausedAt: options?.botPausedAt,
+            sentSecrets: options?.sentSecrets,
             onMetadataCommitted: options?.onMetadataCommitted,
             assertCurrent,
         });
@@ -10180,6 +10183,7 @@ class Sync {
             mutationIntent?: 'rename_session';
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;
+            sentSecrets?: SessionSentSecretsUpdateV1;
             onMetadataCommitted?: (revision: number) => void;
             /** Reuse the key this share opened, bound to its exact served envelope. */
             openedSessionKey?: Pick<TransferableSessionKey, 'envelope' | 'dataKey'>;

@@ -3458,7 +3458,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...('ownPool' in row ? { restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async body => {
           const request = SessionSecretGrantRequestV1Schema.parse(body);
-          expect(request.operation === 'set' && request.grants.map(({ credential }) => credential)).toMatchObject([{ service, accountId: 'current' }]);
+          expect(request.operation === 'set' && request.grants.map(({ credential }) => credential)).toMatchObject([
+            { kind: 'savedSecret', resourceId: 'tool-key', resourceRevision: 3 }, { service, accountId: 'current' }]);
         },
         read: url => url.pathname === '/v4/connect/qualified/group' ? { group: { v: 1, ref: { service, groupId: 'pool' },
             incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Pool', policy: {}, activeConnectedAccountId: 'current', generation: 1,
@@ -3468,6 +3469,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
               writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
               payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs: String(Date.now() + 86_400_000) } } }) }
+          : url.pathname === '/v1/account/saved-secrets/resources/materials' ? { resources: [{ resourceId: 'tool-key', encryptionMode: 'plain', recipientEnvelope: null,
+            entry: { ref: formatSharedSavedSecretRefV1('tool-key'), source: 'shared_resource', relationship: 'owner', name: 'Tool key', kind: 'token', revision: 3,
+              materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'tool-key', mode: 'plain',
+              content: { v: 1, name: 'Tool key', kind: 'token', value: 'tool-value' } }) }] }
           : undefined } } : {}),
       ...(unfinishedUpgrade ? { requesterAccountScopedWriteV2At: null } : {}),
       ...(teamPick ? { teamPick: { bindings: teamCredentialBindings, response: teamPick } } : {}),
@@ -3505,7 +3511,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
       ...('agentChoices' in row ? { requesterPolicy: { actionChoices: everythingOn }, invocation: { requesterPolicy: { actionChoices: everythingOn } } } : {}),
-      ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }) } : {}), ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
+      ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }),
+        secretReferenceOverlay: { v: 1, bindings: { TOOL_KEY: { ref: formatSharedSavedSecretRefV1('tool-key'), revision: 3 } } } } : {}), ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
         teamCredentialBindings } : {}) };
     const credentials: StoredCredentials = { token: token(),
       encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' };
@@ -3550,6 +3557,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });
     // This person's devices read here which account to lend again: the one the Pool used.
     if ('ownPool' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ sessionId: sealedStart?.sessionId,
+      sentSecrets: { machineId, installationId: 'alice-installation', resourceIds: ['tool-key'] },
       connectedServices: { connectedServices: ownPick({ selection: 'profile', profileId: 'current' }) } });
     expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants',
       'requester-operation-authorized', 'requester-operation-read']);

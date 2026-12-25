@@ -1133,6 +1133,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'restricted-installation';
         const homeId = binding.serverIdentityId;
+        const sentSecrets = { machineId, installationId, resourceIds: ['own-tool-key'] };
         const recipient = { homeId, accountId: 'custodian', machineId, installationId };
         const installationPublicKey = encodeBase64(installedEd.publicKey, 'base64url');
         const installationXWingPublicKey = encodeBase64(installedXWing.publicKey, 'base64url');
@@ -1230,7 +1231,9 @@ describe('captured Account Action response decoding', () => {
                     runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
                     ...(composer ? { work: { memoryEnabled: fullAccess } } : {}),
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
-                    ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}) } });
+                    ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}),
+                    // So does each Saved Secret it sends, and the computer it sent them to.
+                    ...(moves ? { sentSecrets } : {}) } });
             expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }))
                 // The person publishes on the Machine's accepted receipt, so every scoped start asks for it.
@@ -1303,7 +1306,8 @@ describe('captured Account Action response decoding', () => {
                 return { body: { ok: true, grants: [] } };
             }
             if (!teamPick || teamModel === 'brokered') {
-                expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
+                expect(body).toMatchObject({ operation: 'set', machineId, installationId, sessionId, grants: moves
+                    ? [{ credential: { kind: 'savedSecret', resourceId: 'own-tool-key', resourceRevision: 2 } }] : [] });
                 return { body: { ok: true, grants: [] } };
             }
             if (grantRequest.operation !== 'set') throw new Error('Expected the sealed Team grant');
@@ -1332,6 +1336,12 @@ describe('captured Account Action response decoding', () => {
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
         }
+        homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=own-tool-key&expectedRevision=2', {
+            body: { resources: [{ resourceId: 'own-tool-key', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Tool key', kind: 'apiKey', value: 'own-tool-value' } },
+                entry: { ref: 'happier:shared-secret:v1:own-tool-key', source: 'shared_resource', relationship: 'owner', name: 'Tool key', kind: 'apiKey',
+                    revision: 2, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
+        const onSecretsSent = vi.fn();
         const cancellation = new AbortController();
         const retiresAccount = caller === 'Account retirement';
         const cancelsCaller = caller === 'caller cancellation';
@@ -1353,7 +1363,7 @@ describe('captured Account Action response decoding', () => {
         try {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
-                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => null } } : {}),
+                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => null, onSecretsSent } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -1363,6 +1373,7 @@ describe('captured Account Action response decoding', () => {
                     configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
                         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
                     ...(startRole ? { roleId: startRole } : {}),
+                    ...(moves ? { secretReferenceOverlay: { v: 1, bindings: { TOOL_KEY: { ref: 'happier:shared-secret:v1:own-tool-key', revision: 2 } } } } : {}),
                     ...(teamModel ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...modelRef } } }
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),
                     ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
@@ -1400,6 +1411,8 @@ describe('captured Account Action response decoding', () => {
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
+            // The Home keeps a moved Session's own record, so the App writes there what this start sent.
+            expect(onSecretsSent.mock.calls).toEqual(caller === 'moved Session' ? [[sentSecrets]] : []);
             // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
             expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
@@ -1632,13 +1645,17 @@ describe('captured Account Action response decoding', () => {
 
     it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'only their sign-in', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
         'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
-        'a Session key from elsewhere', 'a Home that calls the Session plain'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
+        'a Session key from elsewhere', 'a Home that calls the Session plain', 'a changed secret', 'a changed secret beside one that was deleted', 'a changed secret the start didn’t send', 'a changed secret of a start on another computer',
+        'a changed secret of a start before Happier was installed again there', 'a changed secret of a start without a list', 'a changed secret, with a Session key from elsewhere', 'a changed secret that belongs to somebody else'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
         const requesterSecret = new Uint8Array(32).fill(71);
+        const asksSecret = kind.startsWith('a changed secret');
+        const batch = kind === 'a changed secret beside one that was deleted';
+        const renewsSecret = kind === 'a changed secret' || batch;
         const renewsAccount = kind.startsWith('full');
         const renewsProject = kind === 'full with a Project' || kind === 'only a Project';
         const renewsSignIn = kind === 'only their sign-in';
-        const renews = renewsAccount || renewsProject || renewsSignIn;
+        const renews = renewsAccount || renewsProject || renewsSignIn || renewsSecret;
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createRotatedRecoveryAccountFixture } = await import('@/dev/testkit/fixtures/rotatedRecoveryAccount');
         const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
@@ -1661,10 +1678,22 @@ describe('captured Account Action response decoding', () => {
         const signInPath = '/v1/account/sign-ins/other-computer';
         homes.answer(serverId, `POST ${signInPath}`, { body: { token: 'sign-in-for-this-computer' } });
         const offersSignIn = renewsSignIn || kind === 'no readable start' || kind === 'an unsealed start' || kind === 'a Home that calls the Session plain';
+        // The Home names the revision the start sent; the one saved now is newer.
+        const secretSubject = { ...subject, credential: { kind: 'savedSecret' as const, resourceId: 'own-tool-key', resourceRevision: 1 } };
+        const deletedSecretSubject = { ...secretSubject, credential: { ...secretSubject.credential, resourceId: 'deleted-tool-key' } };
+        const materialPath = batch
+            ? '/v1/account/saved-secrets/resources/materials?resourceIds=own-tool-key&resourceIds=deleted-tool-key'
+            : '/v1/account/saved-secrets/resources/materials?resourceId=own-tool-key';
+        if (asksSecret) homes.answer(serverId, materialPath, {
+            body: { resources: [{ resourceId: 'own-tool-key', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Tool key', kind: 'apiKey', value: 'own-tool-value' } },
+                entry: { ref: 'happier:shared-secret:v1:own-tool-key', source: 'shared_resource', name: 'Tool key', kind: 'apiKey', revision: 2, materialStatus: 'ready',
+                    ...(kind === 'a changed secret that belongs to somebody else' ? { relationship: 'recipient', ownerAccountId: 'other-owner' } : { relationship: 'owner' }),
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
         const project = renewsProject ? await answerOwnProject(target.machineId, '/work', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
         const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `GET ${path}/lent`, { body: { lent: kind === 'nothing lent' ? null : { homeId, custodianAccountId: 'custodian',
-            subjects: [...(kind === 'only a Project' || renewsSignIn ? [] : [subject]), ...(kind.includes('Project') ? [projectSubject] : []),
+            subjects: [...(kind === 'only a Project' || renewsSignIn || asksSecret ? [] : [subject]), ...(asksSecret ? [secretSubject] : []), ...(batch ? [deletedSecretSubject] : []), ...(kind.includes('Project') ? [projectSubject] : []),
                 ...(offersSignIn ? [signInSubject] : [])],
             installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
                 installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
@@ -1677,10 +1706,14 @@ describe('captured Account Action response decoding', () => {
         const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId: kind === 'another Session’s start' ? 'another-session' : sessionId,
             workspace: { machineId: kind === 'a computer the start doesn’t name' ? 'machine-2' : target.machineId, path: '/work' },
+            ...(asksSecret && kind !== 'a changed secret of a start without a list' ? { sentSecrets: {
+                machineId: kind === 'a changed secret of a start on another computer' ? 'machine-2' : target.machineId,
+                installationId: kind === 'a changed secret of a start before Happier was installed again there' ? 'earlier-installation' : target.installationId,
+                resourceIds: [kind === 'a changed secret the start didn’t send' ? 'other-key' : 'own-tool-key', ...(batch ? ['deleted-tool-key'] : [])] } } : {}),
             ...(kind === 'a start without accounts' || kind === 'only a Project' ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
         const sealedStart = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: sessionDataKey }, ownerMetadata, randomBytes: getRandomBytes });
-        const dataEncryptionKey = encodeBase64(kind === 'a Session key from elsewhere'
+        const dataEncryptionKey = encodeBase64(kind.endsWith('a Session key from elsewhere')
             ? sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey,
                 purpose: 'session', dataKey: sessionDataKey, randomBytes: getRandomBytes })
             : sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session',
@@ -1695,13 +1728,16 @@ describe('captured Account Action response decoding', () => {
         if (!renews) {
             expect(renewals).toEqual([]);
             expect(homes.requestsFor(signInPath)).toEqual([]);
-            expect(homes.requests.filter(({ path: read }) => read.startsWith('/v4/connect/')).map(({ path: read }) => read)).toEqual([]);
+            // What the person's own record doesn't name isn't even read.
+            expect(homes.requests.filter(({ path: read }) => read.startsWith('/v4/connect/')
+                || read.startsWith('/v1/account/saved-secrets/') && kind !== 'a changed secret that belongs to somebody else' && kind !== 'a changed secret, with a Session key from elsewhere').map(({ path: read }) => read)).toEqual([]);
             return;
         }
         const renewal = SessionSecretGrantRequestV1Schema.parse(renewals[0]?.input);
         if (renewal.operation !== 'set') throw new Error('Expected a renewal');
-        expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []), ...(renewsProject ? [projectSubject] : []), ...(renewsSignIn ? [signInSubject] : [])] });
-        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value|sign-in-for-this-computer/u);
+        expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []),
+            ...(renewsSecret ? [{ ...secretSubject, credential: { ...secretSubject.credential, resourceRevision: 2 } }] : []), ...(renewsProject ? [projectSubject] : []), ...(renewsSignIn ? [signInSubject] : [])] });
+        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value|own-tool-value|sign-in-for-this-computer/u);
         const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null, grant = renewal.grants[0]!) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant, sessionCipher,
             ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) });
         // The Session's own key is the second lock: the computer that runs the Session has it.
@@ -1710,6 +1746,8 @@ describe('captured Account Action response decoding', () => {
         if (renewsSignIn) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toEqual({ kind: 'requesterSignIn',
             credentials: { token: 'sign-in-for-this-computer', accountXWingPublicKey: expect.any(String) } });
         if (renewsProject) await expect(open(createSessionDataKeyCipher(sessionDataKey), renewal.grants.at(-1))).resolves.toEqual({ kind: 'startProject', project });
+        if (renewsSecret) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toEqual({ kind: 'savedSecret', value: 'own-tool-value' });
+        if (batch) expect(homes.requests.filter(({ path }) => path.startsWith('/v1/account/saved-secrets/resources/materials')).map(({ path }) => path)).toEqual([materialPath]);
         if (renewsAccount) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toMatchObject({ kind: 'connectedService',
             credentialRevision: ownCodex.revision, payload: { values: { accessToken: 'own-access' } } });
     });

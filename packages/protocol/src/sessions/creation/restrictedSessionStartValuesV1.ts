@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
@@ -247,6 +248,26 @@ async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Parameters
   return { selected: (chosen?.forceIncludeSkillIds ?? []).filter(id => !chosen!.forceExcludeSkillIds.includes(id)).map(skillId => ({ skillId })), incomplete: true };
 }
 
+export function listRestrictedStartProviderSessionGrantsV1(provider: RestrictedSessionStartValuesV1['provider']) {
+  return provider?.catalog.machineGrants.length ? listSelectedProviderSessionGrantsV1(provider) : [];
+}
+
+/** Replaces the Provider's part of the list and keeps keys used by other launch inputs. */
+export function projectPickedSessionProviderSecretsV1(
+  sent: SessionSentSecretsV1, provider: RestrictedSessionStartValuesV1['provider'],
+): SessionSentSecretsV1 {
+  const { providerOnlyResourceIds: previous, ...placement } = sent;
+  const resourceIds = new Set(sent.resourceIds.filter(id => !previous?.includes(id)));
+  const providerOnlyResourceIds: string[] = [];
+  for (const { ref } of listRestrictedStartProviderSessionGrantsV1(provider)) {
+    const parsed = parseSavedSecretRefV1(ref);
+    if (parsed.kind !== 'shared_resource' || resourceIds.has(parsed.resourceId)) continue;
+    resourceIds.add(parsed.resourceId);
+    providerOnlyResourceIds.push(parsed.resourceId);
+  }
+  return { ...placement, resourceIds: [...resourceIds], ...(providerOnlyResourceIds.length ? { providerOnlyResourceIds } : {}) };
+}
+
 /**
  * Prepares one start on another person's Machine, on the requester's device and before anything is created
  * or sealed. It reads a catalog only for a start that selected something from it.
@@ -392,7 +413,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     provider = { ...selected, catalog: { ...selected.catalog, manualModelsByConnectionId: {
       [connectionId]: saved.some(row => row.id === model.modelId) ? saved : [...saved, { id: model.modelId, addedAt: 0 }] } } };
     // Its key goes only where this person enabled it. Elsewhere the Machine refuses the start and says so.
-    for (const { name, ref } of selected.catalog.machineGrants.length ? listSelectedProviderSessionGrantsV1(provider) : []) {
+    for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(provider)) {
       refusal ??= selectDefault(name, ref);
     }
   }

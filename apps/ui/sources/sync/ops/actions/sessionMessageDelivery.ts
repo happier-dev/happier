@@ -225,6 +225,9 @@ export function createSessionMessageDelivery(params: Readonly<{
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });
       const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
+        if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
+          await renewLentConnectedAccountsInContext(account, target, signal);
+        }
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
             ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) },
@@ -275,11 +278,6 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         return waiting;
       };
-      // The Machine runs the Session without the person's sign-in, so this device brings what they lent it up to date first.
-      const waitForLentStart = async (resumeWhenAvailable?: true, files?: Awaited<ReturnType<typeof uploadFiles>>) => {
-        if (target.stopped && asksForStart) await renewLentConnectedAccountsInContext(account, target, signal);
-        return machineId && files ? await waitWithFiles(machineId, resumeWhenAvailable, files) : await waitAtHome(resumeWhenAvailable);
-      };
       const queueApprovalResult = async () => {
         // A cloud computer's own route would have started it for this message; the Home does so instead.
         const queued = await waitAtHome(machine?.managedMachineRef && !pendingWithoutSignIn && target.stopped ? true : undefined);
@@ -297,7 +295,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         // Home owns exact placement and activation for a managed computer that starts or
         // sleeps and for ordinary offline enqueue. Other immediate input keeps its Action route.
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
-        if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
+        if (pendingWithoutSignIn) return await waitAtHome(asksForStart ? true : undefined);
         const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
         const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
         if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
@@ -434,7 +432,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
         if (canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          return isApprovalResult ? await queueApprovalResult() : await waitForLentStart(asksForStart ? true : undefined, files);
+          if (isApprovalResult) return await queueApprovalResult();
+          return files ? await waitWithFiles(machineId, asksForStart ? true : undefined, files)
+            : await waitAtHome(asksForStart ? true : undefined);
         }
       }
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS

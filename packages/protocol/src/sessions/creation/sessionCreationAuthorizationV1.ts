@@ -32,6 +32,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
 import { readTeamCredentialRefusalCodeV1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
@@ -202,6 +203,18 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
       credential: { kind: 'savedSecret', resourceId: parsed.resourceId, resourceRevision: reference.revision } });
   }
   return selected;
+}
+
+/** What the person's own devices keep about the secrets a start sends to that computer. */
+export function projectSessionSentSecretsV1(target: Readonly<{ machineId: string; installationId: string }>,
+  overlay: SecretReferenceOverlayV1 | undefined, providerGrants: readonly Readonly<{ name: string }>[] = []): SessionSentSecretsV1 | undefined {
+  const sent = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
+  if (!sent) return undefined;
+  const providerNames = new Set(providerGrants.map(({ name }) => name));
+  const otherIds = new Set(sent.filter(({ name }) => !providerNames.has(name)).map(({ credential }) => credential.resourceId));
+  const resourceIds = [...new Set(sent.map(({ credential }) => credential.resourceId))];
+  const providerOnlyResourceIds = resourceIds.filter(id => !otherIds.has(id));
+  return { ...target, resourceIds, ...(providerOnlyResourceIds.length ? { providerOnlyResourceIds } : {}) };
 }
 
 /** The same selection from a start as it was sent: `undefined` when it names no secret, `null` when one can't be received. */

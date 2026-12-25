@@ -13,4 +13,5 @@ export {
   type SessionMetadataTupleMutationCommitResultV1,
   type SessionMetadataTupleMutationSnapshotV1,
   type SessionMetadataTupleMutationV1,
+  type SessionSentSecretsUpdateV1,
 } from './updateSessionMetadataTupleWithRetry.js';

@@ -1,3 +1,5 @@
+import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -5,7 +7,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } 
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { createSavedSecretComputerInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSelectedSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
@@ -20,11 +22,11 @@ type StoppedSession = Readonly<{ sessionId: string; encryptionMode?: 'plain' | '
     /** What this person's own device sealed about the Session when it started. */
     start?: SessionOwnerMetadataProjection | null }>;
 
-/** What this person's own device sealed about an encrypted Session: the computer it runs on and the accounts it was lent. */
-function readSealedStart({ sessionId, start }: StoppedSession) {
+/** What this person's own device sealed about an encrypted Session: the computer it runs on, the accounts it was lent and the secrets it was sent. */
+export function readAccountSealedSessionStart({ sessionId, start }: StoppedSession) {
     if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
     const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
-    return { named: named ?? [], machineId: start.ownerMetadata.workspace?.machineId };
+    return { named: named ?? [], machineId: start.ownerMetadata.workspace?.machineId, sentSecrets: start.ownerMetadata.sentSecrets };
 }
 
 /** The person's Project in the Session's folder as it is now, whole: what they removed since is gone. One that can't be read, or has a secret that can't, stays as it was. */
@@ -40,13 +42,26 @@ async function readProjectNow(account: LazyActionAccountContext, { sessionId, st
     }
 }
 
+/** The person's own Saved Secrets among these, as they are now. One that was deleted or can't be read stays out. */
+async function readOwnSecretsNow(account: LazyActionAccountContext, resourceIds: readonly string[], signal?: AbortSignal) {
+    const references = new Map(resourceIds.map(resourceId => [formatSharedSavedSecretRefV1(resourceId), resourceId]));
+    const read = await readSelectedSavedSecretContentsInContext(account, [...references.keys()], signal);
+    const secrets = [];
+    if (read.ok) for (const [ref, secret] of read.contents) {
+        if (secret.content.v === 1 && await maySendSavedSecretToComputerV1(secret.entry, undefined)) {
+            secrets.push({ resourceId: references.get(ref)!, resourceRevision: secret.revision, value: secret.content.value });
+        }
+    }
+    return secrets;
+}
+
 async function renew(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
     const { sessionId } = session;
     // Only a plain Account's Home holds what was lent anyway, so there its own answer names it. An encrypted
     // Account goes by what this person's device sealed, whatever the Home calls the Session.
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
     if (session.encryptionMode !== accountMode) return;
-    const sealed = accountMode === 'e2ee' ? readSealedStart(session) : undefined;
+    const sealed = accountMode === 'e2ee' ? readAccountSealedSessionStart(session) : undefined;
     if (sealed === null) return;
     const { serverIdentityId: homeId, accountId, serverId, credentials } = account;
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
@@ -61,9 +76,14 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     const { machineId, installationId } = target;
     const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
         ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, lent.custodianAccountId, signal) }, signal) : undefined;
+    const sent = sealed?.sentSecrets;
+    const changed = lent.subjects.flatMap(({ credential }) => credential.kind === 'savedSecret' && (!sealed
+        || sent?.machineId === machineId && sent.installationId === installationId && sent.resourceIds.includes(credential.resourceId))
+        ? [credential.resourceId] : []);
+    const secrets = await readOwnSecretsNow(account, changed, signal);
     // The sign-in this Session began with ended there while the person's access was Restricted. Only its own key seals the new one.
     const bringsSignIn = sealed && lent.subjects.some(({ credential }) => credential.kind === 'requesterSignIn');
-    if (accounts.length === 0 && !project && !bringsSignIn) return;
+    if (accounts.length === 0 && !project && secrets.length === 0 && !bringsSignIn) return;
     const readEncryptedSessionRecipient = async () => {
         const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
             accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
@@ -88,6 +108,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal)) {
         if (result.ok) grants.push(await seal({ kind: 'connectedService', ...lentAccount }, result.content));
     }
+    for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
     if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
     if (bringsSignIn && encrypted) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn',
         credentials: await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal) }));
@@ -99,7 +120,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
 
 /**
  * A Session on another person's Machine has this person's AI accounts only for as long as their sign-ins last, and their
- * Project as it was. Before its next start this device reads what the first one brought again and seals it for the Session anew,
+ * Project and their saved secrets as they were. Before its next start this device reads what the first one brought again and seals it for the Session anew,
  * also their Happier sign-in when the one from the start has ended there.
  * The start itself says what is missing, so a renewal that fails doesn't hold it up.
  */

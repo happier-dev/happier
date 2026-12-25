@@ -22,6 +22,7 @@ import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
+import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -105,7 +106,7 @@ import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/pr
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
   projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
-  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
+  projectSessionSentSecretsV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
   type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -2389,6 +2390,8 @@ async function prepareOriginalAccountAction(
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           preparedFinalSessionId: sessionId,
+          sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: sessionSpawnInstallation.installationId },
+            restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues.provider)),
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory,
             ...(requesterBotMemory === undefined ? {} : { accountSettings: { memoryUseInNewBots: requesterBotMemory } }) }),
             // The person's own devices read here which accounts to lend again.

@@ -1,5 +1,6 @@
 import {
-    MachineSessionSecretGrantV1Schema,
+    MachineSessionSecretGrantSubjectV1Schema,
+    type MachineSessionSecretGrantSubjectV1,
     type MachineSessionSecretGrantV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
@@ -65,6 +66,9 @@ async function readSessionWithoutItsSignInInTx(tx: Tx, input: Readonly<{ account
         && !await hasOtherComputerSignIn(tx, input.accountId, place.machineId, session!.createdAt) ? place : null;
 }
 
+/** A Saved Secret this Session was started with, changed since: its old content is gone. */
+const isChangedSecret = (row: Pick<GrantRow, 'resourceId' | 'contentEnvelope'>) => row.resourceId !== null && row.contentEnvelope === '';
+
 type GrantFailure = Extract<SessionSecretGrantResultV1, { ok: false }>;
 
 function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']): SessionSecretGrantResultV1 {
@@ -72,13 +76,18 @@ function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']):
 }
 
 function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
-    // What a start itself brought has no locator of its own, so the row's key says which kind it is.
-    return readStoredSessionGrant(row, 'startEnvironment') ?? readStoredSessionGrant(row, 'startSkills') ?? readStoredSessionGrant(row, 'startProject')
-        ?? readStoredSessionGrant(row, 'requesterSignIn');
+    const subject = row.contentEnvelope ? storedSessionSubject(row) : null;
+    return subject && { ...subject, sealedContent: row.contentEnvelope };
 }
 
-function readStoredSessionGrant(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject' | 'requesterSignIn'): MachineSessionSecretGrantV1 | null {
-    const parsed = MachineSessionSecretGrantV1Schema.safeParse({
+function storedSessionSubject(row: GrantRow): MachineSessionSecretGrantSubjectV1 | null {
+    // What a start itself brought has no locator of its own, so the row's key says which kind it is.
+    return readStoredSessionSubject(row, 'startEnvironment') ?? readStoredSessionSubject(row, 'startSkills') ?? readStoredSessionSubject(row, 'startProject')
+        ?? readStoredSessionSubject(row, 'requesterSignIn');
+}
+
+function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject' | 'requesterSignIn'): MachineSessionSecretGrantSubjectV1 | null {
+    const parsed = MachineSessionSecretGrantSubjectV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
             ? { kind: 'teamCredential', teamId: row.teamId, resourceId: row.teamCredentialResourceId, resourceRevision: row.resourceRevision }
@@ -88,7 +97,6 @@ function readStoredSessionGrant(row: GrantRow, startKind: 'startEnvironment' | '
                 : row.resourceId !== null
                     ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
                     : { kind: startKind },
-        sealedContent: row.contentEnvelope,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
 }
@@ -185,14 +193,17 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }
             }
         }
-        const stored = new Set((await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, select: { subjectKey: true } }))
-            .map(row => row.subjectKey));
+        const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target },
+            select: { subjectKey: true, resourceId: true, contentEnvelope: true } });
+        const stored = new Set(rows.map(row => row.subjectKey));
+        const changedSecrets = new Set(rows.filter(isChangedSecret).map(row => row.resourceId));
         // The person's own device renews what this Session already has, or began with: nothing else is added.
         const mayRenew = !signedPublication && actor.presentUserIssuer && issued.length > 0;
         const waitsHere = mayRenew && issued.some(isSignIn) ? await readSessionWithoutItsSignInInTx(tx, { accountId: actorAccountId, sessionId: session.id }) : null;
         const takesSignIn = waitsHere?.machineId === target.machineId && waitsHere.installationId === target.installationId;
         if (issued.some(isSignIn) && !takesSignIn) return failure('grant_invalid');
-        const renews = mayRenew && issued.every(grant => isSignIn(grant) || isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant)));
+        const renews = mayRenew && issued.every(grant => isSignIn(grant) || (grant.credential.kind === 'savedSecret' ? changedSecrets.has(grant.credential.resourceId)
+            : isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant))));
         // On a Full Machine only the signed Session birth may receive new grants, and a CLI sign-in never publishes without it.
         if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews) return failure('machine_unavailable');
         // On another person's Machine an account or a Project goes only with the signed start that brought it, or its renewal.
@@ -243,6 +254,10 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             await deleteLeftMachineSessionSecretGrantsInTx(tx, target);
         }
 
+        const broughtAgain = saved.map(({ resourceId }) => resourceId).filter(resourceId => changedSecrets.has(resourceId));
+        if (broughtAgain.length > 0) {
+            await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', ...target, resourceId: { in: broughtAgain }, contentEnvelope: '' } });
+        }
         if (issued.length > 0) {
             // Last-write-wins per subjectKey matches sequential upsert while collapsing
             // fresh Session birth inserts into 1 key lookup + 1 batched createMany.
@@ -362,13 +377,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
 /** What the Session's own person may seal again for it on another person's Machine; the renewing `set` decides once more. */
 export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ accountId: string; sessionId: string }>): Promise<SessionLentAccountsV1 | null> {
-    const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', resourceId: null, teamCredentialResourceId: null,
+    const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', teamCredentialResourceId: null, OR: [{ resourceId: null }, { contentEnvelope: '' }],
         session: { id: input.sessionId, accountId: input.accountId, archivedAt: null } }, orderBy: { subjectKey: 'asc' } });
     const subjects = rows.flatMap(row => {
-        const grant = storedSessionGrant(row);
-        if (!grant || !isRenewed(grant)) return [];
-        const { sealedContent: _sealed, ...subject } = grant;
-        return [subject];
+        const subject = storedSessionSubject(row);
+        return subject && (isRenewed(subject) || isChangedSecret(row)) ? [subject] : [];
     });
     const waits = await readSessionWithoutItsSignInInTx(tx, input);
     if (waits) subjects.push({ v: 1, kind: 'session', sessionId: input.sessionId, machineId: waits.machineId, installationId: waits.installationId,

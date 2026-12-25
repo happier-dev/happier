@@ -6,7 +6,7 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionDisplayProjectionV1 } from '@happier-dev/protocol';
+import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionDisplayProjectionV1, SessionSentSecretsV1 } from '@happier-dev/protocol';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
@@ -32,6 +32,8 @@ type SessionMetadataEnvelopeBuildBaseParams = Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
   metadata: unknown;
   preparedFinalSessionId?: string;
+  /** What a start on another person's computer sends there. */
+  sentSecrets?: SessionSentSecretsV1;
   agentState: unknown | null;
   writePolicy: AdmittedAccountWritePolicy;
 }>;
@@ -87,7 +89,7 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
     );
   }
   const sealedOwnerMetadata = params.storedContentMode === 'e2ee' && params.preparedFinalSessionId
-    ? { ...ownerMetadata.ownerMetadata, sessionId: params.preparedFinalSessionId }
+    ? { ...ownerMetadata.ownerMetadata, sessionId: params.preparedFinalSessionId, ...(params.sentSecrets ? { sentSecrets: params.sentSecrets } : {}) }
     : ownerMetadata.ownerMetadata;
   // Both full documents and display leaves describe this exact create tuple.
   let displayProjectionV1: SessionDisplayProjectionV1 | null = null;

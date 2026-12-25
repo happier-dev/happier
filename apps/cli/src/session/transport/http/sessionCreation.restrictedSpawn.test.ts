@@ -19,6 +19,7 @@ import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountEx
 import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1,
   SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -43,12 +44,13 @@ describe('installed Restricted Session birth', () => {
     const signed = { ...binding, target: { kind: 'machine', machineId: binding.machineId },
       accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 1 } } as const;
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
-    const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null,
+    const sealRevision = (resourceRevision: number, value: string, resourceId = 'secret-resource') => sealMachineSessionSecretGrantV1({ sessionCipher: null,
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
       subject: { v: 1, kind: 'session', sessionId, machineId: binding.machineId, installationId: binding.installationId,
-        credential: { kind: 'savedSecret', resourceId: 'secret-resource', resourceRevision: 7 } },
-      installationXWingPublicKey: recipient.publicKey, content: { kind: 'savedSecret', value: 'session-only' }, randomBytes,
+        credential: { kind: 'savedSecret', resourceId, resourceRevision } },
+      installationXWingPublicKey: recipient.publicKey, content: { kind: 'savedSecret', value }, randomBytes,
     });
+    const grant = await sealRevision(7, 'session-only');
     let response: unknown = { ok: true, grants: [] };
     const proofs: boolean[] = [];
     const server = createServer(async (req, res) => {
@@ -87,12 +89,20 @@ describe('installed Restricted Session birth', () => {
       response = { ok: true, grants: [{ ...grant, installationId: 'replacement' }] };
       await expect(read()).resolves.toBeNull();
       response = { ok: true, grants: [{ ...grant, credential: { ...grant.credential, resourceRevision: 8 } }] };
-      await expect(read()).resolves.toEqual({ missing: [grant.credential] });
+      await expect(read()).resolves.toBeNull();
+      for (const other of [await sealRevision(6, 'before the start'), await sealRevision(8, 'another secret', 'other-resource')]) {
+        response = { ok: true, grants: [other] };
+        await expect(read()).resolves.toEqual({ missing: [grant.credential] });
+      }
       response = { ok: true, grants: [grant] };
       const opened = await read();
       if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');
       expect([...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
-      expect(proofs).toEqual([true, true, true, true]);
+      // The person changed the secret since, and their own device brought the new value for this Session.
+      response = { ok: true, grants: [await sealRevision(9, 'changed since')] };
+      const changed = await read();
+      expect(changed instanceof Map && [...changed]).toEqual([[machineSecretGrantSubjectKey(grant), { kind: 'savedSecret', value: 'changed since' }]]);
+      expect(proofs).toEqual(Array.from({ length: 7 }, () => true));
     } finally {
       seed.fill(0);
       installation.secretKey.fill(0);

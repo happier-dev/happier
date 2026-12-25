@@ -21,9 +21,10 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
-    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
+    projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
@@ -87,7 +88,7 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { getAgentCore } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -655,6 +656,8 @@ export type MovedSessionStart = Readonly<{
     recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
     /** Stops the Session where it runs now. The Home signs the start against its last message, so this comes just before. */
     leave(): Promise<ActionExecuteFailure | null>;
+    /** The Saved Secrets this start sends. The Session's own record names them once it runs there. */
+    onSecretsSent?(secrets: SessionSentSecretsV1): void;
 }>;
 
 /** An encrypted start of a new Session that goes on from a copy of this person's other Session there. It gets its own id and key. */
@@ -1445,10 +1448,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
                     const sessionId = moved?.sessionId ?? randomUUID();
+                    const projectedSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: sessionSpawnInstallation.installationId },
+                        spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
+                    const sentSecrets = moved && !projectedSecrets?.resourceIds.length ? undefined : projectedSecrets;
+                    if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
-                            ownerMetadata: { ...projection.ownerMetadata, sessionId }, randomBytes: getRandomBytes }),
+                            ownerMetadata: { ...projection.ownerMetadata, sessionId, ...(sentSecrets ? { sentSecrets } : {}) }, randomBytes: getRandomBytes }),
                         // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
                         ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,
                             { machineId: root.machineId, ownMachine: false }, params.signal) } : {}),

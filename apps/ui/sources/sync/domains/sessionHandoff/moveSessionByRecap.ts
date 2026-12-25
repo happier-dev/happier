@@ -4,6 +4,7 @@ import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/session
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -80,7 +81,8 @@ export async function moveSessionByRecap(input: Readonly<{
     /** Whether that computer answers and has the folder. */
     checkFolder(machineId: string, directory: SessionSpawnNewInputV2['directory']): Promise<MoveFailure | null>;
     stop(): Promise<MoveFailure | null>;
-    updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void>;
+    /** The destination start’s roster, or null when the destination received no secrets. */
+    updateMetadata(update: (metadata: Metadata) => Metadata, sentSecrets?: SessionSentSecretsV1 | null): Promise<void>;
     /** Starts the Session there, and answers once it runs or was refused. */
     startThere(started: MovedStart, from: Readonly<{ movesSession: MovedSessionStart }> | Readonly<{ copiesSession: CopiedSessionStart }>): Promise<Readonly<{ ok: true; sessionId?: string }> | MoveFailure>;
     resumeHere(session: MovableSession, target: Readonly<{ machineId: string; basePath: string }>): Promise<MoveFailure | null>;
@@ -143,7 +145,8 @@ export async function moveSessionByRecap(input: Readonly<{
         const dataKey = await input.readDataKey();
         if (!dataKey) return failure('content_unavailable');
         const moved = await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId });
-        const started = await input.startThere(moved, { movesSession: { sessionId: session.id, dataKey, recap, leave: async () => {
+        let sentSecrets: SessionSentSecretsV1 | undefined;
+        const started = await input.startThere(moved, { movesSession: { sessionId: session.id, dataKey, recap, onSecretsSent: secrets => { sentSecrets = secrets; }, leave: async () => {
             const refused = await stop();
             if (refused) return { ok: false, errorCode: refused.errorCode, error: refused.errorMessage };
             // Its own computer still has the Agent's conversation up to here, and goes on from it when the Session comes back.
@@ -152,7 +155,7 @@ export async function moveSessionByRecap(input: Readonly<{
             return null;
         } } });
         if (!started.ok) return started;
-        await input.updateMetadata(place);
+        await input.updateMetadata(place, sentSecrets ?? null);
     } else {
         const refused = await stop();
         if (refused) return refused;
@@ -161,7 +164,7 @@ export async function moveSessionByRecap(input: Readonly<{
             const kept = current.moveRecapV1;
             return { ...next, moveRecapV1: kept?.machineId === targetMachineId && kept.path === next.path ? kept
                 : { v: 1, machineId: targetMachineId, path: next.path } };
-        });
+        }, null);
         ({ session } = await input.readSession());
         const notStarted = await input.resumeHere(session, { machineId: targetMachineId, basePath: readSessionOwnerMetadataView(session)?.path ?? '' });
         if (notStarted) return notStarted;

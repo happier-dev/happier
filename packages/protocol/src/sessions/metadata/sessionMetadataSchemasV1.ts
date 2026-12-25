@@ -1711,6 +1711,16 @@ const SessionOwnerHandoffV1Schema = lazyZodSchema(() => z.strictObject({
   })),
 }));
 
+/** The Saved Secrets a start sent to that computer. A changed one is only sent again when it is named here. */
+const SessionSentSecretsV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: BoundedIdentifierSchema,
+  installationId: BoundedIdentifierSchema,
+  resourceIds: z.array(BoundedIdentifierSchema),
+  // A later Provider pick replaces only these keys.
+  providerOnlyResourceIds: z.optional(z.array(BoundedIdentifierSchema)),
+}));
+export type SessionSentSecretsV1 = z.infer<typeof SessionSentSecretsV1Schema>;
+
 /**
  * Strict plaintext inside the account/domain encrypted owner ciphertext.
  * Categories are deliberately disjoint; there is no raw metadata carrier.
@@ -1720,6 +1730,8 @@ function createSessionOwnerMetadataV1Schema() {
     v: z.literal(SESSION_OWNER_METADATA_VERSION_V1),
     // Only a writer that knows which Session it is creating can make this binding.
     sessionId: z.optional(asProtocolZod<string, string>(SessionIdSchema)),
+    // The person's own device writes this at start, move or an inactive Provider pick.
+    sentSecrets: z.optional(SessionSentSecretsV1Schema),
     workspace: z.optional(SessionOwnerWorkspaceV1Schema),
     nativeSession: z.optional(SessionOwnerNativeSessionV1Schema),
     runtime: z.optional(SessionOwnerRuntimeV1Schema),

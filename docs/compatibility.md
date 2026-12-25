@@ -422,7 +422,17 @@ Agent), only the names go along and the notice lists all of them. After a daemon
 the running Agent goes on, but work that starts then has no server with a key: the Session
 says so, and continuing it after a stop brings the keys again. A selected secret that is
 gone from the Home refuses the start with `saved_secret_unavailable` and names what uses it.
-A stopped Session goes on without a tool server whose secret changed or is gone, and names it.
+A stopped Session goes on without a tool server whose secret is gone, and names it.
+When the person changed one of their own secrets, their app seals the new value for the
+stopped Session before its next message starts it, as it does with a renewed sign-in. For an
+encrypted Account it goes by `sentSecrets` in the Session's owner metadata: the computer, its
+installation and the secret ids for that placement. App and CLI write it at the start. The
+App replaces it in the move update and clears it when the destination receives no secrets.
+When the App saves a new Provider choice for a stopped Session, the same write replaces
+the Provider's keys in the list and keeps keys used by other launch inputs. The Home keeps
+the old grant's row without its sealed copy until renewal. A message from the CLI doesn't
+bring a changed secret. The Home must load
+before the App and the computers; an older reader drops `sentSecrets` and sends nothing again.
 Background Agents attached to the Session can use the servers too; detached Runs and
 Workflow steps can't. A client that can't read the person's list sends none, and no
 notice appears. An older Machine refuses a packet with this field, so both sides

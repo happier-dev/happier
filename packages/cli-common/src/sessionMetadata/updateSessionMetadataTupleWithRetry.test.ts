@@ -537,6 +537,30 @@ describe('updateSessionMetadataTupleWithRetry', () => {
       expect(commit).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'owner', workspaceId }));
     }
   });
+  it('writes the secrets a start sent only when its caller names them, and keeps them through other edits', async () => {
+    const sentSecrets = { machineId: 'machine-1', installationId: 'installation-1', resourceIds: ['secret-1'] };
+    const edit = async (initialSnapshot: SessionMetadataTupleMutationSnapshotV1<Metadata, AgentState>,
+      update: (metadata: Metadata) => Metadata, named?: typeof sentSecrets | null) => {
+      const commit = vi.fn(async (_patch: SessionMetadataTuplePatchV1) => ({ result: 'success' as const, metadataVersion: 3, agentStateVersion: 4 }));
+      const next = await updateSessionMetadataTupleWithRetry({ initialSnapshot, mutation: { kind: 'metadata', update },
+        ...(named !== undefined ? { sentSecrets: named } : {}), crypto: cryptoAdapter(), commit });
+      return { next, commit, sent: next.mode === 'owner' ? next.value.ownerMetadata?.sentSecrets : undefined };
+    };
+    const written = await edit(ownerSnapshot(), metadata => metadata, sentSecrets);
+    expect(written.sent).toEqual(sentSecrets);
+    expect(written.commit).toHaveBeenCalledWith(expect.objectContaining({ ownerMetadata: { t: 'plain', v: expect.objectContaining({ sentSecrets }) } }));
+    const moved = await edit(written.next, metadata => ({ ...metadata, path: '/elsewhere' }));
+    expect(moved.commit).toHaveBeenCalledOnce();
+    expect(moved.sent).toEqual(sentSecrets);
+    // The same list again changes nothing.
+    expect((await edit(moved.next, metadata => metadata, sentSecrets)).commit).not.toHaveBeenCalled();
+    const cleared = await edit(moved.next, metadata => ({ ...metadata, machineId: 'machine-2' }), null);
+    expect(cleared.sent).toBeUndefined();
+    expect(cleared.commit).toHaveBeenCalledWith(expect.objectContaining({ ownerMetadata: { t: 'plain', v: expect.not.objectContaining({ sentSecrets }) } }));
+    // Metadata itself can't bring one.
+    await expect(edit(ownerSnapshot(), metadata => ({ ...metadata, sentSecrets }))).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+  });
+
   it.each(['legacy_writer', 'owner_migration'] as const)('cannot add attestation through %s on an older Session', async (path) => {
     const initialSnapshot = legacyOwnerSnapshot({ metadata: { path: '/repo', host: 'host' }, metadataVersion: 1,
       metadataCiphertext: 'legacy-before', agentStateVersion: 0 });
@@ -1535,6 +1559,18 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(result).toMatchObject({ metadataLayoutVersion: 1, value: { metadata: {
       path: '/home/owner/repo', nativeResumeIdentityV1: { v: 1, vendorResumeId: 'custom-session-1' },
     } } });
+  });
+
+  it('takes no list of sent secrets out of older metadata', async () => {
+    const commit = vi.fn(async (_patch: SessionMetadataTuplePatchV1) => ({ result: 'success' as const, metadataVersion: 8, agentStateVersion: 10 }));
+    await updateSessionMetadataTupleWithRetry({
+      initialSnapshot: legacyOwnerSnapshot({ metadata: { path: '/home/owner/repo', host: 'laptop',
+        sentSecrets: { machineId: 'machine-1', installationId: 'installation-1', resourceIds: ['secret-1'] } },
+        agentState: null, metadataVersion: 7, metadataCiphertext: 'metadata-0.2-source', agentStateVersion: 9, agentStateCiphertext: null }),
+      mutation: { kind: 'ownerMigration' }, crypto: cryptoAdapter(), commit, mutateLegacy: vi.fn(),
+      ownerMigrationCurrentness: { expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null },
+    }).catch(() => undefined);
+    expect(JSON.stringify(commit.mock.calls)).not.toContain('secret-1');
   });
 
   it('treats an explicit owner-migration request on a migrated tuple as already complete', async () => {

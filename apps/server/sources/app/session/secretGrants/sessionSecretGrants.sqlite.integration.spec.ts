@@ -298,6 +298,65 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual({ ok: true, grants: [connectedGrant] });
     });
 
+    it("lets only the Session's owner bring a Saved Secret again that changed since the start", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const held = f.savedSecretGrant(f.sessionA.id);
+        const at = (resourceRevision: number, resourceId = "resource-1"): MachineSessionSecretGrantV1 => ({ ...held,
+            credential: { kind: "savedSecret", resourceId, resourceRevision }, sealedContent: `sealed-secret-${resourceRevision}` });
+        const content = { displayName: "Token", kind: "token" as const,
+            storedContent: { t: "plain" as const, v: { v: 1 as const, name: "Token", kind: "token" as const, value: "rotated" } } };
+        const rotate = (expectedRevision: number) => inTx(tx => updateSavedSecretResourceInTx(tx, {
+            accountId: f.account.id, resourceId: "resource-1", expectedRevision, ...content }));
+        const lent = async (sessionId = target.sessionId) =>
+            (await inTx(tx => readSessionLentAccountsInTx(tx, { accountId: f.account.id, sessionId })))?.subjects;
+        const renew = (grants: MachineSessionSecretGrantV1[], accountId = f.account.id, presentUserIssuer = true) => inTx(tx =>
+            accessSessionSecretGrantsInTx(tx, { accountId, presentUserIssuer }, { operation: "set", ...target, grants }));
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        const refused = { ok: false, error: "machine_unavailable" };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: f.account.id, resourceId: "resource-2",
+            encryptionMode: "plain", ...content }))).toMatchObject({ ok: true });
+
+        // An unchanged one stays with the start that brought it.
+        await seedGrant(held);
+        expect(await lent()).toBeUndefined();
+        expect(await renew([held])).toEqual(refused);
+
+        await rotate(1);
+        await rotate(2);
+        expect(await db.machineSecretGrant.findMany({ where: { sessionId: target.sessionId }, select: { contentEnvelope: true } })).toEqual([{ contentEnvelope: "" }]);
+        expect(await read()).toEqual({ ok: true, grants: [] });
+        const { sealedContent: _sealed, ...subject } = held;
+        expect(await lent()).toEqual([subject]);
+        expect(await lent(f.sessionB.id)).toBeUndefined();
+
+        await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
+        expect(await lent()).toBeUndefined();
+        expect(await read()).toEqual(refused);
+        expect(await renew([at(3)])).toEqual(refused);
+        await shareMachine(f, "full");
+        expect(await lent()).toEqual([subject]);
+
+        expect(await renew([at(3)], f.custodian.id)).toEqual({ ok: false, error: "session_unavailable" });
+        expect(await renew([at(3)], f.account.id, false)).toEqual(refused);
+        // Another of the person's secrets needs a signed start.
+        expect(await renew([at(1, "resource-2")])).toEqual(refused);
+        expect(await renew([at(3), at(1, "resource-2")])).toEqual(refused);
+        expect(await renew([at(3), { ...held, credential: { kind: "requesterSignIn" } }]))
+            .toEqual({ ok: false, error: "grant_invalid" });
+        expect(await renew([at(2)])).toEqual({ ok: false, error: "grant_invalid" });
+        expect(await renew([at(3)])).toEqual({ ok: true, grants: [at(3)] });
+        expect(await read()).toEqual({ ok: true, grants: [at(3)] });
+        expect(await lent()).toBeUndefined();
+
+        await rotate(3);
+        expect(await lent()).toEqual([{ ...subject, credential: at(3).credential }]);
+        await inTx(tx => deleteLeftMachineSessionSecretGrantsInTx(tx, { sessionId: target.sessionId, machineId: "machine-next" }));
+        expect(await lent()).toBeUndefined();
+    });
+
     it("lets only the Session's owner renew a sign-in this Session already has", async () => {
         const f = await fixture(true);
         await shareMachine(f, "full");

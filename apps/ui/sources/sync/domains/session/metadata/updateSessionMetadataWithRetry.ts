@@ -1,5 +1,6 @@
 import {
     updateSessionMetadataTupleWithRetry,
+    type SessionSentSecretsUpdateV1,
     type SessionMetadataLegacyOwnerMutationRequestV1,
     type SessionMetadataLegacyOwnerTupleMutationSnapshotV1,
     type SessionMetadataOwnerMigrationCurrentnessV1,
@@ -151,6 +152,8 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         mutationIntent?: 'rename_session';
         expectedMetadataRevision?: number;
         botPausedAt?: number | null;
+        /** What a start on another person's computer sent there; only the caller that made it has one. */
+        sentSecrets?: SessionSentSecretsUpdateV1;
         onMetadataCommitted?: (revision: number) => void;
         assertCurrent?: () => void;
     },
@@ -321,6 +324,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                 ? { expectedMetadataRevision: params.expectedMetadataRevision } : {}) },
         crypto: tupleCrypto,
         botPausedAt: params.botPausedAt,
+        sentSecrets: params.sentSecrets,
         commit: async (patch) => {
             conflict = undefined;
             if ((params.sessionExpectation || params.teamCredentialBinding) && patch.mode !== 'owner') {

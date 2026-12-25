@@ -49,28 +49,29 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const asked = new Set(input.credentials.map(subjectKey));
   const withheld = result.data.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
   if (withheld) return Object.freeze({ withheld: withheld.reason });
-  const grants = new Map<string, (typeof result.data.grants)[number][]>();
-  for (const grant of result.data.grants) {
-    const key = subjectKey(grant.credential);
-    const matches = grants.get(key);
-    if (matches) matches.push(grant);
-    else grants.set(key, [grant]);
-  }
-  const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
   const opened = new Map<string, MachineSessionSecretGrantContentV1>();
   if (asked.size === 0) return opened;
-  const absent = input.credentials.filter(credential => grants.get(subjectKey(credential))?.length !== 1);
-  const missing = absent.filter(credential => !input.optional?.includes(credential));
+  // Match a Saved Secret by resource first, then apply the revision pinned at start.
+  const indexedKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
+    subjectKey(credential.kind === 'savedSecret' ? { ...credential, resourceRevision: 0 } : credential);
+  const delivered = Map.groupBy(result.data.grants, grant => indexedKey(grant.credential));
+  const matches = new Map<string, (typeof result.data.grants)[number]>();
+  const missing = [];
+  for (const credential of input.credentials) {
+    const candidates = delivered.get(indexedKey(credential))?.filter(({ credential: brought }) =>
+      brought.kind !== 'savedSecret' || credential.kind !== 'savedSecret' || brought.resourceRevision >= credential.resourceRevision);
+    if (candidates?.length === 1) matches.set(subjectKey(credential), candidates[0]!);
+    else if (!input.optional?.includes(credential)) missing.push(credential);
+  }
   if (missing.length > 0) return { missing };
   const sessionCipher = await input.readSessionCipher();
   if (sessionCipher === undefined) return null;
-  for (const credential of input.credentials) {
-    const key = subjectKey(credential);
-    if (opened.has(key) || absent.includes(credential)) continue;
-    const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: grants.get(key)![0]!,
+  const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
+  for (const [key, grant] of matches) {
+    const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant,
       installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();
-    if (content?.kind !== credential.kind) return null;
+    if (content?.kind !== grant.credential.kind) return null;
     opened.set(key, content);
   }
   return opened;

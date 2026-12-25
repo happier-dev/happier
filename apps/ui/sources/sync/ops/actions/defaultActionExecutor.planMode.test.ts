@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { ExecutionRunStartResponseSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
-import { SessionMetadataTuplePatchV1Schema,
+import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataTuplePatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema, SessionOwnerMetadataEnvelopeV1Schema, projectSessionOwnerCompatibilityViewV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import {
@@ -163,11 +163,12 @@ function installSession(id: string, partialMetadata: Partial<NonNullable<ReturnT
   if (layout === 1) row = initialRow ?? createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata });
   const answer = { select: (input: unknown) => {
     if (input === undefined || input === null) return { body: { session: row } };
-    const patch = SessionMetadataTuplePatchV1Schema.parse(input);
+    const inactivePatch = SessionMetadataInactiveModelIntentOwnerPatchV1Schema.safeParse(input);
+    const patch = inactivePatch.success ? inactivePatch.data : SessionMetadataTuplePatchV1Schema.parse(input);
     if (patch.mode === 'shared_editor') throw new Error('Owner mode change used shared-editor metadata');
     const target = patch.mode === 'owner_migration' ? patch.target : patch;
     // The Home refuses a write from an older revision; the App then writes again from the current one.
-    if (patch.mode === 'owner' && patch.sharedMetadata.expectedVersion !== row.metadataVersion) {
+    if (patch.mode !== 'owner_migration' && patch.sharedMetadata.expectedVersion !== row.metadataVersion) {
       return { status: 409, body: SessionMetadataVersionConflictV1Schema.parse({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
         sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }) };
     }
@@ -920,42 +921,125 @@ describe('default Action executor mode and catalog contracts', () => {
       .map(request => request.path.slice('/v1/actions/'.length))).toEqual(asked);
   });
 
-  it.each(['message', 'message without a start', 'resume', 'Home that can\'t say'] as const)('seals the sign-ins of a stopped Session on another person\'s Machine again before it starts (%s)', async kind => {
-    const sessionId = 'encrypted-session-elsewhere';
+  it('saves the picked Provider keys with the model of a stopped Session on a shared Machine', async () => {
+    const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1 } =
+      await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+    const sessionId = 'pick-provider-elsewhere';
+    const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    const placement = { machineId: 'machine-a', installationId: 'installation-a' };
+    const initial = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata });
+    if (initial.ownerMetadata?.t !== 'plain') throw new Error('Expected owner metadata fixture');
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37));
+    const row = await sealSessionForEncryptedAccount({ ...initial, ownerMetadata: { t: 'plain', v: {
+      ...initial.ownerMetadata.v, sentSecrets: { ...placement, resourceIds: ['old-key', 'tool-key'], providerOnlyResourceIds: ['old-key'] },
+    } } }, keys);
+    const read = installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    const connectionId = 'pc_next';
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+      content: sealProviderConnectionsContentV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: keys.secretKey },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+          connections: [{ v: 1, id: connectionId, role: 'named', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
+            displayName: 'Next', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+          machineGrants: [{ v: 1, connectionId, machineId: placement.machineId, connectionSecurityFingerprint: 'connection',
+            endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
+          secretBindingsByConnectionId: { [connectionId]: { account: { key: formatSharedSavedSecretRefV1('new-key') } } },
+        } }),
+    } });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    const answered = await createDefaultActionExecutor().execute('session.model.set', { sessionId, modelId: 'next-model',
+      providerConnectionId: connectionId }, context());
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+
+    const picks = homes.requestsFor(`/v2/sessions/${sessionId}`).flatMap(({ method, input }) => {
+      if (method !== 'PATCH') return [];
+      const patch = SessionMetadataInactiveModelIntentOwnerPatchV1Schema.safeParse(input);
+      return patch.success ? [patch.data] : [];
+    });
+    expect(picks.map(pick => pick.ownerMetadata)).toContainEqual(read().ownerMetadata);
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: read().ownerMetadata,
+      material: { type: 'dataKey', machineKey: keys.secretKey } });
+    expect(opened).toMatchObject({ ok: true, ownerMetadata: {
+      runtime: { modelSelectionIntentV1: { selection: { modelId: 'next-model', providerConnectionId: connectionId } } },
+      sentSecrets: { ...placement, resourceIds: ['tool-key', 'new-key'], providerOnlyResourceIds: ['new-key'] },
+    } });
+  });
+
+  it.each(['message', 'message without a start', 'resume', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline'] as const)('seals the sign-ins of a stopped Session on another person\'s Machine again before it starts (%s)', async kind => {
+    const sessionId = 'encrypted-session-elsewhere-' + kind.replaceAll(/[^a-z]+/g, '-');
+    const offline = kind === 'message while offline' || kind === 'queue only while offline';
+    const agent = kind === 'agent resume';
+    const callerSessionId = 'guest-agent-session';
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37));
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
-    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
-      metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
-      nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37)));
+    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, pendingCount: 0, pendingVersion: 0,
+      metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }), keys);
+    if (agent) {
+      const callerMetadata = { path: '/repo', host: 'alice.local', flavor: 'claude' };
+      const callerRow = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
+        id: callerSessionId, active: true, metadata: callerMetadata,
+      }), keys);
+      installSession(callerSessionId, callerMetadata, serverId, 1, callerRow);
+    }
     installSession(sessionId, metadata, serverId, 1, row);
     storage.setState({ sessions: {} });
     await answerSessionSendInputSchema();
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
-      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
-        accessState: 'ready', sessionStart: 'scoped' } } })]);
-    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
-      ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'full',
-      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } }] } });
+    const machine = createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { ...offline ? { active: false, presenceProtocolVersion: 1 } : {}, activeAt: Date.now(),
+        access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
+        accessState: 'ready', ...offline ? {} : { sessionStart: 'scoped' } } } });
+    const machineRow = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob', machine }),
+      kind: 'persistent', accessClass: 'full', dataEncryptionKey: null, runnerContentKeyBinding: null };
+    if (offline) {
+      homes.answer(serverId, 'GET /v1/machines', { body: [machineRow] });
+      homes.answer(serverId, 'GET /v1/machines?includeRevoked=true', { body: [machineRow] });
+      homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: machineRow } });
+    }
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: machineRow }] } });
+    const { sync } = await import('@/sync/sync');
+    if (offline) await sync.awaitBootstrapForegroundAcquisition();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
     const { capabilities } = createRootLayoutFeaturesResponse();
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: { ...capabilities,
-      session: { ...capabilities.session, pendingInput: { protocolVersion: 3 } } } }) } });
+      session: { ...capabilities.session, pendingInput: { protocolVersion: 5 } } } }) } });
     const calls: string[] = [];
     homes.answer(serverId, `GET /v1/sessions/${sessionId}/machine-secret-grants/lent`, { select: () => {
       calls.push('lent');
       return kind === 'Home that can\'t say' ? { status: 500, body: { error: 'internal' } } : { body: { lent: null } };
     } });
-    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: () => {
+    const waitingInputs: unknown[] = [];
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: input => {
       calls.push('waits');
-      return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'next' } } };
+      waitingInputs.push(input);
+      return { body: { requestedAction: { v: 1, kind: offline ? 'enqueue' : 'send_now' }, pending: { localId: 'next' } } };
     } });
-    const result = kind === 'resume'
-      ? await createDefaultActionExecutor().execute('session.open', { sessionId, serverId, intent: 'resume' }, context())
-      : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
-        requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, context());
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(calls).toEqual(kind === 'message without a start' ? ['waits'] : ['lent', 'waits']);
+    if (offline) {
+      const policy = kind === 'message while offline' ? 'when_available' : 'manual';
+      storage.getState().applySettingsForScope({ serverId: connection!.serverId, accountId: 'alice' },
+        settingsParse({ ...storage.getState().settings, sessionInactiveResumePolicy: policy }), (storage.getState().settingsVersion ?? 0) + 1);
+      expect(storage.getState().settings.sessionInactiveResumePolicy).toBe(policy);
+      await sync.submitMessage(sessionId, 'Go on', undefined, undefined, { serverId, localId: 'next' });
+      expect(waitingInputs).toMatchObject([{ resumeWhenAvailable: kind === 'message while offline' }]);
+    } else {
+      const caller = { kind: 'session' as const, sessionId: callerSessionId, starterDepth: 0, turnDepth: 0 };
+      const actionContext = agent
+        ? { ...context(), surface: 'agent' as const, authority: 'account_automation' as const, defaultSessionId: callerSessionId,
+          actionCaller: caller, agentStartContext: { caller, baseline: { machineId: 'guest-machine', directory: '/repo' },
+            roles: {}, callerPermissionCeiling: 'default' as const, ledSubtreeSessionIds: [], workDepthLimit: 4 } }
+        : context();
+      const result = kind === 'resume' || kind === 'agent resume'
+        ? await createDefaultActionExecutor().execute('session.open', { sessionId, serverId, intent: 'resume' }, actionContext)
+        : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
+          requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, actionContext);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(calls).toEqual(kind === 'message without a start' || kind === 'queue only while offline' ? ['waits'] : ['lent', 'waits']);
   });
   it.each([
     { mode: 'plain', policy: 'when_available' }, { mode: 'e2ee', policy: 'when_available' },

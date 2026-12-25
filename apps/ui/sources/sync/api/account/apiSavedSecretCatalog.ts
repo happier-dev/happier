@@ -311,7 +311,7 @@ export async function readSelectedSavedSecretRevisionsInContext(
 ): Promise<RestrictedStartSecretRevisionsV1> {
     if (resourceIds.length === 0) return new Map();
     const references = new Map(resourceIds.map(id => [formatSharedSavedSecretRefV1(id), id]));
-    const read = await readSavedSecretContents(context, [...references.keys()], signal, { selection: 'readable' });
+    const read = await readSelectedSavedSecretContentsInContext(context, [...references.keys()], signal);
     const revisions = new Map<string, number | 'linked_to_vault'>();
     if (read.ok) {
         for (const [ref, material] of read.contents) {
@@ -342,6 +342,16 @@ export function readSavedSecretContentsInContext(
     admission?: SavedSecretContentsAdmission,
 ): Promise<SavedSecretContentsReadResult> {
     return readSavedSecretContents(context, references, signal, { selection: 'all', admission });
+}
+
+/** Returns the readable rows among the explicitly selected references. */
+export function readSelectedSavedSecretContentsInContext(
+    context: SavedSecretReferenceAccountContext,
+    references: readonly string[],
+    signal?: AbortSignal,
+): Promise<SavedSecretContentsReadResult> {
+    return references.length === 0 ? Promise.resolve({ ok: true, contents: new Map() })
+        : readSavedSecretContents(context, references, signal, { selection: 'readable' });
 }
 
 async function readSavedSecretContents(

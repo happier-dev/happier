@@ -308,13 +308,17 @@ export async function readEnvironmentsMachineSecretGrantsInTx(
     return grantsByEnvironment;
 }
 
-/** Resource revision changes retire delivery authority, never incumbent memory sanitizers. */
+/**
+ * Resource revision changes retire delivery authority, never incumbent memory sanitizers. A Session's row stays without
+ * content: it says that this Session needs the changed secret, which its own person's device seals again.
+ */
 export async function deleteObsoleteSavedSecretInstallationGrantsInTx(tx: Tx, input: Readonly<{
     resourceId: string;
     revision: number;
 }>): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: { in: ['secret', 'session'] }, resourceId: input.resourceId,
-        resourceRevision: { lt: input.revision } } });
+    const obsolete = { resourceId: input.resourceId, resourceRevision: { lt: input.revision } };
+    await tx.machineSecretGrant.deleteMany({ where: { kind: 'secret', ...obsolete } });
+    await tx.machineSecretGrant.updateMany({ where: { kind: 'session', ...obsolete }, data: { contentEnvelope: '' } });
 }
 
 /** Disposition withdraws future delivery custody; shared surviving installations keep their exact grants. */

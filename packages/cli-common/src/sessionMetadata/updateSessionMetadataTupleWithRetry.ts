@@ -1,6 +1,6 @@
 import type { SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import type { SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, SessionDisplayProjectionV1, SessionSharedDisplayV1, SessionOwnerDisplayV1, SessionSharedDisplayEnvelopeV1, SessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
+import type { SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionSentSecretsV1, SessionSharedMetadataV1, SessionDisplayProjectionV1, SessionSharedDisplayV1, SessionOwnerDisplayV1, SessionSharedDisplayEnvelopeV1, SessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
 
 type SessionMetadataSchemasModule = typeof import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
 type SessionDisplayProjectionModule = typeof import('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1');
@@ -572,6 +572,9 @@ function buildCommittedOwnerSnapshot<M, A>(params: Readonly<{
   };
 }
 
+export type SessionSentSecretsUpdateV1 = SessionSentSecretsV1 | null
+  | ((current: SessionSentSecretsV1 | undefined) => SessionSentSecretsV1 | null | undefined);
+
 async function prepareTupleMutation<M, A>(params: Readonly<{
   current: SessionMetadataTupleMutationSnapshotV1<M, A>;
   mutation: SessionMetadataTupleMutationV1<M, A>;
@@ -579,6 +582,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   projectKey?: string | null;
   workspaceId?: string | null;
   botPausedAt?: number | null;
+  sentSecrets?: SessionSentSecretsUpdateV1;
 }>): Promise<
   | PreparedOwnerMutation<M, A>
   | PreparedSharedEditorMutation<M>
@@ -678,7 +682,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   let updatedAgentState = current.value.agentState;
   if (mutation.kind === 'metadata') {
     updatedMetadata = await applyMetadataUpdate(current.value.metadata, mutation.update, current.metadataVersion);
-    if (params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
+    if (params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined && params.sentSecrets === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
   } else {
@@ -744,10 +748,18 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       previousProjectedOwnerMetadata.ownerMetadata,
     );
     if (ownerMetadataChanged) {
-      const { sessionId } = ownerMetadata;
-      ownerMetadata = sessionId
-        ? { ...createdOwnerMetadata.ownerMetadata, sessionId }
-        : createdOwnerMetadata.ownerMetadata;
+      // Neither is part of the metadata an edit sees.
+      const { sessionId, sentSecrets } = ownerMetadata;
+      ownerMetadata = { ...createdOwnerMetadata.ownerMetadata, ...(sessionId ? { sessionId } : {}), ...(sentSecrets ? { sentSecrets } : {}) };
+    }
+    const sentSecrets = typeof params.sentSecrets === 'function' ? params.sentSecrets(ownerMetadata.sentSecrets) : params.sentSecrets;
+    if (sentSecrets === null && ownerMetadata.sentSecrets !== undefined) {
+      const { sentSecrets: _cleared, ...retained } = ownerMetadata;
+      ownerMetadata = retained;
+      ownerMetadataChanged = true;
+    } else if (sentSecrets && !tupleValuesEqual(sentSecrets, ownerMetadata.sentSecrets)) {
+      ownerMetadata = { ...ownerMetadata, sentSecrets };
+      ownerMetadataChanged = true;
     }
   }
   const sharedMetadata = projectSessionSharedMetadataV1({
@@ -897,6 +909,8 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     projectKey?: string | null;
     workspaceId?: string | null;
     botPausedAt?: number | null;
+    /** The owner roster update. Undefined retains it and null clears it. Resolve functions against each CAS attempt. */
+    sentSecrets?: SessionSentSecretsUpdateV1;
     crypto: SessionMetadataTupleMutationCryptoV1;
     commit: (
       patch: SessionMetadataTuplePatchV1,
@@ -1162,6 +1176,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
       ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       botPausedAt: params.botPausedAt,
+      sentSecrets: params.sentSecrets,
     });
     if (prepared === null) {
       return current;

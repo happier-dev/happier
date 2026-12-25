@@ -249,7 +249,7 @@ import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { endSessionStopHold } from './endSessionStopHold';
-import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
+import { readAccountSealedSessionStart, renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, projectSessionMessageTarget, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -293,7 +293,7 @@ import {
   isInactiveModelIntentSessionActiveError,
   runModelIntentAtAuthoritativeDisposition,
 } from '@happier-dev/agents/session/state/metadataWriters';
-import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionV2Schema, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, SessionModelSelectionV2Schema, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -633,7 +633,10 @@ import {
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { projectPickedSessionProviderSecretsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';
 import { createUiActionExecutionOriginContextPreparer } from './prepareActionExecutionOriginContext';
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
@@ -1847,7 +1850,7 @@ function deferActionPort<T>(create: () => T): () => T {
         return stopped.success || stopped.code === 'session_stop_not_found' ? null
           : { ok: false, errorCode: stopped.errorCode ?? stopped.code ?? 'session_stop_failed', errorMessage: stopped.message ?? 'session_stop_failed' };
       },
-      updateMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime }),
+      updateMetadata: (update, sentSecrets) => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime, sentSecrets }),
       startThere: async (moved, from) => {
         const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
         const { executionTarget, agentTarget } = moved.start;
@@ -3937,11 +3940,12 @@ function deferActionPort<T>(create: () => T): () => T {
         if (intent === 'resume' && !tabId && !destination && machineId) {
           // That Machine runs the Session without the person's sign-in, so the request waits for it at the Home.
           const openAtHome = async () => {
+            const byPerson = resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
+              metadata: readSessionOwnerMetadataView(session) }) === 'person';
             await renewLentConnectedAccountsInContext(accountContext, messageTarget, signal);
             const opened = await openSessionAtHome({ account: accountContext, sessionId, machineId,
               onAccepted: () => {
-                if (resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
-                  metadata: readSessionOwnerMetadataView(session) }) === 'person') endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
+                if (byPerson) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
               },
               readActive: async () => (await readAccountSessionControlTarget(accountContext, sessionId, signal)).session.active === true, ...(signal ? { signal } : {}) });
             return opened.ok ? { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const : opened;
@@ -6063,6 +6067,17 @@ function deferActionPort<T>(create: () => T): () => T {
             return projectSessionModelTransitionFailure({ ok: false, ...AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL,
               activeSelection: initialRequest.currentIntent?.selection ?? requestedSelection, requestedSelection });
           }
+          const sealed = ownsSession(normalizedSessionId) ? readAccountSealedSessionStart({
+            sessionId: normalizedSessionId, start: session[SESSION_OWNER_METADATA_PROJECTION],
+          }) : null;
+          const roster = sealed?.sentSecrets;
+          const connectionId = readSessionModelRefProviderConnectionId(initialSelection);
+          const provider = accountContext && roster && roster.machineId === sealed?.machineId && connectionId
+            ? selectProviderConnectionForActionV1({ connectionId, machineId: roster.machineId,
+              snapshot: await readProviderCatalogInContext(accountContext, args.context?.signal) }) : undefined;
+          if (provider && !provider.ok) {
+            return { ok: false, errorCode: provider.error.code, error: provider.error.code, details: provider.error };
+          }
           const qualifiedSelection = 'source' in initialSelection ? { v: 2 as const, ref: initialSelection, updatedAt: 0 } : null;
           const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({
             selection: qualifiedSelection, connectedAccountBinding })
@@ -6082,6 +6097,11 @@ function deferActionPort<T>(create: () => T): () => T {
                   ? serverId.trim()
                   : null,
               sessionExpectation: { kind: 'inactive_model_intent' },
+              ...(roster && roster.machineId === sealed?.machineId && (provider || !connectionId) ? {
+                sentSecrets: current => candidate.readState().accepted && current?.machineId === roster.machineId
+                  && current.installationId === roster.installationId
+                  ? projectPickedSessionProviderSecretsV1(current, provider?.selectedProviderConnection) : undefined,
+              } : {}),
               ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}),
             },
           );

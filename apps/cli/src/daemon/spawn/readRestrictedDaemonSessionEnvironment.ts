@@ -57,7 +57,7 @@ export type RestrictedDaemonSessionGrants = Readonly<{
 export const startProjectMissing = { code: 'project_account_rows_unavailable',
   message: "The settings of your Project aren't on this computer. Open the Session in the App to bring them." } as const;
 
-/** Names what uses each missing Saved Secret, and what the person can do: a stopped Session can't get it again. */
+/** Names what uses each missing Saved Secret, and what the person can do when the secret remains unavailable. */
 export function describeMissingStartSecrets(names: readonly string[], startValues: RestrictedSessionStartValuesV1 | undefined, reopening: boolean): string {
   const { mcp, provider } = startValues ?? {};
   const toolKeys = new Map(mcp && listStartToolKeysV1(mcp).map(({ name, ref }) => [name, ref]));

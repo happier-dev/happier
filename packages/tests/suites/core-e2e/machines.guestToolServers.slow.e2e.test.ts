@@ -177,15 +177,27 @@ it.each(['plain', 'encrypted'] as const)("lets a guest's Agent call the guest's 
     expect(await filesWith(key)).toEqual([]);
 
     // A plain Account's Home holds the guest's list, and their computer reads it there.
-    if (plain) return;
-    // Its secret is gone from the Home: the guest reads which tool server needs it, and nothing there or on that computer keeps its name.
-    const refusedName = `refused_${randomUUID().slice(0, 8)}`;
-    await addToolServer(refusedName, { OWN_TOOLS_KEY: { t: 'savedSecret', secretId: secretRef } }, undefined, execute);
-    homeHasNoSecrets = true;
-    const refused = await start('yolo');
-    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
-    expect(JSON.stringify(refused)).toContain(refusedName);
-    expect(await filesWith(refusedName)).toEqual([]);
+    if (!plain) {
+      // Its secret is gone from the Home: the guest reads which tool server needs it, and nothing there or on that computer keeps its name.
+      const refusedName = `refused_${randomUUID().slice(0, 8)}`;
+      await addToolServer(refusedName, { OWN_TOOLS_KEY: { t: 'savedSecret', secretId: secretRef } }, undefined, execute);
+      homeHasNoSecrets = true;
+      const refused = await start('yolo');
+      expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+      expect(JSON.stringify(refused)).toContain(refusedName);
+      expect(await filesWith(refusedName)).toEqual([]);
+      homeHasNoSecrets = false;
+    }
+
+    // The guest saves a new key while the Session is stopped: their next message from the App brings it.
+    await stop(sessionId);
+    const { secrets } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(await settle(execute('secrets.list', {}), 'Saved keys'));
+    const saved = secrets.find(secret => secret.secretRef === secretRef);
+    if (!saved) throw new Error('The saved key is not in the list');
+    const changedKey = `guest-tools-key-${randomUUID()}`;
+    await settle(execute('secrets.update', { secretId: saved.secretId, value: changedKey, expectedUpdatedAt: saved.updatedAt }), 'Key change');
+    expect(await call(inApp, sessionId, 'own_tools')).toMatchObject(answer(sha256(changedKey)));
+    expect(await filesWith(changedKey)).toEqual([]);
   });
 
   // No Agent was started with the key, and none of those files, logs and conversations has it.
