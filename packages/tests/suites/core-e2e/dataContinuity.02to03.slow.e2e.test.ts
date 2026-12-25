@@ -506,7 +506,8 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     const startUpgradedDaemon = async ({ requireMachineControlReady = false } = {}) => await startTestDaemon({
       testDir,
       happyHomeDir: cliHomeDir,
-      env: { ...process.env, ...daemonEnv },
+      // On a person's computer an Agent that ended is started again; the test setup switches that off by default.
+      env: { ...process.env, ...daemonEnv, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '1' },
       // The first App open delivers the Account key. Keep the daemon's own successor alive.
       requireMachineControlReady,
       cleanupDescendantsOnExit: false,
@@ -610,14 +611,15 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     }
     expect(refusedSessionWrites, 'upgraded Home accepts every Session write of its App').toEqual([]);
     if (coversLaterMessages) {
-      const sendAndSee = async (text: string, phase: string) => {
-        await composer(primary).fill(text);
-        await sendUpgraded(primary);
-        await seeTurn(primary, text, phase);
-      };
+      const laterPrompts: string[] = [];
       const queueMessage = async (text: string) => {
+        laterPrompts.push(text);
         await composer(primary).fill(text);
         await sendUpgraded(primary);
+      };
+      const sendAndSee = async (text: string, phase: string) => {
+        await queueMessage(text);
+        await seeTurn(primary, text, phase);
       };
       await independently(async () => {
         if (!recoveryKey) throw new Error('The released App kept no recovery key');
@@ -690,8 +692,15 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
         await sendAndSee('Released continuity turn before Stop', 'before Stop');
         expect(await runCurrentCli(['session', 'stop', sessionId, '--json'], daemonEnv), 'the person stops the old Session').toMatchObject({ exitCode: 0, ok: true });
         const afterStop = 'Released continuity turn after Stop';
+        laterPrompts.push(afterStop);
         expect(await runCurrentCli(['session', 'send', sessionId, afterStop, '--json'], daemonEnv), 'a terminal on the paired computer sends a message').toMatchObject({ ok: true });
         await seeTurn(primary, afterStop, 'sent from a terminal after Stop');
+      });
+      await independently(async () => {
+        const all = [...agentPrompts, ...laterPrompts];
+        const received = await agentTurns();
+        expect(all.map((prompt) => [prompt, received.filter((text) => text.endsWith(prompt)).length]), 'no restart gives the Agent a message twice')
+          .toEqual(all.map((prompt) => [prompt, 1]));
       });
     }
     if (coversRenewal) {
