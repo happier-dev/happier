@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "SQLite 檔案路徑",
   "plugins.database.connect.filePathPlaceholder": "相對於簽出目錄的路徑",
   "plugins.database.connect.footnote": "位址保留在你的已儲存密鑰中。",
+  "plugins.database.connect.footnoteTheirComputer": "位址保留在你的已儲存密鑰中。你在這裡使用它時，這台電腦的擁有者可以讀取它，與你共享的連線也是如此。",
   "plugins.database.connect.forget": "忘記資料庫",
   "plugins.database.connect.keepSecret": "保留已儲存的密鑰",
   "plugins.database.connect.machineDescription": "選擇或新增資料庫位址。由此頁面所選的機器進行連線。",

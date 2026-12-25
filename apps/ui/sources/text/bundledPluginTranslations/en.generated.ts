@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "SQLite file path",
   "plugins.database.connect.filePathPlaceholder": "Path relative to the checkout",
   "plugins.database.connect.footnote": "The address stays in your Saved Secrets.",
+  "plugins.database.connect.footnoteTheirComputer": "The address stays in your Saved Secrets. This computer’s owner can read it while you use it here, also for a connection shared with you.",
   "plugins.database.connect.forget": "Forget database",
   "plugins.database.connect.keepSecret": "Keep Saved Secret",
   "plugins.database.connect.machineDescription": "Choose or add the database’s address. The Machine chosen on this page connects to it.",

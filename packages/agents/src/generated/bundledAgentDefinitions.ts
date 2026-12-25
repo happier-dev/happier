@@ -2473,6 +2473,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "knownUserBinDirSuffixes": [
         ".local/bin"
       ],
+      "programPathSetting": "cursorBinaryPath",
       "sourcePreference": "system-first"
     },
     "install": {

@@ -2379,6 +2379,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.filePath'
     | 'plugins.database.connect.filePathPlaceholder'
     | 'plugins.database.connect.footnote'
+    | 'plugins.database.connect.footnoteTheirComputer'
     | 'plugins.database.connect.forget'
     | 'plugins.database.connect.keepSecret'
     | 'plugins.database.connect.machineDescription'
@@ -14081,6 +14082,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.filePath",
   "plugins.database.connect.filePathPlaceholder",
   "plugins.database.connect.footnote",
+  "plugins.database.connect.footnoteTheirComputer",
   "plugins.database.connect.forget",
   "plugins.database.connect.keepSecret",
   "plugins.database.connect.machineDescription",

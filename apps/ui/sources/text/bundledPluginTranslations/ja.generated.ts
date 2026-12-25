@@ -2381,6 +2381,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.filePath": "SQLite ファイルのパス",
   "plugins.database.connect.filePathPlaceholder": "チェックアウトからの相対パス",
   "plugins.database.connect.footnote": "アドレスは保存済みシークレットに保管されます。",
+  "plugins.database.connect.footnoteTheirComputer": "アドレスは保存済みシークレットに保管されます。ここで使用している間は、このコンピューターの所有者が読み取れます。共有された接続のアドレスも同様です。",
   "plugins.database.connect.forget": "データベースの接続情報を削除",
   "plugins.database.connect.keepSecret": "保存済みシークレットを残す",
   "plugins.database.connect.machineDescription": "データベースのアドレスを選択または追加します。このページで選んだマシンが接続します。",
