@@ -765,15 +765,6 @@ export type ActionDtoShape_02a5eeb7dc8b6496 = [
 export type ActionDtoShape_02a86096a043b13d = [
     ActionDtoShape_ec6ff9a9fad50ef0 | ActionDtoShape_94bd8b02c7e2cb15 | ActionDtoShape_4369e79012510a03
 ][0];
-export type ActionDtoShape_02a8bf72d41910ca = [
-    {
-        kind: 'reference';
-        environmentId: string;
-        export: string;
-        via: 'auto' | 'privateNetwork' | 'public';
-        component?: 'host' | 'port' | undefined;
-    }
-][0];
 export type ActionDtoShape_02af484df5483cc6 = [
     {
         t: 'plain';
@@ -828,14 +819,6 @@ export type ActionDtoShape_02dc22c4c2ba797b = [
         remedy: 'review_credentials';
     }
 ][0];
-export type ActionDtoShape_02de102a52a99765 = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        actionId: 'deployments.environments.create';
-        input: ActionDtoShape_c845ac1f6ef53c39;
-    }
-][0];
 export type ActionDtoShape_02f087605a220e09 = [
     {
         kind: 'ready';
@@ -867,6 +850,13 @@ export type ActionDtoShape_02f84893bfcb9fe1 = [
         scope: 'daemonService' | 'loginSession' | 'userServices';
         requiresAdministrator: boolean;
         command?: ActionDtoShape_97cce9e0cd1ae864;
+    }
+][0];
+export type ActionDtoShape_02fddd2e2a9babde = [
+    {
+        username?: string | undefined;
+        password?: string | undefined;
+        database?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_030130108edf3d2f = [
@@ -1216,9 +1206,6 @@ export type ActionDtoShape_04672b44ef2040e0 = [
         execution?: 'portable' | 'primary' | undefined;
         memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;
     }
-][0];
-export type ActionDtoShape_047b13c007f8021e = [
-    undefined | ActionDtoShape_2c0365b7a8d54fba
 ][0];
 export type ActionDtoShape_047fc97e58469bbd = [
     {
@@ -3563,9 +3550,6 @@ export type ActionDtoShape_0e4858c07b2280c8 = [
         files: Record<string, ActionDtoShape_a74eeb5fce38be98>;
         requestedCapabilities?: ActionDtoShape_a224074bb542fb7a;
     }
-][0];
-export type ActionDtoShape_0e526aa71a58e1a7 = [
-    (ActionDtoShape_7a56923bf1442170)[] | undefined
 ][0];
 export type ActionDtoShape_0e52ee56bee7782b = [
     {
@@ -6148,6 +6132,21 @@ export type ActionDtoShape_1870341dda672c6a = [
         catalogSourceKey: string;
     }
 ][0];
+export type ActionDtoShape_1873eba0cddd40e4 = [
+    {
+        homeId: string;
+        machineId: string;
+        sources: unknown[];
+        desiredRevision: number;
+        recipePlans: ActionDtoShape_d3d7533996e89f7c[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        preset?: ActionDtoShape_826f4a35925406ce;
+        exclusions?: ActionDtoShape_c4fdab20d51c76da;
+        removeItemKeys?: string[] | undefined;
+        removalPlans?: ActionDtoShape_062423452337366c;
+        appChildren?: ActionDtoShape_542c1bf1236a648b;
+    }
+][0];
 export type ActionDtoShape_18791edbaf59b5fa = [
     {
         relation: 'fork' | 'replay';
@@ -7432,6 +7431,9 @@ export type ActionDtoShape_1e5e7a6d45bcdb0c = [
         sidechainIds?: ActionDtoShape_fc87d83f9aaa4999;
     }
 ][0];
+export type ActionDtoShape_1e5fbec8c628311a = [
+    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_7da8318518848128 | ActionDtoShape_1de3a0c498c6c197 | ActionDtoShape_7762704931c2c2cf | ActionDtoShape_292930ce58461303
+][0];
 export type ActionDtoShape_1e669ecaa8fde26a = [
     {
         sessionId: string;
@@ -7623,6 +7625,9 @@ export type ActionDtoShape_1f1bb1e95a2a2733 = [
 ][0];
 export type ActionDtoShape_1f2884e18e0099b3 = [
     ActionDtoShape_0de801b57182f23c | ActionDtoShape_7e0c86ca0d2583b5 | ActionDtoShape_b1fda31b523670f4 | ActionDtoShape_77863d1a8d469188
+][0];
+export type ActionDtoShape_1f2e5c44aac53cfe = [
+    undefined | ActionDtoShape_fdcb7441008762c1[]
 ][0];
 export type ActionDtoShape_1f3a699f01018ae7 = [
     {
@@ -8235,6 +8240,9 @@ export type ActionDtoShape_2139c68b5148833c = [
         keyEnvelopes?: ActionDtoShape_c1f43d1d7d356f13;
         termsAcceptance?: ActionDtoShape_7d12e446c5887aff;
     }
+][0];
+export type ActionDtoShape_2147fa86a74eecc6 = [
+    ActionDtoShape_50a79b3b9ba8c8a1 | ActionDtoShape_c82b2ec1cc084fe3
 ][0];
 export type ActionDtoShape_214f85065b4ed0e3 = [
     ActionDtoShape_2294c3c19b056870 | ActionDtoShape_adc12bd07d589de7
@@ -9606,6 +9614,9 @@ export type ActionDtoShape_26039b8645829289 = [
         number
     ] | string
 ][0];
+export type ActionDtoShape_260a4eac2aafe64f = [
+    undefined | ActionDtoShape_02fddd2e2a9babde
+][0];
 export type ActionDtoShape_2611761e7c880354 = [
     undefined | ActionDtoShape_be8babd540977382
 ][0];
@@ -9970,21 +9981,6 @@ export type ActionDtoShape_27c89868e482a9cc = [
         reasoningControls: 'supported' | 'unknown' | 'unsupported';
     }
 ][0];
-export type ActionDtoShape_27c8dd73835d2faa = [
-    {
-        homeId: string;
-        machineId: string;
-        sources?: undefined | unknown[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        exclusions?: ActionDtoShape_c4fdab20d51c76da;
-        removeItemKeys?: string[] | undefined;
-        mode?: 'check' | 'effects' | undefined;
-        checkAccess?: 'administrator' | undefined;
-        appChildren?: ActionDtoShape_0e526aa71a58e1a7;
-        updates?: ActionDtoShape_cccc5a6463e424e3;
-        candidateCheckRecipes?: ActionDtoShape_1fee6708cfcfb0df;
-    }
-][0];
 export type ActionDtoShape_27e6543d14da9310 = [
     undefined | ActionDtoShape_6ed8e2de0b23966c
 ][0];
@@ -10320,6 +10316,27 @@ export type ActionDtoShape_29978e0a8d1ae36a = [
     {
         name: string;
         description: null | string;
+    }
+][0];
+export type ActionDtoShape_2999994553f5e25b = [
+    {
+        kind: 'partial';
+        savedSecrets: ActionDtoShape_5ccbe5e57b7046e0[];
+        phase: 'bindings' | 'deploy' | 'domains' | 'environment' | 'generation' | 'metadata' | 'repository' | 'target';
+        errorCode: string;
+        environmentId?: string | undefined;
+        revision?: number | undefined;
+        projectSourceId?: string | undefined;
+        targetLinkId?: string | undefined;
+        definition?: ActionDtoShape_1f193149a65f8668;
+        unattemptedRestores?: string[] | undefined;
+        repositoryChange?: ActionDtoShape_07016955c3d43d02;
+        requiredFact?: string | undefined;
+        remedy?: string | undefined;
+        failure?: ActionDtoShape_9616b37a595c6868;
+        deployment?: ActionDtoShape_902466c664a9adb8;
+        continuation?: ActionDtoShape_7b3ebde9ad987fdc;
+        unknownSecret?: ActionDtoShape_3e8918b1ad16999d;
     }
 ][0];
 export type ActionDtoShape_29a58b722c258713 = [
@@ -10825,14 +10842,6 @@ export type ActionDtoShape_2bfedeaed900e4c2 = [
         kind: 'daemon';
         serverIdentityId: string;
         machineId: string;
-    }
-][0];
-export type ActionDtoShape_2c0365b7a8d54fba = [
-    {
-        bindings: (ActionDtoShape_bb408777eee5f577)[];
-        sourceRuntimeTargetLinkId?: string | undefined;
-        data?: ActionDtoShape_a2cb31db8fb78659;
-        restores?: ActionDtoShape_991558f23a5c97fb;
     }
 ][0];
 export type ActionDtoShape_2c06715e858d4429 = [
@@ -11895,6 +11904,9 @@ export type ActionDtoShape_2fd4f631bffac921 = [
 ][0];
 export type ActionDtoShape_2fd8a4251a086883 = [
     ActionDtoShape_96fe3a05397a54be | ActionDtoShape_3b56b68224bdd8c9
+][0];
+export type ActionDtoShape_2fdcffe1c46faabd = [
+    undefined | ActionDtoShape_9c1368917d9a6d13
 ][0];
 export type ActionDtoShape_2fe114a2cbbc6cee = [
     {
@@ -13198,6 +13210,12 @@ export type ActionDtoShape_358d8c718383628d = [
         scope: 'own' | 'team';
     }
 ][0];
+export type ActionDtoShape_359228266fa42a26 = [
+    {
+        actionId: 'deployments.bindings.set';
+        input: ActionDtoShape_bcc3098a4915a52f;
+    }
+][0];
 export type ActionDtoShape_3592fb21803c5e75 = [
     {
         container: 'reviewFinding';
@@ -13437,14 +13455,6 @@ export type ActionDtoShape_36741fab31446a53 = [
 export type ActionDtoShape_3674c649a6995ee5 = [
     undefined | ActionDtoShape_bd64736fa8f9892b
 ][0];
-export type ActionDtoShape_3674d354e629216a = [
-    {
-        bindings: (ActionDtoShape_bb408777eee5f577)[];
-        sourceRuntimeTargetLinkId?: string | undefined;
-        data?: ActionDtoShape_53d3a1e210bf6f6d;
-        restores?: ActionDtoShape_991558f23a5c97fb;
-    }
-][0];
 export type ActionDtoShape_36769e0474619d6e = [
     {
         kind: 'openSurface';
@@ -13555,6 +13565,12 @@ export type ActionDtoShape_36d3656eb7cdf1fd = [
         home: string;
         os: 'darwin' | 'linux';
         arch: 'arm64' | 'x64';
+    }
+][0];
+export type ActionDtoShape_36d390f6fbdea8b0 = [
+    {
+        actionId: 'deployments.environments.create';
+        input: ActionDtoShape_dabec28d83c0845f;
     }
 ][0];
 export type ActionDtoShape_36ddc467d7a41464 = [
@@ -14455,6 +14471,17 @@ export type ActionDtoShape_3a92b1c08c204012 = [
         auth?: ActionDtoShape_3300c7783ea7cc94;
     }
 ][0];
+export type ActionDtoShape_3a9380e1b50978ff = [
+    {
+        source: ActionDtoShape_1e5fbec8c628311a;
+        purpose: 'variable';
+        name: string;
+        phase: 'build' | 'runtime';
+        grantRef?: string | undefined;
+        managedBy?: 'telemetry' | undefined;
+        valueFormat?: 'otelAuthorizationHeader' | undefined;
+    }
+][0];
 export type ActionDtoShape_3a93e5b3a1984d68 = [
     {
         kind: 'cloud';
@@ -15154,9 +15181,6 @@ export type ActionDtoShape_3e0d333c38119d5b = [
         accepted: (ActionDtoShape_a620e26e63d1b47e)[];
     }
 ][0];
-export type ActionDtoShape_3e0f561ea51b9333 = [
-    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_02a8bf72d41910ca | ActionDtoShape_1de3a0c498c6c197 | ActionDtoShape_7762704931c2c2cf | ActionDtoShape_292930ce58461303
-][0];
 export type ActionDtoShape_3e199363b6afb42f = [
     {
         required: boolean;
@@ -15754,6 +15778,9 @@ export type ActionDtoShape_40df7d096e75daea = [
         byline?: true | undefined;
     }
 ][0];
+export type ActionDtoShape_40e0368bccfc6691 = [
+    undefined | ActionDtoShape_203c76c61274c2c5 | ActionDtoShape_142748360e5fee6a | ActionDtoShape_0da772b02e5326af | ActionDtoShape_b395fb364b63535b | ActionDtoShape_419390fe1bc76f99 | ActionDtoShape_9d2d6e687a5807bd | ActionDtoShape_758c636036ce9a4a | ActionDtoShape_c9a0354bf5e1af97 | ActionDtoShape_65c71d47727d8011 | ActionDtoShape_5cd1de0910456f0b | ActionDtoShape_d478360b84896fbf | ActionDtoShape_6fef414e2a840460 | ActionDtoShape_426adecffdd0481b | ActionDtoShape_fbcdc4f1386a3bf0 | ActionDtoShape_7586a2ec15da3942 | ActionDtoShape_8c017d066bc70c89 | ActionDtoShape_dda6236ca2cde2c7 | ActionDtoShape_b030ccc682e278d1 | ActionDtoShape_ebef82ab79ba13ad | ActionDtoShape_1bdec092ac9c2d8c | ActionDtoShape_2999994553f5e25b | ActionDtoShape_ea62e905f25127e0 | ActionDtoShape_7ddbb053a3edb833 | ActionDtoShape_75b91e8be101caff | ActionDtoShape_fdf2989bb686b640 | ActionDtoShape_bcae776b1b3d4c96 | ActionDtoShape_5abf3d42f1b981d3 | ActionDtoShape_abbcdbcb594753ec | ActionDtoShape_ca23f6c85c00ddba | ActionDtoShape_62a5207abc1270a3 | ActionDtoShape_06cd65cfb12a4939 | ActionDtoShape_3017b5bb6347a963 | ActionDtoShape_dca6d8d232d5edbd | ActionDtoShape_2b48d2b874c9d374 | ActionDtoShape_74a53ca643c7ab38 | ActionDtoShape_53ae340471ae9f49 | ActionDtoShape_acc02eb934848c51 | ActionDtoShape_707121ef10a331e2 | ActionDtoShape_4d114b5e0423072a | ActionDtoShape_8c4ab242741a954f | ActionDtoShape_444357748664f061 | ActionDtoShape_ead62d35e78f3d5b | ActionDtoShape_e3fef7a1d88a673f
+][0];
 export type ActionDtoShape_40e9619bfce3d872 = [
     undefined | ActionDtoShape_7c41bc71ce25b7f6
 ][0];
@@ -15769,6 +15796,14 @@ export type ActionDtoShape_411516cb2c6f961c = [
     {
         status: 'set';
         branch: string;
+    }
+][0];
+export type ActionDtoShape_411568786d3c0f82 = [
+    {
+        secrets: (ActionDtoShape_b83f4435e21b2b1c)[];
+        values: (ActionDtoShape_c8e45d0b384e1d3d)[];
+        data: (ActionDtoShape_e15d1ea1a48d6df6)[];
+        retainPreviousDeployments?: 'copy' | 'default' | undefined;
     }
 ][0];
 export type ActionDtoShape_412a04f0d9553636 = [
@@ -17666,6 +17701,9 @@ export type ActionDtoShape_4a10251819e65fb0 = [
 export type ActionDtoShape_4a11a4294ea3bc7b = [
     ActionDtoShape_cd13d021c78b6499 | ActionDtoShape_289bed48b9265fbc
 ][0];
+export type ActionDtoShape_4a1962fef38a4603 = [
+    ActionDtoShape_5203d9273b49653c | ActionDtoShape_dca36ab9ee2d30a9 | ActionDtoShape_3a9380e1b50978ff | ActionDtoShape_0f1ee0977c0e76e6 | ActionDtoShape_faebfc30775d7c8f | ActionDtoShape_427731cc7c25989f | ActionDtoShape_0b5b255718de064d
+][0];
 export type ActionDtoShape_4a1ac5a717319cf7 = [
     ActionDtoShape_207ccdbfa17b2dd6 | ActionDtoShape_29479a9f4684996b
 ][0];
@@ -18185,6 +18223,14 @@ export type ActionDtoShape_4bdf4b31ffd79356 = [
         inputId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_4bf080e99287a740 = [
+    {
+        sourceIndex: number;
+        itemIndex: number;
+        actionId: 'deployments.environments.create';
+        input: ActionDtoShape_dabec28d83c0845f;
+    }
+][0];
 export type ActionDtoShape_4bf0b24c852f4fe6 = [
     undefined | ActionDtoShape_5ec58c50347d8bfa | ActionDtoShape_5e00b9d93089f9ce | ActionDtoShape_d791486ad012e3b2 | ActionDtoShape_f7961537ab4e89ee | ActionDtoShape_73b5422d476eb061 | ActionDtoShape_9cdfdeb3c50094c0 | ActionDtoShape_64acfd252831667e | ActionDtoShape_0bc753b4d05db092 | ActionDtoShape_651adf8b34aa7b82
 ][0];
@@ -18493,6 +18539,9 @@ export type ActionDtoShape_4d115aecfe45a3f2 = [
         view?: ActionDtoShape_12dbae0d459ff920;
         storage?: 'active' | 'archived' | undefined;
     }
+][0];
+export type ActionDtoShape_4d23a1f204ec0f86 = [
+    undefined | ActionDtoShape_f024ff7bf1d612f0
 ][0];
 export type ActionDtoShape_4d3e0de457b5c21f = [
     {
@@ -18894,20 +18943,6 @@ export type ActionDtoShape_4ed781de1692e3d1 = [
 ][0];
 export type ActionDtoShape_4edd865da70b691d = [
     undefined | ActionDtoShape_c37cf2bb7a4d87b4
-][0];
-export type ActionDtoShape_4ede31cd38a9f397 = [
-    {
-        set: (ActionDtoShape_74edeb639e11b15b)[];
-        remove: (ActionDtoShape_2f73afc8429384f4)[];
-        serverId: string;
-        environmentId: string;
-        expectedRevision: number;
-        telemetryMachineId?: null | string | undefined;
-        telemetry?: ActionDtoShape_bf166f0343f4799a;
-        telemetryCollector?: ActionDtoShape_a3fc80088660136e;
-        eventsPublicKey?: null | string | undefined;
-        providerVariables?: ActionDtoShape_716fed8f5a1da18f;
-    }
 ][0];
 export type ActionDtoShape_4ede615cc0a626d5 = [
     {
@@ -20142,6 +20177,9 @@ export type ActionDtoShape_541ef4d8812de61f = [
 export type ActionDtoShape_54299786fabf0ef5 = [
     ActionDtoShape_3274f45126660ef6 | ActionDtoShape_0d994bc875af403b | ActionDtoShape_e8a1971bf395eeb3
 ][0];
+export type ActionDtoShape_542c1bf1236a648b = [
+    (ActionDtoShape_ecf51d1a7fe42e44)[] | undefined
+][0];
 export type ActionDtoShape_5437ea59af2639cd = [
     {
         kind: 'group';
@@ -20846,17 +20884,6 @@ export type ActionDtoShape_57740ddab307a0b8 = [
         sourceId: string;
     }
 ][0];
-export type ActionDtoShape_577974c70ffdb183 = [
-    {
-        source: ActionDtoShape_c55677aa030c2e9a;
-        purpose: 'variable';
-        name: string;
-        phase: 'build' | 'runtime';
-        grantRef?: string | undefined;
-        managedBy?: 'telemetry' | undefined;
-        valueFormat?: 'otelAuthorizationHeader' | undefined;
-    }
-][0];
 export type ActionDtoShape_578a85e48d6a0c6c = [
     {
         kind: 'agent';
@@ -21550,30 +21577,6 @@ export type ActionDtoShape_5a17193b1cee6349 = [
         operation?: 'install' | 'release' | undefined;
     }
 ][0];
-export type ActionDtoShape_5a193caa58eb0aa6 = [
-    {
-        bindings: ActionDtoShape_577974c70ffdb183[];
-        generatedSecrets: ActionDtoShape_5b6a271cc709f9b7[];
-        domains: ActionDtoShape_bcea95fc5a1cd902[];
-        profiles: string[];
-        services: string[];
-        templateRef: ActionDtoShape_3fe64c47497afbd8;
-        connectToServices?: string[] | undefined;
-        minimumResources?: ActionDtoShape_4a09c3e8eaf2ca3a;
-        firstRunSetup?: true | undefined;
-        creationDefaults?: ActionDtoShape_f17a13a09519cc44;
-        creationDefaultsBasis?: ActionDtoShape_8b27adbbf0a15be2;
-        capacity?: ActionDtoShape_35ce52e474c0d27c;
-        deploy?: undefined | {
-            requestKey: string;
-        };
-        repositoryChange?: ActionDtoShape_1d21a46f1b6ecd3b;
-        reattach?: ActionDtoShape_daff946abc9e831e;
-        publicFiles?: ActionDtoShape_f888ff9e7e7232ed;
-        document?: string | undefined;
-        primaryService?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_5a24e7b5aeefb62f = [
     {
         scopeKind: 'main_selection' | 'runtime' | 'spawn';
@@ -21770,9 +21773,6 @@ export type ActionDtoShape_5b4cbc4bc814863b = [
 ][0];
 export type ActionDtoShape_5b5a89fffe837a28 = [
     undefined | ActionDtoShape_2bbb0fed31b6c7de
-][0];
-export type ActionDtoShape_5b6512eb3cd2567d = [
-    undefined | ActionDtoShape_203c76c61274c2c5 | ActionDtoShape_142748360e5fee6a | ActionDtoShape_0da772b02e5326af | ActionDtoShape_b395fb364b63535b | ActionDtoShape_419390fe1bc76f99 | ActionDtoShape_9d2d6e687a5807bd | ActionDtoShape_758c636036ce9a4a | ActionDtoShape_c9a0354bf5e1af97 | ActionDtoShape_65c71d47727d8011 | ActionDtoShape_5cd1de0910456f0b | ActionDtoShape_d478360b84896fbf | ActionDtoShape_6fef414e2a840460 | ActionDtoShape_426adecffdd0481b | ActionDtoShape_fbcdc4f1386a3bf0 | ActionDtoShape_7586a2ec15da3942 | ActionDtoShape_8c017d066bc70c89 | ActionDtoShape_dda6236ca2cde2c7 | ActionDtoShape_b030ccc682e278d1 | ActionDtoShape_ebef82ab79ba13ad | ActionDtoShape_1bdec092ac9c2d8c | ActionDtoShape_9282f66f187de1af | ActionDtoShape_ea62e905f25127e0 | ActionDtoShape_7ddbb053a3edb833 | ActionDtoShape_75b91e8be101caff | ActionDtoShape_fdf2989bb686b640 | ActionDtoShape_bcae776b1b3d4c96 | ActionDtoShape_5abf3d42f1b981d3 | ActionDtoShape_abbcdbcb594753ec | ActionDtoShape_ca23f6c85c00ddba | ActionDtoShape_62a5207abc1270a3 | ActionDtoShape_06cd65cfb12a4939 | ActionDtoShape_3017b5bb6347a963 | ActionDtoShape_dca6d8d232d5edbd | ActionDtoShape_2b48d2b874c9d374 | ActionDtoShape_74a53ca643c7ab38 | ActionDtoShape_53ae340471ae9f49 | ActionDtoShape_acc02eb934848c51 | ActionDtoShape_707121ef10a331e2 | ActionDtoShape_4d114b5e0423072a | ActionDtoShape_8c4ab242741a954f | ActionDtoShape_444357748664f061 | ActionDtoShape_ead62d35e78f3d5b | ActionDtoShape_e3fef7a1d88a673f
 ][0];
 export type ActionDtoShape_5b6a271cc709f9b7 = [
     {
@@ -23319,6 +23319,21 @@ export type ActionDtoShape_6217584482ccb28d = [
         turns: ActionDtoShape_0a512ef51c97379f[];
     }
 ][0];
+export type ActionDtoShape_621ddd96f4889414 = [
+    {
+        homeId: string;
+        machineId: string;
+        sources?: undefined | unknown[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        exclusions?: ActionDtoShape_c4fdab20d51c76da;
+        removeItemKeys?: string[] | undefined;
+        mode?: 'check' | 'effects' | undefined;
+        checkAccess?: 'administrator' | undefined;
+        appChildren?: ActionDtoShape_542c1bf1236a648b;
+        updates?: ActionDtoShape_cccc5a6463e424e3;
+        candidateCheckRecipes?: ActionDtoShape_1fee6708cfcfb0df;
+    }
+][0];
 export type ActionDtoShape_622f366b28ce3cbb = [
     {
         status: 'none' | 'subscribed' | 'unavailable';
@@ -23396,6 +23411,18 @@ export type ActionDtoShape_627c596a8b055992 = [
         kind: 'detached_run';
     } | {
         kind: 'session';
+    }
+][0];
+export type ActionDtoShape_62845f355d42d096 = [
+    {
+        errorCode: string;
+        error: string;
+        requestId?: string | undefined;
+        effectAttempted?: boolean | undefined;
+        failureCause?: ActionFailureCauseV1 | undefined;
+        setupRetry?: ActionDtoShape_bee884e57673a63f;
+        handoffRecovery?: ActionDtoShape_7d7f7c2e85c5b0b3;
+        details?: ActionDtoShape_40e0368bccfc6691;
     }
 ][0];
 export type ActionDtoShape_628cce82cdad9a4f = [
@@ -26141,6 +26168,13 @@ export type ActionDtoShape_6ddf59efdef5b0b3 = [
         write: ActionDtoShape_39ffbd3f7a939508;
     }
 ][0];
+export type ActionDtoShape_6de483f316e21d98 = [
+    {
+        environmentId: string;
+        expectedRevision: number;
+        choices: ActionDtoShape_fdc7e0fe07ba1ff1;
+    }
+][0];
 export type ActionDtoShape_6dee9f5c79846ec8 = [
     Record<string, ActionDtoShape_f4cd9d89e29ec08e> | undefined
 ][0];
@@ -26862,8 +26896,22 @@ export type ActionDtoShape_70da693e109cbec5 = [
         participant: ActionDtoShape_af3ef4f1fc093169;
     }
 ][0];
+export type ActionDtoShape_70e0bdd7ee66faba = [
+    (ActionDtoShape_d6b902b9e4592aee)[] | undefined
+][0];
 export type ActionDtoShape_70ede403a661855e = [
     undefined | ActionDtoShape_843f58f5adfcad23[]
+][0];
+export type ActionDtoShape_70f0804e7e2d437d = [
+    {
+        source: ActionDtoShape_ce7a649f92402d98;
+        purpose: 'variable';
+        name: string;
+        phase: 'build' | 'runtime';
+        grantRef?: string | undefined;
+        managedBy?: 'telemetry' | undefined;
+        valueFormat?: 'otelAuthorizationHeader' | undefined;
+    }
 ][0];
 export type ActionDtoShape_70fca696f8d7fb86 = [
     undefined | ActionDtoShape_3825e2f30961ac2f[]
@@ -27596,6 +27644,9 @@ export type ActionDtoShape_73f7a6ea313a0f82 = [
         lineHash?: `lh1:${string}` | undefined;
     }
 ][0];
+export type ActionDtoShape_741db36f4a003ebe = [
+    undefined | ActionDtoShape_6de483f316e21d98
+][0];
 export type ActionDtoShape_7422862546408acd = [
     undefined | {
         kind: 'machine_pool';
@@ -27756,9 +27807,6 @@ export type ActionDtoShape_74e719bda581de4b = [
         cursor?: string | undefined;
         limit?: number | undefined;
     }
-][0];
-export type ActionDtoShape_74edeb639e11b15b = [
-    ActionDtoShape_5203d9273b49653c | ActionDtoShape_dca36ab9ee2d30a9 | ActionDtoShape_76e4ea9f10bed9cf | ActionDtoShape_0f1ee0977c0e76e6 | ActionDtoShape_faebfc30775d7c8f | ActionDtoShape_427731cc7c25989f | ActionDtoShape_0b5b255718de064d
 ][0];
 export type ActionDtoShape_74edef5ec2f190d3 = [
     {
@@ -28203,9 +28251,6 @@ export type ActionDtoShape_76246a5fad8aadd6 = [
         actionId: 'deployments.health.read';
     }
 ][0];
-export type ActionDtoShape_7628678a50363975 = [
-    undefined | ActionDtoShape_ca2b6afb8add6057
-][0];
 export type ActionDtoShape_762acddfd46f06b1 = [
     {
         id: string;
@@ -28398,17 +28443,6 @@ export type ActionDtoShape_76dc332f6b1ba4cd = [
 export type ActionDtoShape_76df2ffb9d77237c = [
     undefined | ActionDtoShape_f65edd6831d0b52e
 ][0];
-export type ActionDtoShape_76e4ea9f10bed9cf = [
-    {
-        source: ActionDtoShape_3e0f561ea51b9333;
-        purpose: 'variable';
-        name: string;
-        phase: 'build' | 'runtime';
-        grantRef?: string | undefined;
-        managedBy?: 'telemetry' | undefined;
-        valueFormat?: 'otelAuthorizationHeader' | undefined;
-    }
-][0];
 export type ActionDtoShape_76f0ef50499a7b49 = [
     undefined | ActionDtoShape_00d2bfbe3c6b429b
 ][0];
@@ -28525,6 +28559,14 @@ export type ActionDtoShape_7762704931c2c2cf = [
         value: string;
     }
 ][0];
+export type ActionDtoShape_7770eb611bf81ad2 = [
+    {
+        sourceIndex: number;
+        itemIndex: number;
+        actionId: 'deployments.environments.create';
+        input: ActionDtoShape_e5c03bc2935e4ebb;
+    }
+][0];
 export type ActionDtoShape_777f079280abd79c = [
     undefined | ActionDtoShape_7c1272cfa04a974c
 ][0];
@@ -28545,6 +28587,9 @@ export type ActionDtoShape_7790da85625e91db = [
         locations: (ActionDtoShape_7eb8192fef936e17)[];
         access: ('delete' | 'read' | 'write')[];
     }
+][0];
+export type ActionDtoShape_779511e276665291 = [
+    undefined | ActionDtoShape_70f0804e7e2d437d[]
 ][0];
 export type ActionDtoShape_77a11543d48d2195 = [
     {
@@ -28682,13 +28727,6 @@ export type ActionDtoShape_78206cbec58a7b60 = [
     {
         kind: 'configure_admin_access';
         mode: 'preauthorized';
-    }
-][0];
-export type ActionDtoShape_78349cf2be75bbd9 = [
-    {
-        homeId: string;
-        machineId: string;
-        targets: ActionDtoShape_ba0a9d08e9076e4c[];
     }
 ][0];
 export type ActionDtoShape_7841397810a8d8c9 = [
@@ -29142,9 +29180,6 @@ export type ActionDtoShape_7a36ae5572574ffd = [
         conversionFromStart: number;
     }
 ][0];
-export type ActionDtoShape_7a56923bf1442170 = [
-    ActionDtoShape_a46a0d002faa5cc6 | ActionDtoShape_02de102a52a99765 | ActionDtoShape_96a6185dce75c1d0 | ActionDtoShape_174d83bb5b2cfa32
-][0];
 export type ActionDtoShape_7a615fa3b909d9f9 = [
     undefined | ActionDtoShape_faefb7671cb43629
 ][0];
@@ -29346,6 +29381,9 @@ export type ActionDtoShape_7b3194993f9a76a4 = [
         mediaId: string;
     }
 ][0];
+export type ActionDtoShape_7b3ebde9ad987fdc = [
+    undefined | ActionDtoShape_fda20f5d8797e2bf | ActionDtoShape_359228266fa42a26 | ActionDtoShape_36d390f6fbdea8b0 | ActionDtoShape_8f50a9da18165de1
+][0];
 export type ActionDtoShape_7b48b88fbcd55199 = [
     {
         status: 'unavailable';
@@ -29365,12 +29403,6 @@ export type ActionDtoShape_7b5d61265ace8595 = [
 export type ActionDtoShape_7b63f8151bf29588 = [
     {
         reason: 'checkout_unavailable' | 'context_memory_protocol_unavailable' | 'creation_lookup_unavailable' | 'creation_settlement_unavailable' | 'daemon_rpc_unavailable' | 'initial_access_unsupported' | 'initial_trigger_protocol_unavailable' | 'requester_credentials_unavailable' | 'session_spawn_protocol_unavailable' | 'spawn_rpc_unavailable' | 'target_preparation_invalid_result' | 'target_preparation_rpc_unavailable' | 'terminal_host_unavailable';
-    }
-][0];
-export type ActionDtoShape_7b6e7efd57373524 = [
-    {
-        actionId: 'deployments.environments.create';
-        input: ActionDtoShape_c52e30c3ea24509d;
     }
 ][0];
 export type ActionDtoShape_7b71b422c9e68f7f = [
@@ -30025,6 +30057,16 @@ export type ActionDtoShape_7da423781bd8e09a = [
         errorCode?: string | undefined;
         error?: string | undefined;
         acceptedHookTreeOid?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_7da8318518848128 = [
+    {
+        kind: 'reference';
+        environmentId: string;
+        export: string;
+        via: 'auto' | 'privateNetwork' | 'public';
+        component?: 'host' | 'port' | undefined;
+        login?: ActionDtoShape_260a4eac2aafe64f;
     }
 ][0];
 export type ActionDtoShape_7dafb7098b1285b2 = [
@@ -33321,6 +33363,9 @@ export type ActionDtoShape_8be0dd992fe2b8fc = [
         retention?: ActionDtoShape_5d74b698ece176d0;
     }
 ][0];
+export type ActionDtoShape_8be6889adef838a3 = [
+    undefined | ActionDtoShape_3be47c046bce416a | ActionDtoShape_245fe62866605de0 | ActionDtoShape_62845f355d42d096
+][0];
 export type ActionDtoShape_8bea6c27bea1fdb5 = [
     {
         actionId: 'machines.agentIsolation.preview';
@@ -34381,31 +34426,6 @@ export type ActionDtoShape_8ff664907920ecf2 = [
         adjust?: ActionDtoShape_b4cc332f877fb11c;
     }
 ][0];
-export type ActionDtoShape_8ffe0d2f240a207e = [
-    {
-        version: 1;
-        operationId: string;
-        revision: number;
-        actionId: string;
-        state: 'accepted' | 'cancelled' | 'failed' | 'running' | 'succeeded';
-        scope: ActionDtoShape_5916660f249c0f8c;
-        title: string;
-        createdAt: number;
-        cancellation: 'supported' | 'unsupported';
-        actor?: ActionDtoShape_86847a7011a05f99;
-        originRunId?: string | undefined;
-        requestId?: string | undefined;
-        startedAt?: number | undefined;
-        settledAt?: number | undefined;
-        progress?: ActionDtoShape_d4b902bf021e8328;
-        result?: unknown;
-        operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
-        error?: ActionDtoShape_e5a76642e6e1edc9;
-        domainRef?: ActionDtoShape_bcaa026848d5a840;
-        observation?: ActionDtoShape_7d4af0ea516b8bdc;
-        setupReview?: ActionDtoShape_cc2434354234375e;
-    }
-][0];
 export type ActionDtoShape_900a5643ba9907b6 = [
     {
         capabilities: ActionDtoShape_44cd72890c14d162;
@@ -34915,9 +34935,6 @@ export type ActionDtoShape_91ab42c040f631c4 = [
         petId: string;
     }
 ][0];
-export type ActionDtoShape_91b171de4bee6bad = [
-    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_02a8bf72d41910ca | ActionDtoShape_7762704931c2c2cf
-][0];
 export type ActionDtoShape_91b661ea71e9ebd0 = [
     {
         kind: 'workflow';
@@ -35088,27 +35105,6 @@ export type ActionDtoShape_927826ca60ed9bdd = [
         prerequisite?: ActionDtoShape_2ad5c392d9c25172;
     }
 ][0];
-export type ActionDtoShape_9282f66f187de1af = [
-    {
-        kind: 'partial';
-        savedSecrets: ActionDtoShape_5ccbe5e57b7046e0[];
-        phase: 'bindings' | 'deploy' | 'domains' | 'environment' | 'generation' | 'metadata' | 'repository' | 'target';
-        errorCode: string;
-        environmentId?: string | undefined;
-        revision?: number | undefined;
-        projectSourceId?: string | undefined;
-        targetLinkId?: string | undefined;
-        definition?: ActionDtoShape_1f193149a65f8668;
-        unattemptedRestores?: string[] | undefined;
-        repositoryChange?: ActionDtoShape_07016955c3d43d02;
-        requiredFact?: string | undefined;
-        remedy?: string | undefined;
-        failure?: ActionDtoShape_9616b37a595c6868;
-        deployment?: ActionDtoShape_902466c664a9adb8;
-        continuation?: ActionDtoShape_d06e53196232f266;
-        unknownSecret?: ActionDtoShape_3e8918b1ad16999d;
-    }
-][0];
 export type ActionDtoShape_928e14e17f2332a2 = [
     {
         machines: ActionDtoShape_76daaff9e5f83ee9[];
@@ -35117,16 +35113,12 @@ export type ActionDtoShape_928e14e17f2332a2 = [
         contentBodyVersion: number;
     }
 ][0];
-export type ActionDtoShape_9290ea4fd4ef6892 = [
+export type ActionDtoShape_9291be5236573a91 = [
     {
-        errorCode: string;
-        error: string;
-        requestId?: string | undefined;
-        effectAttempted?: boolean | undefined;
-        failureCause?: ActionFailureCauseV1 | undefined;
-        setupRetry?: ActionDtoShape_bee884e57673a63f;
-        handoffRecovery?: ActionDtoShape_7d7f7c2e85c5b0b3;
-        details?: ActionDtoShape_5b6512eb3cd2567d;
+        bindings: (ActionDtoShape_dc04543b2fee989d)[];
+        sourceRuntimeTargetLinkId?: string | undefined;
+        data?: ActionDtoShape_53d3a1e210bf6f6d;
+        restores?: ActionDtoShape_991558f23a5c97fb;
     }
 ][0];
 export type ActionDtoShape_92a4acd8d771b940 = [
@@ -36761,12 +36753,6 @@ export type ActionDtoShape_9a11ea740fe79c06 = [
 export type ActionDtoShape_9a1e9c66d0caa03c = [
     (ActionDtoShape_3daa47e4132f7e97)[] | undefined
 ][0];
-export type ActionDtoShape_9a244d7cb435d1b8 = [
-    {
-        actionId: 'deployments.bindings.set';
-        input: ActionDtoShape_4ede31cd38a9f397;
-    }
-][0];
 export type ActionDtoShape_9a2d62736fc5b72c = [
     {
         id: string;
@@ -37196,9 +37182,6 @@ export type ActionDtoShape_9ba80396098cebef = [
         entries: ActionDtoShape_f3ca0fd23e258290[];
     }
 ][0];
-export type ActionDtoShape_9bb3f28ff5c60aba = [
-    undefined | ActionDtoShape_b56f38aea8551acc
-][0];
 export type ActionDtoShape_9bb55d6696b62651 = [
     {
         value: JsonValue;
@@ -37258,6 +37241,13 @@ export type ActionDtoShape_9c09a8e66768188e = [
 ][0];
 export type ActionDtoShape_9c09cdcdf0e9cf1a = [
     undefined | ActionDtoShape_2bbd278ac747b7cc
+][0];
+export type ActionDtoShape_9c1368917d9a6d13 = [
+    {
+        environmentId: string;
+        expectedRevision: number;
+        choices: ActionDtoShape_411568786d3c0f82;
+    }
 ][0];
 export type ActionDtoShape_9c1ebffdc4064a4d = [
     {
@@ -38120,9 +38110,6 @@ export type ActionDtoShape_9f50cd7d68928929 = [
         envVarRequirements?: ActionDtoShape_c053be91e2a162d4;
     }
 ][0];
-export type ActionDtoShape_9f5518891e0a1128 = [
-    undefined | ActionDtoShape_577974c70ffdb183[]
-][0];
 export type ActionDtoShape_9f5997fce354ce61 = [
     {
         monthKey: string;
@@ -38943,6 +38930,31 @@ export type ActionDtoShape_a2e1c7ac3a537c4b = [
 export type ActionDtoShape_a2e4479f47e8f148 = [
     null | ActionDtoShape_f71181acb1457c2d
 ][0];
+export type ActionDtoShape_a2e9dd021816d19e = [
+    {
+        version: 1;
+        operationId: string;
+        revision: number;
+        actionId: string;
+        state: 'accepted' | 'cancelled' | 'failed' | 'running' | 'succeeded';
+        scope: ActionDtoShape_5916660f249c0f8c;
+        title: string;
+        createdAt: number;
+        cancellation: 'supported' | 'unsupported';
+        actor?: ActionDtoShape_86847a7011a05f99;
+        originRunId?: string | undefined;
+        requestId?: string | undefined;
+        startedAt?: number | undefined;
+        settledAt?: number | undefined;
+        progress?: ActionDtoShape_d4b902bf021e8328;
+        result?: unknown;
+        operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
+        error?: ActionDtoShape_8be6889adef838a3;
+        domainRef?: ActionDtoShape_bcaa026848d5a840;
+        observation?: ActionDtoShape_7d4af0ea516b8bdc;
+        setupReview?: ActionDtoShape_cc2434354234375e;
+    }
+][0];
 export type ActionDtoShape_a2f53dbd868a7cca = [
     {
         capability: 'filesystem';
@@ -38953,9 +38965,6 @@ export type ActionDtoShape_a2f53dbd868a7cca = [
 ][0];
 export type ActionDtoShape_a2f872ae88d3ce00 = [
     undefined | ActionDtoShape_315b7342c6a2f396[]
-][0];
-export type ActionDtoShape_a31f23d9c0c821b1 = [
-    ActionDtoShape_142be29932e07048 | ActionDtoShape_475ebbd78c03d04a | ActionDtoShape_cdaa4b242022a25c
 ][0];
 export type ActionDtoShape_a3213d20de7deb9a = [
     {
@@ -39411,14 +39420,6 @@ export type ActionDtoShape_a4bb6ec9afff683b = [
         continuation?: true | undefined;
     }
 ][0];
-export type ActionDtoShape_a4bec94ee0f0cbd7 = [
-    {
-        secrets: (ActionDtoShape_b83f4435e21b2b1c)[];
-        values: (ActionDtoShape_a31f23d9c0c821b1)[];
-        data: (ActionDtoShape_8904c113d7b35072)[];
-        retainPreviousDeployments?: 'copy' | 'default' | undefined;
-    }
-][0];
 export type ActionDtoShape_a4beca121f3f9aae = [
     {
         changeRef: string;
@@ -39636,6 +39637,9 @@ export type ActionDtoShape_a5b5217fef4e0658 = [
         stepId: string;
         label: ActionDtoShape_008fc4aa50175919;
     }
+][0];
+export type ActionDtoShape_a5b5af932bbd47f4 = [
+    undefined | ActionDtoShape_9291be5236573a91
 ][0];
 export type ActionDtoShape_a5c536c6204da659 = [
     {
@@ -40164,6 +40168,30 @@ export type ActionDtoShape_a86625ab8ec95f8a = [
         hour: null | number;
         startMs: number;
         endMs: number;
+    }
+][0];
+export type ActionDtoShape_a867399175cf46c4 = [
+    {
+        bindings: ActionDtoShape_70f0804e7e2d437d[];
+        generatedSecrets: ActionDtoShape_5b6a271cc709f9b7[];
+        domains: ActionDtoShape_bcea95fc5a1cd902[];
+        profiles: string[];
+        services: string[];
+        templateRef: ActionDtoShape_3fe64c47497afbd8;
+        connectToServices?: string[] | undefined;
+        minimumResources?: ActionDtoShape_4a09c3e8eaf2ca3a;
+        firstRunSetup?: true | undefined;
+        creationDefaults?: ActionDtoShape_f17a13a09519cc44;
+        creationDefaultsBasis?: ActionDtoShape_8b27adbbf0a15be2;
+        capacity?: ActionDtoShape_35ce52e474c0d27c;
+        deploy?: undefined | {
+            requestKey: string;
+        };
+        repositoryChange?: ActionDtoShape_1d21a46f1b6ecd3b;
+        reattach?: ActionDtoShape_daff946abc9e831e;
+        publicFiles?: ActionDtoShape_f888ff9e7e7232ed;
+        document?: string | undefined;
+        primaryService?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_a877d278932f8157 = [
@@ -41541,11 +41569,6 @@ export type ActionDtoShape_ae2760285abfd060 = [
         reason: 'counter_reset' | 'denominator_changed' | 'entitlement_changed' | 'inconsistent_counters' | 'reset_changed' | 'single_reading' | 'unknown_window';
     }
 ][0];
-export type ActionDtoShape_ae349f0cfc2a119e = [
-    {
-        operation: ActionDtoShape_8ffe0d2f240a207e;
-    }
-][0];
 export type ActionDtoShape_ae381ceb9c9af0a4 = [
     {
         kind: 'session';
@@ -42364,14 +42387,6 @@ export type ActionDtoShape_b15edc631260c6aa = [
         stale: boolean;
         observedAt?: number | undefined;
         staleAt?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_b1653af6b13351f3 = [
-    {
-        secrets: (ActionDtoShape_b83f4435e21b2b1c)[];
-        values: (ActionDtoShape_a31f23d9c0c821b1)[];
-        data: (ActionDtoShape_e15d1ea1a48d6df6)[];
-        retainPreviousDeployments?: 'copy' | 'default' | undefined;
     }
 ][0];
 export type ActionDtoShape_b17673abee59a9a7 = [
@@ -43339,13 +43354,6 @@ export type ActionDtoShape_b56d24a7e7bdbb95 = [
         homeId: string;
         id: string;
         expectedRevision: number;
-    }
-][0];
-export type ActionDtoShape_b56f38aea8551acc = [
-    {
-        environmentId: string;
-        expectedRevision: number;
-        choices: ActionDtoShape_a4bec94ee0f0cbd7;
     }
 ][0];
 export type ActionDtoShape_b5749d402fcdffd0 = [
@@ -44502,21 +44510,6 @@ export type ActionDtoShape_b9f54df53b52cae5 = [
 export type ActionDtoShape_b9fce2c4a2b0bd29 = [
     null | ActionDtoShape_9b81f4ee210eb4a0
 ][0];
-export type ActionDtoShape_ba0a9d08e9076e4c = [
-    {
-        homeId: string;
-        machineId: string;
-        sources: unknown[];
-        desiredRevision: number;
-        recipePlans: ActionDtoShape_d3d7533996e89f7c[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        preset?: ActionDtoShape_826f4a35925406ce;
-        exclusions?: ActionDtoShape_c4fdab20d51c76da;
-        removeItemKeys?: string[] | undefined;
-        removalPlans?: ActionDtoShape_062423452337366c;
-        appChildren?: ActionDtoShape_0e526aa71a58e1a7;
-    }
-][0];
 export type ActionDtoShape_ba0b03f2edcd3663 = [
     {
         allowedTools?: string[] | undefined;
@@ -44812,9 +44805,6 @@ export type ActionDtoShape_bb3b5c0dfe097630 = [
         presetId: string;
         presetName: string;
     }
-][0];
-export type ActionDtoShape_bb408777eee5f577 = [
-    ActionDtoShape_98da4c0876d1121e | ActionDtoShape_577974c70ffdb183 | ActionDtoShape_4227335a3180dc01 | ActionDtoShape_bba088dca3069768 | ActionDtoShape_6fd4ae5085bdc1e8 | ActionDtoShape_245a3e7826f13e56
 ][0];
 export type ActionDtoShape_bb415ea32b4e9a54 = [
     undefined | ActionDtoShape_7a02057ea3d30295
@@ -45212,6 +45202,20 @@ export type ActionDtoShape_bcbd0bc279ef3ecc = [
 export type ActionDtoShape_bcc0aa7feeea65ec = [
     {
         template: string;
+    }
+][0];
+export type ActionDtoShape_bcc3098a4915a52f = [
+    {
+        set: (ActionDtoShape_4a1962fef38a4603)[];
+        remove: (ActionDtoShape_2f73afc8429384f4)[];
+        serverId: string;
+        environmentId: string;
+        expectedRevision: number;
+        telemetryMachineId?: null | string | undefined;
+        telemetry?: ActionDtoShape_bf166f0343f4799a;
+        telemetryCollector?: ActionDtoShape_a3fc80088660136e;
+        eventsPublicKey?: null | string | undefined;
+        providerVariables?: ActionDtoShape_716fed8f5a1da18f;
     }
 ][0];
 export type ActionDtoShape_bcd79f47a36a572f = [
@@ -46333,9 +46337,6 @@ export type ActionDtoShape_c1503a5897a99e11 = [
         settledAtMs?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_c153edaa36c6be27 = [
-    (ActionDtoShape_c460bfd78aff3250)[] | undefined
-][0];
 export type ActionDtoShape_c16947f82397d5ce = [
     {
         kind: 'registry';
@@ -46698,6 +46699,30 @@ export type ActionDtoShape_c29930e57e0fd5f6 = [
     {
         action: string;
         declaredActions?: ActionDtoShape_12069ed2ab339302;
+    }
+][0];
+export type ActionDtoShape_c29bb8e0f11cee6f = [
+    {
+        desiredRevision: number;
+        sources: (ActionDtoShape_0b3e18e82689dfa4)[];
+        exclusions: ActionDtoShape_95f51ce6e9e2be07[];
+        support: ActionDtoShape_61985e2a23c95d85[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        resolvedSources?: ActionDtoShape_999c84b3d087374c;
+        sourceFacts?: MachineSetupSourceFactsMapV1 | undefined;
+        appOrigins?: ActionDtoShape_8407d0671b010c4a;
+        removeItemKeys?: string[] | undefined;
+        removalOffers?: ActionDtoShape_52f4fbf2656509a5;
+        removalPlans?: ActionDtoShape_59020711a75a2aca;
+        recipeTitles?: ActionDtoShape_1ac71f668c5b6967;
+        candidateCheckSupport?: ActionDtoShape_9a6d24df1f23eb1e;
+        recipePlans?: ActionDtoShape_b6990a5f56c0dcc3;
+        backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
+        appChildren?: ActionDtoShape_70e0bdd7ee66faba;
+        appReviews?: ActionDtoShape_1f2e5c44aac53cfe;
+        review?: ActionDtoShape_184ef554dfae8a3a;
+        security?: ActionDtoShape_eea4c76782e48df6;
+        updates?: ActionDtoShape_052df06040d799ef;
     }
 ][0];
 export type ActionDtoShape_c2b09f477a99bec7 = [
@@ -47155,9 +47180,6 @@ export type ActionDtoShape_c45c396280213f90 = [
         architectures?: ActionDtoShape_b23deda4778049d3;
     }
 ][0];
-export type ActionDtoShape_c460bfd78aff3250 = [
-    ActionDtoShape_a46a0d002faa5cc6 | ActionDtoShape_dcef227e97697c9a | ActionDtoShape_96a6185dce75c1d0 | ActionDtoShape_174d83bb5b2cfa32
-][0];
 export type ActionDtoShape_c46cf665c5f95226 = [
     {
         mode: 'host';
@@ -47294,33 +47316,6 @@ export type ActionDtoShape_c51875f1c1078fac = [
         reasoningEffort?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_c52e30c3ea24509d = [
-    {
-        protection: 'nonProduction' | 'production';
-        purpose: 'preview' | 'standard';
-        deployerMode: 'chosen' | 'managers' | 'members';
-        controllerMachineId: string;
-        contentArtifactId: string;
-        contentHeaderVersion: number;
-        contentBodyVersion: number;
-        serverId: string;
-        requestKey: string;
-        preparedEnvironmentId?: string | undefined;
-        projectSourceId?: string | undefined;
-        newProject?: ActionDtoShape_bfdfac64cb816d2e;
-        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-        buildMachineId?: string | undefined;
-        managedRetention?: 'keep' | 'until-delete' | undefined;
-        preview?: ActionDtoShape_b7b2a49875ada140;
-        previewCompanionOfEnvironmentId?: string | undefined;
-        previewDataTargetLinks?: ActionDtoShape_9245f7bf1c6ddac9;
-        definitionCommitment?: string | undefined;
-        firstTargetLink?: ActionDtoShape_b3e88769d2b42ccf;
-        copyFrom?: ActionDtoShape_9bb3f28ff5c60aba;
-        copyPlan?: ActionDtoShape_d33085fb320aa285;
-        copyIntentCommitment?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_c540597e634acb20 = [
     undefined | ActionDtoShape_3bb4c1c74ce351e2
 ][0];
@@ -47372,9 +47367,6 @@ export type ActionDtoShape_c553ec6fad9aa0ba = [
         resource: ActionDtoShape_b9d8181dac94bfd6;
         startPending?: true | undefined;
     }
-][0];
-export type ActionDtoShape_c55677aa030c2e9a = [
-    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_02a8bf72d41910ca | ActionDtoShape_7762704931c2c2cf | ActionDtoShape_292930ce58461303
 ][0];
 export type ActionDtoShape_c55ccfba4722fbef = [
     {
@@ -47873,14 +47865,6 @@ export type ActionDtoShape_c76784393061bddf = [
 export type ActionDtoShape_c76a49ae15aba3f9 = [
     undefined | ActionDtoShape_cc3e7a62da210649 | ActionDtoShape_68fd452c45615aeb | ActionDtoShape_c44cad0e813bc61a
 ][0];
-export type ActionDtoShape_c7738f70573334fa = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        actionId: 'deployments.templates.instantiate';
-        review: ActionDtoShape_5a193caa58eb0aa6;
-    }
-][0];
 export type ActionDtoShape_c7780955d0ee10a5 = [
     undefined | ActionDtoShape_69bfed2b36d9c3b5
 ][0];
@@ -48070,6 +48054,11 @@ export type ActionDtoShape_c824ecbc4fe1e5f1 = [
         watcherSessionIds?: string[] | undefined;
     }
 ][0];
+export type ActionDtoShape_c82b2ec1cc084fe3 = [
+    {
+        operation: ActionDtoShape_a2e9dd021816d19e;
+    }
+][0];
 export type ActionDtoShape_c8372331f3ab21fe = [
     {
         families: ('account_api_tokens' | 'account_home_continuation' | 'account_lifecycle' | 'account_plugin_data' | 'account_profile' | 'account_security' | 'account_sessions' | 'agent_acp_catalog' | 'app_shell' | 'app_updates' | 'approvals' | 'artifact_access' | 'artifact_folders' | 'artifacts' | 'automation_conversation' | 'automation_events' | 'automation_occurrences' | 'automation_schedule' | 'boards' | 'bot_templates' | 'browser_automation' | 'browser_context' | 'browser_control' | 'browser_diagnostics' | 'browser_recording' | 'bug_report_submission' | 'capability_rules' | 'capture_viewing' | 'client_files' | 'clipboard' | 'code_intelligence' | 'collection_space_membership' | 'command_palette' | 'community_index' | 'companion_controls' | 'composer_ingress' | 'computer' | 'connected_services_configuration' | 'copied_stock_media' | 'crews' | 'current_ui_context' | 'daemon_admin' | 'deployment_suggestions' | 'deployments' | 'desktop_shell' | 'desktop_windows' | 'devices_simulator' | 'diagnostics' | 'discovery' | 'discussion' | 'doc_collaboration' | 'ephemeral_runner' | 'execution_run_control' | 'external_links' | 'external_sessions' | 'filesystem' | 'find' | 'friends' | 'growth_social_posts' | 'home_governance' | 'home_hub_layout' | 'home_identity' | 'home_runtime' | 'hosted_data_views' | 'identity_github_apps' | 'identity_providers' | 'intent_start' | 'internal_tasks' | 'inventory' | 'launch_profiles' | 'list_reorder' | 'local_daemon_services' | 'local_services_actions' | 'local_services_inventory' | 'local_services_launcher' | 'local_services_preview' | 'local_services_public_preview' | 'machine_access' | 'machine_admin_access' | 'machine_agent_install' | 'machine_agent_isolation' | 'machine_agent_sign_in' | 'machine_connection' | 'machine_guard' | 'machine_isolation' | 'machine_pools' | 'machine_presets' | 'machine_processes' | 'machine_reachability' | 'machine_reboot' | 'machine_resources' | 'machine_roles' | 'machine_scheduled' | 'machine_storage' | 'machine_vitals' | 'machine_work_summary' | 'managed_machines' | 'mcp_apps' | 'mcp_servers' | 'media_annotation' | 'memory' | 'messaging' | 'model_preferences' | 'notification_configuration' | 'notifications' | 'npm_registry_profiles' | 'observation' | 'operation_output' | 'organization_policy' | 'peer_mediation_observability' | 'personal_saved_secrets' | 'plans' | 'plugin_account_administration' | 'plugin_collection_sharing' | 'plugin_dev_loop' | 'plugin_execution_origin' | 'plugin_permission_grants' | 'plugin_settings_administration' | 'plugin_webhooks' | 'project_definitions' | 'project_execution' | 'project_readiness' | 'project_sources' | 'project_workers' | 'prompt_library' | 'prompt_picker' | 'providers' | 'registries' | 'remote_hosts' | 'reports' | 'review_comments' | 'review_reads' | 'roles' | 'saved_secret_sharing' | 'scm_diff_summary' | 'scm_git' | 'scm_pull_request' | 'scm_repository' | 'scope' | 'screen_capture_delivery' | 'secret_requests' | 'session_access' | 'session_agent_transition' | 'session_attention' | 'session_authoring' | 'session_board' | 'session_capabilities' | 'session_control' | 'session_follow' | 'session_lifecycle' | 'session_message_pins' | 'session_organization_move' | 'session_organization_resources' | 'session_permissions' | 'session_read_state' | 'session_targeting' | 'session_terminals' | 'session_tools' | 'session_transcripts' | 'settings_declarations' | 'skills' | 'subagent_registry' | 'teams' | 'themes' | 'todo_session_link' | 'unsplash_media' | 'updates' | 'usage' | 'usage_sources' | 'voice_controls' | 'widgets' | 'workflow_authoring' | 'workflow_diagnostics' | 'workflow_effects' | 'workflow_event_catalog' | 'workflows' | 'workspace_file_search' | 'workspace_layout')[];
@@ -48085,33 +48074,6 @@ export type ActionDtoShape_c8406189ac6e4dfa = [
     {
         kind: 'published';
         externalRef: string;
-    }
-][0];
-export type ActionDtoShape_c845ac1f6ef53c39 = [
-    {
-        protection: 'nonProduction' | 'production';
-        purpose: 'preview' | 'standard';
-        deployerMode: 'chosen' | 'managers' | 'members';
-        controllerMachineId: string;
-        contentArtifactId: string;
-        contentHeaderVersion: number;
-        contentBodyVersion: number;
-        serverId: string;
-        requestKey: string;
-        preparedEnvironmentId?: string | undefined;
-        projectSourceId?: string | undefined;
-        newProject?: ActionDtoShape_bfdfac64cb816d2e;
-        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-        buildMachineId?: string | undefined;
-        managedRetention?: 'keep' | 'until-delete' | undefined;
-        preview?: ActionDtoShape_b7b2a49875ada140;
-        previewCompanionOfEnvironmentId?: string | undefined;
-        previewDataTargetLinks?: ActionDtoShape_9245f7bf1c6ddac9;
-        definitionCommitment?: string | undefined;
-        firstTargetLink?: ActionDtoShape_b3e88769d2b42ccf;
-        copyFrom?: ActionDtoShape_7628678a50363975;
-        copyPlan?: ActionDtoShape_047b13c007f8021e;
-        copyIntentCommitment?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_c859b0c75a38dfeb = [
@@ -48340,6 +48302,9 @@ export type ActionDtoShape_c8de2c48d55e840c = [
 export type ActionDtoShape_c8df21f0a6fbbcf6 = [
     undefined | ActionDtoShape_71f1b4ae7f484b31
 ][0];
+export type ActionDtoShape_c8e45d0b384e1d3d = [
+    ActionDtoShape_142be29932e07048 | ActionDtoShape_475ebbd78c03d04a | ActionDtoShape_eda1578487ff4251
+][0];
 export type ActionDtoShape_c8eaefa6a3986c99 = [
     {
         v: 1;
@@ -48420,30 +48385,6 @@ export type ActionDtoShape_c9202f525fd6332d = [
         fileHash?: string | undefined;
         version?: number | undefined;
         generation?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_c920580f4e86f9ff = [
-    {
-        desiredRevision: number;
-        sources: (ActionDtoShape_0b3e18e82689dfa4)[];
-        exclusions: ActionDtoShape_95f51ce6e9e2be07[];
-        support: ActionDtoShape_61985e2a23c95d85[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        resolvedSources?: ActionDtoShape_999c84b3d087374c;
-        sourceFacts?: MachineSetupSourceFactsMapV1 | undefined;
-        appOrigins?: ActionDtoShape_8407d0671b010c4a;
-        removeItemKeys?: string[] | undefined;
-        removalOffers?: ActionDtoShape_52f4fbf2656509a5;
-        removalPlans?: ActionDtoShape_59020711a75a2aca;
-        recipeTitles?: ActionDtoShape_1ac71f668c5b6967;
-        candidateCheckSupport?: ActionDtoShape_9a6d24df1f23eb1e;
-        recipePlans?: ActionDtoShape_b6990a5f56c0dcc3;
-        backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
-        appChildren?: ActionDtoShape_c153edaa36c6be27;
-        appReviews?: ActionDtoShape_dbf37ca3ec404a22;
-        review?: ActionDtoShape_184ef554dfae8a3a;
-        security?: ActionDtoShape_eea4c76782e48df6;
-        updates?: ActionDtoShape_052df06040d799ef;
     }
 ][0];
 export type ActionDtoShape_c92e743e10bd6b59 = [
@@ -48684,13 +48625,6 @@ export type ActionDtoShape_ca23f6c85c00ddba = [
         reason: 'machine_revoked';
         requiredFact: 'machine_registration';
         remedy: 'register_machine';
-    }
-][0];
-export type ActionDtoShape_ca2b6afb8add6057 = [
-    {
-        environmentId: string;
-        expectedRevision: number;
-        choices: ActionDtoShape_b1653af6b13351f3;
     }
 ][0];
 export type ActionDtoShape_ca3626da15ae6699 = [
@@ -49491,13 +49425,6 @@ export type ActionDtoShape_cd9ccd92418073b9 = [
         name: ActionDtoShape_fbeeee5e329ed409;
     }
 ][0];
-export type ActionDtoShape_cdaa4b242022a25c = [
-    {
-        kind: 'remap';
-        source: ActionDtoShape_91b171de4bee6bad;
-        binding: ActionDtoShape_2f73afc8429384f4;
-    }
-][0];
 export type ActionDtoShape_cdb14bce92d47658 = [
     {
         v: 1;
@@ -49731,6 +49658,9 @@ export type ActionDtoShape_ce750b6f3f21b946 = [
 ][0];
 export type ActionDtoShape_ce78f714bf177a3c = [
     undefined | ActionDtoShape_00c4660d528f51e0[]
+][0];
+export type ActionDtoShape_ce7a649f92402d98 = [
+    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_7da8318518848128 | ActionDtoShape_7762704931c2c2cf | ActionDtoShape_292930ce58461303
 ][0];
 export type ActionDtoShape_ce7f2aeee7e5f77a = [
     undefined | ActionDtoShape_74f3c083c36e71ad
@@ -50128,9 +50058,6 @@ export type ActionDtoShape_d0672fd562ae7b65 = [
 ][0];
 export type ActionDtoShape_d06e392c84441236 = [
     undefined | ActionDtoShape_48d3fd6e0ad3ae4e
-][0];
-export type ActionDtoShape_d06e53196232f266 = [
-    undefined | ActionDtoShape_fda20f5d8797e2bf | ActionDtoShape_9a244d7cb435d1b8 | ActionDtoShape_7b6e7efd57373524 | ActionDtoShape_8f50a9da18165de1
 ][0];
 export type ActionDtoShape_d0786331d588924f = [
     undefined | ActionDtoShape_7a84ae35be3b41e0[]
@@ -50655,21 +50582,6 @@ export type ActionDtoShape_d2ce9b4f640f45e0 = [
         peakParallel: any;
     }
 ][0];
-export type ActionDtoShape_d2dbec2989505b81 = [
-    {
-        ok: true;
-        environmentId: string;
-        revision: number;
-        projectSourceId?: string | undefined;
-        replayed?: boolean | undefined;
-        runtimeTargetLinkId?: string | undefined;
-        copyRestores?: ActionDtoShape_991558f23a5c97fb;
-        previewDataTargets?: ActionDtoShape_e5b9e3bc1f12aa87;
-        previewCompanionRequired?: true | undefined;
-        previewNativeBindings?: ActionDtoShape_9f5518891e0a1128;
-        previewNativeData?: ActionDtoShape_de678b6a8eac6242;
-    }
-][0];
 export type ActionDtoShape_d2dc882f639461e6 = [
     undefined | ActionDtoShape_43bc49be5a3d8a56
 ][0];
@@ -50791,9 +50703,6 @@ export type ActionDtoShape_d3287d27936ceaba = [
         name?: string | undefined;
         unloadInstanceId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_d33085fb320aa285 = [
-    undefined | ActionDtoShape_3674d354e629216a
 ][0];
 export type ActionDtoShape_d333ab6f9fb054c9 = [
     {
@@ -51429,6 +51338,9 @@ export type ActionDtoShape_d6a1a832a13031d1 = [
         prefix?: string | undefined;
         suffix?: string | undefined;
     }
+][0];
+export type ActionDtoShape_d6b902b9e4592aee = [
+    ActionDtoShape_a46a0d002faa5cc6 | ActionDtoShape_4bf080e99287a740 | ActionDtoShape_96a6185dce75c1d0 | ActionDtoShape_174d83bb5b2cfa32
 ][0];
 export type ActionDtoShape_d6ba8fad9bcd5a07 = [
     {
@@ -52204,6 +52116,33 @@ export type ActionDtoShape_dabcd2e86bd6b818 = [
         recoveryStash?: ActionDtoShape_a172612beecb340c;
     }
 ][0];
+export type ActionDtoShape_dabec28d83c0845f = [
+    {
+        protection: 'nonProduction' | 'production';
+        purpose: 'preview' | 'standard';
+        deployerMode: 'chosen' | 'managers' | 'members';
+        controllerMachineId: string;
+        contentArtifactId: string;
+        contentHeaderVersion: number;
+        contentBodyVersion: number;
+        serverId: string;
+        requestKey: string;
+        preparedEnvironmentId?: string | undefined;
+        projectSourceId?: string | undefined;
+        newProject?: ActionDtoShape_bfdfac64cb816d2e;
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        buildMachineId?: string | undefined;
+        managedRetention?: 'keep' | 'until-delete' | undefined;
+        preview?: ActionDtoShape_b7b2a49875ada140;
+        previewCompanionOfEnvironmentId?: string | undefined;
+        previewDataTargetLinks?: ActionDtoShape_9245f7bf1c6ddac9;
+        definitionCommitment?: string | undefined;
+        firstTargetLink?: ActionDtoShape_b3e88769d2b42ccf;
+        copyFrom?: ActionDtoShape_741db36f4a003ebe;
+        copyPlan?: ActionDtoShape_a5b5af932bbd47f4;
+        copyIntentCommitment?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_dac14af349921b42 = [
     {
         kind: 'side_question.v1';
@@ -52487,9 +52426,6 @@ export type ActionDtoShape_dbf286d325fec1cc = [
         reason?: 'account' | 'admission' | 'credentials' | 'exception' | 'installation' | 'lifetime' | 'runtime_closed' | undefined;
     }
 ][0];
-export type ActionDtoShape_dbf37ca3ec404a22 = [
-    undefined | ActionDtoShape_c7738f70573334fa[]
-][0];
 export type ActionDtoShape_dbfee3f05dbcbe83 = [
     {
         code: 'workflow_document_invalid' | 'workflow_document_invalid_definition' | 'workflow_document_invalid_json' | 'workflow_document_invalid_yaml' | 'workflow_document_unsupported_version';
@@ -52501,6 +52437,9 @@ export type ActionDtoShape_dbfee3f05dbcbe83 = [
         title?: string | undefined;
         description?: string | undefined;
     }
+][0];
+export type ActionDtoShape_dc04543b2fee989d = [
+    ActionDtoShape_98da4c0876d1121e | ActionDtoShape_70f0804e7e2d437d | ActionDtoShape_4227335a3180dc01 | ActionDtoShape_bba088dca3069768 | ActionDtoShape_6fd4ae5085bdc1e8 | ActionDtoShape_245a3e7826f13e56
 ][0];
 export type ActionDtoShape_dc109be1f3f6e625 = [
     {
@@ -52756,14 +52695,6 @@ export type ActionDtoShape_dce5e61e0a9e6cd8 = [
     {
         kind: 'new';
         installationId: string;
-    }
-][0];
-export type ActionDtoShape_dcef227e97697c9a = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        actionId: 'deployments.environments.create';
-        input: ActionDtoShape_c52e30c3ea24509d;
     }
 ][0];
 export type ActionDtoShape_dcf51ceb6281bd51 = [
@@ -54421,6 +54352,21 @@ export type ActionDtoShape_e41ab6484f90858a = [
 export type ActionDtoShape_e41c3db375876d82 = [
     undefined | ActionDtoShape_b8e69f0778241185
 ][0];
+export type ActionDtoShape_e41c6e792d7baf85 = [
+    {
+        ok: true;
+        environmentId: string;
+        revision: number;
+        projectSourceId?: string | undefined;
+        replayed?: boolean | undefined;
+        runtimeTargetLinkId?: string | undefined;
+        copyRestores?: ActionDtoShape_991558f23a5c97fb;
+        previewDataTargets?: ActionDtoShape_e5b9e3bc1f12aa87;
+        previewCompanionRequired?: true | undefined;
+        previewNativeBindings?: ActionDtoShape_779511e276665291;
+        previewNativeData?: ActionDtoShape_de678b6a8eac6242;
+    }
+][0];
 export type ActionDtoShape_e41c7bdf0ed255df = [
     null | ActionDtoShape_21c9a730baef9264
 ][0];
@@ -54836,9 +54782,6 @@ export type ActionDtoShape_e5a6831a3807e7a2 = [
         artifactId: string;
     }
 ][0];
-export type ActionDtoShape_e5a76642e6e1edc9 = [
-    undefined | ActionDtoShape_3be47c046bce416a | ActionDtoShape_245fe62866605de0 | ActionDtoShape_9290ea4fd4ef6892
-][0];
 export type ActionDtoShape_e5a7dcf1dab2b35a = [
     undefined | ActionDtoShape_cc5e51d430692927
 ][0];
@@ -54858,6 +54801,33 @@ export type ActionDtoShape_e5b4fd3dff9518fe = [
 ][0];
 export type ActionDtoShape_e5b9e3bc1f12aa87 = [
     undefined | ActionDtoShape_e0ddbfa14622ee96[]
+][0];
+export type ActionDtoShape_e5c03bc2935e4ebb = [
+    {
+        protection: 'nonProduction' | 'production';
+        purpose: 'preview' | 'standard';
+        deployerMode: 'chosen' | 'managers' | 'members';
+        controllerMachineId: string;
+        contentArtifactId: string;
+        contentHeaderVersion: number;
+        contentBodyVersion: number;
+        serverId: string;
+        requestKey: string;
+        preparedEnvironmentId?: string | undefined;
+        projectSourceId?: string | undefined;
+        newProject?: ActionDtoShape_bfdfac64cb816d2e;
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        buildMachineId?: string | undefined;
+        managedRetention?: 'keep' | 'until-delete' | undefined;
+        preview?: ActionDtoShape_b7b2a49875ada140;
+        previewCompanionOfEnvironmentId?: string | undefined;
+        previewDataTargetLinks?: ActionDtoShape_9245f7bf1c6ddac9;
+        definitionCommitment?: string | undefined;
+        firstTargetLink?: ActionDtoShape_b3e88769d2b42ccf;
+        copyFrom?: ActionDtoShape_2fdcffe1c46faabd;
+        copyPlan?: ActionDtoShape_4d23a1f204ec0f86;
+        copyIntentCommitment?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_e5c978ce92523384 = [
     {
@@ -55710,6 +55680,9 @@ export type ActionDtoShape_e911a56ba5c20082 = [
         machineId: string;
     }
 ][0];
+export type ActionDtoShape_e914e306ab3c9faa = [
+    ActionDtoShape_5759f9cc496cc7a0 | ActionDtoShape_43e09be8058f0d9c | ActionDtoShape_7da8318518848128 | ActionDtoShape_7762704931c2c2cf
+][0];
 export type ActionDtoShape_e914feb3ca85c660 = [
     ActionDtoShape_65a16e44d9ec8aeb | ActionDtoShape_ae95ac5db8e5405b
 ][0];
@@ -56511,6 +56484,9 @@ export type ActionDtoShape_ecf0e6ddb383f430 = [
         onComplete?: ActionDtoShape_14ebf96cff2efd0c;
     }
 ][0];
+export type ActionDtoShape_ecf51d1a7fe42e44 = [
+    ActionDtoShape_a46a0d002faa5cc6 | ActionDtoShape_7770eb611bf81ad2 | ActionDtoShape_96a6185dce75c1d0 | ActionDtoShape_174d83bb5b2cfa32
+][0];
 export type ActionDtoShape_ecf625409484b3a8 = [
     undefined | ActionDtoShape_d091e1b49f30e830
 ][0];
@@ -56675,6 +56651,13 @@ export type ActionDtoShape_ed9d026292e73dc3 = [
 ][0];
 export type ActionDtoShape_ed9dd50ab67b1e61 = [
     undefined | ActionDtoShape_90e87d7b36902ed5 | ActionDtoShape_ecb7808c9463ba5e | ActionDtoShape_2f8014069d4d3f87 | ActionDtoShape_eaf7afb3bf0c02ec | ActionDtoShape_8028bdcb3e08d22d | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_97dfefabd792e35d
+][0];
+export type ActionDtoShape_eda1578487ff4251 = [
+    {
+        kind: 'remap';
+        source: ActionDtoShape_e914e306ab3c9faa;
+        binding: ActionDtoShape_2f73afc8429384f4;
+    }
 ][0];
 export type ActionDtoShape_edb52dacdf8a8673 = [
     {
@@ -57218,6 +57201,14 @@ export type ActionDtoShape_f020e4d3b6ea436e = [
 ][0];
 export type ActionDtoShape_f02425cc5df89546 = [
     undefined | ActionDtoShape_b208a32c7f5343f2
+][0];
+export type ActionDtoShape_f024ff7bf1d612f0 = [
+    {
+        bindings: (ActionDtoShape_dc04543b2fee989d)[];
+        sourceRuntimeTargetLinkId?: string | undefined;
+        data?: ActionDtoShape_a2cb31db8fb78659;
+        restores?: ActionDtoShape_991558f23a5c97fb;
+    }
 ][0];
 export type ActionDtoShape_f02519b9623a3fff = [
     null | ActionDtoShape_0583b901534e9a64
@@ -58097,6 +58088,13 @@ export type ActionDtoShape_f351ccf55f8fe73b = [
 export type ActionDtoShape_f352c49fc84e0b42 = [
     ActionDtoShape_8dafb4cd7d7cbe2b | ActionDtoShape_30fd59b31927f721
 ][0];
+export type ActionDtoShape_f371d0009be379fa = [
+    {
+        homeId: string;
+        machineId: string;
+        targets: ActionDtoShape_1873eba0cddd40e4[];
+    }
+][0];
 export type ActionDtoShape_f3727d29031d23ac = [
     {
         kind: 'contributionFooter';
@@ -58231,9 +58229,6 @@ export type ActionDtoShape_f3d722c0c0ec1a88 = [
 ][0];
 export type ActionDtoShape_f3e3437c76122ff4 = [
     undefined | ActionDtoShape_1985a14b4c4e8d7f
-][0];
-export type ActionDtoShape_f3ef6f539876dbe6 = [
-    ActionDtoShape_50a79b3b9ba8c8a1 | ActionDtoShape_ae349f0cfc2a119e
 ][0];
 export type ActionDtoShape_f405a96a732fca6b = [
     undefined | ActionDtoShape_3b33048bedd93ede
@@ -60614,10 +60609,26 @@ export type ActionDtoShape_fdc046265da68fcc = [
         kind: 'none';
     } | ActionDtoShape_31ed2d4e1fff3e35
 ][0];
+export type ActionDtoShape_fdc7e0fe07ba1ff1 = [
+    {
+        secrets: (ActionDtoShape_b83f4435e21b2b1c)[];
+        values: (ActionDtoShape_c8e45d0b384e1d3d)[];
+        data: (ActionDtoShape_8904c113d7b35072)[];
+        retainPreviousDeployments?: 'copy' | 'default' | undefined;
+    }
+][0];
 export type ActionDtoShape_fdcb63c48088ddf5 = [
     {
         kind: 'left';
         effectiveAccess: 'manage' | 'none' | 'use';
+    }
+][0];
+export type ActionDtoShape_fdcb7441008762c1 = [
+    {
+        sourceIndex: number;
+        itemIndex: number;
+        actionId: 'deployments.templates.instantiate';
+        review: ActionDtoShape_a867399175cf46c4;
     }
 ][0];
 export type ActionDtoShape_fdd924bbe1e51545 = [
