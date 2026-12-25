@@ -7,7 +7,8 @@ import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testin
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentContentV1Schema, DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { MachineInstallationIdentityV1Schema, DeploymentTransitionInputV1Schema } from '@happier-dev/protocol';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -33,6 +34,12 @@ it.each(cases)(
     const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+    const homeId = `srv_${'r'.repeat(32)}`;
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        expect(String(url)).toMatch(/^https:\/\/home\.test\/v1\/features(?:\/authenticated)?$/);
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    });
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : Buffer.from(encryptWithDataKey(value, resource.dataKey)).toString('base64');
@@ -68,15 +75,20 @@ it.each(cases)(
         else operations.store.markRunning('old-operation');
     }
     let admittedOperationId: string | undefined;
-    let writtenContent: unknown;
+    let writtenContent: z.infer<typeof DeploymentTransitionInputV1Schema> | undefined;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-        const path = new URL(String(url)).pathname;
+        const { pathname: path, search } = new URL(String(url));
+        if (path + search === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return { status: 200, data: sealCurrentness };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
-        if (path.endsWith('/access/recipients')) return { status: 200, data: {
-            artifactId: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
-            dataEncryptionKey: resource.dataEncryptionKey, callerDataEncryptionKey: resource.dataEncryptionKey,
-            recipients: [] } };
+        if (path.endsWith('/access/recipients')) {
+            const provenanceDataEncryptionKey = writtenContent?.contentUpdate?.provenanceDataEncryptionKey;
+            return { status: 200, data: {
+                artifactId: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+                dataEncryptionKey: resource.dataEncryptionKey, callerDataEncryptionKey: resource.dataEncryptionKey,
+                provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey,
+                recipients: [] } };
+        }
         expect(path).toBe(`/v1/artifacts/${receipt.deployment.contentArtifactId}`);
         return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
             publicAudience: 'none', encryptionMode: mode,
