@@ -19,6 +19,7 @@ import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { readPendingFollowReceiversInTx } from './pendingFollowReceivers';
+import { observePendingSessionFollowForDestinationInTx } from './sessionFollowEdgeService';
 import { readAdmittedSessionFollowInputInTx } from './sessionFollowRuleProgress';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import {
@@ -748,6 +749,17 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
         );
         expect(detectedObs).toHaveLength(1);
         expect(detectedObs[0]?.observation.sourceSessionId).toBe(source.id);
+
+        // A stalled Turn that a colleague asked for says so to the receiver, like any other update.
+        const observeRule = async () => (await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, { destinationSessionId: destination.id,
+            principal: { kind: 'destination_runtime', destinationRuntimeAccountId: owner.id, authentication } }))).observations;
+        expect(await observeRule()).toEqual([expect.not.objectContaining({ setByAnotherPerson: true })]);
+        const colleague = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionMessage.create({ data: { sessionId: source.id, seq: 1, localId: 'colleague-input', messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'work' } } },
+            acceptedTurnId: 'turn-stalled-1', acceptedTurnKind: 'newTurn', inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+                actorAccountId: colleague.id, sessionRelationship: 'sharedEditor' } } });
+        expect(await observeRule()).toEqual([expect.objectContaining({ relation: 'rule', setByAnotherPerson: true })]);
 
         // Verify fail-closed validation still fires if another rule is corrupt when a stalled rule exists!
         await db.userKVStore.create({

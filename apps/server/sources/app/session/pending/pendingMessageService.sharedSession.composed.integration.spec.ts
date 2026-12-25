@@ -3810,6 +3810,47 @@ describe("pendingMessageService (shared sessions)", () => {
         const refusedStart = await delivery(unstarted, second, refusedTurnId);
         expect(refusedStart.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
         await accept(second, refusedStart.localId, 'newTurn');
+        // A colleague steers a worker of this owner. Their message is no input of the owner's Account, so the
+        // update joins the receiver's own exchange, like an update from a colleague's Session.
+        const worker = await register(await createSession(owner.id));
+        await follow(worker, second);
+        const colleague = await createAccount('follow-exchange-colleague');
+        await shareSession({ sessionId: worker.sessionId, ownerId: owner.id, participantId: colleague.id, accessLevel: 'edit' });
+        const colleagueLocalId = randomUUID();
+        expect(await enqueuePendingMessage({ actorUserId: colleague.id, sessionId: worker.sessionId, localId: colleagueLocalId,
+            content: { t: 'encrypted', c: 'colleague-input' }, targetMachineId: worker.publisherAuthority.machineId }))
+            .toMatchObject({ ok: true });
+        expect(await settle(worker, colleagueLocalId)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const steeredTurnId = await accept(worker, colleagueLocalId, 'newTurn');
+        const steered = await delivery(worker, second, steeredTurnId);
+        expect(steered.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        // The turn it starts is treated as the colleague's, never as the owner's own request in the receiver's full mode.
+        const readReceipt = async (localId: string, sessionId = second.sessionId) => (await db.sessionMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId, localId } } })).inputAdmissionReceipt;
+        expect(await readReceipt(steered.localId)).toMatchObject({ followSetByAnotherPerson: true });
+        expect(await readReceipt(refusedStart.localId)).not.toHaveProperty('followSetByAnotherPerson');
+        await accept(second, steered.localId, 'newTurn');
+        // Work a colleague asked for may message the Sessions its own Session leads; that message arrives too.
+        const directLocalId = `colleague-direct-${randomUUID()}`;
+        expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sessionId: second.sessionId, localId: directLocalId,
+            sourceMachineId: worker.publisherAuthority.machineId, targetMachineId: second.publisherAuthority.machineId,
+            content: { t: 'encrypted', c: 'agent-request' }, requestedAction: { v: 1, kind: 'enqueue' },
+            requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'C'.repeat(43) } })).toMatchObject({ status: 'accepted' });
+        await markPendingProviderDeliveryClaimed({ sessionId: second.sessionId, localId: directLocalId });
+        expect(await settlePendingInputAdmission({ ...actor, ...second, localId: directLocalId, decision: { kind: 'admit',
+            finalContent: { t: 'encrypted', c: 'agent-final' }, validation: { autonomousCheckIn: { afterTurns: 5 },
+                sourceSession: { sourceSessionId: worker.sessionId, sourceTurnId: steeredTurnId, via: 'action' } } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+        await accept(second, directLocalId, 'newTurn');
+        // The owner writing into the same turn doesn't make what the colleague asked the owner's request.
+        await db.sessionMessage.create({ data: { sessionId: worker.sessionId, seq: 1_000, localId: 'owner-steers', messageRole: 'user',
+            content: { t: 'encrypted', c: 'owner-input' }, acceptedTurnId: steeredTurnId, acceptedTurnKind: 'followUp',
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } } });
+        const third = await register(await createSession(owner.id));
+        await follow(worker, third);
+        const mixed = await delivery(worker, third, steeredTurnId);
+        expect(mixed.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await readReceipt(mixed.localId, third.sessionId)).toMatchObject({ followSetByAnotherPerson: true });
         await follow(second, first);
         const prior = await person(first);
         const priorFollow = await delivery(first, second, prior.turnId);

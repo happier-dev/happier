@@ -86,7 +86,7 @@ import { openSessionFollowListCursor, sealSessionFollowListCursor } from './sess
 import { readCurrentCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readAdmittedSessionFollowInputInTx, readSessionFollowOriginalOccurrenceFrontiersInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, type SessionFollowInputRelation } from './sessionFollowRuleProgress';
 import { readAutonomousExchangeSourceRoot, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
-    isAutonomousExchangeRootReceiptForAccount, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+    isAutonomousExchangeRootReceiptForAccount, isOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, type AutonomousExchangeRoot } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
@@ -1469,23 +1469,28 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
     let commonRoot: AutonomousExchangeRoot | null = null;
     let receiverRoot: AutonomousExchangeRoot | null | undefined;
     let needsReceiverRoot = false;
+    // Another person's work joins the receiver's own exchange. False when a root found earlier contradicts it.
+    const joinReceiverExchange = async (): Promise<boolean> => {
+        if (receiverRoot === undefined) {
+            receiverRoot = await readReceiverAutonomousExchangeRootInTx(tx, {
+                accountId: input.destinationAccountId, sessionId: input.destinationSessionId,
+            });
+        }
+        if (!receiverRoot) {
+            // The first protected incoming Pending input becomes the
+            // receiver-local root at admission, not during observation.
+            needsReceiverRoot = true;
+            return true;
+        }
+        if (commonRoot && (commonRoot.sessionId !== receiverRoot.sessionId || commonRoot.localId !== receiverRoot.localId)) return false;
+        commonRoot = receiverRoot;
+        return true;
+    };
     for (const observation of observations) {
         const source = sources.get(observation.sourceSessionId);
         if (!source) return unavailableWake('session.follow.source_session');
         if (source.accountId !== input.destinationAccountId) {
-            if (receiverRoot === undefined) {
-                receiverRoot = await readReceiverAutonomousExchangeRootInTx(tx, {
-                    accountId: input.destinationAccountId, sessionId: input.destinationSessionId,
-                });
-            }
-            if (!receiverRoot) {
-                // The first protected incoming Pending input becomes the
-                // receiver-local root at admission, not during observation.
-                needsReceiverRoot = true;
-                continue;
-            }
-            if (commonRoot && (commonRoot.sessionId !== receiverRoot.sessionId || commonRoot.localId !== receiverRoot.localId)) return unavailableWake('session.follow.receiver_root_conflict');
-            commonRoot = receiverRoot;
+            if (!await joinReceiverExchange()) return unavailableWake('session.follow.receiver_root_conflict');
             continue;
         }
         const changedInputs = observation.consumed.transcriptSeq > observation.expected.transcriptSeq
@@ -1507,6 +1512,10 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
         }) : null;
         const resolved = inputlessTurnRoot ? { status: 'found' as const, root: inputlessTurnRoot } : await readAutonomousExchangeSourceRoot({ tx, sourceSessionId: observation.sourceSessionId,
             actorAccountId: input.destinationAccountId, sourceInputs });
+        if (resolved.status === 'colleague') {
+            if (!await joinReceiverExchange()) return unavailableWake('session.follow.receiver_root_conflict');
+            continue;
+        }
         if (resolved.status !== 'found') return unavailableWake('session.follow.source_root');
         if (commonRoot && (commonRoot.sessionId !== resolved.root.sessionId
             || commonRoot.localId !== resolved.root.localId)) return unavailableWake('session.follow.source_root_conflict');
@@ -1673,6 +1682,10 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
     const admissions = await input.admitSources([...new Set([...sources.keys(),
         ...ruleSelections.map(entry => entry.observation.sourceSessionId)])]);
 
+    const isAskedByColleague = async ({ sourceSessionId, delivered, observed }: Pick<SessionFollowSessionPendingObservationV1,
+        'sourceSessionId' | 'delivered' | 'observed'>) => await isOwnWorkAskedByColleagueInTx(tx, {
+        accountId: input.destinationRuntimeAccountId, sourceSessionId, turnId: observed.turn?.id,
+        reported: { afterSeq: delivered.transcriptSeq, throughSeq: observed.transcriptSeq } });
     const pending: PendingSessionFollowObservationV1[] = [];
     const currentSourceSessionIds: string[] = [];
     for (const edge of edges) {
@@ -1693,6 +1706,8 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
         const observed = muted && (current.turn?.status === 'stalled' || current.turn?.status === 'waiting')
             ? { ...current, turn: delivered.turn } : current;
         if (compareSessionFollowFrontierProgressV1(delivered, observed) !== "ahead") continue;
+        const causedByAnotherPerson = edge.setByAnotherPerson
+            || await isAskedByColleague({ sourceSessionId: edge.sourceSessionId, delivered, observed });
         pending.push({
             sourceSessionId: edge.sourceSessionId,
             destinationSessionId: edge.destinationSessionId,
@@ -1701,13 +1716,13 @@ async function observePendingSessionFollowEdgesInTx(tx: Tx, input: Readonly<{
             policy: edge.policy,
             relation: edge.relation,
             ...(edge.relation === 'manager' ? { attachedAt: edge.attachedAt.getTime() } : {}),
-            ...(edge.setByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
+            ...(causedByAnotherPerson ? { setByAnotherPerson: true as const } : {}),
         });
     }
     for (const { observation } of ruleSelections) {
         if (admissions.get(observation.sourceSessionId)?.ok !== true) continue;
         currentSourceSessionIds.push(observation.sourceSessionId);
-        pending.push(observation);
+        pending.push(await isAskedByColleague(observation) ? { ...observation, setByAnotherPerson: true } : observation);
     }
     return { currentSourceSessionIds: [...new Set(currentSourceSessionIds)], observations: [
         ...pending, ...await observeDiscussionFollowSourcesInTx(tx, input, readDeliveryMuted),

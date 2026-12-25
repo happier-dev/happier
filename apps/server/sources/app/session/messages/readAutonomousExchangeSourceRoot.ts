@@ -147,7 +147,33 @@ export async function readInputlessTurnExchangeRootInTx(tx: Tx, input: Readonly<
         ?? (input.sentLocalId ? { sessionId: input.receiverSessionId, localId: input.sentLocalId } : null);
 }
 
-/** The sole root decision for exact source input(s), including Follow batches. */
+/** Whether another person, whom the owner lets steer this Session, wrote the input themselves. */
+function isColleagueInput(value: unknown, accountId: string): boolean {
+    const receipt = getStoredReceiptSchema().safeParse(value);
+    return receipt.success && receipt.data.issuer === 'authenticatedAccount' && receipt.data.actorAccountId !== accountId;
+}
+
+/**
+ * Whether another person wrote an input of the work that the Account's own Session reports: of this turn or, for an
+ * update without a queued input, of anything it reports. Then the report isn't the owner's request alone.
+ */
+export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: Readonly<{
+    accountId: string; sourceSessionId: string; turnId: string | undefined; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
+}>): Promise<boolean> {
+    const asked = [
+        ...(input.turnId ? [{ acceptedTurnId: input.turnId }] : []),
+        ...(input.reported ? [{ acceptedTurnId: { not: null }, seq: { gt: input.reported.afterSeq, lte: input.reported.throughSeq } }] : []),
+    ];
+    if (asked.length === 0) return false;
+    const inputs = await tx.sessionMessage.findMany({ where: { sessionId: input.sourceSessionId,
+        session: { accountId: input.accountId }, OR: asked }, select: { inputAdmissionReceipt: true } });
+    return inputs.some(row => isColleagueInput(row.inputAdmissionReceipt, input.accountId));
+}
+
+/**
+ * The sole root decision for exact source input(s), including Follow batches. `colleague`: only other people wrote
+ * them. No input of this Account is their cause, so a Follow update joins its receiver's own exchange.
+ */
 export async function readAutonomousExchangeSourceRoot(input: Readonly<{
     tx: Tx;
     sourceSessionId: string;
@@ -155,7 +181,8 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
     expectedTurnId?: string;
     sourceInputs: readonly SourceInput[];
 }>): Promise<Readonly<{ status: 'found'; root: AutonomousExchangeRoot }>
-    | Readonly<{ status: 'unavailable' | 'invalid' }>> {
+    | Readonly<{ status: 'colleague' | 'unavailable' | 'invalid' }>> {
+    let colleague = false;
     let root: AutonomousExchangeRoot | null = null;
     // An accepted original can share the provider's Turn as represented context.
     // When present, the start witness identifies which input supplied that Turn's root.
@@ -217,6 +244,10 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
             prepared.push({ status: 'candidate', candidate });
             continue;
         }
+        if (isColleagueInput(sourceInput.inputAdmissionReceipt, input.actorAccountId)) {
+            colleague = true;
+            continue;
+        }
         // A person's Discussion request enters through Machine admission. Its
         // committed question, not that carrier or user-role text, proves a new
         // human cause. Agent/workflow questions must retain their existing root.
@@ -271,5 +302,5 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
         }
         root = candidate;
     }
-    return root ? { status: 'found', root } : { status: 'unavailable' };
+    return root ? { status: 'found', root } : { status: colleague ? 'colleague' : 'unavailable' };
 }

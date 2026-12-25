@@ -655,6 +655,37 @@ describe('SessionFollowEdge service', () => {
         expect(await acknowledge()).toMatchObject({ ok: false });
     });
 
+    it.each([
+        { inputs: 'a Turn of the owner after an unreported one of a colleague', turns: [['colleague'], ['owner']], expected: true },
+        { inputs: 'a Turn of a colleague that the owner steered', turns: [['colleague', 'owner']], expected: true },
+        { inputs: 'only Turns of the owner', turns: [['owner'], ['owner']], expected: false },
+    ])('names the work of another person in an update with $inputs', async ({ turns, expected }) => {
+        const owner = await createAccount();
+        const colleague = await createAccount();
+        const source = await createSession(owner.id);
+        const destination = await createSession(owner.id);
+        expect(await setSessionFollowSource({ policy: { preset: 'everything' }, accountId: owner.id,
+            sourceSessionId: source.id, destinationSessionId: destination.id })).toMatchObject({ ok: true });
+        let seq = 0;
+        for (const [index, writers] of turns.entries()) {
+            const turnId = `turn-${index}`;
+            for (const writer of writers) {
+                seq += 1;
+                await db.sessionMessage.create({ data: { sessionId: source.id, seq, localId: `input-${seq}`, messageRole: 'user',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'work' } } }, acceptedTurnId: turnId,
+                    acceptedTurnKind: 'newTurn', inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+                        ...(writer === 'owner' ? { actorAccountId: owner.id, sessionRelationship: 'owner' as const }
+                            : { actorAccountId: colleague.id, sessionRelationship: 'sharedEditor' as const }) } } });
+            }
+            await db.sessionTurn.create({ data: { sessionId: source.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+            await db.session.update({ where: { id: source.id }, data: { seq, latestTurnId: turnId, latestTurnStatus: 'completed' } });
+        }
+        const { observations } = await inTx(tx => observeSessionFollowForDestinationInTx(tx, {
+            principal: runtimePrincipal(owner.id), destinationSessionId: destination.id }));
+        expect(observations).toHaveLength(1);
+        expect('setByAnotherPerson' in observations[0]!).toBe(expected);
+    });
+
     it('observes a terminal Turn without scanning its 1,000 transcript originals or destination custody', async () => {
         const owner = await createAccount();
         const source = await createSession(owner.id, { seq: 1000 });
@@ -679,7 +710,9 @@ describe('SessionFollowEdge service', () => {
                     principal: runtimePrincipal(owner.id), destinationSessionId: destination.id, includeManager: true,
                 });
                 expect(observations.observations).toMatchObject([{ observed: { turn: { id: 'terminal-cost', status: 'failed' } } }]);
-                expect(messages).toHaveBeenCalledTimes(0);
+                // One read of the accepted inputs this update reports, to see who asked for the work. The originals stay unread.
+                expect(messages).toHaveBeenCalledTimes(1);
+                expect(await messages.mock.results[0]?.value).toEqual([]);
                 expect(pending).toHaveBeenCalledTimes(0);
             } finally { messages.mockRestore(); pending.mockRestore(); }
         });
@@ -833,8 +866,10 @@ describe('SessionFollowEdge service', () => {
         expect(await observe()).toMatchObject({ status: 'held', code: 'autonomous_check_in' });
     });
 
-    it.each([{ crossAccount: false, discussion: false }, { crossAccount: true, discussion: false },
-        { crossAccount: false, discussion: true }])('admits a Follow wake only while its Account-local root has check-in capacity (%j)', async ({ crossAccount, discussion }) => {
+    // `colleague`: another person, who may steer the owner's source Session, wrote its input.
+    it.each([{ crossAccount: false, discussion: false, colleague: false }, { crossAccount: true, discussion: false, colleague: false },
+        { crossAccount: false, discussion: true, colleague: false }, { crossAccount: false, discussion: false, colleague: true },
+    ])('admits a Follow wake only while its Account-local root has check-in capacity (%j)', async ({ crossAccount, discussion, colleague }) => {
         const owner = await createAccount();
         const sourceOwner = crossAccount ? await createAccount() : owner;
         const source = await createSession(sourceOwner.id);
@@ -853,7 +888,9 @@ describe('SessionFollowEdge service', () => {
                     machineId: 'machine', installationId: 'installation' },
                 discussionAddressing: { discussionId: 'origin-discussion', messageId: 'question', throughSeq: 1,
                     participantSessionId: source.id } }
-                : { v: 1, issuer: 'authenticatedAccount', actorAccountId: sourceOwner.id, sessionRelationship: 'owner' },
+                : { v: 1, issuer: 'authenticatedAccount', ...(colleague
+                    ? { actorAccountId: (await createAccount()).id, sessionRelationship: 'sharedEditor' }
+                    : { actorAccountId: sourceOwner.id, sessionRelationship: 'owner' }) },
             ...(discussion ? { autonomousExchangeRootSessionId: source.id, autonomousExchangeRootLocalId: originalLocalId } : {}),
             acceptedTurnId: sourceTurnId, acceptedTurnKind: 'newTurn',
             turnStartWitnessId: sourceTurnId,
@@ -872,8 +909,8 @@ describe('SessionFollowEdge service', () => {
         }
         await db.session.update({ where: { id: source.id }, data: { seq: discussion ? 2 : 1,
             latestTurnId: sourceTurnId, latestTurnStatus: 'completed' } });
-        const rootSessionId = crossAccount ? destination.id : source.id;
-        if (crossAccount) {
+        const rootSessionId = crossAccount || colleague ? destination.id : source.id;
+        if (crossAccount || colleague) {
             await db.sessionMessage.create({ data: { sessionId: destination.id, localId: originalLocalId,
                 seq: 1, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'local work' } } },
                 inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' },
@@ -884,6 +921,8 @@ describe('SessionFollowEdge service', () => {
             principal: runtimePrincipal(owner.id), destinationSessionId: destination.id,
         }))).observations.find(row => 'sourceSessionId' in row);
         if (!observation) throw new Error('Expected pending Session source');
+        // What a colleague asked of the owner's Session is not the owner's request: the daemon has the owner asked first.
+        expect('setByAnotherPerson' in observation).toBe(colleague);
         const observations = [{ policy: { preset: 'everything' as const }, sourceSessionId: source.id, relation: 'follower' as const,
             expected: observation.delivered, consumed: observation.observed }];
         const wakeAdmission = { eventLocalId: deriveSessionFollowWakeEventLocalIdV1({

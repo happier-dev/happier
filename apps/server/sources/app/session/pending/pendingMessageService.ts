@@ -85,7 +85,7 @@ import type { Fastify } from '@/app/api/types';
 import { readCurrentExecutionRunFollowSource, type ExecutionRunFollowFrontierWitness } from '@/app/session/follow/executionRunFollowSource';
 import { readAutonomousExchangeSourceRoot, readCommittedPersonFollowRootInTx, readInputlessTurnExchangeRootInTx, readReceiverAutonomousExchangeRootInTx,
     isAutonomousExchangeRootReceiptForAccount, readAutonomousExchangeRootReceiptForAccount,
-    AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
+    isOwnWorkAskedByColleagueInTx, AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readDiscussionSettingsInTx } from '@/app/discussions/settings';
 import { AutonomousExchangeStateV1Schema, DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, createAutonomousExchangeStateV1,
     readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
@@ -1560,6 +1560,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         && await isSessionManagerPathSetByAnotherPersonInTx(tx, delivery.original.sourceSessionId, sessionId))) {
                     inputAdmissionReceipt = { ...inputAdmissionReceipt, followSetByAnotherPerson: true };
                 }
+                // What a colleague asked of this owner's worker isn't the owner's request either.
+                const reportedTurnId = 'sourceTurn' in delivery.original ? delivery.original.sourceTurn.id
+                    : 'sourceRequests' in delivery.original ? delivery.original.sourceRequests.requests[0]?.turnId : undefined;
+                if (reportedTurnId && 'sourceSessionId' in delivery.original && await isOwnWorkAskedByColleagueInTx(tx, {
+                    accountId: session.accountId, sourceSessionId: delivery.original.sourceSessionId, turnId: reportedTurnId })) {
+                    inputAdmissionReceipt = { ...inputAdmissionReceipt, followSetByAnotherPerson: true };
+                }
                 if (suppressed) suppressedFollow = { delivery, progresses, relations };
                 const originalKey = deriveSessionFollowOriginalOccurrenceKeyV1(delivery.original);
                 if (!originalKey) return { ok: false, error: 'invalid-params' } as const;
@@ -2647,15 +2654,18 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 expectedTurnId: sourceSession.sourceTurnId,
                 sourceInputs,
             });
-            if (resolved.status !== 'found') {
+            if (resolved.status === 'colleague') {
+                exchangeRoot = await readReceiverAutonomousExchangeRootInTx(params.tx, {
+                    accountId: params.accountId, sessionId: params.targetSessionId,
+                }) ?? { sessionId: params.targetSessionId, localId: params.localId };
+            } else if (resolved.status !== 'found') {
                 if (resolved.status === 'invalid') return { ok: false, rejectionCode: 'session_input_invalid' };
                 log({ module: 'pending-input', event: 'pending.input_settlement_held',
                     phase: 'session.input.follow_source_turn_root', code: 'session_input_target_unavailable',
                     sessionId: params.targetSessionId, localId: params.localId,
                     sourceSessionId: sourceSession.sourceSessionId, sourceTurnId: sourceSession.sourceTurnId });
                 return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.follow_source_turn_root'), holdReason: 'session_input_target_unavailable' };
-            }
-            exchangeRoot = resolved.root;
+            } else exchangeRoot = resolved.root;
         }
     }
     const returnedAnswer = runDelivery ? undefined : params.validation?.returnedAnswer;
