@@ -320,6 +320,11 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
   const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
   assert.match(types.stdout, /\/runs\/large-1\n/, types.stderr);
+  // The types of one package take 2 GB, those of an app many times that.
+  for (const [folder, size] of [['packages/b', 'small'], ['apps/cli', 'large']]) {
+    const own = run('--target=w', '--base=HEAD', '--', 'sh', '-c', `pwd; : --dir ${folder} typecheck`);
+    assert.match(own.stdout, new RegExp(`/runs/${size}-1\n`), own.stderr);
+  }
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
   assert.match(journey.stdout, /\/runs\/large-1\n/, journey.stderr);
