@@ -1912,6 +1912,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       });
       if (result) cancelled.push(result);
     }
+    if (cancelled.length > 0) this.wakePendingVisibleEventDrain(input.sessionId);
     return cancelled;
   }
 

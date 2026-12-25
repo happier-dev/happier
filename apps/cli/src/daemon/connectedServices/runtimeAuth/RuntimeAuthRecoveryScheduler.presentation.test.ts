@@ -42,6 +42,29 @@ it('says nothing about a wait when another account took over at once', async () 
   expect(await readHistory('usage_limit', 'proven', false)).toEqual([]);
 });
 
+it('tells the history at once that the person cancelled the wait, with nothing else happening in the Session', async () => {
+  vi.useFakeTimers();
+  const sessionId = 'cancelled-wait-session';
+  const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => Date.now(), recover: async () => ({ status: 'not_classified' }) });
+  const history: unknown[] = [];
+  try {
+    const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: 'cancelled-wait-report', sessionId, switchesThisTurn: 0,
+      classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture', groupId: null,
+        resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+    scheduler.schedulePendingVisibleEventDrain({ delayMs: 0, deliver: async delivery => {
+      history.push(readRuntimeAuthRecoveryTranscriptLine(delivery)?.reason);
+    } });
+    await vi.advanceTimersByTimeAsync(0);
+    history.length = 0;
+    await scheduler.cancelExact({ sessionId, attemptId });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history).toEqual(['usage_limit_recovery_cancelled']);
+  } finally {
+    scheduler.dispose();
+    vi.useRealTimers();
+  }
+});
+
 describe('runtime-auth background presentation admission', () => {
   it('parks an unavailable receiver without polling and delivers retained custody after an explicit wake', async () => {
     vi.useFakeTimers();
