@@ -1652,6 +1652,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionBeingRemovedTitle'
     | 'plugins.channels.surface.connectionCreatedAwaitingBinding'
     | 'plugins.channels.surface.connectionDeleted'
+    | 'plugins.channels.surface.connectionEnableFailedTitle'
     | 'plugins.channels.surface.connectionFix'
     | 'plugins.channels.surface.connectionNoAttention'
     | 'plugins.channels.surface.connectionOriginMismatch'
@@ -1675,6 +1676,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionTransfer'
     | 'plugins.channels.surface.connectionTransferArrivalDiffersDescription'
     | 'plugins.channels.surface.connectionTransferArrivalDiffersTitle'
+    | 'plugins.channels.surface.connectionTransferChosen'
     | 'plugins.channels.surface.connectionTransferConfirm'
     | 'plugins.channels.surface.connectionTransferDescription'
     | 'plugins.channels.surface.connectionTransferEndpointEnsureUnknownDescription'
@@ -1922,6 +1924,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.providerSetupUnavailableTitle'
     | 'plugins.channels.surface.providerSetupUnknownDescription'
     | 'plugins.channels.surface.providerSetupUnknownTitle'
+    | 'plugins.channels.surface.providerSetupWaiting'
     | 'plugins.channels.surface.reconnectAccount'
     | 'plugins.channels.surface.refresh'
     | 'plugins.channels.surface.refreshing'
@@ -2013,6 +2016,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.useChannel'
     | 'plugins.channels.surface.waitingMessagesKept'
     | 'plugins.channels.surface.waitingMessagesNotRead'
+    | 'plugins.channels.surface.webhookAddedByPersonDescription'
+    | 'plugins.channels.surface.webhookAddedByPersonTitle'
     | 'plugins.channels.surface.webhookAtProviderDescription'
     | 'plugins.channels.surface.webhookAtProviderTitle'
     | 'plugins.channels.surface.webhookEndpointAwaitingConfirmation'
@@ -13332,6 +13337,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionBeingRemovedTitle",
   "plugins.channels.surface.connectionCreatedAwaitingBinding",
   "plugins.channels.surface.connectionDeleted",
+  "plugins.channels.surface.connectionEnableFailedTitle",
   "plugins.channels.surface.connectionFix",
   "plugins.channels.surface.connectionNoAttention",
   "plugins.channels.surface.connectionOriginMismatch",
@@ -13355,6 +13361,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionTransfer",
   "plugins.channels.surface.connectionTransferArrivalDiffersDescription",
   "plugins.channels.surface.connectionTransferArrivalDiffersTitle",
+  "plugins.channels.surface.connectionTransferChosen",
   "plugins.channels.surface.connectionTransferConfirm",
   "plugins.channels.surface.connectionTransferDescription",
   "plugins.channels.surface.connectionTransferEndpointEnsureUnknownDescription",
@@ -13602,6 +13609,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.providerSetupUnavailableTitle",
   "plugins.channels.surface.providerSetupUnknownDescription",
   "plugins.channels.surface.providerSetupUnknownTitle",
+  "plugins.channels.surface.providerSetupWaiting",
   "plugins.channels.surface.reconnectAccount",
   "plugins.channels.surface.refresh",
   "plugins.channels.surface.refreshing",
@@ -13693,6 +13701,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.useChannel",
   "plugins.channels.surface.waitingMessagesKept",
   "plugins.channels.surface.waitingMessagesNotRead",
+  "plugins.channels.surface.webhookAddedByPersonDescription",
+  "plugins.channels.surface.webhookAddedByPersonTitle",
   "plugins.channels.surface.webhookAtProviderDescription",
   "plugins.channels.surface.webhookAtProviderTitle",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation",
