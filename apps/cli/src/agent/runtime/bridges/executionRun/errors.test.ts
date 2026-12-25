@@ -158,11 +158,17 @@ describe('Run startup failure redaction', () => {
             message: 'PRIVATE_NATIVE_BODY', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
         } } });
         const projected = projectExecutionRunError(sanitizeExecutionRunError(failure, redactBugReportSensitiveText));
+        // Named as for a Session, so nobody is sent to the Providers for the Agent's own sign-in.
+        expect(projected).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose a Codex account.' });
         expect(projected.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', agentId: 'codex',
             source: 'auth_error', sanitizedPreview: 'Sign in to Codex or choose a Codex account.',
             failureCause: { phase: 'thread_open', httpStatus: 401 },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_');
+    });
+
+    it('keeps a Provider’s own missing credential a Provider refusal', () => {
+        expect(projectExecutionRunError(createProviderErrorV1('provider_endpoint_auth_required')).code).toBe('provider_endpoint_auth_required');
     });
 
     it('retains the real Codex preparation cause through repeated public Run projection', () => {

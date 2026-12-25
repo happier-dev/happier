@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 
-import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, type LentConnectedAccounts } from './lentConnectedAccounts';
+import type { TrackedSession } from '@/daemon/types';
+
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, lendAccountsToSessionRuns, type LentConnectedAccounts } from './lentConnectedAccounts';
 
 const serviceId = 'happier.voice.openai/openai';
 const chosen = (binding: object) => ({ v: 2, bindingsByServiceId: { [serviceId]: binding } }) as Parameters<ReturnType<typeof createSessionLentConnectedAccountsReader>>[0];
@@ -10,9 +12,9 @@ const work: LentConnectedAccounts = new Map([[serviceId, { account: { service: {
     payload: { v: 1, values: { token: 'lent-key' } } } }]]);
 
 /** Another person's running Session on this Machine. `lent` is missing after a restart of this daemon. */
-function guestSession(input: Readonly<{ mode: 'plain' | 'e2ee'; lent?: LentConnectedAccounts }>) {
+function guestSession(input: Readonly<{ mode: 'plain' | 'e2ee'; lent?: LentConnectedAccounts; brought?: TrackedSession['lentRunAccounts'] }>) {
   return createSessionLentConnectedAccountsReader({ trackingKey: 'pid:1' as never, startedBy: 'daemon', pid: 1, happySessionId: 'guest-session',
-    ...(input.lent ? { lentConnectedAccounts: input.lent } : {}),
+    ...(input.lent ? { lentConnectedAccounts: input.lent } : {}), ...(input.brought ? { lentRunAccounts: input.brought } : {}),
     scopedSessionRequester: { homeServerIdentityId: 'home', attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
       start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: input.mode, accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -44,6 +46,31 @@ it('does not call a Team credential unlent, which the Session itself may be work
 it.each(['plain', 'e2ee'] as const)('after a restart asks to continue the Session of a %s guest only when an account is needed', mode => {
   expect(guestSession({ mode })(profile('work'))).toMatchObject({ ok: false, code: 'lent_accounts_session_restart_required' });
   expect(guestSession({ mode })({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });
+});
+
+it.each([['their Session was started with another', work], ['their Session lost its own with a restart', undefined]] as const)(
+  'lets a Run in their Session use the account its start brought when %s', (_label, lent) => {
+    const [{ account, content }] = [...work.values()] as [NonNullable<ReturnType<typeof work.get>>];
+    const brought = { account: { ...account, accountId: 'default' }, content };
+    const read = guestSession({ mode: 'e2ee', ...(lent ? { lent } : {}), brought: [brought] });
+    expect(read(profile('default'))).toEqual({ ok: true, accounts: new Map([[serviceId, brought]]) });
+    expect(read(profile('private'))).toMatchObject({ ok: false, code: lent ? 'connected_account_not_lent' : 'lent_accounts_session_restart_required' });
+    expect(read(profile('work'))).toMatchObject({ ok: lent !== undefined });
+  });
+
+it('keeps what a Run start brought for that person’s own Session only, the newest of each account', () => {
+  const [{ account, content }] = [...work.values()] as [NonNullable<ReturnType<typeof work.get>>];
+  const tracked = { trackingKey: 'pid:1' as never, startedBy: 'daemon', pid: 1, requesterWorkAttributionV1: { accountId: 'guest' } as never } as TrackedSession;
+  lendAccountsToSessionRuns(tracked, 'somebody-else', [{ account, content }]);
+  lendAccountsToSessionRuns(null, 'guest', [{ account, content }]);
+  expect(tracked.lentRunAccounts).toBeUndefined();
+  lendAccountsToSessionRuns(tracked, 'guest', [{ account, content }, { account: { ...account, accountId: 'gone' }, content: { refusal: 'access_only_expired' } }]);
+  expect(tracked.lentRunAccounts).toEqual([{ account, content }]);
+  const renewed = { ...content, credentialRevision: `csr_${'b'.repeat(22)}` } as typeof content;
+  const other = { ...account, accountId: 'other' };
+  lendAccountsToSessionRuns(tracked, 'guest', [{ account: other, content }]);
+  lendAccountsToSessionRuns(tracked, 'guest', [{ account, content: renewed }]);
+  expect(tracked.lentRunAccounts).toEqual([{ account, content: renewed }, { account: other, content }]);
 });
 
 it('gives an encrypted person’s background Run the account its start lent, and none after a restart', () => {

@@ -171,6 +171,9 @@ export type MachineActionDirectTargetTransport = Readonly<{
   /** Exact receiving daemon's declared-removal leaf. */
   machineSetupRemove?: NonNullable<ActionExecutorDeps['machineSetupRemove']>;
   machineSetupUpdatesApply?: NonNullable<ActionExecutorDeps['machineSetupUpdatesApply']>;
+  /** Lends the accounts a guest's device sent with a Run start to the Runs of that guest's own Session. */
+  keepRunAccounts?: (sessionId: string, requesterAccountId: string,
+    accounts: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1['accounts']) => void;
   /** This computer's own Account as the requester of a background Run it starts itself. Null when it can't be prepared. */
   acquireInstalledRequester?: (admission: NonNullable<ActionExecutorContext['machineAdmission']>) => Promise<Readonly<{
     bootstrap: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;

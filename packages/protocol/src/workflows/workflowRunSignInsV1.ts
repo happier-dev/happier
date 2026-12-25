@@ -110,6 +110,13 @@ export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: Workfl
   return null;
 }
 
+/** The accounts a Run starts with: those it names or, where it names none, the person's default for its Agent. For a Pool, the account it used at the start. */
+export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: string; connectedServices?: ConnectedServiceBindingsV2 | null }>,
+  signIns: WorkflowRunSignInsV1 | undefined): ConnectedServiceBindingsV2 | null | undefined {
+  const chosen = run.connectedServices === undefined ? signIns?.defaultsByAgentTargetKey[run.agentTargetKey] : run.connectedServices;
+  return chosen && signIns ? replaceWorkflowRunPoolsV1(chosen, signIns.pools) : chosen;
+}
+
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
   return label ? `Connected account: ${label}` : code;

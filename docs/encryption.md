@@ -531,6 +531,14 @@ the daemon leaves the key in a private file beside that Session's sign-in only w
 the start call runs. The Run holds it in memory until its round is written, and the
 next round brings its own.
 
+A Run the person starts in their Session there on an account they name, or on the Agent's
+own default, goes the same way (`startsSessionRunOnPersonsAccountV1`), because that
+Machine can't open their accounts. Their device puts the account in the same box as the accounts
+of a background Run (`runSignIns`). The daemon names it in the request and lends it, in
+memory, to the Runs of that one Session (`lendAccountsToSessionRuns`). A start without a
+device, such as one by the Session's Agent, can only name an account lent before; the
+default, or another account, is refused with `connected_account_not_lent`.
+
 Used directly, this sign-in can't approve a device, create or revoke an API token,
 end another sign-in, change Machine access, erase the Account, link or disconnect an
 identity, register a Machine or a temporary computer, grant or dismiss a plugin

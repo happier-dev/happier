@@ -34,7 +34,9 @@ import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPul
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
-import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { ExecutionRunTurnStreamReadRequestSchema, startsRunOnAgentDefaultAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isExecutionRunWaitingForReopen, normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -1685,6 +1687,13 @@ export function createExecutionRunRpcActionExecutor(
             const roleId = start?.roleId ?? (newReview ? resolveExecutionRunImplicitRoleIdV1('review') : undefined);
             const leftOut = rolesLeftOut?.find(entry => entry.roleId === roleId);
             if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
+            // Only the person's own device knows their default account, and it names it before the start gets here.
+            const agentTarget = readBackendTargetKeyV2(start?.runnerAgentTarget ?? start?.backendTarget);
+            if (protectedSettings?.settingsWithheld && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, start)
+              && agentTarget && resolveCatalogAgentConnectedAccountServiceIds(resolveExecutionRunRuntimeBackendId(agentTarget)).length > 0) {
+              throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_not_lent', effectAttempted: false,
+                error: "Your default AI account for this Agent isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there." });
+            }
           }
         } catch (error) {
           const typed = parseActionExecuteFailure(error);

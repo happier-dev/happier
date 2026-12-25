@@ -548,7 +548,23 @@ it.each([{ name: 'the person’s own computer', custodianAccountId: 'bob', mode:
       target: { kind: 'machine', machineId: 'alice-machine' }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
       credentials: { token: token(), credentialProvenance: 'stored_session',
         encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
-      authority: 'present_user', foreignTargetOnly: 'review_key' })).toBeNull();
+      authority: 'present_user', foreignTargetOnly: 'run_content' })).toBeNull();
+    expect(target.readReceived()).toBeUndefined();
+  });
+
+it.each([{ name: 'names no account', input: { childSelection: undefined } },
+  { name: 'takes the computer’s own sign-in', input: { childSelection: undefined, connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } } } },
+  { name: 'the computer is Restricted for them', machineAccessClass: 'restricted' as const },
+  { name: 'a background program asks', authority: 'account_automation' as const },
+  { name: 'it is their own computer', custodianAccountId: 'bob' }])(
+  'leaves a Run inside an encrypted guest’s Session on its usual road when $name', async ({ name: _name, input, authority, ...machine }) => {
+    const { intent: _intent, intentInput: _review, connectedServices: _accounts, ...start } = guestReviewStart;
+    const target = await home('e2ee', [], { originalOwnAction: 'execution.run.start', publishedMachineContent: true, sessionsWithoutSignIn: true, ...machine });
+    expect(await dispatchOriginalAccountAction({ actionId: 'execution.run.start',
+      input: { ...start, intent: 'delegate', childSelection: 'agentDefault', ...input }, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+      credentials: { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+      authority: authority ?? 'present_user', foreignTargetOnly: 'run_content' })).toBeNull();
     expect(target.readReceived()).toBeUndefined();
   });
 
@@ -4445,8 +4461,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it.each(['named account', 'saved default', 'named Pool', 'empty Pool'] as const)(
-    'lends an encrypted background Run on another person’s Machine only the account it uses (%s)', async variant => {
+  it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool'] as const)(
+    'lends an encrypted Run on another person’s Machine only the account it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
     const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
@@ -4467,11 +4483,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const selection = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } };
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
-    const input = { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      cwd: '/tmp', instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
+    const attached = variant.endsWith('inside a Session');
+    const onDefault = variant.startsWith('saved default');
+    const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
-      ...(variant === 'saved default' ? {} : { connectedServices: variant === 'named account' ? selection : pool }) };
+      ...(onDefault ? {} : { connectedServices: variant.startsWith('named account') ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
+      ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
       restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey, observeGrants: async () => {},
@@ -4512,7 +4532,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
     expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
-    expect(opened?.runSignIns?.defaultsByAgentTargetKey).toMatchObject(variant === 'saved default' ? { 'agent:happier.agent.codex/codex': selection } : {});
+    expect(opened?.runSignIns?.defaultsByAgentTargetKey).toMatchObject(onDefault ? { 'agent:happier.agent.codex/codex': selection } : {});
     expect(opened?.runSignIns?.pools).toEqual(variant === 'named Pool' ? [{ service, groupId: 'pool', accountId: 'current' }] : undefined);
     expect(opened?.runSignIns?.accounts).toEqual([{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
         payload: { v: 1, values: { accessToken: 'current-access', expiresAtMs } } } }]);

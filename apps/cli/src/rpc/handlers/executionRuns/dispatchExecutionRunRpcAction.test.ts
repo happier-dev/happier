@@ -289,6 +289,33 @@ describe('execution-run RPC Action settings provider', () => {
     expect(installs).toBe(1);
   });
 
+  it('says at once that a guest’s own default account isn’t known here, and starts no Run', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1 }));
+    const run = (settingsWithheld: true | undefined) => createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings: async () => ({ ...accountSettingsParse({}),
+        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }), ...(settingsWithheld ? { settingsWithheld } : {}) }) },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const caller = { surface: 'rpc', bypassApprovals: true } as const;
+    const onDefault = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
+    for (const [action, input] of [['execution.run.start', onDefault], ['execution.run.ensure_or_start', { start: onDefault }]] as const) {
+      await expect(run(true).execute(action, input, caller)).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lent',
+        error: expect.stringContaining('Choose an AI account'),
+        ...(action === 'execution.run.start' ? { details: { executionRunStart: { runCreation: 'noRunCreated' } } } : {}) });
+    }
+    expect(start).not.toHaveBeenCalled();
+    // An Agent that uses none of their accounts needs no default.
+    await expect(run(true).execute('execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'auggie' } }, caller)).resolves.toMatchObject({ ok: true });
+    // An account their device named, and a person whose own Settings are here, go on.
+    await expect(run(true).execute('execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, modelSelection: null, connectedServices: null }, caller))
+      .resolves.toMatchObject({ ok: true });
+    await expect(run(undefined).execute('execution.run.start', onDefault, caller)).resolves.toMatchObject({ ok: true });
+  });
+
   it('uses scoped runtime enablement when the endpoint environment permits the Action', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
     const listPublicForRequest = vi.fn(() => []);

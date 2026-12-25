@@ -61,11 +61,13 @@ describe('Session control catalog initialization', () => {
     ['a Workflow', { caller: { kind: 'workflowRun' } }, false],
     ['a plugin', { caller: { kind: 'plugin' }, surface: 'plugin' }, false],
     ['the Voice agent', { surface: 'voice' }, false],
-  ] as const)('lets only a person bring their sign-in for a Review to a Machine with full access (%s)', (_who, change, allowed) => {
+  ] as const)('lets only a person bring their sign-in for a Review or a Run on their own account to a Machine with full access (%s)', (_who, change, allowed) => {
     if (!catalog) throw new Error('The Action catalog did not initialize');
     const { bringsPersonSignInToFullMachineV1 } = catalog;
     const request = { ...asked, ...change };
-    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'review' }], ['review.new_round', { sessionId: 's', runId: 'r' }]] as const) {
+    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'review' }],
+      ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
+      ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'a/b': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(allowed);
     }
     // No other Action about a Session, whoever asks.

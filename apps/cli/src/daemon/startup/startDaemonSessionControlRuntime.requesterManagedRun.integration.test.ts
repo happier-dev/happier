@@ -89,7 +89,7 @@ it.each([
       },
     });
     const reply = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      intent: 'review', modelSelection: null,
+      intent: 'review', modelSelection: null, connectedServices: null,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review the change.',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     });

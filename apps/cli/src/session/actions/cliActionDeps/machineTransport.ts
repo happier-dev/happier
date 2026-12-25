@@ -90,8 +90,8 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
-    /** `review_key`: only a Review whose Discussion key goes along to somebody else's computer. */
-    foreignTargetOnly?: true | 'review_key';
+    /** `run_content`: only a Run whose Discussion key or account goes along to somebody else's computer. */
+    foreignTargetOnly?: true | 'run_content';
     /** Signed Session routes already resolved the linked Machine for transport placement. */
     sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
   }>) => Promise<ActionExecuteResult | null>;

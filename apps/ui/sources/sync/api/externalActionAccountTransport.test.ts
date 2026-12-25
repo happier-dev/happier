@@ -1954,10 +1954,15 @@ describe('captured Account Action response decoding', () => {
         { name: 'a new round', request: 'round', owner: 'custodian', asks: true },
         { name: 'a Review start on the person’s own Machine', request: 'start', owner: 'owner', asks: false },
         { name: 'other Run work', request: 'delegate', owner: 'custodian', asks: false },
+        { name: 'a Run on their default account', request: 'default', owner: 'custodian', asks: true },
+        { name: 'a Run on an account they chose', request: 'chosen', owner: 'custodian', asks: true },
+        { name: 'a Run on their default account on the person’s own Machine', request: 'default', owner: 'owner', asks: false },
+        { name: 'a Run on their default account on a Machine that is Restricted for them', request: 'default', owner: 'custodian', accessClass: 'restricted', asks: false },
+        { name: 'a Run on their default account by a background program', request: 'default', owner: 'custodian', authority: 'account_automation', asks: false },
         { name: 'a Review start on a Machine that is Restricted for them', request: 'start', owner: 'custodian', accessClass: 'restricted', asks: false },
         { name: 'a new round while the Home doesn’t say what the Machine may do', request: 'round', owner: 'custodian', accessClass: undefined, asks: false },
         { name: 'a Review start by a background program', request: 'start', owner: 'custodian', authority: 'account_automation', asks: false },
-    ] as const)('takes a Session’s Review of an encrypted guest over the road that can carry its key ($name)', async scenario => {
+    ] as const)('takes a Session’s Run of an encrypted guest over the road that can carry its key or account ($name)', async scenario => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { createUiExecutionRunActionDeps } = await import('@/sync/ops/actions/executionRunActionDeps');
@@ -1972,7 +1977,7 @@ describe('captured Account Action response decoding', () => {
         const priorStorage = storage.getState();
         onTestFinished(() => storage.setState(priorStorage, true));
         storage.setState({ profileScope: captured.accountLifetime.scope });
-        storage.getState().applyMachines([{ ...createMachineFixture({ id: machineId, installationId: 'installation-1' }), access }]);
+        storage.getState().applyMachines([{ ...createMachineFixture({ id: machineId, installationId: 'installation-1' }), access, accessClass }]);
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: scenario.owner }), ...(accessClass ? { accessClass } : {}),
             installationId: 'installation-1', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64'), access };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
@@ -1999,10 +2004,12 @@ describe('captured Account Action response decoding', () => {
         const result = scenario.request === 'round'
             ? await deps.executionRunAction('session-1', { runId: 'run-1', actionId: 'review.new_round',
                 input: { continuedReviewId: 'the-guests-discussion' } }, options)
-            : await deps.executionRunStart('session-1', { intent: scenario.request === 'delegate' ? 'delegate' : 'review', instructions: 'Check this',
+            : await deps.executionRunStart('session-1', { intent: scenario.request === 'start' ? 'review' : 'delegate', instructions: 'Check this',
                 backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
                 runClass: 'bounded', ioMode: 'request_response',
-                ...(scenario.request === 'delegate' ? {} : { intentInput: { reviewRound: { reviewId: 'the-guests-discussion', roundOrdinal: 1 } } }),
+                ...(scenario.request === 'default' ? { childSelection: 'agentDefault' } : scenario.request === 'chosen' ? { connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } : scenario.request === 'delegate' ? {}
+                    : { intentInput: { reviewRound: { reviewId: 'the-guests-discussion', roundOrdinal: 1 } } }),
             } as Parameters<typeof deps.executionRunStart>[1], options);
 
         expect(result).toMatchObject({ ok: false });

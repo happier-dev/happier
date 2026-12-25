@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { NativePermissionChoicesV1Schema } from '../../sessions/permissions/nativeChoicesV1.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
 /** Display-only proof of supported instruction delivery; Home is the portable identity. */
@@ -27,6 +29,21 @@ export const ExecutionRunIntentSchema = lazyZodSchema(() => z.enum([
   'scm_diff_summary',
 ]));
 export type ExecutionRunIntent = z.infer<typeof ExecutionRunIntentSchema>;
+
+/** This start asks for the Agent's own default and names no account, so the person's default account for that Agent is needed. */
+export function startsRunOnAgentDefaultAccountV1(actionId: string, input: unknown): boolean {
+  const start = readRecord(input);
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && start.connectedServices === undefined
+    && (start.childSelection === 'agentDefault' || start.modelSelection === null);
+}
+
+/** This start inside a Session uses an account of the person: one it names, or their default. A Team's account or the computer's own sign-in is neither. */
+export function startsSessionRunOnPersonsAccountV1(actionId: string, input: unknown): boolean {
+  const start = readRecord(input);
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof start.sessionId === 'string'
+    && (startsRunOnAgentDefaultAccountV1(actionId, input) || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
+      .some(binding => readRecord(binding).source === 'connected'));
+}
 
 const SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX = 'subagent_run_side_question_';
 

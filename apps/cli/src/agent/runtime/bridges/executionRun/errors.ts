@@ -8,6 +8,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -235,7 +236,11 @@ export function projectExecutionRunError(
   } : cause;
   const failureCause = withExecutionRunFailureRequestId(publicCause, context?.requestId);
   const refusedTool = readExecutionRunRefusedTool(error);
-  return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message,
+  const ownCode = readExecutionRunErrorCode(error) ?? 'execution_run_failed';
+  // The Agent's own missing sign-in shares its code with a Provider's missing credential; a Session names it apart too.
+  const code = ownCode === 'provider_endpoint_auth_required' && runtimeIssueV1?.source === 'auth_error'
+    ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : ownCode;
+  return { code, message,
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),
     ...(providerError ? { providerError } : {}),

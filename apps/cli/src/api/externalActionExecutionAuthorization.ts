@@ -24,6 +24,7 @@ import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/provi
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -1382,9 +1383,9 @@ function projectRequesterSealFailure(error: unknown, signal?: AbortSignal): Acti
 }
 
 /** Original Account/terminal delivery enters Home before a retained guest can accept it. */
-export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true | 'review_key' }>): Promise<ActionExecuteResult | null>;
+export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true | 'run_content' }>): Promise<ActionExecuteResult | null>;
 export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
-export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>): Promise<ActionExecuteResult | null> {
+export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'run_content' }>): Promise<ActionExecuteResult | null> {
   const prepared = await prepareOriginalAccountAction(input);
   return prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;
 }
@@ -1423,14 +1424,14 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
 }
 
 function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'run_content' }>,
 ): Promise<OriginalAccountActionPreparation>;
 function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'run_content' }>,
   pendingSessionResume: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation>;
 async function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'run_content' }>,
   pendingSessionResume?: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation> {
   // Home holds a terminal to automation by its kind. This computer's own Account sign-in has no such floor, so a call
@@ -1668,8 +1669,8 @@ async function prepareOriginalAccountAction(
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!await isCurrent()) return fail('target_unavailable', 'dispatch.machine_inventory.currentness');
     const own = machines.find(row => row.id === machineId);
-    // Every other Review keeps its own road; only this one needs a key on somebody else's computer.
-    if (input.foreignTargetOnly === 'review_key' && (!own?.access || own.access.custodian.accountId === accountId)) return null;
+    // Every other Run keeps its own road; only somebody else's computer needs a key or an account sent along.
+    if (input.foreignTargetOnly === 'run_content' && (!own?.access || own.access.custodian.accountId === accountId)) return null;
     const ordinary = readAuthTokenProvenance(claims, { allowLegacyHome: true });
     if (pendingSessionResume) {
       if (!own?.access || !accountId) return fail('target_unavailable', 'dispatch.machine_inventory');
@@ -1842,7 +1843,10 @@ async function prepareOriginalAccountAction(
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
   const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : input.reviewDiscussionId;
-  if (input.foreignTargetOnly === 'review_key' && !reviewRun) return null;
+  // Nor can it open this person's accounts, so the one a Run inside their Session uses goes along.
+  const bringsAccount = foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
+    && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
+  if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount) return null;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
     error: 'Say which Review this round continues (continuedReviewId), so its key can go to the other computer.' };
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
@@ -2216,6 +2220,8 @@ async function prepareOriginalAccountAction(
       && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
         accessClass: installedPublication.accessClass, credential: kind,
         authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface }))) {
+      // Without the person's account the Run asks its Session, which says what to choose there.
+      if (bringsAccount && !reviewRun) return null;
       return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
         ? 'This Session runs without your sign-in on that Machine. Send it a message to start it again.'
         : UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE };
@@ -2278,7 +2284,7 @@ async function prepareOriginalAccountAction(
     const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
       || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
-      || reviewRun !== null && !startsEncryptedForeignRunV1(root)
+      || (reviewRun !== null || bringsAccount) && !startsEncryptedForeignRunV1(root)
       || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');

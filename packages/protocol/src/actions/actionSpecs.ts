@@ -399,6 +399,7 @@ import { AGENT_CATALOG_ACTION_SPECS, AGENT_INVENTORY_ACTION_SPECS, ACP_BACKEND_A
 import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LIBRARY_ACTION_SPECS } from './specs/prompts.js';
 import { REVIEW_ACTION_SPECS } from './specs/reviews.js';
 import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
+import { startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
@@ -2314,8 +2315,8 @@ export function isActionAboutSessionV1(request: Readonly<{
 
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
- * Only a background Review or its next round, asked for by the person, where their Home says that Machine has
- * full access. No answer counts as no, and so does an Agent, a program or an API key.
+ * Only a background Review, its next round, or a Run in their Session on their own account, asked for by the person, where
+ * their Home says that Machine has full access. No answer counts as no, and so does an Agent, a program or an API key.
  */
 export function bringsPersonSignInToFullMachineV1(request: Readonly<{
   actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
@@ -2325,7 +2326,8 @@ export function bringsPersonSignInToFullMachineV1(request: Readonly<{
   return request.accessClass === 'full'
     && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
     && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
-    && isBackgroundRunRequestV1(request.actionId) && readReviewRunRequestV1(request.actionId, request.input) !== null;
+    && isBackgroundRunRequestV1(request.actionId)
+    && (readReviewRunRequestV1(request.actionId, request.input) !== null || startsSessionRunOnPersonsAccountV1(request.actionId, request.input));
 }
 
 export function getActionContextualDefaults(

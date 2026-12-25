@@ -1,5 +1,6 @@
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { describeExecutionRunTransportNextStep, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunGetRequestSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -28,6 +29,8 @@ import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAc
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountActionTransport } from './accountActionTransport';
 import { isUiAccountActionForeignMachine } from './accountActionDeps';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { storage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 type UiExecutionRunActionDeps = Required<Pick<
@@ -156,6 +159,16 @@ export function createUiExecutionRunActionDeps(
         return Boolean(account && machineId && isUiAccountActionForeignMachine(account, machineId)
             && await account.resolveAccountMode(opts.signal) === 'e2ee');
     };
+    /** Nor can it open this person's accounts. Where one may not go along, the Session answers what to choose. */
+    const bringsAccount = async (sessionId: string, request: object, opts: NonNullable<ExecutionRunOptions>) => {
+        const actionId = 'execution.run.start';
+        const input = { ...request, sessionId };
+        const machineId = startsSessionRunOnPersonsAccountV1(actionId, input) && account && resolveExactExecutionRunMachineId(sessionId, opts);
+        return Boolean(account && machineId && bringsPersonSignInToFullMachineV1({ actionId, input,
+            accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
+            credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface }))
+            && await bringsReviewKey(sessionId, opts);
+    };
     const requesterRunAction = async (
         actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | 'execution.run.action',
         input: unknown,
@@ -222,7 +235,8 @@ export function createUiExecutionRunActionDeps(
         }),
         executionRunStart: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
             if (sessionId === null || request.intent === 'side_question' || opts.surface === 'voice' && request.intent === 'voice_agent'
-                || request.intent === 'review' && await bringsReviewKey(sessionId, opts)) {
+                || request.intent === 'review' && await bringsReviewKey(sessionId, opts)
+                || await bringsAccount(sessionId, request, opts)) {
                 // Launch provenance belongs to the receiving host. The original
                 // Action ingress re-admits the public input for this exact target.
                 const { launchOrigin: _launchOrigin, ...input } = request;

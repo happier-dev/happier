@@ -1,8 +1,10 @@
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { RequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
+import { readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RestrictedDaemonSessionConnectedServiceGrant } from '@/daemon/spawn/readRestrictedDaemonSessionEnvironment';
 import type { TrackedSession } from '@/daemon/types';
 
@@ -56,15 +58,34 @@ export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connect
 /**
  * The lent accounts of a running Session: what its start opened, kept in memory while it runs. They open only with the
  * Session's key, which this Machine doesn't keep. After a restart of this daemon the person stops the Session and
- * continues it, unless the work asks for no account.
+ * continues it, unless the work asks for no account or only for those that came with the start of a Run.
  */
 export function createSessionLentConnectedAccountsReader(tracked: TrackedSession): ReadLentConnectedAccounts {
   return connectedServices => {
-    const lent = tracked.lentConnectedAccounts
-      ?? (parseConnectedServiceBindingSelections(connectedServices).length === 0 ? new Map() : undefined);
-    return lent ? selectLentConnectedAccounts(lent, connectedServices)
+    const brought = selectBroughtAccounts(tracked.lentRunAccounts, connectedServices);
+    return tracked.lentConnectedAccounts || parseConnectedServiceBindingSelections(connectedServices).every(({ serviceId }) => brought.has(serviceId))
+      ? selectLentConnectedAccounts(new Map([...tracked.lentConnectedAccounts ?? [], ...brought]), connectedServices)
       : SESSION_RESTART_REFUSAL;
   };
+}
+
+/** The accounts a guest's device sends with a Run start are for that guest's own Session; nobody else's Session gets them. */
+export function lendAccountsToSessionRuns(tracked: TrackedSession | null, requesterAccountId: string, sent: WorkflowRunSignInsV1['accounts']): void {
+  if (!tracked || readSessionAccountId(tracked) !== requesterAccountId) return;
+  const accounts = sent.flatMap(({ account, content }) => 'refusal' in content ? [] : [{ account, content }]);
+  tracked.lentRunAccounts = [...accounts, ...(tracked.lentRunAccounts ?? []).filter(held =>
+    !accounts.some(({ account }) => sameQualifiedConnectedAccountRef(account, held.account)))];
+}
+
+/** Of the accounts that came along, exactly the asked ones. */
+function selectBroughtAccounts(accounts: WorkflowRunSignInsV1['accounts'] | undefined, connectedServices: ConnectedServiceBindingsV2) {
+  const lent = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
+  for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
+    const held = accounts?.find(({ account }) => selection.kind === 'profile' && account.accountId === selection.profileId
+      && buildQualifiedPluginContributionKey(account.service) === selection.serviceId);
+    if (held && !('refusal' in held.content)) lent.set(selection.serviceId, { account: held.account, content: held.content });
+  }
+  return lent;
 }
 
 /** The accounts an encrypted person's device lent one Run. A background Run holds them in memory only, so a restart of this daemon ends them. */
@@ -73,13 +94,7 @@ export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignIns
     if (!signIns && parseConnectedServiceBindingSelections(connectedServices).length > 0) {
       return refuse('connected_account_not_lent', 'This computer has no AI account of yours for this Run any more. Start a new Run.');
     }
-    const lent = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
-    for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
-      const held = signIns?.accounts.find(({ account }) => selection.kind === 'profile' && account.accountId === selection.profileId
-        && buildQualifiedPluginContributionKey(account.service) === selection.serviceId);
-      if (held && !('refusal' in held.content)) lent.set(selection.serviceId, { account: held.account, content: held.content });
-    }
-    return selectLentConnectedAccounts(lent, connectedServices, 'Run');
+    return selectLentConnectedAccounts(selectBroughtAccounts(signIns?.accounts, connectedServices), connectedServices, 'Run');
   };
 }
 

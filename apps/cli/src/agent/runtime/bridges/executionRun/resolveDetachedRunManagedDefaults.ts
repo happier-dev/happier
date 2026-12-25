@@ -3,7 +3,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetK
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { ManagedAgentSandboxContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { replaceWorkflowRunPoolsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readBackgroundRunAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -49,11 +49,8 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
   const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
   // The person's own device names the account of a Run on another person's computer, which can't look up their default.
-  const chosenServices = params.connectedServices === undefined
-    ? requester?.runSignIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(agentTarget)] : params.connectedServices;
-  // For a Pool their device named the account it used at the start.
-  const connectedServices = chosenServices && requester?.runSignIns
-    ? replaceWorkflowRunPoolsV1(chosenServices, requester.runSignIns.pools) : chosenServices;
+  const connectedServices = readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+    connectedServices: params.connectedServices }, requester?.runSignIns);
   const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
     ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
         isCurrent: () => bootstrap.isCurrent(params.signal) }

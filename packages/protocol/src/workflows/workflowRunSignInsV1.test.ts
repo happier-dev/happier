@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
@@ -46,6 +46,17 @@ it('looks up the default of a background Run only when it names no account, and 
   expect(readBackgroundRunSignInRefusalV1(named, signIns({ refusal: 'access_only_expired' }))).toBe('access_only_expired');
   expect(readBackgroundRunSignInRefusalV1(start, signIns({ refusal: 'access_only_expired' }, { [key]: bindings(work.connected) }))).toBe('access_only_expired');
   expect(readBackgroundRunSignInRefusalV1({ ...start, connectedServices: bindings(work.pool) }, undefined)).toBe('connected_account_not_lendable');
+});
+
+it('starts a Run with the accounts it names, else with the default of its Agent, and a Pool as the account it used', () => {
+  const key = buildBackendTargetKeyV2(agent('claude'));
+  const signIns = (chosen: typeof work.connected | typeof work.pool) => WorkflowRunSignInsV1Schema.parse({ accounts: [], defaultsByAgentTargetKey: { [key]: bindings(chosen) },
+    pools: [{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: work.pool.groupId, accountId: 'work' }] });
+  expect(readBackgroundRunAccountsV1({ agentTargetKey: key }, signIns(work.connected))).toEqual(bindings(work.connected));
+  expect(readBackgroundRunAccountsV1({ agentTargetKey: key }, signIns(work.pool))).toEqual(bindings(work.connected));
+  expect(readBackgroundRunAccountsV1({ agentTargetKey: key, connectedServices: null }, signIns(work.connected))).toBeNull();
+  expect(readBackgroundRunAccountsV1({ agentTargetKey: 'agent:other/other' }, signIns(work.connected))).toBeUndefined();
+  expect(readBackgroundRunAccountsV1({ agentTargetKey: key, connectedServices: ConnectedServiceBindingsV2Schema.parse(bindings(work.pool)) }, undefined)).toEqual(bindings(work.pool));
 });
 
 it('lends for a Pool the account it uses when the Run starts, once, and keeps to that account', async () => {
