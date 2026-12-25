@@ -16101,6 +16101,57 @@ describe('native Agent session host adapter', () => {
         expect(cancel).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['before', 'after'] as const)('cancels the admitted turn when notRunning arrives %s its start', async (replyOrder) => {
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let running = false;
+        let resolvePendingCancel: (() => void) | undefined;
+        const runtime = createNativeAgentSessionOperations({
+            async send(request) {
+                listener?.({
+                    kind: 'input-accepted', sequence: 1, sessionId: 'session-1', emittedAtMs: 1,
+                    inputIds: request.inputIds, delivery: request.delivery,
+                });
+                return { status: 'admitted' };
+            },
+            async cancel(request) {
+                if (!running) {
+                    if (replyOrder === 'after') {
+                        await new Promise<void>(resolve => { resolvePendingCancel = resolve; });
+                    }
+                    return { status: 'notRunning' };
+                }
+                listener?.({
+                    kind: 'turn-cancelled', sequence: 3, sessionId: 'session-1', emittedAtMs: 3,
+                    turnId: request.turnId, cause: request.reason,
+                });
+                return { status: 'requested', turnId: request.turnId };
+            },
+            watch(onEvent) {
+                listener = onEvent;
+                return { dispose() { listener = undefined; } };
+            },
+            dispose() {},
+        }, 'session-1');
+        const events: string[] = [];
+        runtime.subscribeRuntimeEvents(event => events.push(event.kind));
+        runtime.beginTurnLifecycle();
+        await runtime.sendTurnPrompt('admitted message', { localId: 'queue-pending-stop', turnId: 'turn-pending-stop' });
+
+        const stop = runtime.cancelTurn();
+        if (replyOrder === 'before') await stop;
+        expect(events).toEqual(['input-accepted']);
+
+        running = true;
+        listener?.({
+            kind: 'turn-start', sequence: 2, sessionId: 'session-1', emittedAtMs: 2,
+            turnId: 'turn-pending-stop', startedBy: 'host',
+        });
+        resolvePendingCancel?.();
+        await stop;
+        await expect(runtime.waitForTurnCompletion({ timeoutMs: 100 })).resolves.toBeUndefined();
+        expect(events).toEqual(['input-accepted', 'turn-start', 'turn-cancelled']);
+    });
+
     it('does not offer cancellation when the Agent declaration omits it', async () => {
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
         const send = vi.fn<AgentSessionRuntime['send']>(async (request) => {

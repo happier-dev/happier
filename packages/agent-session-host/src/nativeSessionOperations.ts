@@ -7,7 +7,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import { isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { findCurrentSessionModel, isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readLeadingSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -513,12 +513,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         AgentSessionRuntimeEvent,
         { kind: 'turn-complete' | 'turn-cancelled' | 'turn-failed' }
     >;
+    type NativeTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
     type NativeTurnCompletion = {
         readonly observedTurnIds: Set<string>;
         dispatchedInput: { inputId: string; turnId: string; admitted: boolean } | null;
         settled: boolean;
         error: Error | null;
-        cancelRequested?: boolean;
+        cancelRequested?: true | { turnId: string; reason: NativeTurnCancelReason };
         readonly waiters: Set<{
             resolve: () => void;
             reject: (error: Error) => void;
@@ -1211,6 +1212,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
             }
         }
+        const pendingStop = turnCompletion?.cancelRequested;
+        if (event.kind === 'turn-start' && turnCompletion && pendingStop && pendingStop !== true
+            && pendingStop.turnId === event.turnId && invariant.read().activeTurnId === event.turnId) {
+            turnCompletion.cancelRequested = true;
+            void requestTurnCancellation(event.turnId, pendingStop.reason, true).catch(() => {
+                host.logger.warn('[NativeAgentSession] Could not stop the admitted turn', {
+                    sessionId: expectedSessionId, turnId: event.turnId,
+                });
+            });
+        }
     };
     let subscription: ReturnType<AgentSessionRuntime['watch']> | null = null;
     const ensureSubscription = (): void => {
@@ -1245,6 +1256,44 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 .map((correlation) => correlation.turnId),
         );
         return pendingTurnIds.size === 1 ? [...pendingTurnIds][0]! : null;
+    };
+    const requestTurnCancellation = async (
+        turnId: string,
+        reason: NativeTurnCancelReason,
+        started: boolean,
+    ): Promise<void> => {
+        if (controls.cancellation.declared === false) return;
+        const result = await controls.cancellation.cancel({
+            turnId: invariant.toRuntimeTurnId(turnId),
+            reason,
+        });
+        if (result.status === 'requested') return;
+        if (result.status === 'notRunning') {
+            if (disposeStarted || invariant.read().runtimeEnded) return;
+            if (!started) {
+                if (invariant.read().activeTurnId === turnId) {
+                    await requestTurnCancellation(turnId, reason, true);
+                } else if (turnCompletion && !turnCompletion.settled && readPendingNewTurnId() === turnId) {
+                    turnCompletion.cancelRequested = { turnId, reason };
+                }
+                return;
+            }
+            const observation = invariant.confirmStoppedTurn({
+                turnId,
+                cause: reason,
+                emittedAtMs: Date.now(),
+            });
+            if (observation) applyNativeObservation(observation);
+            return;
+        }
+        if (result.status === 'unsupported' && reason !== 'user') return;
+        if (result.diagnostic) {
+            throw new PluginError({
+                code: result.diagnostic.code,
+                message: diagnosticMessage(result.diagnostic),
+            });
+        }
+        throw new Error(`Native Agent runtime cancel is ${result.status}`);
     };
     const createControlContext = (activity: 'active' | 'inactive'): AgentSessionControlContext => {
         if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
@@ -2469,13 +2518,26 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
             }
             if (!directFacets?.configuration.declared || !configuration) {
-                const { permissionMode, ...otherUpdates } = update;
+                const { permissionMode, configOption, ...otherUpdates } = update;
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
                 // The successful native open already received this permission intent.
-                if (configuration && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
+                if (configuration && !configOption && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
                     && Object.keys(otherUpdates).length === 0
                     && (!directFacets?.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
                     return reportOutcome({ status: 'applied', timing: 'current_window' });
+                }
+                // A launch choice confirmed by the running model needs no live configuration call.
+                if (configOption && permissionMode === undefined && Object.keys(otherUpdates).length === 0
+                    && Object.is(configuration?.options[configOption.id]?.value, configOption.value)) {
+                    const snapshot = publications?.modelsSource.read();
+                    const model = snapshot?.currentModelId ? findCurrentSessionModel({
+                        currentModelId: snapshot.currentModelId,
+                        currentModel: snapshot.currentModel,
+                        availableModels: snapshot.models ?? [],
+                    }) : undefined;
+                    if (model?.modelOptions?.some(option => option.id === configOption.id && Object.is(option.currentValue, configOption.value))) {
+                        return reportOutcome({ status: 'applied', timing: 'current_window' });
+                    }
                 }
                 return reportOutcome({
                     status: 'unsupported',
@@ -2510,7 +2572,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             const startedTurnId = invariant.read().activeTurnId;
             const turnId = startedTurnId ?? readPendingNewTurnId();
             if (reason === 'user') stopWaitingGoals();
-            if (turnCompletion) turnCompletion.cancelRequested = true;
+            if (turnCompletion) turnCompletion.cancelRequested ??= true;
             if (!turnId) {
                 compactionStop.abort();
                 compactionStop = new AbortController();
@@ -2532,30 +2594,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 settleUnstartedTurn();
                 return;
             }
-            if (controls.cancellation.declared === false) return;
-            const result = await controls.cancellation.cancel({
-                turnId: invariant.toRuntimeTurnId(turnId),
-                reason,
-            });
-            if (result.status === 'requested') return;
-            if (result.status === 'notRunning') {
-                if (disposeStarted || startedTurnId !== turnId) return;
-                const observation = invariant.confirmStoppedTurn({
-                    turnId,
-                    cause: reason,
-                    emittedAtMs: Date.now(),
-                });
-                if (observation) applyNativeObservation(observation);
-                return;
-            }
-            if (result.status === 'unsupported' && reason !== 'user') return;
-            if (result.diagnostic) {
-                throw new PluginError({
-                    code: result.diagnostic.code,
-                    message: diagnosticMessage(result.diagnostic),
-                });
-            }
-            throw new Error(`Native Agent runtime cancel is ${result.status}`);
+            await requestTurnCancellation(turnId, reason, startedTurnId === turnId);
         },
         readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
