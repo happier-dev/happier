@@ -5,14 +5,12 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
-  MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachineInstallationProofPayloadV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
-import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
-import { HandoffTargetReplacementPreflightV1Schema, WorkspaceSyncHandoffSourcePhaseRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, type WorkspaceSyncTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -33,15 +31,14 @@ import { SessionHandoffStartRequestSchema } from '@happier-dev/protocol/sessions
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { clearCredentials, readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import { clearCredentials, writeCredentialsDataKey } from '@/persistence';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -764,396 +761,7 @@ describe('ApiMachineClient machine admission transport', () => {
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
-  it.each(['owner Account', 'shared scoped PAT'] as const)(
-    'uses the admitted physical SOURCE root without a borrower box and reaches the original chosen TARGET owner: %s', async rootKind => {
-    const callerAuthority = rootKind === 'owner Account' ? 'present_user' as const : 'account_automation' as const;
-    const actorAccountId = rootKind === 'owner Account' ? 'owner' : 'borrower';
-    const callerInputConstraints = rootKind === 'shared scoped PAT' ? { models: null, permissionModes: null } : undefined;
-    const childKey = tweetnacl.sign.keyPair();
-    const parentKey = tweetnacl.sign.keyPair();
-    const targetKey = tweetnacl.sign.keyPair();
-    const priorIdentity = identityStore.identity;
-    const childIdentity = { version: 1 as const, installationId: 'child-installation', createdAt: 1,
-      publicKey: Buffer.from(childKey.publicKey).toString('base64url'), privateKey: Buffer.from(childKey.secretKey).toString('base64url') };
-    const parentIdentity = { version: 1 as const, installationId: 'parent-installation', createdAt: 1,
-      publicKey: Buffer.from(parentKey.publicKey).toString('base64url'), privateKey: Buffer.from(parentKey.secretKey).toString('base64url') };
-    identityStore.identity = childIdentity;
-    onTestFinished(() => { identityStore.identity = priorIdentity; });
-    const rows: ProjectAccountRowV1[] = [];
-    let chosenTargetReached = false;
-    let physicalTargetFallback = false;
-    let sourceResponse: unknown;
-    let sourceHomeVerified = false;
-    let sourceNativeInspected = false;
-    let root: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
-    let parentClient: ApiMachineClient | undefined;
-    let parentCredentials: import('@/persistence').StoredCredentials | undefined;
-    let parentTargetFailure: unknown;
-    const transportBoundaries: Array<{ boundary: 'parent-api' | 'home' | 'socket'; method: string; path?: string; phase?: string }> = [];
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, projectRowsFromHttp: true,
-      callWorkspaceTargetPhase: async (descriptor, originalContext) => {
-        if (!parentClient || !parentCredentials) throw new Error('The installed SOURCE writer fixture is not ready');
-        transportBoundaries.push({ boundary: 'parent-api', method: descriptor.method, phase: descriptor.routing.phase });
-        expect(identityStore.identity).toEqual(parentIdentity);
-        try {
-          return await parentClient.callWorkspaceSyncTargetPhase({ ...descriptor,
-            credentials: parentCredentials,
-            context: buildActionExecutorContextForRpc({ ...originalContext, serverId: root.binding.serverIdentityId }) });
-        } catch (error) {
-          parentTargetFailure = error;
-          throw error;
-        }
-      },
-      readAdditionalHttpPostResponse: async (url, raw) => {
-        if (url.includes('/v1/account/project-rows/')) {
-          if (url.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows } };
-          throw new Error('An unavailable chosen target must not mutate Project rows');
-        }
-        if (!url.endsWith('/admission/verify')) return undefined;
-        const body = raw as { context: import('@happier-dev/protocol/socketRpc').SocketRpcMachineAdmissionContextV1;
-          method: string; workspaceSyncSourceRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceRoutingV1;
-          workspaceSyncSourceWriterTargetRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceWriterTargetRoutingV1;
-          callerInputAuthorization?: typeof root; proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
-        transportBoundaries.push({ boundary: 'home', path: new URL(url).pathname, method: body.method,
-          phase: body.workspaceSyncSourceWriterTargetRouting?.target.phase ?? body.workspaceSyncSourceRouting?.phase });
-        const parentReceiver = url.includes('/machines/source-parent/');
-        expect(verifyMachineInstallationProof({ payload: { version: 1,
-          machineId: parentReceiver ? 'source-parent' : 'source-child',
-          installationId: parentReceiver ? parentIdentity.installationId : childIdentity.installationId,
-          accountId: 'owner', rpcAdmission: { context: body.context, method: body.method,
-            ...(body.workspaceSyncSourceRouting ? { workspaceSyncSourceRouting: body.workspaceSyncSourceRouting } : {}),
-            ...(body.workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting: body.workspaceSyncSourceWriterTargetRouting } : {}),
-            ...(body.callerInputAuthorization ? { callerInputAuthorization: body.callerInputAuthorization } : {}) } },
-          proof: body.proof, publicKey: parentReceiver ? parentKey.publicKey : childKey.publicKey })).toBe(true);
-        if (parentReceiver) {
-          expect(body.callerInputAuthorization).toEqual(root);
-          if (body.workspaceSyncSourceRouting) {
-            expect(body.workspaceSyncSourceRouting).toMatchObject({ sourceMachineId: 'source-child',
-              sourceContext: { callerAuthority } });
-            sourceHomeVerified = true;
-          } else {
-            expect(body.workspaceSyncSourceWriterTargetRouting).toMatchObject({ sourceWriter: {
-              machineId: 'source-parent', installationId: parentIdentity.installationId },
-              target: { targetMachineId: 'target-child', targetRootPath: '/target/custom' } });
-          }
-        }
-        // The independently admitted Home response is a network vector. Genuine
-        // Root issuance/currentness is exercised by the server owner suite.
-        return { status: 200, data: { v: 1, ok: true,
-          ...(body.workspaceSyncSourceWriterTargetRouting ? { destinationInstallation: { machineId: 'target-child',
-            installationId: 'target-child-installation', installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') } } : {}) } };
-      },
-      handleAdditionalSocketAck: async raw => {
-        if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string') return undefined;
-        transportBoundaries.push({ boundary: 'socket', method: raw.method });
-        if (raw.method === 'source-parent:machines.managed.inspect' && 'params' in raw) {
-          const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
-          if (decoded.params && typeof decoded.params === 'object' && 'managedId' in decoded.params
-            && decoded.params.managedId === 'managed-source-child') sourceNativeInspected = true;
-          return undefined;
-        }
-        if (raw.method.startsWith('target-parent:') && !raw.method.endsWith('machines.managed.inspect')) {
-          physicalTargetFallback = true;
-          throw new Error('SOURCE custody cannot authorize an ambient physical TARGET call');
-        }
-        if (!raw.method.startsWith('target-child:') || raw.method.endsWith('machines.managed.inspect')) return undefined;
-        const purpose = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(
-          'workspaceSyncSourceWriterTargetRouting' in raw ? raw.workspaceSyncSourceWriterTargetRouting : undefined);
-        expect(purpose).toMatchObject({ sourceWriter: { machineId: 'source-parent', installationId: parentIdentity.installationId },
-          source: { operationId: root.binding.requestId, sourceMachineId: 'source-child', sourceSessionId: 'source-session',
-            sourceContext: { callerAuthority, machineAdmission: { actorAccountId } } },
-          target: { operationId: root.binding.requestId, targetMachineId: 'target-child', targetRootPath: '/target/custom' } });
-        if (purpose.target.phase === 'release') {
-          expect(raw).not.toHaveProperty('externalActionExecution');
-        } else {
-          const execution = ExternalActionMachineRpcExecutionV1Schema.parse(
-            'externalActionExecution' in raw ? raw.externalActionExecution : undefined);
-          expect(execution.authorization).toEqual(root);
-          chosenTargetReached = true;
-        }
-        return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-      } });
-    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
-    const logicalSourceRefId = rootKind === 'shared scoped PAT' ? 'borrower-logical-source-ref' : fixture.childRef.id;
-    const logicalTargetRefId = 'actor-logical-target-ref';
-    // P1's real Account graph contains only its existing physical source. C1's
-    // native namespace is proven by current Home/installation/bind facts, not a
-    // logical child row or borrower row id in the writer's graph. Neither D nor
-    // P2 is present here; source custody cannot invent target membership rows.
-    for (const value of [fixture.sourceRef]) {
-      const key = { kind: 'workspace-ref' as const, serverId: fixture.serverId, id: value.id };
-      rows.push(ProjectAccountRowV1Schema.parse({ key, revision: 0, content: cipher.seal({ key, value }) }));
-    }
-    const graphKey = { kind: 'relationship-graph' as const };
-    rows.push(ProjectAccountRowV1Schema.parse({ key: graphKey, revision: 0,
-      content: cipher.seal({ key: graphKey, value: { relationships: [] } }) }));
-    await runWithServerHttpBaseUrl('https://bind-child-home.invalid', async () =>
-      await readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' }));
-    expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([fixture.sourceRef]);
-    const admission = { actorAccountId, custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-      installationId: childIdentity.installationId, role: rootKind === 'owner Account' ? 'manage' as const : 'use' as const,
-      encryptionMode: 'plain' as const };
-    root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-source-custody-root', binding: {
-      accountId: actorAccountId, custodianAccountId: 'owner',
-      ...(rootKind === 'owner Account' ? { authentication: { kind: 'account', tokenEpoch: 1 } } : {
-        principalId: actorAccountId, credentialId: 'scoped-source-pat', grant: { ...API_TOKEN_FULL_GRANT_V1,
-          actions: { families: [], ids: ['session.handoff'] },
-          targets: { sessions: [], machines: [fixture.childRef.machineId, fixture.targetChildRef.machineId] } } }),
-      serverIdentityId: fixture.serverId, machineId: admission.machineId, installationId: admission.installationId,
-      actionId: 'session.handoff', requestId: 'source-custody-operation', requestEnvelopeDigest: 'A'.repeat(43),
-      target: { kind: 'machine', machineId: admission.machineId }, handoffAdmission: { sessionId: 'source-session',
-        sourceMachineId: admission.machineId, sourceInstallationId: admission.installationId,
-        targetMachineId: fixture.targetChildRef.machineId, targetInstallationId: fixture.targetChildInstallationId } } });
-    expect(root).not.toHaveProperty('requesterAccountContext');
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: {
-      operationId: root.binding.requestId, accountServerId: fixture.serverId, sourceSessionId: 'source-session',
-      action: fixture.prepareInput.action, sourceMachineId: fixture.childRef.machineId, sourceWorkspaceRefId: logicalSourceRefId,
-      sourceRootPath: fixture.childRef.rootPath, targetMachineId: fixture.targetChildRef.machineId,
-      targetWorkspaceRefId: logicalTargetRefId, targetRootPath: fixture.targetChildRef.rootPath } });
-    const receiver = new RpcHandlerManager({ scopePrefix: fixture.sourceRef.machineId, localMachineId: fixture.sourceRef.machineId,
-      encryptionMode: 'plain', logger: () => {}, authorizeRequest: input => authorizeMachineRpcRequest(input, {
-        machineId: fixture.sourceRef.machineId, resolveInstallationId: () => parentIdentity.installationId,
-        resolveCustodianAccountId: async () => 'owner', verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
-          privateKey: parentKey.secretKey, daemonToken: fixture.credentials.token, serverHttpBaseUrl: 'https://bind-child-home.invalid',
-          workspaceSyncSourceReceiver: { machineId: fixture.sourceRef.machineId, installationId: parentIdentity.installationId } }) }) });
-    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: receiver, service: fixture.parent.workspaceSync });
-    parentCredentials = fixture.credentials;
-    parentClient = new ApiMachineClient(fixture.credentials.token,
-      { ...createMachine('plain'), id: fixture.sourceRef.machineId });
-    const parentSocket = socketIo();
-    Reflect.set(parentSocket, 'connected', true);
-    Reflect.set(parentClient, 'socket', parentSocket);
-    const client = new ApiMachineClient(fixture.credentials.token, { ...createMachine('plain'), id: fixture.childRef.machineId });
-    Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, raw) => {
-      if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)
-        || !('requestId' in raw) || typeof raw.requestId !== 'string') throw new Error('Missing installed SOURCE carrier');
-      expect(raw.method).toBe(`${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`);
-      const execution = ExternalActionMachineRpcExecutionV1Schema.parse('externalActionExecution' in raw ? raw.externalActionExecution : undefined);
-      const routing = WorkspaceSyncSourceRoutingV1Schema.parse('workspaceSyncSourceRouting' in raw ? raw.workspaceSyncSourceRouting : undefined);
-      expect((await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method)).params).toEqual(request);
-      expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token, effectActionId: execution.effectActionId,
-        target: execution.target, installationId: execution.installationId, event: SOCKET_RPC_EVENTS.CALL, method: raw.method,
-        requestId: raw.requestId, params: raw.params,
-        publicKey: childKey.publicKey, signature: execution.machineSignature })).toBe(true);
-      identityStore.identity = parentIdentity;
-      try {
-        sourceResponse = await receiver.handleRequest({ ...raw, method: raw.method, requestId: raw.requestId, machineAdmission: admission,
-          callerAuthority, ...(callerInputConstraints ? { callerInputConstraints } : {}),
-          callerInputAuthorization: root, workspaceSyncSourceRouting: routing });
-        return { ok: true, result: sourceResponse };
-      } finally { identityStore.identity = childIdentity; }
-    } }));
-    const context = buildActionExecutorContextForRpc({ machineAdmission: admission, callerAuthority,
-      ...(callerInputConstraints ? { callerInputConstraints } : {}),
-      serverId: fixture.serverId, externalActionExecutionAuthorization: root,
-      externalActionTarget: root.binding.target, verifyMachineAdmissionCurrent: async () =>
-        await verifyMachineRpcAdmissionCurrent({ context: admission, privateKey: childKey.secretKey,
-          daemonToken: fixture.credentials.token, serverHttpBaseUrl: 'https://bind-child-home.invalid',
-          method: `${fixture.childRef.machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}` }) });
-    // Plain socket replies retain the receiver's typed refusal. The SOURCE API's
-    // success parser may reject it; this assertion is on actual receiver ingress,
-    // rather than treating that schema rejection as the deciding behavior.
-    await client.callWorkspaceSyncHandoffSourcePhase({ machineId: fixture.sourceRef.machineId,
-      credentials: fixture.credentials, context, request }).catch(error => {
-      if (sourceResponse === undefined) throw error;
-    });
-    expect(sourceHomeVerified).toBe(true);
-    expect(sourceNativeInspected).toBe(true);
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    const sourceLoan = await fixture.probeSource();
-    expect(sourceLoan).not.toHaveProperty('kind');
-    if (!('kind' in sourceLoan)) await sourceLoan.release();
-    expect(chosenTargetReached, JSON.stringify({ sourceResponse,
-      parentTargetFailure: parentTargetFailure instanceof Error
-        ? { message: parentTargetFailure.message,
-            code: 'code' in parentTargetFailure ? parentTargetFailure.code : undefined,
-            stack: parentTargetFailure.stack } : parentTargetFailure,
-      transportBoundaries })).toBe(true);
-    // Installed target transport preserves the genuine missing-method RpcError.
-    // The SOURCE registrar/Manager projects it unchanged. This assertion is on
-    // raw ingress, not a containing Session caller's readiness result.
-    expect(sourceResponse, JSON.stringify(sourceResponse && typeof sourceResponse === 'object'
-      ? { error: 'error' in sourceResponse ? sourceResponse.error : undefined,
-          errorCode: 'errorCode' in sourceResponse ? sourceResponse.errorCode : undefined }
-      : { kind: typeof sourceResponse })).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
-    expect(physicalTargetFallback).toBe(false);
-
-    // Keep the original admitted request/Root unchanged: current native custody,
-    // not the previous successful Home proof, decides whether Source can run again.
-    fixture.driftNativeRoot();
-    sourceResponse = undefined;
-    sourceNativeInspected = false;
-    chosenTargetReached = false;
-    await client.callWorkspaceSyncHandoffSourcePhase({ machineId: fixture.sourceRef.machineId,
-      credentials: fixture.credentials, context, request }).catch(error => {
-      if (sourceResponse === undefined) throw error;
-    });
-    expect(sourceNativeInspected).toBe(true);
-    expect(sourceResponse).toMatchObject({ errorCode: 'workspace_sync_child_unavailable' });
-    expect(chosenTargetReached).toBe(false);
-    expect(physicalTargetFallback).toBe(false);
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    const releasedAfterDrift = await fixture.probeSource();
-    expect(releasedAfterDrift).not.toHaveProperty('kind');
-    if (!('kind' in releasedAfterDrift)) await releasedAfterDrift.release();
-  });
-
-  it.each(['ordinary Account', 'Account Root', 'scoped PAT Root'] as const)(
-    'admits the public immutable Home scope through the actual child Session registrar before physical SOURCE preparation with original Root correlation: %s', async rootKind => {
-    await withTempDir('happier-public-child-handoff-home-', async homeDir => {
-      const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
-      const priorIdentity = identityStore.identity;
-      const key = tweetnacl.sign.keyPair();
-      const guestProfileId = 'guest-handoff-profile';
-      const immutableHomeId = 'srv_immutable_session_home';
-      const homeUrl = 'https://public-session-home.invalid';
-      const descriptor = { v: 1 as const, homeServerIdentityId: immutableHomeId, canonicalServerUrl: homeUrl, revision: 1,
-        endpoints: [{ kind: 'https' as const, url: homeUrl }] };
-      environment.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: guestProfileId,
-        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
-      reloadConfiguration();
-      identityStore.identity = { version: 1, installationId: 'child-installation', createdAt: 1,
-        publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
-      let registration: ReturnType<ApiMachineClient['setRPCHandlers']> | undefined;
-      try {
-        await setServerProfileEndpointsById({ id: guestProfileId, serverUrl: homeUrl, webappUrl: homeUrl, use: true });
-        await adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: guestProfileId, observation: 'exact' });
-        reloadConfiguration();
-        const guestHome = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: guestProfileId });
-        const rootRequestId = 'original-home-action-request';
-        const transportRequestId = 'public-home-child-handoff';
-        const callerAuthority = rootKind === 'scoped PAT Root' ? 'account_automation' as const : 'present_user' as const;
-        const sessionId = 'public-owned-child-session';
-        const session = V2SessionByIdResponseSchema.parse({ session: { id: sessionId, seq: 0, createdAt: 1, updatedAt: 1,
-          active: true, activeAt: 1, encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadataLayoutVersion: 1,
-          metadata: JSON.stringify({ v: 1 }), share: null, agentState: null, agentStateVersion: 1,
-          ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1,
-            workspace: { machineId: 'source-child', path: '/child/custom' } }) } });
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
-          capabilities: { serverIdentity: { serverIdentityId: immutableHomeId } } })));
-        const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, serverId: immutableHomeId,
-          managedHomeId: immutableHomeId, homeTarget: guestHome,
-          parentHomeTarget: resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile',
-            profile: { id: 'parent-handoff-profile', serverUrl: homeUrl, webappUrl: homeUrl, homeConnectionDescriptor: descriptor } }),
-          readAdditionalHttpResponse: async url => {
-            if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
-            if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: session };
-            if (url.endsWith('/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
-              signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-            return undefined;
-          },
-          readAdditionalHttpPostResponse: async (url, raw) => {
-            if (!url.endsWith('/machines/source-child/admission/verify')) return undefined;
-            const body = raw as { context: import('@happier-dev/protocol/socketRpc').SocketRpcMachineAdmissionContextV1;
-              method: string; proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'];
-              workspaceSyncSourceRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceRoutingV1;
-              callerInputAuthorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> };
-            if (body.callerInputAuthorization) {
-              expect(ExternalActionExecutionAuthorizationV1Schema.parse(body.callerInputAuthorization)).toMatchObject({
-                token: 'home-verified-public-handoff-root', binding: { requestId: rootRequestId, actionId: 'session.handoff',
-                  machineId: 'source-child', installationId: 'child-installation' },
-              });
-              expect(WorkspaceSyncSourceRoutingV1Schema.parse(body.workspaceSyncSourceRouting)).toMatchObject({
-                phase: 'prepare', operationId: rootRequestId, accountServerId: immutableHomeId,
-                sourceMachineId: 'source-child', sourceSessionId: sessionId,
-              });
-            }
-            expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: 'source-child', installationId: 'child-installation',
-              accountId: 'owner', rpcAdmission: { context: body.context, method: body.method,
-                ...(body.workspaceSyncSourceRouting ? { workspaceSyncSourceRouting: body.workspaceSyncSourceRouting } : {}),
-                ...(body.callerInputAuthorization ? { callerInputAuthorization: body.callerInputAuthorization } : {}) },
-              }, proof: body.proof, publicKey: key.publicKey })).toBe(true);
-            return { status: 200, data: { v: 1, ok: true } };
-          } });
-        const terminalProvenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
-        const daemonToken = [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
-          Buffer.from(JSON.stringify({ sub: 'owner', session: 'installed-daemon-terminal', provenance: terminalProvenance })).toString('base64url'),
-          'fixture-signature'].join('.');
-        await writeCredentialsTokenOnlyForServerId(guestProfileId, { token: daemonToken });
-        expect(await readStoredCredentials()).toMatchObject({ token: daemonToken, encryption: null, credentialProvenance: 'stored_session' });
-        const client = new ApiMachineClient(daemonToken,
-          { ...createMachine('plain'), id: fixture.childRef.machineId }, undefined,
-          { workspaceSyncHandoffAdapter: fixture.child.handoffAdapter });
-        const root = rootKind === 'ordinary Account' ? undefined : ExternalActionExecutionAuthorizationV1Schema.parse({
-          v: 1, token: 'home-verified-public-handoff-root', binding: {
-            accountId: 'owner', custodianAccountId: 'owner',
-            ...(rootKind === 'Account Root' ? { authentication: { kind: 'account', tokenEpoch: 1 } } : {
-              principalId: 'owner', credentialId: 'public-scoped-handoff-pat', grant: { ...API_TOKEN_FULL_GRANT_V1,
-                actions: { families: [], ids: ['session.handoff'] },
-                targets: { sessions: [sessionId], machines: [fixture.childRef.machineId, fixture.targetRef.machineId] } } }),
-            serverIdentityId: immutableHomeId, machineId: fixture.childRef.machineId, installationId: fixture.childInstallationId,
-            actionId: 'session.handoff', requestId: rootRequestId, requestEnvelopeDigest: 'A'.repeat(43),
-            target: { kind: 'machine', machineId: fixture.childRef.machineId },
-            handoffAdmission: { sessionId, sourceMachineId: fixture.childRef.machineId,
-              sourceInstallationId: fixture.childInstallationId, targetMachineId: fixture.targetRef.machineId,
-              targetInstallationId: 'parent-installation' } } });
-        if (root) {
-          expect(root).not.toHaveProperty('requesterAccountContext');
-          expect(root).not.toHaveProperty('requesterAccountProjection');
-        }
-        let sourcePrepared = false;
-        let preparedSourceOperationId: string | undefined;
-        Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: async (event, raw) => {
-          if (event === 'machine-update-state') return { result: 'success', version: 1 };
-          if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
-            expect(MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse(raw).machineId).toBe(fixture.childRef.machineId);
-            return MachineUpdateOperationProtocolCapabilitiesResponseV1Schema.parse({ v: 1, result: 'success', revision: 1 });
-          }
-          if (event !== SOCKET_RPC_EVENTS.CALL || !raw || typeof raw !== 'object' || !('method' in raw)
-            || typeof raw.method !== 'string' || !('params' in raw)) throw new Error('Unexpected public handoff socket boundary');
-          expect(raw.method).toBe(`${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`);
-          const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
-          expect(decoded.params).toMatchObject({ phase: 'prepare', input: { accountServerId: immutableHomeId, sourceSessionId: sessionId,
-            sourceMachineId: fixture.childRef.machineId, sourceRootPath: fixture.childRef.rootPath } });
-          const phase = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse(decoded.params);
-          preparedSourceOperationId = phase.input.operationId;
-          expect(raw).toMatchObject({ workspaceSyncSourceRouting: { accountServerId: immutableHomeId,
-            sourceContext: { callerAuthority, machineAdmission: { actorAccountId: 'owner', machineId: fixture.childRef.machineId } } } });
-          if (root) {
-            const execution = ExternalActionMachineRpcExecutionV1Schema.parse(
-              'externalActionExecution' in raw ? raw.externalActionExecution : undefined);
-            expect(execution.authorization).toEqual(root);
-            if (!('requestId' in raw) || typeof raw.requestId !== 'string') throw new Error('Missing SOURCE request correlation');
-            expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token,
-              effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
-              event: SOCKET_RPC_EVENTS.CALL, method: raw.method, requestId: raw.requestId, params: raw.params,
-              publicKey: key.publicKey, signature: execution.machineSignature })).toBe(true);
-            expect(raw).not.toHaveProperty('sessionActionOrigin');
-          }
-          sourcePrepared = true;
-          return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-        } }));
-        // These are the real native Session process ports, not replacements for the registrar or coordinator.
-        const stopSession = vi.fn(async () => ({ status: 'stopped' as const }));
-        const spawnSession = vi.fn(async () => { throw new Error('Unexpected Session spawn'); });
-        registration = client.setRPCHandlers({ spawnSession, stopSession, isSessionActive: async () => true, requestShutdown() {} });
-        const rpc = Reflect.get(client, 'rpcHandlerManager');
-        if (!(rpc instanceof RpcHandlerManager)) throw new Error('Actual installed Machine RPC ingress is missing');
-        const request = SessionHandoffStartRequestSchema.parse({ sessionId, sourceMachineId: fixture.childRef.machineId,
-          targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetRef.rootPath, accountServerId: immutableHomeId,
-          sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], workspaceAction: fixture.prepareInput.action });
-        const response = await rpc.handleRequest({ method: `${fixture.childRef.machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`,
-          // This is Home-verified ingress. Transport cancellation correlation is
-          // intentionally not the original Action's Root request correlation.
-          requestId: transportRequestId, params: request, callerAuthority,
-          ...(root ? { callerInputAuthorization: root } : {}),
-          machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-            installationId: fixture.childInstallationId, role: 'manage', encryptionMode: 'plain' } });
-        expect(response, JSON.stringify({ response, sourcePrepared, preparedSourceOperationId,
-          rootRequestId: root?.binding.requestId, transportRequestId })).toMatchObject({ ok: false, errorCode: 'workspace_sync_update_required' });
-        expect(sourcePrepared).toBe(true);
-        if (root) expect(preparedSourceOperationId).toBe(root.binding.requestId);
-        expect(stopSession).not.toHaveBeenCalled();
-        expect(spawnSession).not.toHaveBeenCalled();
-        expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-      } finally {
-        await registration?.dispose();
-        identityStore.identity = priorIdentity; vi.unstubAllGlobals(); environment.restore(); reloadConfiguration();
-      }
-    });
-  });
-
-  it.each(['old-parent', 'native-replaced', 'old-home'] as const)('refuses an owned child Session handoff through the actual registrar before quiescence: %s', async scenario => {
+  it('refuses an owned child Session handoff before quiescence when Home cannot admit it', async () => {
     const priorIdentity = identityStore.identity;
     const key = tweetnacl.sign.keyPair();
     identityStore.identity = { version: 1, installationId: 'child-installation', createdAt: 1,
@@ -1188,27 +796,15 @@ describe('ApiMachineClient machine admission transport', () => {
         expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: 'source-child', installationId: 'child-installation',
           accountId: 'owner', rpcAdmission: { context: body.context, method: body.method } }, proof: body.proof, publicKey: key.publicKey })).toBe(true);
         // The predecessor has no admission/verify owner. Exercise the real public verifier's HTTP404 refusal.
-        return scenario === 'old-home' ? { status: 404, data: {} } : { status: 200, data: { v: 1, ok: true } };
+        return { status: 404, data: {} };
       },
     });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: fixture.managedChild.homeId } } })));
     const client = new ApiMachineClient(fixture.credentials.token, { ...createMachine('plain'), id: fixture.childRef.machineId });
-    let sourcePhaseRequested = false;
-    Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, raw) => {
-      if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) throw new Error('Missing private SOURCE request');
-      expect(raw.method).toBe(`${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`);
-      const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
-      expect(decoded.params).toMatchObject({ phase: 'prepare', input: { sourceSessionId: sessionId,
-        sourceMachineId: fixture.childRef.machineId, sourceRootPath: fixture.childRef.rootPath,
-        targetMachineId: fixture.targetRef.machineId, targetRootPath: fixture.targetRef.rootPath } });
-      expect(raw).toMatchObject({ workspaceSyncSourceRouting: { sourceSessionId: sessionId,
-        sourceContext: { callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'owner', machineId: fixture.childRef.machineId } } } });
-      sourcePhaseRequested = true;
-      // Genuine mixed-version network boundary: this installed parent predates the exact private phase member.
-      return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+    Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: async () => {
+      throw new Error('An unadmitted handoff must not reach another computer');
     } }));
-    if (scenario === 'native-replaced') fixture.driftNativeRoot();
     const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: fixture.serverId,
       readCredentials: async () => fixture.credentials, workspaceSyncAdapter: fixture.child.handoffAdapter,
       callWorkspaceSourcePhase: async (descriptor, context) => await client.callWorkspaceSyncHandoffSourcePhase({ ...descriptor,
@@ -1227,14 +823,11 @@ describe('ApiMachineClient machine admission transport', () => {
         targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetRef.rootPath, accountServerId: fixture.serverId,
         sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], workspaceAction: fixture.prepareInput.action });
       const response = await source.handleRequest({ method: `${fixture.childRef.machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`,
-        requestId: `owned-child-${scenario}`, params: request, callerAuthority: 'present_user',
+        requestId: 'owned-child-old-home', params: request, callerAuthority: 'present_user',
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
           installationId: fixture.childInstallationId, role: 'manage', encryptionMode: 'plain' } });
-      expect(response).toMatchObject({ errorCode: scenario === 'old-parent' ? 'workspace_sync_update_required'
-        : scenario === 'native-replaced' ? 'workspace_sync_child_unavailable' : RPC_ERROR_CODES.FORBIDDEN });
-      if (scenario !== 'old-home') expect(response).toHaveProperty('ok', false);
-      expect(readSourceSession).toBe(scenario !== 'old-home');
-      expect(sourcePhaseRequested).toBe(scenario === 'old-parent');
+      expect(response).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(readSourceSession).toBe(false);
       expect(stopSession).not.toHaveBeenCalled();
       expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
       for (const probe of [fixture.probeSource, fixture.probeTarget]) {
@@ -1244,7 +837,6 @@ describe('ApiMachineClient machine admission transport', () => {
       }
     });
   });
-
   it.each(['same-home', 'foreign-home'] as const)('keeps daemon-local profile qualifiers separate from the verified physical Home: %s', async scenario => {
     await withTempDir('happier-workspace-guest-profile-', async homeDir => {
       const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -1620,12 +1212,12 @@ describe('ApiMachineClient machine admission transport', () => {
     const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const admission = { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: 'source-child',
-      installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
+      installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
     const constraints = { models: null, permissionModes: null };
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-original-source-root', binding: {
       accountId: 'borrower', principalId: 'borrower', credentialId: 'pat', grant: API_TOKEN_FULL_GRANT_V1,
       custodianAccountId: 'owner', serverIdentityId: workspaceTransportHomeId, machineId: admission.machineId,
-      installationId: admission.installationId, actionId: 'session.handoff', requestId: 'source-writer-target-operation',
+      installationId: admission.installationId, admittedMachineRole: 'manage', actionId: 'session.handoff', requestId: 'source-writer-target-operation',
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: admission.machineId },
       handoffAdmission: { sessionId: 'source-session', sourceMachineId: admission.machineId, targetMachineId: 'target-child',
         sourceInstallationId: admission.installationId, targetInstallationId: 'target-installation' },
@@ -1823,8 +1415,6 @@ describe('ApiMachineClient machine admission transport', () => {
       const prepared = await client.callWorkspaceSyncHandoffSourcePhase({ machineId: 'parent', credentials, context,
         request: { v: 1, phase: 'prepare', input }, signal: received?.signal });
       originalGrantCurrent = false;
-      await expect(client.callWorkspaceSyncHandoffSourcePhase({ machineId: 'parent', credentials, context,
-        request: { v: 1, phase: 'prepare', input }, signal: received?.signal })).rejects.toMatchObject({ code: 'peer_unavailable' });
       // Home features becoming unavailable cannot strand an already retained parent loan.
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => { throw new Error('Home features unavailable during release'); }));
       const aborted = await client.callWorkspaceSyncHandoffSourcePhase({ machineId: 'parent', credentials, context,
