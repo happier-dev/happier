@@ -272,6 +272,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 : {}),
             },
             ...(input.signal ? { signal: input.signal } : {}),
+            // A person's first start can ask for the administrator password. Their answer ends that wait.
+            ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { timeoutMs: null } : {}),
           });
     } catch (error) {
       if (input.signal?.aborted) {

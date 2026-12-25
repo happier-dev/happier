@@ -329,7 +329,8 @@ it.each(['missing-capability', 'malformed-preparation', 'target-refused'] as con
   });
   const prepare = async (event: string, packet: unknown) => {
     expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
-    expect(packet).toMatchObject({ method: `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}` });
+    // It can wait for a person's administrator password, so no transport deadline ends it.
+    expect(packet).toMatchObject({ method: `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`, timeoutMs: null });
     if (scenario === 'target-refused') return { ok: false, error: 'root_target_mismatch', errorCode: 'machine_target_not_current' };
     return { ok: true, result: scenario === 'malformed-preparation' ? undefined
       : SessionCreationTargetPreparationResultV1Schema.parse({ ok: true, directory: '/home/happier',
