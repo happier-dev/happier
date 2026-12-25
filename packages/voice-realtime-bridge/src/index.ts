@@ -54,6 +54,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     maxPayload: limits.maxPayloadBytes,
     handleProtocols: protocols => protocols.has(realtimeProtocol) ? realtimeProtocol : false,
   });
+  // Each lease's call here, until the Home knows its end: ends it and waits for that.
+  const held = new Map<string, () => Promise<void>>();
   let closing = false;
   let pendingClaims = 0;
   const server = createServer((request, response) => {
@@ -95,6 +97,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       personaId = claims.personaId ?? defaultHappierVoicePersonaId;
       deadlineCause = claims.deadlineCause;
       lease = { sessionId: randomUUID(), leaseId: claims.leaseId };
+      // The token is the proof: this is the same call coming back, and its old network may never say goodbye.
+      await held.get(lease.leaseId)?.();
       claimSentAt = Date.now();
       claim = await options.claimLease(lease);
     } catch {
@@ -111,12 +115,12 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     const providerUsage = createProviderUsage(claim.providerUsage);
     const startedAtMs = Math.min(Date.now(), deadline);
     deadline = Math.min(deadline, startedAtMs + (claim.reservedSeconds - alreadyAttested) * 1000);
-    const closeLease = (endedAtMs: number) => {
-      const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((endedAtMs - startedAtMs) / 1000));
-      void options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds, providerUsage: { ...providerUsage } }).catch(() => {});
+    const closeLease = (endedAtMs: number, connectedUntilMs = endedAtMs) => {
+      const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((connectedUntilMs - startedAtMs) / 1000));
+      return options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds, providerUsage: { ...providerUsage } }).catch(() => {});
     };
     if (closing || connection.destroyed || !connection.writable || Date.now() >= Math.min(deadline, claimSentAt + voiceHeartbeatGraceMs)) {
-      closeLease(startedAtMs);
+      void closeLease(startedAtMs);
       if (connection.writable) reject('503 Service Unavailable');
       return;
     }
@@ -130,10 +134,22 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       let dispose: (() => void) | undefined;
       let heartbeat: Promise<void> | undefined;
       let heartbeatConfirmedAt = claimSentAt;
+      let heardAt = startedAtMs;
+      let checkedAt = startedAtMs;
+      let settled = Promise.resolve();
       const liveDeadline = () => Math.min(deadline, heartbeatConfirmedAt + voiceHeartbeatGraceMs);
       const heartbeatTimer = setInterval(() => {
-        if (heartbeat || !stillAdmitted()) return;
+        if (!stillAdmitted()) return;
         const sentAt = Date.now();
+        if (heardAt < checkedAt) {
+          // Not even a pong since the last report: the App's network is gone. It has its time to come back from now on.
+          finish(sentAt, heardAt);
+          socket.terminate();
+          return;
+        }
+        checkedAt = sentAt;
+        socket.ping();
+        if (heartbeat) return;
         const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((sentAt - startedAtMs) / 1000)));
         heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
           if (finished) return;
@@ -146,12 +162,17 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
           }
         }).catch(() => {}).finally(() => { heartbeat = undefined; });
       }, voiceHeartbeatIntervalMs);
-      const finish = (endedAt: number) => {
+      const finish = (endedAt: number, connectedUntil = endedAt) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         clearInterval(heartbeatTimer);
-        try { dispose?.(); } finally { closeLease(Math.max(startedAtMs, Math.min(endedAt, deadline))); }
+        const inCall = (at: number) => Math.max(startedAtMs, Math.min(at, deadline));
+        try { dispose?.(); } finally {
+          settled = closeLease(inCall(endedAt), inCall(connectedUntil)).finally(() => {
+            if (held.get(lease.leaseId) === end) held.delete(lease.leaseId);
+          });
+        }
       };
       const sendFrame = (type: string, fields?: object) => {
         if (socket.readyState !== WebSocket.OPEN) return;
@@ -163,16 +184,22 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         }
         socket.send(frame);
       };
-      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number) => {
+      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, connectedUntil = endedAt) => {
         if (finished) return;
         console.warn('[voice-bridge] call ended:', code);
         try {
-          finish(endedAt);
+          finish(endedAt, connectedUntil);
         } finally {
           sendFrame('error', { error: { code } });
           socket.close(closeCode, code);
         }
       };
+      // An App still listening takes this close as final, so two of them can't take the call from each other in turns.
+      const end = () => {
+        stop('voice_lease_expired', Date.now(), 4001, heardAt);
+        return settled;
+      };
+      held.set(lease.leaseId, end);
       const expire = (expiredAt: number) => stop(
         expiredAt === deadline ? deadlineCause ?? 'voice_lease_expired' : 'voice_lease_expired',
         expiredAt,
@@ -190,7 +217,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       };
       socket.once('close', () => finish(Date.now()));
       socket.once('error', () => socket.terminate());
-      socket.on('message', stillAdmitted);
+      socket.on('message', () => { if (stillAdmitted()) heardAt = Date.now(); });
+      socket.on('pong', () => { heardAt = Date.now(); });
       const { stt, llm } = options;
       const tts = purpose === 'dictation' ? null : options.ttsForPersona
         ? options.ttsForPersona(personaId) : { synthesize: options.tts };
@@ -206,7 +234,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       if (finished) dispose();
       else scheduleExpiry();
     });
-    if (!upgraded) closeLease(startedAtMs);
+    if (!upgraded) void closeLease(startedAtMs);
   });
   return {
     server,

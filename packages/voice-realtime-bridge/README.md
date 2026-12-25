@@ -15,8 +15,12 @@ for the required secrets, provider settings and defaults.
 - A verified token carries `leaseId`, a Unix-seconds `exp`, `personaId`, and
   `purpose`. Older tokens default to Clara and conversation. Home admits one
   active socket per lease across replicas and returns 409 to a concurrent claim.
-  Once Home records a disconnect, reconnect with the same token within 30 seconds
-  and before its original deadline. Reconnect uses the remaining grant and
+  A connection with the token of a call this replica still holds takes that call
+  over: the old socket ends with code 4001 and its seconds are settled first.
+  With every report the bridge pings the App. When nothing at all has arrived
+  since the previous report, it drops the socket. Seconds already reported stay;
+  the silence after them isn't counted. Once Home records a disconnect, reconnect
+  with the same token within 30 seconds and before its original deadline. Reconnect uses the remaining grant and
   cumulative provider budgets and gets a new fenced socket ID.
 - Enable Home's dedicated callback listener with `VOICE_BRIDGE_INTERNAL_PORT`
   and optionally `VOICE_BRIDGE_INTERNAL_HOST` (default `127.0.0.1`). Set
