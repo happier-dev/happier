@@ -423,6 +423,7 @@ export type TeamsActionInputById = {
         historyAccess: 'all_existing' | 'from_membership';
         recipientEmail: null | string;
         requestKey: string;
+        approveSeat?: true | undefined;
     };
     readonly "teams.invitations.revoke": {
         v: 1;

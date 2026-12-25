@@ -8634,6 +8634,24 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.pageChange.title_changed'
     | 'plugins.seo.pageChange.title_removed'
     | 'plugins.seo.pageChange.ttfb_changed'
+    | 'plugins.seo.speedFix.animatedImages'
+    | 'plugins.seo.speedFix.blocking'
+    | 'plugins.seo.speedFix.compressImages'
+    | 'plugins.seo.speedFix.compressText'
+    | 'plugins.seo.speedFix.duplicateJavascript'
+    | 'plugins.seo.speedFix.fonts'
+    | 'plugins.seo.speedFix.imageDelivery'
+    | 'plugins.seo.speedFix.imageFormats'
+    | 'plugins.seo.speedFix.imageSizes'
+    | 'plugins.seo.speedFix.largestImage'
+    | 'plugins.seo.speedFix.legacyJavascript'
+    | 'plugins.seo.speedFix.minifyCss'
+    | 'plugins.seo.speedFix.minifyJavascript'
+    | 'plugins.seo.speedFix.offscreenImages'
+    | 'plugins.seo.speedFix.redirects'
+    | 'plugins.seo.speedFix.serverResponse'
+    | 'plugins.seo.speedFix.unusedCss'
+    | 'plugins.seo.speedFix.unusedJavascript'
     | 'plugins.seo.ui.16m'
     | 'plugins.seo.ui.1DayAgo'
     | 'plugins.seo.ui.1Page'
@@ -9447,6 +9465,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.schedule'
     | 'plugins.social.compose.scheduleOne'
     | 'plugins.social.compose.scheduled'
+    | 'plugins.social.compose.site.add'
+    | 'plugins.social.compose.site.empty'
     | 'plugins.social.compose.site.none'
     | 'plugins.social.compose.text'
     | 'plugins.social.compose.title'
@@ -20318,6 +20338,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.pageChange.title_changed",
   "plugins.seo.pageChange.title_removed",
   "plugins.seo.pageChange.ttfb_changed",
+  "plugins.seo.speedFix.animatedImages",
+  "plugins.seo.speedFix.blocking",
+  "plugins.seo.speedFix.compressImages",
+  "plugins.seo.speedFix.compressText",
+  "plugins.seo.speedFix.duplicateJavascript",
+  "plugins.seo.speedFix.fonts",
+  "plugins.seo.speedFix.imageDelivery",
+  "plugins.seo.speedFix.imageFormats",
+  "plugins.seo.speedFix.imageSizes",
+  "plugins.seo.speedFix.largestImage",
+  "plugins.seo.speedFix.legacyJavascript",
+  "plugins.seo.speedFix.minifyCss",
+  "plugins.seo.speedFix.minifyJavascript",
+  "plugins.seo.speedFix.offscreenImages",
+  "plugins.seo.speedFix.redirects",
+  "plugins.seo.speedFix.serverResponse",
+  "plugins.seo.speedFix.unusedCss",
+  "plugins.seo.speedFix.unusedJavascript",
   "plugins.seo.ui.16m",
   "plugins.seo.ui.1DayAgo",
   "plugins.seo.ui.1Page",
@@ -21131,6 +21169,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.schedule",
   "plugins.social.compose.scheduleOne",
   "plugins.social.compose.scheduled",
+  "plugins.social.compose.site.add",
+  "plugins.social.compose.site.empty",
   "plugins.social.compose.site.none",
   "plugins.social.compose.text",
   "plugins.social.compose.title",
