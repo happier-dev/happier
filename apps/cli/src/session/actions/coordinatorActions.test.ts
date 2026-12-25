@@ -43,8 +43,8 @@ function fixture(marked = false) {
     sessionOrganizationPinSet: async ({ sessionIds: [sessionId], request }) => {
       const surface = request.surface ?? 'list';
       pins.push({ surface, pinned: request.pinned });
-      return { pin: { sessionId, sortKey: null, pinnedAt: 1,
-        listPinned: surface === 'list', railPinned: surface === 'rail' } };
+      return { results: [{ sessionId, ok: true, result: { pin: { sessionId, sortKey: null, pinnedAt: 1,
+        listPinned: surface === 'list', railPinned: surface === 'rail' } } }] };
     },
     sessionManagerSet: async () => ({ ok: false, error: 'manager_forbidden', reason: 'pairwise' }),
     sessionFollowAction: async ({ actionId, input }) => {
