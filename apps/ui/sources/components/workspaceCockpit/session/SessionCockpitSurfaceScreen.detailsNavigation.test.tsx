@@ -134,7 +134,9 @@ it('keeps an unavailable phone workspace settled across parent renders', async (
 it('opens a phone Service through the cockpit into its Browser workspace', async () => {
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-    const features = createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } });
+    const features = createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, localServices: {
+        enabled: true, inventory: { enabled: true }, launcher: { enabled: true }, preview: { enabled: true },
+    } } });
     const browserTarget = { kind: 'localServicePreview', targetId: 'phone-preview', machineId: 'm1', sessionId: 's1' } as const;
     const resource = { previewId: 'phone-preview', machineId: 'm1', sessionId: 's1', owner: { kind: 'session', id: 's1' },
         target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
@@ -145,17 +147,21 @@ it('opens a phone Service through the cockpit into its Browser workspace', async
         id: 'inventory:phone-service', source: 'inventory_entry', sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'phone-service' },
         machineId: 'm1', sessionId: 's1', title: 'Phone service', confidence: 'high', state: 'available', actions: [], browserTarget,
     }] };
-    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-browser-cockpit.test', rootPath: '/tmp/repo',
+    // The Machine opens the preview through the person's signed Action.
+    const opened = await (await import('@/dev/testkit/harness/externalActionAccountHttpBoundary'))
+        .createExternalActionAccountHttpBoundary({ serverUrl: 'https://phone-browser-cockpit.test', serverIdentityId: 'srv_phone_browser',
+            accountId: 'alice', machineId: 'm1', tokenEpoch: 0, actionId: 'localServices.preview.openOrCreate', requesterInvocation: 'credentials',
+            execute: () => ({ protocolVersion: 1, status: 'existing', preview, snapshot: previewSnapshot }) });
+    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-browser-cockpit.test', serverIdentityId: 'srv_phone_browser', rootPath: '/tmp/repo',
         rpc: request => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
             ? { protocolVersion: 1, snapshot: launcherSnapshot }
-            : request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE
-                ? { protocolVersion: 1, status: 'existing', preview, snapshot: previewSnapshot }
-                : request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT
+            : request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT
                     ? { protocolVersion: 1, snapshot: previewSnapshot } : undefined,
-        request: async url => new URL(String(url)).pathname === '/v1/features' ? Response.json(features)
+        request: async (url, init) => await opened.handle(new URL(String(url)), init)
+            ?? (new URL(String(url)).pathname.startsWith('/v1/features') ? Response.json(features)
             : new URL(String(url)).pathname === '/v2/account/settings' ? Response.json({ version: 1, content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'browser.workspace.open': ['ui'] } },
-            } } }) : Response.json({}, { status: 404 }),
+            } } }) : Response.json({}, { status: 404 })),
     });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features } });
@@ -387,7 +393,7 @@ it.each(['git', 'viewer', 'track'] as const)('opens phone Details through worksp
     if (watch) {
         expect(sourceLifetime?.isCurrent()).toBe(true);
         // Phone Watch uses this real registered adapter; the header opener is desktop-only.
-        await act(async () => expect(readSessionPresentationAdapterAtAddress({ serverId: fixture.home.id, sessionId: 's1' })
+        await act(async () => expect(readSessionPresentationAdapterAtAddress({ serverId: sourceLifetime!.scope.serverId, sessionId: 's1' })
             ?.apply({ kind: 'viewer.open', source: 'computer' })).toEqual({ status: 'applied' }));
         expect(screen.findHostByTestId('session-viewer-sticky')).not.toBeNull();
         const tab = createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'walkthrough' });
