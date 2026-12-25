@@ -446,6 +446,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             ...Object.keys(state.tags).filter(alias => !alias.includes('@') && imageFor(alias)?.nativeId === image.nativeId)])],
         RepoDigests: [...new Set([...storageRepoDigests(image, [image.image.registryReference]),
             ...Object.keys(state.tags).filter(alias => alias.includes('@') && imageFor(alias)?.nativeId === image.nativeId)])] }]);
+} else if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect'
+    && args.at(-1).startsWith('ghcr.io/railwayapp/railpack-frontend:') && args[args.indexOf('--format') + 1] === '{{.Manifest.Digest}}') {
+    // The registry names the builder's own image; the app's images follow below.
+    write('sha256:' + hash(args.at(-1)));
 } else if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
     const image = imageFor(args.at(-1));
     if (!image) throw new Error('fixture_image_unavailable');

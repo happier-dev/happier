@@ -1,3 +1,4 @@
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
@@ -136,6 +137,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             purpose: { kind: 'external_action' }, installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
             credentials: await encodeRequesterCredentials({ token: home.token, encryption: material }),
+            accountProofKeys: resolveAccountProofKeys({ token: home.token, encryption: material }),
             invocation: { surface: 'ui', caller: context.actionCaller, authority: context.authority,
                 ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
         });
@@ -171,8 +173,9 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         if (!result.ok) throw new Error(`${name} refused: ${JSON.stringify({ errorCode: result.errorCode, failureCause: result.failureCause })}`);
         return result.result;
     };
-    const save = async (kind: string, body: unknown) => {
-        const artifact = await artifacts.create({ header: { kind, title: 'Billing warehouse' }, body: JSON.stringify(body) });
+    // Saved content names its Environment; the Home gives a new one the id its content was prepared for.
+    const save = async (kind: string, body: unknown, environmentId: string) => {
+        const artifact = await artifacts.create({ header: { kind, title: 'Billing warehouse', environmentId }, body: JSON.stringify(body) });
         return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
             contentBodyVersion: artifact.revision.bodyVersion };
     };
@@ -288,10 +291,11 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: `Billing warehouse ${scenario.name}`,
                 retainPreviousDeployments: 0, definition: { kind: 'stored', contentRevision: 1, document,
                     profiles: [], services: ['web'], composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` }, bindings: [] });
+            const preparedEnvironmentId = randomUUID();
             const created = DeploymentEnvironmentCreateResultV1Schema.parse(await resultOf('deployments.environments.create', {
-                serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                serverId: home.serverId, preparedEnvironmentId, projectSourceId: source.source.id, requestKey: randomUUID(),
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: home.machineId,
-                ...await save(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content),
+                ...await save(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content, preparedEnvironmentId),
             }));
             if (!created.ok) throw new Error(`Railway fixture Environment refused: ${created.error}`);
             const address = { serverId: home.serverId, environmentId: created.environmentId };
@@ -309,7 +313,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             const linked = DeploymentTargetLinkResultV1Schema.parse(await resultOf('deployments.targets.link', {
                 ...address, expectedRevision: created.revision, requestKey: randomUUID(), targetId: 'postgresql',
                 role: 'data', targetKind: 'railway-postgresql', source: { kind: 'plugin', contribution }, machines: [],
-                ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, linkContent),
+                ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, linkContent, created.environmentId),
             }));
             if (!linked.ok || !('targetLinkId' in linked)) throw new Error(`Railway fixture target link refused: ${JSON.stringify(linked)}`);
             const removal = { ...address, targetLinkId: linked.targetLinkId, requestKey: randomUUID(), reason: 'manual', providerRemoval: 'delete' };

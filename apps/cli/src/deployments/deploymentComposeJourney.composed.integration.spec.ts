@@ -60,7 +60,7 @@ import { DeploymentEnvironmentContentV1Schema, DeploymentContentV1Schema } from 
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readEnvironmentSecretBindingPreparationForHost, readEnvironmentSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -87,7 +87,7 @@ import { runDeploymentRootProviderCoverage } from './deploymentRootProviderCover
 import { runRailwayVolumeRemovalCoverage } from './railwayVolumeRemovalCoverage.composed.testkit';
 import { runRailwayScopeDeletePreviewCoverage } from './railwayScopeDeletePreviewCoverage.composed.testkit';
 import { runDeploymentRootMoveCoverage } from './deploymentRootMoveCoverage.composed.testkit';
-import { createSignedAccountContentBinding } from '../../../server/sources/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '../../../server/sources/testkit/accountEncryption';
 import { db } from '../../../server/sources/storage/db';
 import { inTx } from '../../../server/sources/storage/inTx';
 import { removeTeamMemberForActorInTx } from '../../../server/sources/app/teams/memberships/memberAdministration';
@@ -272,9 +272,10 @@ const railpackOs = vi.hoisted(() => ({ executable: undefined as string | undefin
 // native Railpack process invocation, BuildKit, and receipt path stay composed.
 vi.mock('@/packagedRuntime/installables/sourceAdapters/railpack', async importOriginal => {
     const actual = await importOriginal<typeof import('@/packagedRuntime/installables/sourceAdapters/railpack')>();
-    return { ...actual, resolveRailpackExecutable: (...args: Parameters<typeof actual.resolveRailpackExecutable>) => railpackOs.executable
+    return { ...actual, resolveRailpackExecutable: () => railpackOs.executable
         ? Promise.resolve({ ok: true, executablePath: railpackOs.executable, version: '0.44.0' } as const)
-        : actual.resolveRailpackExecutable(...args) };
+        // Another builder's own Railpack must not change what this one says.
+        : Promise.resolve({ ok: false, errorCode: 'railpack_setup_required' } as const) };
 });
 
 const isolationOs = vi.hoisted(() => ({ agentUid: process.getuid?.() === 999 ? 998 : 999, home: '', shimEntry: '', tsx: '', tsconfig: '' }));
@@ -391,7 +392,7 @@ process.stdin.resume();
 }
 
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
-import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { environmentSecretMarkFixture, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 export { createS0DeploymentDaemonIngress } from './deploymentDaemonIngress.composed.testkit';
 
 /** P11 consumes observations from this same enrolled Machine/Investigate hop.
@@ -668,7 +669,7 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
     it.each(['plain', 'e2ee'] as const)('opens Environment and retained Link content after a Team Source share in %s mode', async encryptionMode => {
         const sharedHome = await createDeploymentSocketHome({ encryptionMode,
             dbProvider: process.env.HAPPIER_DB_PROVIDER === 'postgres' ? 'postgres' : 'sqlite',
-            ...(encryptionMode === 'e2ee' ? { prepareMachineContent: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) =>
+            ...(encryptionMode === 'e2ee' ? { enrollPqAccount: true, prepareMachineContent: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) =>
                 createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
                     encryptionVariant: 'dataKey' }).encodeStored(metadata) } : {}) });
         const cleanup: Array<() => Promise<void>> = [() => sharedHome.close()];
@@ -721,9 +722,8 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
                 return executor.execute(actionId, input, { surface: 'cli', serverId: sharedHome.serverId,
                     actionRequestId: randomUUID(), authority: 'present_user', presentUserConfirmation: { actionId } });
             };
-            const memberKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
-            const member = await db.account.create({ data: { encryptionMode,
-                ...(memberKeys ? createSignedAccountContentBinding(memberKeys.publicKey) : {}) } });
+            const member = encryptionMode === 'e2ee' ? await createEnrolledE2eeFixtureAccount()
+                : await db.account.create({ data: { encryptionMode } });
             const memberToken = await createAccountTokenForTests(member.id, { kind: 'account', authority: 'present_user' });
             const team = await db.team.create({ data: { name: 'Source readers' } });
             await db.teamMembership.createMany({ data: [
@@ -770,14 +770,13 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
                 }));
             });
             let sourceRevision = source.source.revision;
+            // The owner's own device records whom the Project is shared with; its content keys follow that record.
             const setSourceAudience = async (shared: boolean) => {
-                const response = await fetch(`${sharedHome.baseUrl}/v1/projects/sources/${source.source.id}`, {
-                    method: 'PATCH', headers: ownerHeaders, body: JSON.stringify({ serverId: sharedHome.serverId,
-                        sourceId: source.source.id, expectedRevision: sourceRevision,
-                        patch: { audience: shared ? [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] : [] } }),
-                });
-                expect(response.status).toBe(200);
-                const updated = ProjectSourcesUpdateOutputV1Schema.parse(await response.json());
+                const saved = await settlePublicApproval(invoke, await invoke('projects.sources.update', { serverId: sharedHome.serverId,
+                    sourceId: source.source.id, expectedRevision: sourceRevision,
+                    patch: { audience: shared ? [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] : [] } }));
+                if (!saved.ok) throw new Error(`Project share refused: ${saved.errorCode}`);
+                const updated = ProjectSourcesUpdateOutputV1Schema.parse(saved.result);
                 if (!updated.ok) throw new Error(updated.error);
                 sourceRevision = updated.source.revision;
             };
@@ -789,18 +788,6 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
             expect(memberSourceResponse.status).toBe(200);
             expect(ProjectSourcesReadOutputV1Schema.parse(await memberSourceResponse.json()).ok).toBe(true);
             const artifacts = createCredentialedAccountArtifactStore(credentials);
-            if (encryptionMode === 'e2ee') {
-                expect((await observeHeaders()).map(row => ({ access: row.memberAccess, header: row.memberHeader,
-                    recipientEnvelopePresent: row.recipientEnvelopePresent })))
-                    .toEqual(references.map(() => ({ access: 'view', header: 'artifact_content_unavailable',
-                        recipientEnvelopePresent: false })));
-                // Raw Source metadata does not seal keys. The existing keyholder
-                // header read prepares the canonical Artifact recipient census.
-                for (const reference of references) {
-                    expect(await runWithServerHttpBaseUrl(sharedHome.baseUrl, () => artifacts.readHeader(reference.artifactId)))
-                        .not.toBeNull();
-                }
-            }
             const sharedHeaders = await observeHeaders();
             // Only IDs, access results and presence booleans enter failure output.
             console.info('QA-PERMISSIONS-1109 Source audience headers', JSON.stringify({ encryptionMode, headers: sharedHeaders }));
@@ -1048,8 +1035,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 }] })));
                 expect(checkout.status).toBe('applied');
             }
+            // Saved content names its Environment; the Home gives a new one the id its content was prepared for.
+            const preparedEnvironmentId = randomUUID();
             const prepare = async (kind: string, body: unknown) => {
-                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title: '' }, body: JSON.stringify(body) });
+                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title: '', environmentId: preparedEnvironmentId }, body: JSON.stringify(body) });
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
@@ -1069,6 +1058,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     definition: { from: 'repository', ref: 'main', railpack: { framework: 'staticfile', port: 8080 } },
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
                 } : {
+                    preparedEnvironmentId,
                     ...await prepare(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'MCP native', retainPreviousDeployments: 1,
                         definition: sourceKind === 'repository' ? { kind: 'repository', ref: 'main',
                             compose: { path: 'compose.yaml', profiles: [], services: ['web'] } }
@@ -1145,7 +1135,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 };
                 const current = await readEnvironment();
                 const editedDefinition = JSON.stringify({
-                    services: { web: { image: image.registryReference, environment: { SAVED_ONLY: '1' } } },
+                    services: { web: { image: image.registryReference, environment: { SAVED_ONLY: '1', MOVED_VALUE: '${MOVED_VALUE}' } } },
                 });
                 await saveCompose(current, editedDefinition);
                 const edited = await readEnvironment();
@@ -1186,6 +1176,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 const retained = await readEnvironment();
                 expect(retained.environment.runtimeTargetLinkId).toBe(sourceLink.id);
                 expect(retained.targetLinks).toContainEqual(sourceLink);
+                const saveVariable = async (expectedRevision: number) => expect(await invoke('deployments.bindings.set', { ...address, expectedRevision, remove: [],
+                    set: [{ purpose: 'variable', name: 'MOVED_VALUE', phase: 'runtime', source: { kind: 'value', value: 'kept by the move' } }] })).toMatchObject({ ok: true });
+                await saveVariable(retained.environment.revision);
 
                 // Deploy the saved definition through the normal owner. Its new receipt supplies the
                 // exact pin for a valid Move, including the newly allocated content revision.
@@ -1213,6 +1206,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 const selected = await readEnvironment();
                 expect(selected.environment.runtimeTargetLinkId).toBe(destination.targetLinkId);
                 expect(selected.targetLinks).toContainEqual(servingLink);
+                // The Move's own next step seals the Environment's variables for the destination.
+                await saveVariable(selected.environment.revision);
 
                 const deploymentInputs = Object.fromEntries(await Promise.all(Object.entries(deploy.input).map(async ([field, binding]) =>
                     [field, await resolveWorkflowActionFieldBinding(binding, { inputs: readyInputs,
@@ -1230,7 +1225,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 const movedReceipt = await readStoredReceipt(moved.deploymentId);
                 expect(movedReceipt.sourceIntent).toEqual(serving.sourceIntent);
                 expect(movedReceipt.deployment.targetLinkId).toBe(destination.targetLinkId);
+                expect((await docker.readRuntimeEnvironment('web')).MOVED_VALUE).toBe('kept by the move');
                 const movedEnvironment = await readEnvironment();
+                // The Environment keeps its one value, so deployments from before and after the move both belong to it.
+                const movedContent = await nativeDeploymentArtifacts(home).read(movedEnvironment.environment.contentArtifactId);
+                const movedAnchor = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(String(movedContent?.body))).secretAnchor;
+                for (const receipt of [serving, movedReceipt]) expect(receipt.content)
+                    .toMatchObject({ secretMark: environmentSecretMarkFixture(String(movedAnchor?.value), 'deployment') });
                 expect(movedEnvironment.environment.runtimeTargetLinkId).toBe(destination.targetLinkId);
                 expect(movedEnvironment.targetLinks).toContainEqual(expect.objectContaining({ id: destination.targetLinkId,
                     activeDeploymentId: moved.deploymentId }));
@@ -1643,9 +1644,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             });
             cleanups.push(daemon.close);
             const artifacts = nativeDeploymentArtifacts(home);
+            const preparedEnvironmentId = randomUUID();
             const save = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
                 content: unknown) => {
-                const artifact = await artifacts.create({ header: { kind, title: 'Database copy fixture' }, body: JSON.stringify(content) });
+                const artifact = await artifacts.create({ header: { kind, title: 'Database copy fixture', environmentId: preparedEnvironmentId }, body: JSON.stringify(content) });
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
@@ -1663,6 +1665,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 controllerMachineId: home.machineId, buildMachineId: home.machineId,
+                preparedEnvironmentId,
                 ...await save(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'Billing staging', retainPreviousDeployments: 0,
                     definition: { kind: 'stored', contentRevision: 1, document, profiles: [], services: ['web'],
                         composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` }, bindings: [] }),
@@ -1728,7 +1731,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!preview.ok) throw new Error(`Signed Preview refused: ${preview.errorCode}`);
             const reviewed = DeploymentEnvironmentCreateActionResultV1Schema.parse(preview.result);
             if ('ok' in reviewed) throw new Error(`Signed Preview did not produce a review: ${reviewed.ok ? 'created' : reviewed.error}`);
-            expect(reviewed.review.copy?.included).toContain(`data:${linked.targetLinkId}:createEmpty`);
+            expect(reviewed.review.copy?.included).toContain('data:Database:createEmpty');
             expect(vendorCreates).toEqual([]);
             const prepared = await executor.prepare(create, reviewed.input, context(create));
             const pending = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
@@ -1828,9 +1831,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     actionRequestId: randomUUID(), authority: 'present_user', presentUserConfirmation: { actionId } });
             };
             const invokeAndSettle = async (name: string, input: unknown) => settlePublicApproval(invoke, await invoke(name, input));
+            const preparedEnvironmentId = randomUUID();
             const prepareContent = async (content: unknown, kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
-                | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) => {
-                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title: 'Duplicate fixture' }, body: JSON.stringify(content) });
+                | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, environmentId = preparedEnvironmentId) => {
+                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title: 'Duplicate fixture', environmentId }, body: JSON.stringify(content) });
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
@@ -1858,7 +1862,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const created = await invokeAndSettle('deployments.environments.create', { serverId: home.serverId,
                 projectSourceId: project.source.id, requestKey: randomUUID(), protection: 'nonProduction', purpose: 'standard',
                 deployerMode: 'managers', controllerMachineId: home.machineId, buildMachineId: home.machineId,
-                ...await prepareContent(sourceContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
+                preparedEnvironmentId, ...await prepareContent(sourceContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
                 firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }],
                     ...await prepareContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) } });
             if (!created.ok) throw new Error(`Duplicate source create refused: ${created.errorCode}`);
@@ -1974,7 +1978,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             // by replaying the failed copy's captured configuration.
             const edited = await invokeAndSettle('deployments.environments.update', { serverId: home.serverId,
                 environmentId: incomplete.environment.id, expectedRevision: incomplete.environment.revision,
-                ...await prepareContent({ ...incomplete.content, name: 'Edited after partial copy' }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1) });
+                ...await prepareContent({ ...incomplete.content, name: 'Edited after partial copy' }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, incomplete.environment.id) });
             if (!edited.ok) throw new Error(`Partial duplicate edit refused: ${edited.errorCode}`);
             const editedCopy = await readEnvironment(incomplete.environment.id);
             expect(editedCopy.content.name).toBe('Edited after partial copy');
@@ -2275,8 +2279,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     retention: { kind: 'unused', effect: 'stop' }, wakeOnAcceptedMessage });
             };
             const prepareContent = async (content: unknown, kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
-                | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title = '') => {
-                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title }, body: JSON.stringify(content) });
+                | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title = '', environmentId?: string) => {
+                const artifact = await nativeDeploymentArtifacts(home).create({ header: { kind, title, ...(environmentId ? { environmentId } : {}) }, body: JSON.stringify(content) });
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
@@ -2633,8 +2637,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!editBasis.ok) throw new Error(`Environment admission refused: ${editBasis.error}`);
             const unrelatedEdit = await invoke('deployments.environments.update', { serverId: home.serverId,
                 environmentId: environment.environmentId, expectedRevision: editBasis.environment.revision,
-                ...await prepareContent({ ...environmentContent, bindings: p42Bindings, name: 'Staging renamed', retainPreviousDeployments: 2 },
-                    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'Staging renamed') });
+                patch: { name: 'Staging renamed', retainPreviousDeployments: 2 } });
             expect(unrelatedEdit.ok).toBe(true);
             p42AdditionalObservations.afterNameRetentionEdit = await observeP42Runtime(immutableA);
             // The finite deployment has settled before this native output exists.
@@ -2926,14 +2929,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const unhealthyImages: typeof s0ImagesA = [unhealthyImage, s0ImagesA[1]];
             await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(unhealthyImages));
             git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'Unhealthy candidate');
-            const beforeUnhealthy = await readEnvironment();
             const failedCandidate = await invoke('deployments.deploy', { serverId: home.serverId,
-                environmentId: environment.environmentId, expectedRevision: beforeUnhealthy.environment.revision,
-                targetLinkId: target.targetLinkId, expectedTargetLinkRevision: beforeUnhealthy.target.revision,
-                requestKey: 's0-deploy-unhealthy', ...await prepareContent(DeploymentContentV1Schema.parse({
-                    ...candidateA, images: unhealthyImages,
-                    sourceIntent: { ...candidateA.sourceIntent, sha: git('rev-parse', 'HEAD') },
-                }), DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1) });
+                environmentId: environment.environmentId, targetLinkId: target.targetLinkId, onFailure: 'rollbackAll',
+                requestKey: 's0-deploy-unhealthy', sha: git('rev-parse', 'HEAD') });
             expect.soft(failedCandidate, 'K1 carries the native activation cause through Action settlement').toMatchObject({ ok: false,
                 failureCause: { phase: expect.any(String) },
                 details: { failure: { phase: 'activate', code: expect.any(String) } } });
@@ -2942,15 +2940,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             expect((await readEnvironment()).target.activeDeploymentId).toBe(receiptB.deploymentId);
             expect(await s0Docker.readRunningImageConfig('web')).toBe(s0ImagesB[0].configDigest);
 
-            const beforeRollback = await readEnvironment();
             const rolledBack = await invoke('deployments.rollback', { serverId: home.serverId,
-                environmentId: environment.environmentId, expectedRevision: beforeRollback.environment.revision,
-                targetLinkId: target.targetLinkId, expectedTargetLinkRevision: beforeRollback.target.revision,
-                deploymentId: receiptA.deploymentId, requestKey: 's0-rollback-a',
-                // A supplies immutable source/image provenance, not a stale approval
-                // over the Environment revision from its original deployment.
-                ...await prepareContent({ ...candidateA, sourceIntent: immutableA.content.sourceIntent,
-                    images: immutableA.content.images }, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1) });
+                environmentId: environment.environmentId, deploymentId: receiptA.deploymentId, requestKey: 's0-rollback-a' });
             expect(rolledBack.ok).toBe(true);
             if (!rolledBack.ok) throw new Error(`Rollback refused: ${rolledBack.errorCode}`);
             const rollback = DeploymentReceiptResultV1Schema.parse(rolledBack.result);
@@ -2969,6 +2960,16 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 ref: p42Ref, resourceRevision: 1, expectedValue: p42Secret,
                 initial: p42Initial, unattendedRedeploy: p42Unattended, rollback: await observeP42Runtime(restored),
                 ...p42AdditionalObservations, postDetachLog: p42PostDetachLog });
+            // One value from the first save of the variables on: every secret and deployment above was used with it,
+            // through a push, a changed setting, another save and a rollback, and nobody had to save anything again.
+            const finalContent = await nativeDeploymentArtifacts(home).read(final.environment.contentArtifactId);
+            const { secretAnchor } = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(String(finalContent?.body)));
+            expect(secretAnchor).toMatchObject({ value: expect.any(String), repository: { repository: { nameWithOwner: 's0/app' } } });
+            for (const receipt of [immutableA, deployedReceiptB, restored])
+                expect(receipt.content).toMatchObject({ secretMark: environmentSecretMarkFixture(secretAnchor!.value, 'deployment'),
+                    sourceRepository: { repository: { nameWithOwner: 's0/app' } } });
+            for (const grant of p42Unattended.grants) expect(readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent))
+                .toMatchObject({ secretMark: environmentSecretMarkFixture(secretAnchor!.value, 'grant') });
             expect(offlineMaterialRequests).toBe(0);
             expect(await readManagedAllocation(), 'service observations preserve the later deliberate policy choice')
                 .toMatchObject({ id: managedEnrollment.managedId,
@@ -3235,13 +3236,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     upstream: { state: 'current', latest: templateRef.ref } }] });
             const afterTemplateTarget = afterTemplate.targetLinks.find(link => link.id === templateTarget.id);
             if (!afterTemplateTarget) throw new Error('Template apply lost its runtime link');
-            const templateCandidate = DeploymentContentV1Schema.parse({ sourceIntent: templateDefinition,
-                machines: [home.machineId], buildMachineId: home.machineId, onFailure: 'rollbackAll',
-                images: [s0ImagesA[0], databaseImage], machineResults: [], steps: [] });
             const templateDeployed = await invoke('deployments.deploy', { serverId: home.serverId,
-                environmentId: storedEnvironment.environmentId, expectedRevision: afterTemplate.environment.revision,
-                targetLinkId: afterTemplateTarget.id, expectedTargetLinkRevision: afterTemplateTarget.revision,
-                requestKey: randomUUID(), ...await prepareContent(templateCandidate, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1) });
+                environmentId: storedEnvironment.environmentId, targetLinkId: afterTemplateTarget.id, requestKey: randomUUID() });
             if (!templateDeployed.ok) throw new Error(`Template deploy refused: ${templateDeployed.errorCode}`);
             const templateReceipt = DeploymentReceiptResultV1Schema.parse(templateDeployed.result);
             expect(templateReceipt).toMatchObject({ ok: true, environmentId: storedEnvironment.environmentId, state: 'succeeded' });
@@ -3388,6 +3384,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!promotedRead.ok) throw new Error(`Cancellation receipt read failed: ${promotedRead.errorCode}`);
             const promotedHeader = DeploymentReceiptGetResultV1Schema.parse(promotedRead.result);
             if (!promotedHeader.ok) throw new Error('Cancellation requires the actual receipt revision');
+            const promotedContent = await nativeDeploymentArtifacts(home).read(promotedHeader.deployment.contentArtifactId);
+            const { secretAnchor: promotedTo } = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(defaultedContent.body));
+            expect(JSON.parse(String(promotedContent?.body))).toMatchObject({
+                secretMark: environmentSecretMarkFixture(promotedTo!.value, 'deployment') });
             // A late Cancel against a settled operation is an admitted,
             // idempotent request and preserves its completed result.
             expect(await invoke('deployments.cancel', { serverId: home.serverId,

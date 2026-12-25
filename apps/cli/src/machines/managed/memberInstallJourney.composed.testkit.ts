@@ -55,7 +55,7 @@ export async function runMemberInstallJourney(installRolesReceiver: boolean): Pr
         () => installationBoundary.getStore() ?? readS0Installation(home));
     const keys = nacl.box.keyPair();
     const member = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-    const token = await auth.createToken(member.id, undefined, { kind: 'account', authority: 'present_user',
+    const token = await auth.createToken(member.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user',
         authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
     const warnings = vi.spyOn(logger, 'warn');
     let controller: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
