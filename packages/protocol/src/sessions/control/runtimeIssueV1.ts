@@ -53,6 +53,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state',
   agent_startup_model_reconciliation_failed: 'The selected model could not be applied during startup. Review the model selection, then retry the session.',
   agent_startup_failed: 'Agent startup failed',
+  agent_own_model_unavailable: 'The Agent has no model it can use without a sign-in or a Provider. Sign in to the Agent on its computer, or choose a model from a Provider.',
   agent_cli_update_required: 'The Agent CLI is too old for this Session. Update the Agent CLI, then try again.',
   agent_session_fork_unavailable: 'The requested native session fork is unavailable.',
   plugin_exec_system_tool_resolution_unavailable: 'Agent system-tool executable resolution is unavailable',

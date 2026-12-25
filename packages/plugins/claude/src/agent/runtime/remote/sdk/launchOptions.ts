@@ -49,7 +49,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
             cwd: params.directory, env: params.launchEnv, skills: state.skills, abort: params.abortSignal,
             allowDangerouslySkipPermissions: shouldAllowClaudePermissionBypass(params.launchEnv),
             permissionMode: resolveClaudePermissionModeFromRuntimeMode({ permissionMode: state.permissionMode }),
-            ...(state.modelId ? { model: state.modelId } : {}),
+            ...(state.modelId || params.ownModelAfterProvider ? { model: state.modelId || params.ownModelAfterProvider } : {}),
             ...(state.fallbackModel ? { fallbackModel: state.fallbackModel } : {}),
             ...(state.effort ? { effort: state.effort } : {}),
             extraArgs: [

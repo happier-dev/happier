@@ -2,6 +2,7 @@ import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } fro
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, readNonBlankOpaqueIdentifier, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { isKiloProviderBindingModel } from '../providerBinding/adapter.js';
 import { KILO_ACP_STDERR_RULES, KILO_ACP_TIMEOUTS, KILO_ACP_TOOL_NAME_INFERENCE } from './transport.js';
 
 /** `connectedServiceId` names the one account whose key this process sends; without it no pool is moved. */
@@ -33,6 +34,7 @@ export function projectKiloTerminalEvidence(evidence: AgentAcpTerminalEvidence, 
 
 export const KILO_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
+  isProviderBindingModel: isKiloProviderBindingModel,
   timeouts: KILO_ACP_TIMEOUTS,
   toolNameInference: KILO_ACP_TOOL_NAME_INFERENCE,
   stderrRules: KILO_ACP_STDERR_RULES,

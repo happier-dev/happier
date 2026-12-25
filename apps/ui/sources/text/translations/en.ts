@@ -10754,6 +10754,7 @@ const enSession = {
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
       home_refused_session_request: "Your Home didn’t accept the request to create this session. Happier on your Home and on this machine may be different versions. Update both, then try again.",
       SOURCE_RUNTIME_RELOAD_REQUIRED: 'This machine needs a Happier reload before the step can start',
+      agent_own_model_unavailable: "The agent has no model it can use without a sign-in or a provider. Sign in to the agent on its computer, or choose a model from a provider.",
       agent_session_fork_unavailable: 'The native Session could not fork from this point. Choose another point or start a new Session.',
       agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',

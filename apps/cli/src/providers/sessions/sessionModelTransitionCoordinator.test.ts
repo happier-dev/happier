@@ -3200,6 +3200,35 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
   });
 
+  it.each([
+    ['while it reopens', true],
+    ['with its first answer', false],
+  ] as const)("goes on when the Agent names the model of its own default (%s)", async (_case, whileReopening) => {
+    let running: string | null = 'old';
+    let observe!: (modelId?: string | null) => void;
+    const harness = createHarness({
+      readRuntimeModelId: () => running,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; },
+    });
+    harness.applyRuntime.mockResolvedValueOnce({ status: 'requires_restart' });
+    const answer = (modelId: string) => { running = modelId; observe(modelId); };
+    const send = async (selection: ProviderBoundModelRef) => await harness.coordinator.submit(selection, { source: 'prompt',
+      restartRuntime: { run: async () => { if (whileReopening) answer('vendor/first'); } },
+      runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } });
+    try {
+      expect(await send(native('default'))).toMatchObject({ ok: true });
+      answer('vendor/first');
+      await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget())
+        .toMatchObject({ status: 'applied', target: { selection: native('vendor/first') } }));
+      // The choice stays the default, and another model behind it is no surprise either.
+      answer('vendor/second');
+      await harness.coordinator.reconcileRuntimeModel();
+      expect(harness.coordinator.readActiveTarget().selection).toEqual(native('default'));
+      expect(await send(native('default'))).toMatchObject({ ok: true });
+      expect(await send(provider('pc_work', 'next'))).toMatchObject({ ok: true });
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it('keeps runtime-origin drift visible and fenced without silently restoring the previous model', async () => {
     let runtimeModelId = 'old';
     let notifyRuntimeModelChange: (currentModelId?: string | null) => void = () => {

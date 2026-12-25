@@ -58,6 +58,11 @@ function createOpenCodeProviderKey(input: Readonly<{
   return `happier_${digest}`;
 }
 
+/** A model under this name belonged to one Happier Provider start; OpenCode's own sign-in never has it. */
+export function isOpenCodeProviderBindingKey(providerId: string): boolean {
+  return /^happier_[0-9a-f]{32}$/u.test(providerId);
+}
+
 function sourceBindingKey(input: Readonly<{ bindingKey?: string; connectionId?: string }>): string {
   return input.bindingKey ?? input.connectionId
     ?? (() => { throw new Error('OpenCode provider binding requires a source binding key'); })();

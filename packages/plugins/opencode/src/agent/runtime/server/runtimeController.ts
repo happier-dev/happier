@@ -50,6 +50,7 @@ import {
 import type { OpenCodePromptModel } from './promptConfig.js';
 import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 import { normalizeOpenCodePromptConfigUpdate } from './promptConfig.js';
+import { isOpenCodeProviderBindingKey } from '../../providerBinding/adapter.js';
 import { maybeFailOnOpenCodeRetryStatus } from './retryFailure.js';
 import { createOpenCodeRetryProgress } from './retryProgress.js';
 import { publishOpenCodeProviderSessionId } from './sessionIdentity.js';
@@ -214,6 +215,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let passiveTranscriptProjectionRerunRequested = false;
   let historicalIdentityReconciliationPending = false;
   let promptModel: OpenCodePromptModel | null = null;
+  // V1 takes the model with each message only; this one replaces a Provider's model that the Session still names.
+  let ownModelAfterProvider: OpenCodePromptModel | null = null;
   let promptAgent: string | null = null;
   let modelCatalog: OpenCodeModelCatalogSnapshot = { observedAt: 0, models: null, currentModelId: null };
   let modeCatalog: OpenCodeModeCatalogSnapshot = { observedAt: 0, modes: null, currentModeId: null };
@@ -391,7 +394,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const resolveEffectivePromptModel = async (): Promise<OpenCodePromptModel | null> => {
-    if (promptModel) return promptModel;
+    if (promptModel ?? ownModelAfterProvider) return promptModel ?? ownModelAfterProvider;
     if (params.providerModelId) return normalizeOpenCodePromptConfigUpdate({ modelId: params.providerModelId }).model;
     // Without a pick, the model this Session runs; the configured default only before its first answer.
     if (modelCatalog.currentModelId) return normalizeOpenCodePromptConfigUpdate({ modelId: modelCatalog.currentModelId }).model;
@@ -436,6 +439,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       || readNonBlankOpaqueIdentifier(info.sessionID) !== state.providerSessionId) return false;
     const currentModelId = readNativeModelId(info);
     if (!currentModelId) return false;
+    // Without its Provider this model can't be the running one, only what an earlier start used.
+    if (!params.providerModelId && isOpenCodeProviderBindingKey(String(info.providerID))) return fromHistory;
     // A turn's model is execution history once the live Session exposes its own selection.
     if (selectedNativeVariant !== undefined) return true;
     // A rebound server resumes the transcript with a new private model. Its
@@ -585,6 +590,22 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     } catch {
       params.ctx.logger.warn('[OpenCodeServer] current selection observation failed', { operation: 'current_selection' });
     }
+  };
+
+  /** OpenCode keeps a Session's last model and can't unset it. Without its Provider that model refuses every message. */
+  const leaveProviderModel = async (sessionId: string): Promise<void> => {
+    if (params.providerModelId) return;
+    const saved = await client.sessionReadSelection({ sessionId }).then(selection => selection.model, () => null);
+    if (!saved || !isOpenCodeProviderBindingKey(saved.providerID)) return;
+    const own = await client.defaultModelGet();
+    if (!own) {
+      throw new PluginError({ code: 'agent_own_model_unavailable', retryable: false, effectAttempted: false,
+        message: 'OpenCode has no model it can use without a sign-in or a Provider.',
+        details: { failureCause: { code: 'agent_own_model_unavailable', phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
+    }
+    const { providerID, modelID } = own;
+    await client.sessionSetModel({ sessionId, model: { providerID, modelID } });
+    if (params.dialect !== 'v2') ownModelAfterProvider = { providerID, modelID };
   };
 
   const abortPendingPermissionDecisions = (reason: string): void => {
@@ -2869,6 +2890,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (!state.providerSessionId) {
         throw new Error('OpenCode session open did not produce a provider session id');
       }
+      if (request.kind !== 'create') await leaveProviderModel(state.providerSessionId);
       // A resumed conversation can still hold the ones of an earlier start.
       if (params.startupInstructions || (params.startupInstructions === null && request.kind === 'resume')) {
         await client.sessionSetInstructions({ sessionId: state.providerSessionId, instructions: params.startupInstructions });
@@ -3026,7 +3048,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const perPromptModelId = normalizeString(meta?.modelId);
         const modelForPrompt = perPromptModelId
           ? await resolveRequiredPromptModel(perPromptModelId)
-          : followsNativeSelection ? null : promptModel;
+          : followsNativeSelection ? null : promptModel ?? ownModelAfterProvider;
         // V2 already commits Session controls separately. A prompt must not replay old local choices.
         const agentForPrompt = followsNativeSelection && !params.pinNativeAgent ? null : promptAgent;
         const variantForPrompt = followsNativeSelection ? null : state.promptVariant;

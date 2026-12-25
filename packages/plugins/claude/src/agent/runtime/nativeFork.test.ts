@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
@@ -70,7 +70,8 @@ function createFixture(unified = false, sdkVersion?: string) {
     } as unknown as AgentSessionRuntimeContext; // Host and Claude process ports are the fixture boundaries.
     return runtime.sessions.open(request, context);
   }
-  return { open, launches, processes: sdk.processes, emitSessionHook: sdk.emitSessionHook };
+  const readTerminalArgs = () => vi.mocked(terminal.service.createOrAttachHost).mock.calls[0]?.[0].launch.args;
+  return { open, launches, readTerminalArgs, processes: sdk.processes, emitSessionHook: sdk.emitSessionHook };
 }
 
 function send(runtime: AgentSessionRuntime, turnId: string, text: string) {
@@ -105,6 +106,44 @@ function transcriptBytes(sessionId: string, cwd: string, texts: readonly string[
     return JSON.stringify(row);
   }).join('\n') + '\n';
 }
+
+describe('Claude reopening a conversation without a chosen model', () => {
+  it.each([
+    { name: 'names the default after a Provider answered', lastModel: 'vendor/second', settings: {}, launched: 'default' },
+    { name: "names the person's own default after a Provider answered", lastModel: 'vendor/second', settings: { model: 'sonnet' }, launched: 'sonnet' },
+    { name: "keeps the conversation's own Claude model", lastModel: 'claude-haiku-4-5', settings: { model: 'sonnet' }, launched: null },
+    { name: "keeps a name that the person's own gateway can serve", lastModel: 'vendor/second',
+      settings: { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } }, launched: null },
+  ].flatMap(row => [{ ...row, unified: false }, { ...row, unified: true }]))('$name (terminal: $unified)', async ({ lastModel, settings, launched, unified }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-own-model-'));
+    const project = join(directory, 'project');
+    const configDir = join(directory, 'profile');
+    const sourceId = randomUUID();
+    const transcript = join(getClaudeProjectPath(project, configDir), `${sourceId}.jsonl`);
+    const fixture = createFixture(unified);
+    let runtime: AgentSessionRuntime | undefined;
+    try {
+      await mkdir(project);
+      await mkdir(dirname(transcript), { recursive: true });
+      await writeFile(join(configDir, 'settings.json'), JSON.stringify(settings));
+      await writeFile(transcript, [
+        { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'One' } },
+        { type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { role: 'assistant', model: lastModel, content: [{ type: 'text', text: 'Two' }] } },
+        { type: 'assistant', uuid: 'a2', parentUuid: 'a1', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'Refused' }] } },
+      ].map(row => JSON.stringify({ isSidechain: false, sessionId: sourceId, cwd: project, ...row })).join('\n') + '\n');
+      runtime = await fixture.open({ kind: 'resume', sessionId: 'happier-parent', cwd: project, providerSessionId: sourceId,
+        launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] } });
+      void send(runtime, 'turn', 'Go on');
+      const readArgs = () => unified ? fixture.readTerminalArgs() : fixture.launches[0];
+      await expect.poll(readArgs).toEqual(expect.arrayContaining(['--resume', sourceId]));
+      const args = readArgs()!;
+      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(launched);
+    } finally {
+      await runtime?.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('Claude native conversation fork', () => {
   it('forks a busy parent at its latest point into its own conversation before the child sends a prompt', async () => {

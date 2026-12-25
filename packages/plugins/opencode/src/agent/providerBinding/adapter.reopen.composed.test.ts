@@ -17,6 +17,91 @@ import { createContextFixture } from '../runtime/server/assembly.managedServices
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from './adapter.js';
 import { connectionId, inlineConfig, materializeInput } from './adapter.test-support.js';
 
+/** OpenCode 2.6.7 and 1.19.6 after a restart: the Session keeps its last model, and one that is gone refuses every message. */
+function createServerThatKeepsTheModel(generation: 'v1' | 'v2', saved: { providerID: string; id: string }, own: { providerID: string; id: string } | null) {
+  let model = saved;
+  const used: string[] = [];
+  const v2 = generation === 'v2';
+  const session = '/session/oc-kept';
+  const ctx = createContextFixture({
+    managedServerBaseUrl: 'http://127.0.0.1:49199',
+    managedServerRequest: async request => {
+      const path = request.pathAndQuery.split('?')[0]!.replace(/^\/api/u, '');
+      const sent = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : {};
+      if (path === '/event') {
+        const body = new ReadableStream<Uint8Array>({ start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(v2
+            ? { type: 'server.connected', location: { directory: '/repo' }, data: {} } : { type: 'server.connected', properties: {} })}\n\n`));
+          request.signal?.addEventListener('abort', () => controller.close(), { once: true });
+        } });
+        return { ok: true, status: 200, headers: { 'content-type': 'text/event-stream' }, body };
+      }
+      let data: unknown = [];
+      if (path === '/provider' && !v2) data = { all: [], connected: [] };
+      if (path === session) data = { id: 'oc-kept', model };
+      if (path === '/plugin') data = [{ id: 'models-dev' }];
+      if (path === '/model/default') data = own;
+      if (path === '/config') data = {};
+      if (path === '/config/providers') {
+        data = { providers: own ? [{ id: own.providerID, models: { [own.id]: { id: own.id } } }] : [], default: own ? { [own.providerID]: own.id } : {} };
+      }
+      if (path === `${session}/model`) model = sent.model;
+      if (path === `${session}/message` && request.method === 'GET') {
+        data = [{ info: { id: 'msg_1', role: 'assistant', sessionID: 'oc-kept', providerID: saved.providerID, modelID: saved.id }, parts: [] }];
+      }
+      if (request.method === 'POST' && (path === `${session}/prompt` || path === `${session}/message`)) {
+        if (sent.model) model = { providerID: sent.model.providerID, id: sent.model.modelID };
+        used.push(`${model.providerID}/${model.id}`);
+        data = { id: 'msg_2' };
+      }
+      return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+        body: new Response(JSON.stringify(v2 ? { data } : data)).body };
+    },
+  });
+  return { ctx, used };
+}
+
+describe("leaving a Provider's model for the Agent's own default on managed OpenCode", () => {
+  const { binding } = materializeInput();
+  const key = OPENCODE_PROVIDER_BINDING_ADAPTER_V1.prepare({ agentTargetKey: binding.agentTargetKey, connectionId }).adapterBindingKey!;
+  const reopen = async (generation: 'v1' | 'v2', server: ReturnType<typeof createServerThatKeepsTheModel>, onModels?: (source: AgentSessionModelsSource) => void) =>
+    await createOpenCodeServerRuntimeAssembly({
+      ctx: server.ctx, env: {}, directory: '/repo', happierSessionId: 'happy-own-default', endpoint: { mode: 'managed-spawn' },
+      models: { bind(source) { onModels?.(source); return { dispose() {} }; } },
+      request: { kind: 'resume', providerSessionId: 'oc-kept', sessionId: 'happy-own-default', cwd: '/repo',
+        configuration: { ...projectAgentSessionConfigurationFromMetadataSnapshot({ metadata: {}, model: { value: 'default', updatedAtMs: 1 },
+          mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 } }),
+        options: { opencodeCliGeneration: { value: generation === 'v2' ? 'v2' : 'stable', updatedAtMs: 1 } } } },
+    });
+
+  it.each(['v1', 'v2'] as const)("answers with OpenCode's own default model (%s)", async generation => {
+    const server = createServerThatKeepsTheModel(generation, { providerID: key, id: 'gone' }, { providerID: 'mine', id: 'first' });
+    const reported: (string | null)[] = [];
+    const { runtime } = await reopen(generation, server, source => { source.subscribe(models => reported.push(models.currentModelId)); });
+    try {
+      await runtime.send({ inputIds: ['next'], input: { text: 'Go on.' }, delivery: { kind: 'newTurn', turnId: 'next' } });
+      expect(server.used).toEqual(['mine/first']);
+      expect(reported.filter(id => id?.includes('gone'))).toEqual([]);
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each(['v1', 'v2'] as const)('says that OpenCode has no model of its own (%s)', async generation => {
+    const server = createServerThatKeepsTheModel(generation, { providerID: key, id: 'gone' }, null);
+    await expect(reopen(generation, server)).rejects.toMatchObject({ code: 'agent_own_model_unavailable',
+      message: 'OpenCode has no model it can use without a sign-in or a Provider.',
+      details: { failureCause: { code: 'agent_own_model_unavailable' } } });
+  });
+
+  it.each(['v1', 'v2'] as const)("leaves the person's own model alone (%s)", async generation => {
+    const server = createServerThatKeepsTheModel(generation, { providerID: 'mine', id: 'picked' }, { providerID: 'mine', id: 'first' });
+    const { runtime } = await reopen(generation, server);
+    try {
+      await runtime.send({ inputIds: ['next'], input: { text: 'Go on.' }, delivery: { kind: 'newTurn', turnId: 'next' } });
+      expect(server.used).toEqual(['mine/picked']);
+    } finally { await runtime.dispose(); }
+  });
+});
+
 function createLegacyResponsesContext(onRequest?: (request: ManagedServiceRequest) => void) {
   return createContextFixture({
     managedServerBaseUrl: 'http://127.0.0.1:49199',

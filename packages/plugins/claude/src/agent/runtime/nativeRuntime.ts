@@ -47,6 +47,7 @@ import type {
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
+import { resolveClaudeOwnModelAfterProvider } from './ownModelAfterProvider.js';
 import { projectClaudeImageInputRefusal } from './providerOperations.js';
 import type {
   ClaudeRuntimePromptSendMeta,
@@ -1649,6 +1650,11 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       initialProviderSessionId: input.request.kind === 'resume' ? input.request.checkpointId : null,
       publishSdkMessages: true,
     };
+  const ownModelAfterProvider = await resolveClaudeOwnModelAfterProvider({
+    providerSessionId: ('materializedForkChildProviderSessionId' in scopeOptions
+      ? scopeOptions.materializedForkChildProviderSessionId : scopeOptions.initialProviderSessionId) ?? null,
+    selectedModelId: initialModelId, launchEnv: launchSettings.launchEnv, signal: context.signal,
+  });
   return createClaudeAgentSdkTurnOperations({
     ...scopeOptions,
     ctx: sdkContext,
@@ -1667,6 +1673,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,
     initialModelId,
+    ownModelAfterProvider,
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(providerModel ? { providerModel } : {}),

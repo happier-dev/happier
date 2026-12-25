@@ -38,6 +38,7 @@ import {
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
 } from '../../reasoningEffort.js';
+import { resolveClaudeOwnModelAfterProvider } from '../../ownModelAfterProvider.js';
 import { readClaudeTerminalRuntimeSelection } from './selection.js';
 import { CLAUDE_CODE_MODE_ENV, resolveClaudeCodeModeEligibility } from '../../codeModeEligibility.js';
 
@@ -180,6 +181,10 @@ export async function openClaudeNativeUnifiedTerminalSession(
     ...(input.request.startupInstructions
       ? { startupInstructions: input.request.startupInstructions.instructions } : {}),
     initialModelId,
+    ownModelAfterProvider: await resolveClaudeOwnModelAfterProvider({
+      providerSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null,
+      selectedModelId: initialModelId, launchEnv, signal: input.context.signal,
+    }),
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(input.request.providerBinding

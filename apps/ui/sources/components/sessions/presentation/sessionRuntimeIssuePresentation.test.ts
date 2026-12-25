@@ -362,6 +362,18 @@ describe('closed startup-failure recovery copy', () => {
         expect(presentSessionRuntimeIssue(issue({ code: 'session_model_transition_owner_unproven' })).summary)
             .not.toBe(t('session.modelTransitionFailure.title'));
     });
+    it('says that the Agent has no model of its own, for a refused switch, a Run and a start', async () => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            const cause = t('session.startFailure.cause.agent_own_model_unavailable');
+            const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed'), source: 'agent_session_error',
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'agent_own_model_unavailable' } });
+            expect(presentSessionRuntimeIssue(refused).message, language).toContain(cause);
+            expect(presentSessionRuntimeIssue(refused).message, language).not.toContain(t('session.modelTransitionFailure.cause.apply_failed'));
+            expect(presentSessionRuntimeIssue(refused, { sessionRestart: 'unavailable' }).message, language).toBe(cause);
+            expect(presentSessionStartupFailureCause('agent_own_model_unavailable'), language).toBe(cause);
+        }
+    });
     it('keeps the reason of a refused switch beside the way on when the Team model cannot come back', async () => {
         const code = formatSessionModelTransitionFailureCode('team_account_not_restored');
         for (const language of SUPPORTED_LANGUAGE_CODES) {

@@ -921,6 +921,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     executionRunId?: string;
     abortSignal?: AbortSignal;
     initialModelId?: string | null;
+    /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
+    ownModelAfterProvider?: string | null;
     supportsEffort?: boolean;
     supportsSystemPromptSnapshotOff?: boolean;
     startupInstructions?: string;
@@ -3054,7 +3056,7 @@ export function createClaudeAgentSdkTurnOperations(
                             ...(terminalStartupInstructions?.args ?? []),
                             ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
                             ...buildClaudePluginDirArgs({ hookPluginDir, skills: currentSkills }),
-                            ...(currentModelId ? ['--model', currentModelId] : []),
+                            ...(currentModelId || params.ownModelAfterProvider ? ['--model', currentModelId || params.ownModelAfterProvider!] : []),
                             ...buildClaudeEffortCliArgs({ modelId: currentModelId, effort: currentEffort,
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
                             ...buildClaudePermissionModeArgs(currentPermissionMode),

@@ -257,6 +257,10 @@ function samePublishedActiveFacts(
   return JSON.stringify(project(left)) === JSON.stringify(project(right));
 }
 
+/** The Agent's own default leaves the model to the Agent, so whichever one it then names is the chosen one. */
+const leavesModelToAgent = (selection: ProviderBoundModelRef): boolean =>
+  selection.providerConnectionId === null && selection.modelId === 'default';
+
 function runtimeModelIdReadbackCanProveTarget(
   current: AuthorizedSessionModelTransitionTarget,
   candidate: AuthorizedSessionModelTransitionTarget,
@@ -529,7 +533,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let readbackReconciliationRequested = false;
   let activeFenceEpochId: string | null = null;
   let unsubscribeRuntimeModelChanges: (() => void) | null = null;
-  let expectedRuntimeEffectModelId: string | null = null;
+  let expectedRuntimeEffect: ProviderBoundModelRef | null = null;
   let runtimeObservationRevision = 0;
   let latestRuntimeObservedModelId: string | null = null;
   let latestRuntimeSelectionCommitted = false;
@@ -1634,7 +1638,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       // may have caused.
       proposal.effectStarted = true;
       forwardEffectObservationRevision = runtimeObservationRevision;
-      expectedRuntimeEffectModelId = target.selection.modelId;
+      expectedRuntimeEffect = target.selection;
       let applied: SessionModelTransitionApplyResult = target.policy === 'restart_session' || restart?.required === true
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
@@ -2196,13 +2200,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         } catch (error) {
           await settleThrownProposal(proposal, error);
         }
-        expectedRuntimeEffectModelId = null;
+        expectedRuntimeEffect = null;
         current = null;
         continue;
       }
       readbackReconciliationRequested = false;
       await reconcileFromRuntimeReadback();
-      expectedRuntimeEffectModelId = null;
+      expectedRuntimeEffect = null;
     }
   };
 
@@ -2343,7 +2347,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         && awaitingRuntimeConfirmation === null
         && modelId !== activeTarget.selection.modelId
         && !latestRuntimeSelectionCommitted
-        && modelId !== expectedRuntimeEffectModelId
+        && modelId !== expectedRuntimeEffect?.modelId
+        && !leavesModelToAgent(expectedRuntimeEffect ?? activeTarget.selection)
         && !matchesReconciliationTarget
       ) {
         runtimeObservedDriftModelId = modelId;

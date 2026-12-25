@@ -34,6 +34,11 @@ function providerKey(agentTargetKey: string, sourceKey: string): string {
     .update(agentTargetKey).update('\0').update(sourceKey).digest('hex').slice(0, 32)}`;
 }
 
+/** Kilo keeps the model of a conversation, so it can still name one of these after the Provider is gone. */
+export function isKiloProviderBindingModel(modelId: string): boolean {
+  return /^happier_[0-9a-f]{32}\//u.test(modelId);
+}
+
 function prepare(input: AgentProviderBindingPrepareInput) {
   return { v: 1, materialization: 'spawnEnv',
     adapterBindingKey: providerKey(input.agentTargetKey, bindingKey(input)) } as const;

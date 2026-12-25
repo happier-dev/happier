@@ -2006,6 +2006,21 @@ export class AcpBackend implements CatalogAcpBackend {
     return { ...response, sessions: response.sessions.filter((_session, index) => kept[index]) };
   }
 
+  /** The model the Agent gives a new conversation, or null when it offers none. ACP tells it only by opening one. */
+  async readNewSessionModelId(): Promise<string | null> {
+    const peer = this.connection?.peer;
+    if (!peer) throw new Error('Session not started');
+    const response = await peer.newSession({ cwd: this.options.cwd, mcpServers: [] });
+    if (this.negotiatedSessionCapabilities.closeSession) {
+      await peer.closeSession({ sessionId: response.sessionId }).catch((error: unknown) => {
+        logger.debug('[AcpBackend] Closing the conversation opened for its model failed', error);
+      });
+    }
+    const state = readSessionModelStateFromConfigOptions(response, this.options.modelConfigOptionId)
+      ?? readSessionModelStateFromSessionResponse(response);
+    return state?.availableModels.some(model => model.id === state.currentModelId) ? state.currentModelId : null;
+  }
+
   async closeSession(sessionId: SessionId): Promise<void> {
     await this.runNegotiatedSessionLifecycleOperation('close', sessionId);
   }

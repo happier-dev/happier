@@ -665,10 +665,13 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const resetDate = resetAtMs == null ? null : new Date(resetAtMs);
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
+    // An Agent without a model of its own refuses the switch again after a restart; its cause names the way on.
+    const noOwnModel = modelTransition === 'apply_failed' && issue?.failureCause?.code === 'agent_own_model_unavailable'
+        ? t('session.startFailure.cause.agent_own_model_unavailable') : null;
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
-        ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
+        ? noOwnModel ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
-    const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = cursorBillingCause ?? withoutRestart ?? noOwnModel ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));

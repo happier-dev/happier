@@ -4,6 +4,7 @@ import type { SessionMetadata } from '@happier-dev/agents/session/state/types';
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createModelIntentMetadataCasCandidate, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import type { ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { SessionModelRef, SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -87,13 +88,13 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
     coordinator,
     readMetadata: () => metadata,
     pickElsewhere: (ref: SessionModelRef) => { metadata = save(metadata, ref, Date.now() + 60_000); },
-    refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' = 'refused') => await coordinator.submit(ref, { source: 'prompt',
+    refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' | Error = 'refused') => await coordinator.submit(ref, { source: 'prompt',
       restartRuntime: { getRuntimeLifetimeSignal: () => lifetime.signal, run: async () => {
         whileReopening?.();
         if (outcome === 'unknown') throw new Error('The open Agent did not confirm that it closed');
         closed = true;
         lifetime.abort();
-        throw new Error('The model source refused the connection');
+        throw outcome instanceof Error ? outcome : new Error('The model source refused the connection');
       } },
       runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } }),
   };
@@ -136,6 +137,19 @@ describe('a refused model switch', () => {
       expect(source === 'prompt' ? await session.refuse(native('broken'))
         : await session.coordinator.submit(native('broken'), { source })).toMatchObject({ ok: false, status: 'apply_failed' });
       expect(startOn(session.readMetadata())).toEqual(before);
+    } finally { await session.coordinator.dispose(); }
+  });
+
+  it("keeps the own provider when the Agent has no model of its own to go back to", async () => {
+    const session = runOn(own('pc_work', 'working'));
+    try {
+      expect(await session.refuse(native('default'), undefined, new PluginError({ code: 'agent_own_model_unavailable', retryable: false,
+        message: 'OpenCode has no model it can use without a sign-in or a Provider.', details: { failureCause: {
+          code: 'agent_own_model_unavailable', phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } }))).toMatchObject({ ok: false, status: 'apply_failed',
+        reason: 'OpenCode has no model it can use without a sign-in or a Provider.', failureCause: { code: 'agent_own_model_unavailable' },
+        promptInputRejectedBeforeDispatch: true });
+      expect(session.coordinator.readReplacementPersonalModelSelection()?.ref).toEqual(own('pc_work', 'working'));
+      expect(startOn(session.readMetadata()).ref).toEqual(own('pc_work', 'working'));
     } finally { await session.coordinator.dispose(); }
   });
 

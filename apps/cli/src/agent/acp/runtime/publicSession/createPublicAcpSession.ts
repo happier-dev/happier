@@ -117,6 +117,7 @@ import {
   readSessionModelStateFromSessionResponse,
   readSessionModelStateFromSessionResponseAwaitable,
   resolveAdvertisedSessionConfigOptionIds,
+  resolveSessionModelConfigOption,
 } from '@/agent/acp/sessionSettings/sessionSettingsState';
 
 import { createPublicAcpDiagnostic as diagnostic } from './diagnostic';
@@ -3492,6 +3493,20 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     // An exited Agent has no live controls to update before its held events drain.
     openedModeId = backend.getSessionModeState()?.currentModeId ?? null;
+    const openedModelId = resolveSessionModelConfigOption(
+      backend.getSessionConfigOptionsState() ?? [], options.definition?.modelConfigOptionId,
+    )?.currentValue ?? backend.getSessionModelState()?.currentModelId;
+    if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value
+      && openedModelId && options.definition?.isProviderBindingModel?.(openedModelId) && !backend.isDrainingExitedHolder()) {
+      const ownModelId = await backend.readNewSessionModelId();
+      if (!ownModelId) {
+        const code = 'agent_own_model_unavailable';
+        throw new PluginError({ code, retryable: false, effectAttempted: false,
+          message: 'The Agent has no model it can use without a sign-in or a Provider.',
+          details: { failureCause: { code, phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
+      }
+      await backend.setSessionModel(opened.sessionId, ownModelId);
+    }
     if (initialConfiguration && !backend.isDrainingExitedHolder()) {
       const result = await applyConfigurationControls(
         initialConfiguration,

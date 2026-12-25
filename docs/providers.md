@@ -2167,6 +2167,18 @@ providers, including Muse, as a failed refresh. A ChatGPT-only inventory retains
 its unavailable result. Unbound native launches retain OpenCode's own default
 selection.
 
+A Session that goes from a Provider's model to the Agent's own default reopens
+its native conversation without the Provider. OpenCode, Kilo and Claude keep the
+conversation's last model, so their owners replace it while no model is chosen:
+OpenCode and Kilo recognize the private `happier_<id>` provider key and select the
+model a new conversation gets, and Claude launches with the person's `model`
+setting or `default` when the last answer came from a model without a Claude
+name. A Claude model name offered by a Provider is kept. An Agent without any own
+model refuses with `agent_own_model_unavailable`, which keeps the Session on its
+Provider. Codex continues in a fork; Pi and Grok select their own model
+themselves. While the own default is selected, any model the Agent reports is the
+chosen one and never counts as model drift.
+
 Copilot writes a private temporary providers file, Droid writes private temporary
 custom-model settings referencing a child-only access-token environment value,
 and CodeBuddy supplies its native process configuration through environment

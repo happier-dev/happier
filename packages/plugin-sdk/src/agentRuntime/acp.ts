@@ -387,6 +387,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   nativeChildActivity?: NonNullable<PluginAgentAcpDefinitionV2['nativeChildActivity']>;
   /** Forward explicit unlisted choices for native acceptance/refusal; inherited choices still use the advertised catalog. */
   allowExplicitUnlistedModels?: boolean;
+  /**
+   * Recognizes a model that only a Provider binding offers. When the Agent reopens a conversation with one while
+   * neither a Provider nor a model is chosen, the host selects the model the Agent gives a new conversation.
+   */
+  isProviderBindingModel?(modelId: string): boolean;
   /** Ordered candidates require an advertised Session mode; no match refuses configuration, except that `default` keeps the Agent's own mode. */
   permissionModeMapping?: Readonly<Partial<Record<
     AgentPermissionIntent,

@@ -230,6 +230,8 @@ export type OpenCodeServerClient = Readonly<{
   globalConfigGet(): Promise<Readonly<Record<string, unknown>>>;
   agentsList(): Promise<readonly Readonly<{ id: string; name: string; description?: string; mode?: string; hidden?: boolean }>[]>;
   providersList(): Promise<readonly OpenCodeProviderInventory[]>;
+  /** The model OpenCode gives a Session that has none; null when it has no usable one. */
+  defaultModelGet(): Promise<OpenCodeServerPromptModel | null>;
 }>;
 
 export type OpenCodeServerRequestOperation =
@@ -1210,7 +1212,8 @@ export function createOpenCodeServerClient(input: Readonly<{
         path: `/session/${encodeURIComponent(input.sessionId)}`,
         query: directoryQuery(params.directory),
       });
-      return { agent: normalizeString(asRecord(response)?.agent) || null, model: null };
+      const session = asRecord(response);
+      return { agent: normalizeString(session?.agent) || null, model: readOpenCodeV2ModelRef(session?.model) };
     },
     async sessionSetModel(input) {
       if (!isV2) return;
@@ -1620,6 +1623,25 @@ export function createOpenCodeServerClient(input: Readonly<{
         const mode = normalizeString(record?.mode);
         return id && name ? [{ id, name, ...(description ? { description } : {}), ...(mode ? { mode } : {}), ...(typeof record?.hidden === 'boolean' ? { hidden: record.hidden } : {}) }] : [];
       });
+    },
+    async defaultModelGet() {
+      if (isV2) {
+        const query = await prepareV2CatalogLocation();
+        return readOpenCodeV2ModelRef(readOpenCodeV2Data(await requestJson({
+          fetch: params.fetch, method: 'GET', path: '/api/model/default', query,
+        })));
+      }
+      // V1 has no such route: its configured model, else the first one of its configured or first provider.
+      const query = directoryQuery(params.directory);
+      const config = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config', query }));
+      const inventory = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config/providers', query }));
+      const providers = (Array.isArray(inventory?.providers) ? inventory.providers : []).flatMap(row => asRecord(row) ?? []);
+      const [configuredProvider, ...configuredModel] = normalizeString(config?.model).split('/');
+      if (configuredProvider && configuredModel.length > 0) return { providerID: configuredProvider, modelID: configuredModel.join('/') };
+      const preferred = asRecord(config?.provider);
+      const providerID = readProviderId(providers.find(row => preferred && Object.hasOwn(preferred, readProviderId(row))) ?? providers[0]);
+      const modelID = readNonBlankOpaqueIdentifier(asRecord(inventory?.default)?.[providerID]);
+      return providerID && modelID ? { providerID, modelID } : null;
     },
     async providersList() {
       if (isV2) {

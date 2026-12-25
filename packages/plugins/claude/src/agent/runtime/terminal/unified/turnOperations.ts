@@ -423,6 +423,8 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   startupInstructions?: string;
   providerModel?: AgentSessionProviderBinding['model'];
   initialModelId?: string | null;
+  /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
+  ownModelAfterProvider?: string | null;
   initialEffort?: string | null;
   initialUltracode?: boolean;
   permissionMode: string | null;
@@ -2089,7 +2091,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ...(startupInstructionsFile?.args ?? []),
           ...mcpConfigForSpawn.args,
           ...buildClaudePluginDirArgs({ hookPluginDir: resolvedHookPluginDir, skills: params.skills }),
-          ...(launchModelId ? ['--model', launchModelId] : []),
+          ...(launchModelId || params.ownModelAfterProvider ? ['--model', launchModelId || params.ownModelAfterProvider!] : []),
           ...(launchFallbackModelId ? ['--fallback-model', launchFallbackModelId] : []),
           ...buildClaudeEffortCliArgs({
             modelId: launchModelId,

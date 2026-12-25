@@ -204,6 +204,12 @@ An inherited unlisted startup choice clears to the native default, while an
 already-current model is retained. This does not add a freeform picker or
 another model catalog. It requires matching development host and SDK source.
 
+If your Agent keeps the last model of a conversation and names bound Provider
+models in a recognizable way, add `isProviderBindingModel(modelId)`. When a
+conversation reopens with such a model while neither a Provider nor a model is
+selected, the host selects the model your Agent gives a new conversation. It
+learns that model by opening an empty conversation and closing it again.
+
 Custom preflight callbacks forward the draft's `configOptionOverrides` and
 declared model selector id to `probeDeclaredAcpSessionControls`. The host applies
 standalone overrides to its temporary Session before deriving dependent model
