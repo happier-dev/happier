@@ -1053,7 +1053,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const modelSource = currentProviderModel ? 'provider' as const : 'claude-native' as const;
       const observedAtMs = readClaudeJsonlRowTimestampMs(row)
         ?? (observation.historicalReplay ? undefined : Date.now());
-      if (row.type === 'assistant' && row.message?.usage) {
+      // After /branch, the new log starts with a copy of the conversation. Its replies were counted when they were new.
+      const isForkedCopy = (row as Readonly<Record<string, unknown>>).forkedFrom !== undefined;
+      if (row.type === 'assistant' && row.message?.usage && !isForkedCopy) {
         publishUsageObservation(buildClaudeAssistantUsageObservation({
           nativeRecordId: row.uuid,
           inferenceId: readClaudeProviderIdentityValue(row.message.id),

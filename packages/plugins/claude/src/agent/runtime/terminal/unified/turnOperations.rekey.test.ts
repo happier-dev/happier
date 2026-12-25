@@ -51,4 +51,46 @@ describe('Claude native rekey lifecycle', () => {
       await session.dispose();
     }
   });
+
+  it('observes usage only for new replies when a person branches the running conversation', async () => {
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+    const reply = (id: string, sessionId: string, copy = false) => ({
+      type: 'assistant', uuid: `row-${id}`, sessionId, session_id: 'native-a', timestamp: '2026-01-02T00:00:00.000Z',
+      ...(copy ? { forkedFrom: { sessionId: 'native-a', messageUuid: `row-${id}` } } : {}),
+      message: { id, role: 'assistant', model: 'claude-opus-5', content: [{ type: 'text', text: id }], stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    });
+    // Claude's log files are the external boundary: the branch starts with a copy of the conversation it came from.
+    const logs: Record<string, object[]> = {
+      '/tmp/native-a.jsonl': [reply('first', 'native-a')],
+      '/tmp/native-b.jsonl': [reply('first', 'native-b', true), reply('second', 'native-b')],
+    };
+    vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockImplementation(async input => {
+      for (const row of logs[input.path] ?? []) await input.onLine({ line: JSON.stringify(row) } as Parameters<typeof input.onLine>[0]);
+      return { id: `follow-${input.path}`, drainNow: async () => {}, close: async () => {} };
+    });
+    const operations = createClaudeUnifiedTerminalTurnOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'branch-session',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'branch-session', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const usage: unknown[] = [];
+    session.watch(event => {
+      if (event.kind === 'usage-observed' && event.accounting?.inferenceId) usage.push([event.accounting.nativeSessionId, event.accounting.inferenceId]);
+    });
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook) throw new Error('Native hooks were not bound');
+      await hook('native-a', { hook_event_name: 'SessionStart', session_id: 'native-a', transcript_path: '/tmp/native-a.jsonl', source: 'startup' });
+      await hook('native-b', { hook_event_name: 'SessionStart', session_id: 'native-b', transcript_path: '/tmp/native-b.jsonl', source: 'fork' });
+      expect(usage).toEqual([['native-a', 'first'], ['native-b', 'second']]);
+    } finally {
+      await session.dispose();
+    }
+  });
 });
