@@ -43,11 +43,8 @@ export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorRespon
  * `GET /v2/sessions/:sessionId/follow`. The resource is singular for the
  * authenticated Account; `null` means it made no per-Session choice.
  *
- * `isSessionOwner` is the one extra fact an editor needs to render effective
- * state truthfully: an owner is permanently tracked and Important-eligible with
- * no stored row, so a client that read `follow` alone would show Follow off
- * while the Home still treated them as a tracked recipient. It discloses the
- * caller's own relationship to the Session, never another Account's identity.
+ * The editor receives the caller's own implicit owner relevance and any
+ * effective default rule policy separately from the durable Follow choice.
  * `voiceInitialSnapshotPending` is a content-free settlement fact. It exposes
  * neither the persisted frontier nor acknowledgement authority; it only lets a
  * refreshed editor stop claiming that the initial current snapshot is pending.
@@ -55,6 +52,7 @@ export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorRespon
 export const GetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({
     follow: z.nullable(AccountSessionFollowV1Schema),
     isSessionOwner: z.boolean(),
+    defaultRulePolicy: z.optional(FollowPolicyV1Schema),
     capabilities: AccountSessionFollowCapabilitiesV1Schema,
     voiceInitialSnapshotPending: z.boolean(),
   }));

@@ -10,6 +10,8 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { registerSessionFollowRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionFollowRoutes';
+import { registerSessionAccessGrantRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionAccessGrantRoutes';
+import { registerSessionResponsibilityRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionResponsibilityRoutes';
 import { db } from '../../../../../server/sources/storage/db';
 import { inTx } from '../../../../../server/sources/storage/inTx';
 import { observePendingAccountVoiceFollowInTx } from '../../../../../server/sources/app/session/follow/accountFollowService';
@@ -106,6 +108,93 @@ describe('personal Follow Voice through the mounted editor, HTTP and SQLite', ()
         } finally {
             await screen?.unmount();
             controller.dispose();
+            await app.close();
+        }
+    });
+
+    it('lets a newly responsible person turn off the default and keeps it off on another device after access returns', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const defaultOn = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const defaultOff = await db.account.create({ data: { encryptionMode: 'plain', sessionAutoFollowAssigned: false } });
+        await db.userRelationship.createMany({ data: [defaultOn, defaultOff].map(account => ({
+            fromUserId: owner.id, toUserId: account.id, status: "friend",
+        })) });
+        const source = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const app = createAuthenticatedTestApp();
+        registerSessionFollowRoutes(app);
+        registerSessionAccessGrantRoutes(app);
+        registerSessionResponsibilityRoutes(app);
+        await app.ready();
+        const followUrl = '/v2/sessions/' + source.id + '/follow';
+        const request = async (accountId: string, method: 'GET' | 'PUT' | 'DELETE' | 'POST', url: string, payload?: Record<string, unknown>, status = 200) => {
+            const response = await app.inject({ method, url, headers: { 'x-test-user-id': accountId },
+                ...(payload === undefined ? {} : { payload }) });
+            expect(response.statusCode, response.body).toBe(status);
+            return response.json();
+        };
+        const subject = (accountId: string) => ({ kind: 'account', accountId });
+        const grant = (accountId: string) => request(owner.id, 'POST', '/v2/sessions/access-grants/set', {
+            sessionId: source.id, subject: subject(accountId), accessLevel: 'view', canApprovePermissions: false,
+        });
+        const assign = (accountId: string) => request(owner.id, 'POST', '/v2/sessions/responsibility/set', {
+            sessionId: source.id, responsibleAccountId: accountId,
+        });
+        const makeController = (accountId: string) => createAccountSessionFollowController({ serverId: 'home', sessionId: source.id }, {
+            get: async () => ({ kind: 'ok', value: GetSessionFollowResponseSchema.parse(await request(accountId, 'GET', followUrl)) }),
+            set: async (_target, preferences) => ({ kind: 'ok', value: SetSessionFollowResponseSchema.parse(await request(accountId, 'PUT', followUrl, preferences)) }),
+            remove: async () => ({ kind: 'ok', value: RemoveSessionFollowResponseSchema.parse(await request(accountId, 'DELETE', followUrl)) }),
+        });
+        const active = makeController(defaultOn.id);
+        const inactive = makeController(defaultOff.id);
+        const secondDevice = makeController(defaultOn.id);
+        function Editor({ controller }: { controller: typeof active }) {
+            const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+            return <AccountSessionFollowEditor state={state} voiceReadiness="eligible" archived={false}
+                onEditPolicy={edit => { void controller.editPolicy(edit); }} onSet={next => { void controller.set(next); }}
+                onRemove={() => { void controller.remove(); }} onRetry={() => { void controller.retry(); }} onOpenNotificationSettings={() => {}} />;
+        }
+        let screen: Awaited<ReturnType<typeof renderSettingsView>> | undefined;
+        try {
+            await grant(defaultOff.id);
+            await assign(defaultOff.id);
+            await inactive.refresh();
+            screen = await renderSettingsView(<Editor controller={inactive} />);
+            expect(screen.findByTestId('session-follow-follow')?.props.disabled).toBe(false);
+            expect(screen.findByTestId('session-follow-unfollow')).toBeNull();
+            await screen.unmount();
+            screen = undefined;
+
+            await grant(defaultOn.id);
+            await assign(defaultOn.id);
+            expect(await db.accountSessionFollow.count({ where: { sessionId: source.id } })).toBe(0);
+            await active.refresh();
+            screen = await renderSettingsView(<Editor controller={active} />);
+            expect(screen.findByTestId('session-follow-unfollow')).not.toBeNull();
+            await act(async () => {
+                screen!.findByTestId('session-follow-unfollow')?.props.onPress();
+                await vi.waitFor(() => expect(active.getSnapshot().saving).toBe(false));
+            });
+            await secondDevice.refresh();
+            expect(secondDevice.getSnapshot().projection?.follow).toMatchObject({ following: false });
+            expect(screen.findByTestId('session-follow-follow')?.props.disabled).toBe(false);
+
+            await request(owner.id, 'POST', '/v2/sessions/access-grants/remove', { sessionId: source.id, subject: subject(defaultOn.id) });
+            await request(defaultOn.id, 'GET', followUrl, undefined, 404);
+            await grant(defaultOn.id);
+            await assign(defaultOn.id);
+            await secondDevice.refresh();
+            expect(secondDevice.getSnapshot().projection?.follow).toMatchObject({ following: false });
+            await screen.unmount();
+            screen = await renderSettingsView(<Editor controller={secondDevice} />);
+            expect(screen.findByTestId('session-follow-follow')?.props.disabled).toBe(false);
+            expect(screen.findByTestId('session-follow-unfollow')).toBeNull();
+        } finally {
+            await screen?.unmount();
+            active.dispose();
+            inactive.dispose();
+            secondDevice.dispose();
             await app.close();
         }
     });

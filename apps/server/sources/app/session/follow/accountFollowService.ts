@@ -1,7 +1,7 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SetSessionFollowRequestSchema, SetOtherAccountFollowRequestV1Schema, isOtherAccountFollowMutationSupportedV1,
     ReplaceSessionVoiceInclusionsRequestSchema, type SetSessionFollowRequest, type GetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
 import { compareSessionFollowFrontierProgressV1, encodePersistedSessionFollowFrontierV1, isSessionFollowConsumptionWithinCurrentV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, parsePersistedSessionFollowFrontierV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -244,8 +244,12 @@ async function activeAccount(tx: Tx, accountId: string) {
     return account && isActiveHomeAccountStatus(account.status) ? account : null;
 }
 async function readableSession(tx: Tx, input: Readonly<{ accountId: string; sessionId: string; authentication: SessionAccessAuthentication }>) {
-    if ((await resolveEffectiveSessionAccess(tx, input))?.capabilities.readTranscript !== true) return null;
-    return await tx.session.findUnique({ where: { id: input.sessionId }, select: { accountId: true, archivedAt: true } });
+    const access = await resolveEffectiveSessionAccess(tx, input);
+    if (access?.capabilities.readTranscript !== true) return null;
+    const session = await tx.session.findUnique({
+        where: { id: input.sessionId }, select: { accountId: true, archivedAt: true, responsibleAccountId: true },
+    });
+    return session && { ...session, relationshipKinds: access.relationshipKinds };
 }
 
 /** Source inspection discloses current members anonymously, plus the caller's own membership only. */
@@ -536,17 +540,27 @@ export async function removeOtherAccountFollow(input: Readonly<{
     });
 }
 
-/** Reads only the authenticated Account's personal choice after current Session read admission. */
+/** Reads the authenticated Account's own Follow choice and default after current Session read admission. */
 export async function getAccountSessionFollow(input: Readonly<{ accountId: string; sessionId: string; authentication: SessionAccessAuthentication }>): Promise<AccountFollowResult<GetSessionFollowResponse>> {
     return await captureReadSnapshot<AccountFollowResult<GetSessionFollowResponse>>(async tx => {
-        if (!await activeAccount(tx, input.accountId)) return { ok: false, error: "account_inactive" };
+        const account = await activeAccount(tx, input.accountId);
+        if (!account) return { ok: false, error: "account_inactive" };
         const session = await readableSession(tx, input);
         if (!session) return { ok: false, error: "session_not_found" };
         const key = { accountId: input.accountId, sessionId: input.sessionId };
         const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: key }, select: FOLLOW_SELECT });
+        const defaultRulePolicy = session.archivedAt === null ? projectSessionFollowDefaultPolicyV1({
+            preferences: projectPreferences(account),
+            relationships: projectSessionFollowDefaultRelationshipsV1({
+                responsibleForMe: session.responsibleAccountId === input.accountId,
+                relationshipKinds: session.relationshipKinds,
+            }),
+            hasPersistentFollow: projectSessionFollowFactsV1(row).notificationLevel !== null,
+        }) : undefined;
         return { ok: true, value: {
             follow: row ? projectAccountSessionFollow(row) : null,
             isSessionOwner: session.accountId === input.accountId,
+            ...(defaultRulePolicy ? { defaultRulePolicy } : {}),
             capabilities: { manageFollow: true },
             voiceInitialSnapshotPending: isVoiceInitialSnapshotPending(row),
         } };

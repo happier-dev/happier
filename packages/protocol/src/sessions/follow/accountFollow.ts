@@ -374,25 +374,42 @@ export type SessionFollowDefaultRuleV1 = Readonly<{
   key: SessionAutoFollowTriggerV1; receiver: Readonly<{ kind: 'account' }>; definition: SessionFollowRuleDefinitionV1;
 }>;
 
-/** Built-in personal rules share the authored rule representation, without stored identities or enrollment. */
-export function normalizeSessionFollowDefaultRulesV1(input: Readonly<{
-  serverId: string; preferences: SessionAutoFollowPreferencesV1;
+const SESSION_DEFAULT_FOLLOW_POLICY_V1: FollowPolicyV1 = Object.freeze({ preset: 'important' });
+
+type SessionFollowDefaultRuleFactsV1 = Readonly<{
+  preferences: SessionAutoFollowPreferencesV1;
   relationships: Partial<Readonly<SessionFollowDefaultRelationshipsV1>>;
   hasPersistentFollow?: boolean;
-}>): Readonly<{ rules: readonly SessionFollowDefaultRuleV1[]; pendingKeys: readonly SessionAutoFollowTriggerV1[] }> {
-  const rules: SessionFollowDefaultRuleV1[] = [];
+}>;
+
+function matchSessionFollowDefaultRuleKeysV1(input: SessionFollowDefaultRuleFactsV1) {
+  const matchedKeys: SessionAutoFollowTriggerV1[] = [];
   const pendingKeys: SessionAutoFollowTriggerV1[] = [];
-  if (input.hasPersistentFollow === true) return { rules, pendingKeys };
+  if (input.hasPersistentFollow !== true) {
+    for (const key of SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
+      if (!input.preferences[key] || input.relationships[key] === false) continue;
+      if (input.hasPersistentFollow === undefined || input.relationships[key] === undefined) pendingKeys.push(key);
+      else matchedKeys.push(key);
+    }
+  }
+  return { matchedKeys, pendingKeys };
+}
+
+/** The effective built-in policy for a readable source, without making a stored Follow choice. */
+export function projectSessionFollowDefaultPolicyV1(input: SessionFollowDefaultRuleFactsV1): FollowPolicyV1 | undefined {
+  return matchSessionFollowDefaultRuleKeysV1(input).matchedKeys.length ? SESSION_DEFAULT_FOLLOW_POLICY_V1 : undefined;
+}
+
+/** Built-in personal rules share the authored rule representation, without stored identities or enrollment. */
+export function normalizeSessionFollowDefaultRulesV1(input: SessionFollowDefaultRuleFactsV1 & Readonly<{
+  serverId: string;
+}>): Readonly<{ rules: readonly SessionFollowDefaultRuleV1[]; pendingKeys: readonly SessionAutoFollowTriggerV1[] }> {
+  const { matchedKeys, pendingKeys } = matchSessionFollowDefaultRuleKeysV1(input);
+  if (matchedKeys.length === 0) return { rules: [], pendingKeys };
   const filter = normalizeSessionListFilterV1({ homeServerIds: [input.serverId], show: ['sessions'],
     scope: 'all_accessible', startedBy: ALL_SESSION_LIST_STARTERS_V1 });
-  for (const key of SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
-    if (!input.preferences[key]) continue;
-    if (input.relationships[key] === false) continue;
-    if (input.hasPersistentFollow === undefined || input.relationships[key] === undefined) { pendingKeys.push(key); continue; }
-    if (input.relationships[key]) rules.push({ key, receiver: { kind: 'account' },
-      definition: { v: 1, enabled: true, filter, policy: { preset: 'important' } } });
-  }
-  return { rules, pendingKeys };
+  return { pendingKeys, rules: matchedKeys.map(key => ({ key, receiver: { kind: 'account' },
+    definition: { v: 1, enabled: true, filter, policy: SESSION_DEFAULT_FOLLOW_POLICY_V1 } })) };
 }
 
 /**
@@ -511,25 +528,22 @@ export type AccountSessionFollowEditorStateV1 = Readonly<{
 /**
  * The effective state every Follow editor host renders.
  *
- * It composes the two existing owners — the tracking predicate and the
- * effective-notification resolver — instead of letting a client read the
- * persisted row directly. That is what keeps a Session owner with no explicit
- * row from being shown as "not following" while the Home still treats them as
- * tracked and Important-eligible.
+ * The persisted choice and the Home's read-only default rule policy are separate.
+ * The tracking predicate still keeps the owner relevant independently of delivery.
  */
 export function projectAccountSessionFollowEditorStateV1(params: Readonly<{
   follow: AccountSessionFollowV1 | null;
   isSessionOwner: boolean;
+  defaultRulePolicy?: FollowPolicyV1;
 }>): AccountSessionFollowEditorStateV1 {
   const facts = projectSessionFollowFactsV1(params.follow);
+  const rulePolicy = facts.notificationLevel === null ? params.defaultRulePolicy : undefined;
   return {
-    tracked: isSessionPersonallyTrackedForViewerV1({ isSessionOwner: params.isSessionOwner, followFacts: facts }),
+    tracked: rulePolicy !== undefined || isSessionPersonallyTrackedForViewerV1({ isSessionOwner: params.isSessionOwner, followFacts: facts }),
     suppressed: params.follow?.following === false && params.follow.persistent !== false,
-    notificationLevel: resolveEffectiveSessionFollowNotificationLevelV1({
-      facts,
-      isSessionOwner: params.isSessionOwner,
-    }),
+    notificationLevel: rulePolicy ? projectAccountFollowNotificationLevelV1(rulePolicy)
+      : resolveEffectiveSessionFollowNotificationLevelV1({ facts, isSessionOwner: params.isSessionOwner }),
     includeInVoice: facts.follows && facts.includeInVoice === true,
-    policy: resolveEffectiveAccountFollowPolicyV1({ facts, isSessionOwner: params.isSessionOwner }),
+    policy: rulePolicy ?? resolveEffectiveAccountFollowPolicyV1({ facts, isSessionOwner: params.isSessionOwner }),
   };
 }

@@ -53,15 +53,14 @@ export function projectAccountSessionFollowPolicyEditor(
     snapshot: AccountSessionFollowEditorSnapshot,
     supportedEvents?: readonly FollowEventKindV1[],
 ) {
-    const effective = snapshot.projection ? projectAccountSessionFollowEditorStateV1({
-        follow: snapshot.projection.follow, isSessionOwner: snapshot.projection.isSessionOwner,
-    }) : null;
+    const effective = snapshot.projection ? projectAccountSessionFollowEditorStateV1(snapshot.projection) : null;
     const policy = snapshot.policyDraft ?? effective?.policy ?? null;
     return {
         /** Owner relevance is independent of an active delivery choice. */
         following: effective?.tracked === true,
         suppressed: effective?.suppressed === true,
         deliveryEnabled: effective?.policy != null,
+        includeInVoice: effective?.includeInVoice === true,
         model: policy ? projectFollowPolicyEditorV1(policy, supportedEvents) : null,
         once: snapshot.projection?.follow?.once ?? null,
         hasDraft: snapshot.policyDraft != null,
@@ -182,6 +181,7 @@ export function createAccountSessionFollowController(
             }
             applyMutation({ kind: 'succeeded' }, {
                 projection: {
+                    ...snapshot.projection,
                     follow: result.value.follow,
                     isSessionOwner: snapshot.projection?.isSessionOwner === true,
                     capabilities: { manageFollow: true },
@@ -226,9 +226,7 @@ export function createAccountSessionFollowController(
     }
 
     function currentEditorPolicy(): FollowPolicyV1 {
-        return snapshot.policyDraft ?? (snapshot.projection ? projectAccountSessionFollowEditorStateV1({
-            follow: snapshot.projection.follow, isSessionOwner: snapshot.projection.isSessionOwner,
-        }).policy : null) ?? { preset: 'important' };
+        return snapshot.policyDraft ?? (snapshot.projection ? projectAccountSessionFollowEditorStateV1(snapshot.projection).policy : null) ?? { preset: 'important' };
     }
 
     return {

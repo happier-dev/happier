@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { projectAccountSessionFollowEditorStateV1, type PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
 
 import { HappierDivider, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -79,17 +79,12 @@ export type AccountSessionFollowEditorProps = Readonly<{
 export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProps) {
     const { state } = props;
     const isSessionOwner = state.projection?.isSessionOwner === true;
-    // Effective state, not the raw row: a Session owner with no stored choice is
-    // permanently tracked and Important-eligible at the Home.
-    const effective = state.projection
-        ? projectAccountSessionFollowEditorStateV1({ follow: state.projection.follow, isSessionOwner })
-        : null;
     // The same canonical projection the controller hook exposes, read from this editor's snapshot.
     const editorState = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state), [state]);
     const policyModel = editorState.model;
     const deliveryEnabled = editorState.deliveryEnabled;
     // Voice is read from the canonical editor projection and written as a policy edit.
-    const includeInVoice = effective?.includeInVoice ?? false;
+    const includeInVoice = editorState.includeInVoice;
     const canManage = state.projection?.capabilities.manageFollow === true;
     const canEdit = canManage && !props.archived;
     const disabled = !state.online || state.saving || !canEdit;
