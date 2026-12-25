@@ -9,7 +9,7 @@ import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-service
 
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createOpenCodeAgentRuntime } from './runtime/nativeRuntime.js';
-import { managedServiceHandle } from './runtime/server/assembly.managedServices.testkit.js';
+import { managedServiceHandle, unsetAccountSettings } from './runtime/server/assembly.managedServices.testkit.js';
 
 const home = mkdtempSync(join(tmpdir(), 'happier-opencode-skill-home-'));
 for (const root of ['.config/opencode/skills', '.claude/skills', '.agents/skills']) {
@@ -34,6 +34,7 @@ function context() {
     session: { id: 'skill-delivery-contract', services: {} },
     services: {
       logger: { debug() {}, info() {}, warn() {}, error() {} },
+      settings: unsetAccountSettings,
       connectedAccounts: { getBinding: async () => null, watch(_purpose: string, listener: () => void) { listener(); return { dispose() {} }; } },
       storage: { daemonSession: { get: async (key: string) => store.get(key) ?? null, set: async (key: string, value: unknown) => { store.set(key, value); } } },
       interactions: { askQuestions: async () => ({ status: 'userCancelled' }), requestApproval: async () => ({ status: 'approved' }) },

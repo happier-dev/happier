@@ -17,6 +17,7 @@ import { resolveProviderAttachStartingMode } from '@happier-dev/plugin-sdk/agent
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
+  readOpenCodeAccountChoice,
   resolveOpenCodeBackendMode,
   resolveOpenCodeStart,
   type OpenCodeStart,
@@ -101,6 +102,23 @@ function readOpenCodeSystemToolId(
   return resolveOpenCodeSystemToolId(
     request.configuration?.options.opencodeCliGeneration?.value,
   );
+}
+
+/** A conversation that names no OpenCode version opens on the one its Account chose. */
+async function withOpenCodeAccountCliGeneration<
+  Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+>(request: Request, settings: AgentSessionRuntimeContext['services']['settings']): Promise<Request> {
+  const { configuration } = request;
+  if (configuration?.options.opencodeCliGeneration) return request;
+  const value = await readOpenCodeAccountChoice(settings, account => account.get('opencodeCliGeneration'), null);
+  if (value !== 'stable' && value !== 'v2') return request;
+  // "Stable" names the command Happier launches; a server the person runs is asked which version it is.
+  if (value === 'stable' && resolveOpenCodeBackendMode(readOpenCodeModeSelection(request)) === 'server'
+    && readOpenCodeServerEndpoint({}, { env: request.launchEnvironment?.values, configuration,
+      runtimeDescriptorV1: 'runtimeDescriptorV1' in request ? request.runtimeDescriptorV1 : undefined }).mode === 'external-attach') return request;
+  const unset = { value: null, updatedAtMs: 0 };
+  return { ...request, configuration: { ...(configuration ?? { mode: unset, model: unset, permissionIntent: unset }),
+    options: { ...configuration?.options, opencodeCliGeneration: { value, updatedAtMs: 0 } } } };
 }
 
 function withOpenCodeConfigLaunchEnvironment<
@@ -192,7 +210,7 @@ async function openOpenCodeConversation(
     if (prepared.isInvalidated()) {
       throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
     }
-    const launch = prepared.request;
+    const launch = await withOpenCodeAccountCliGeneration(prepared.request, context.services.settings);
     const mode = resolveOpenCodeBackendMode(readOpenCodeModeSelection(launch));
     const providerConfig = mode === 'acp'
       ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;

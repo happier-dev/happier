@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
+import { unsetAccountSettings } from './server/assembly.managedServices.testkit.js';
 
 describe('OpenCode finite-run admission lifetime', () => {
   it('keeps an admitted run alive through account changes and refuses invalidation before the next open', async () => {
@@ -17,7 +18,7 @@ describe('OpenCode finite-run admission lifetime', () => {
     const open = vi.fn(async () => { notify(); return native; });
     const context = { signal: new AbortController().signal,
       scope: { kind: 'execution_run', executionRunId: 'admitted-run' },
-      executionRun: { id: 'admitted-run', services: {} }, services: { connectedAccounts: {
+      executionRun: { id: 'admitted-run', services: {} }, services: { settings: unsetAccountSettings, connectedAccounts: {
       async getBinding() { if (invalidateBeforeOpen) notify(); return null; },
       async materialize() { throw new Error('No selected account'); },
       watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => unknown) {

@@ -159,8 +159,12 @@ Released OpenCode V2 publishes both the `opencode` and `opencode2` command alias
 Choose **Auto**, **Stable**, or **V2** under **Settings → Agents → OpenCode**:
 
 - **Auto** prefers `opencode` and falls back to `opencode2`.
-- **Stable** requires the `opencode` command. For managed servers, Happier reads that executable's version, so a released 2.x `opencode` still uses V2 behavior.
+- **Stable** requires the `opencode` command. For managed servers, Happier reads that executable's version, so a released 2.x `opencode` still uses V2 behavior. It doesn't apply to a server you run yourself.
 - **V2** prefers `opencode2`, falls back to `opencode`, and uses the V2 server contract. This lets a machine with both aliases select either explicitly.
+
+In 0.3 development, the choice applies whenever a Session or Run opens, also when an Agent, a Workflow or the terminal starts it. In your Session on somebody else's computer, your own choice counts, or **Auto** if your settings can't be read there. A Run you start in somebody else's Session uses **Auto**.
+
+A conversation made with OpenCode 2 can't be opened by version 1. Switch back to **V2** to open it.
 
 ### Managed vs external OpenCode servers
 

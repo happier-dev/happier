@@ -35,6 +35,20 @@ export function resolveOpenCodeBackendMode(input: OpenCodeBackendModeInput): Ope
   return readDecidedOpenCodeBackendMode(input) ?? normalizeOpenCodeBackendMode(input.accountSettings?.opencodeBackendMode);
 }
 
+/** An unreadable choice refuses instead of guessing; without an Account of its own to ask, the declared default applies. */
+export async function readOpenCodeAccountChoice<Choice>(
+  settings: Pick<SettingsService, 'forScope'>,
+  read: (account: ScopedSettingsService) => Promise<Choice>,
+  withoutAccount: Choice,
+): Promise<Choice> {
+  try {
+    return await read(settings.forScope({ kind: 'account' }));
+  } catch (error) {
+    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return withoutAccount;
+    throw error;
+  }
+}
+
 /** The address the Account saved for this Home, as New session sends it. */
 async function readOpenCodeHomeServerBaseUrl(
   account: ScopedSettingsService,
@@ -48,7 +62,7 @@ async function readOpenCodeHomeServerBaseUrl(
 
 export type OpenCodeStart = Readonly<{ backendMode: OpenCodeBackendMode; serverBaseUrl?: string }>;
 
-/** A start that names no mode follows the Account's choices; an unreadable choice refuses the start instead of guessing. */
+/** A start that names no mode follows the Account's choices. */
 export async function resolveOpenCodeStart(
   input: OpenCodeBackendModeInput,
   context: Readonly<{
@@ -60,17 +74,12 @@ export async function resolveOpenCodeStart(
 ): Promise<OpenCodeStart> {
   const decided = readDecidedOpenCodeBackendMode(input);
   if (decided) return { backendMode: decided };
-  try {
-    const account = context.settings.forScope({ kind: 'account' });
+  return await readOpenCodeAccountChoice(context.settings, async account => {
     const backendMode = normalizeOpenCodeBackendMode(await account.get('opencodeBackendMode'));
     const serverBaseUrl = backendMode === 'server' && !context.needsManagedServer
       ? await readOpenCodeHomeServerBaseUrl(account, context.homeServerIds) : null;
     return { backendMode, ...(serverBaseUrl ? { serverBaseUrl } : {}) };
-  } catch (error) {
-    // This start has no Account of its own to ask, so the declared default applies.
-    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return { backendMode: 'server' };
-    throw error;
-  }
+  }, { backendMode: 'server' });
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

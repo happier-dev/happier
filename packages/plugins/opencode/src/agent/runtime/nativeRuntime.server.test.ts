@@ -33,6 +33,7 @@ vi.mock('./server/nativeConversation.js', () => ({
 }));
 
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
+import { unsetAccountSettings } from './server/assembly.managedServices.testkit.js';
 
 function createSession(): AgentSessionRuntime {
   return {
@@ -169,7 +170,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     const context = {
       scope: { kind: 'execution_run' as const, executionRunId: request.runId },
       executionRun: { id: request.runId, services: {} },
-      services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
@@ -237,7 +238,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       protocols: {
         acp: { open: openAcp },
       },
-      services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
     } as unknown as AgentSessionRuntimeContext;
 
     const opened = await runtime.sessions.open(request, context);
@@ -285,6 +286,40 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerSession).not.toHaveBeenCalled();
   });
 
+  it('opens a conversation on the OpenCode version its Account chose, and stops when that choice cannot be read', async () => {
+    const open = async (read: () => Promise<unknown>, options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = {}) => {
+      const openAcp = vi.fn(async (_request: AgentSessionOpenRequest, _options: unknown) => createSession());
+      const runtime = createOpenCodeAgentRuntime({
+        plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+        agent: { id: 'opencode' },
+        signal: new AbortController().signal,
+      });
+      await runtime.sessions.open({ kind: 'create', sessionId: 'happier-version', cwd: '/repo',
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 },
+          options: { opencodeBackendMode: { value: 'acp', updatedAtMs: 1 }, ...options } } }, {
+        protocols: { acp: { open: openAcp } },
+        services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts, settings: { forScope: () => ({ get: read }) } },
+      } as unknown as AgentSessionRuntimeContext);
+      return openAcp.mock.calls[0]?.[1];
+    };
+    const on = (id: string) => ({ transport: { executable: { kind: 'systemTool', id } } });
+    await expect(open(async () => 'v2')).resolves.toMatchObject(on('opencode-cli-v2'));
+    await expect(open(async () => 'auto')).resolves.toMatchObject(on('opencode-cli'));
+    await expect(open(async () => 'v2', { opencodeCliGeneration: { value: 'stable', updatedAtMs: 1 } })).resolves.toMatchObject(on('opencode-cli-stable'));
+    const refuse = (code: string) => async () => { throw new PluginError({ code, message: code }); };
+    await expect(open(refuse('plugin_settings_scope_unavailable'))).resolves.toMatchObject(on('opencode-cli'));
+    await expect(open(refuse('plugin_settings_persistence_unavailable'))).rejects.toMatchObject({ code: 'plugin_settings_persistence_unavailable' });
+    // "Stable" picks the command Happier launches. A server the person runs is asked which version it is; "V2" can still be required of it.
+    const own = async (choice: string) => {
+      openOpenCodeServerSession.mockReset().mockResolvedValue(createSession());
+      await open(async () => choice, { opencodeBackendMode: { value: 'server', updatedAtMs: 1 }, opencodeServerBaseUrl: { value: 'http://127.0.0.1:4096', updatedAtMs: 1 } });
+      return openOpenCodeServerSession.mock.calls[0]?.[0]?.configuration?.options.opencodeCliGeneration?.value;
+    };
+    await expect(own('stable')).resolves.toBeUndefined();
+    await expect(own('v2')).resolves.toBe('v2');
+  });
+
   it('preserves the host-prepared Provider config in the ACP launch environment', async () => {
     const configContent = '{"model":"happier_test/gateway-model"}';
 
@@ -329,7 +364,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
 
     await expect(runtime.sessions.open(request, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: connectedAccounts.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: connectedAccounts.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({
       send: session.send,
     });
@@ -366,7 +401,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create', sessionId: 'happier-acp-reject', cwd: '/repo', configuration: explicitNativeConfiguration(),
       launchEnvironment: { values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', ...(own ? { OPENCODE_CONFIG_CONTENT: own } : {}) }, unset: [] },
     }, {
-      protocols: { acp: { open: openAcp } }, services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+      protocols: { acp: { open: openAcp } }, services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
     } as unknown as AgentSessionRuntimeContext);
     const [opened, options] = openAcp.mock.calls[0]!;
     expect(JSON.parse(opened.launchEnvironment!.values.OPENCODE_CONFIG_CONTENT!).experimental).toEqual({ continue_loop_on_deny: continues });
@@ -413,7 +448,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
 
     await runtime.sessions.open(request, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
       signal,
     } as unknown as AgentSessionRuntimeContext);
 
@@ -476,7 +511,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext)).rejects.toThrow('invalidated before opening');
 
     expect(harness.connectedAccounts.materialize).toHaveBeenCalledWith(
@@ -525,7 +560,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext);
 
     expect(openAcp).toHaveBeenCalledTimes(1);
@@ -588,7 +623,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         unset: [],
       },
     }, {
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
       workState: { publish: vi.fn() },
     } as unknown as AgentSessionRuntimeContext);
 
@@ -664,7 +699,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({
       code: 'plugin_connected_account_claude_subscription_environment_request_unsupported',
     });
@@ -712,7 +747,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         unset: [],
       },
     }, {
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
       workState: { publish: vi.fn() },
     } as unknown as AgentSessionRuntimeContext);
 
@@ -775,7 +810,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext)).rejects.toThrow(/materialization/i);
 
     expect(harness.connectedAccounts.materialize).toHaveBeenCalledWith(
@@ -824,7 +859,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext);
 
     expect(harness.connectedAccounts.watch.mock.calls.map(([purpose]) => purpose)).toEqual(
@@ -866,7 +901,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       },
     }, {
       protocols: { acp: { open: openAcp } },
-      services: { connectedAccounts: harness.connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext);
 
     expect(harness.connectedAccounts.watch).toHaveBeenCalledTimes(OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES.length);
@@ -920,7 +955,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         unset: [],
       },
     }, {
-      services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
       workState: { publish: vi.fn() },
     } as unknown as AgentSessionRuntimeContext);
     const activeContext = {
@@ -1029,7 +1064,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         signal: new AbortController().signal,
       });
       const context = {
-        services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+        services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
         workState: { publish: vi.fn() },
       } as unknown as AgentSessionRuntimeContext;
 
@@ -1061,7 +1096,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       signal: new AbortController().signal,
     });
     const context = {
-      services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+      services: { settings: unsetAccountSettings, connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
     } as unknown as AgentSessionRuntimeContext;
     const providerConnectionId = ProviderConnectionIdSchema.parse('pc_opencode');
     const configuration = {

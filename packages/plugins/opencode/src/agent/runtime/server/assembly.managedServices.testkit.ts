@@ -3,6 +3,9 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceHandle, ManagedServiceRequest, ManagedServiceResponse, ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 
+/** An Account that chose nothing for OpenCode. */
+export const unsetAccountSettings = { forScope: () => ({ get: async () => null }) };
+
 export function managedServiceHandle(params: Readonly<{
   baseUrl: string;
   state?: () => ManagedServiceSnapshot['state'];

@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
@@ -15,6 +16,7 @@ import { authorizeResolvedAgentNativeExecLaunchForHost } from '@/plugins/runtime
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../../../../../packages/plugins/opencode/src/agent/auth/services/qualifiedPurposeLaunch';
 import { OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS } from '../../../../../packages/plugins/opencode/src/agent/auth/services/purposes';
+import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { preparePiQualifiedConnectedAccounts } from '../../../../../packages/plugins/pi/src/agent/runtime/qualifiedConnectedAccounts';
 import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from '../../../../../packages/plugins/pi/src/agent/auth/services/qualifiedPurposes';
 
@@ -92,18 +94,17 @@ it.each([
   }
 });
 
-it.each([
-  ["a guest's Session that brought their sign-in", 'guest', { claudeCodeIncludeInNativeHistory: true }],
-  ["a guest's Session whose sign-in opens no settings here", 'withheld', {}],
-  ["a guest's Session whose Account stays closed here", 'closed', {}],
-  ["the owner's own Session", 'owner', { claudeCodeIncludeInNativeHistory: false }],
-] as const)("gives the Agent in %s nobody else's Agent settings", async (_title, person, expected) => {
-  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', false, undefined, createPluginReloadController(), {
+type SettingsPerson = 'guest' | 'withheld' | 'closed' | 'owner';
+
+/** The settings service of an Agent whose guest and whose computer's owner saved different values. */
+async function openAgentSettings(agent: 'claude' | 'opencode', person: SettingsPerson,
+  saved: Readonly<{ guest: Readonly<Record<string, JsonValue>>; owner: Readonly<Record<string, JsonValue>> }>) {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, agent, false, undefined, createPluginReloadController(), {
     // The guest's record at the Home, read with their sign-in, and the one this computer reads with its owner's.
-    readAdditionalHttpResponse: async url => url.endsWith('/v1/account/plugin-settings/happier.agent.claude')
-      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { claudeCodeIncludeInNativeHistory: true } } } } } : undefined,
+    readAdditionalHttpResponse: async url => url.endsWith(`/v1/account/plugin-settings/happier.agent.${agent}`)
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: saved.guest } } } } : undefined,
     pluginRuntimeOptions: { accountSettingsRecordAdapter: { bindOperation: async () => ({
-      readRecord: async () => ({ status: 'present', revision: 1, values: { claudeCodeIncludeInNativeHistory: false } }),
+      readRecord: async () => ({ status: 'present', revision: 1, values: saved.owner }),
       writeRecord: async () => ({ status: 'outcomeUnknown' }) }) } },
   });
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
@@ -119,7 +120,36 @@ it.each([
       if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing PluginServices result');
       return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
     } });
-  expect((await services.settings.forScope({ kind: 'account' }).snapshot()).values).toEqual(expected);
+  return { settings: services.settings, signal: h.signal };
+}
+
+it.each([
+  ["a guest's Session that brought their sign-in", 'guest', { claudeCodeIncludeInNativeHistory: true }],
+  ["a guest's Session whose sign-in opens no settings here", 'withheld', {}],
+  ["a guest's Session whose Account stays closed here", 'closed', {}],
+  ["the owner's own Session", 'owner', { claudeCodeIncludeInNativeHistory: false }],
+] as const)("gives the Agent in %s nobody else's Agent settings", async (_title, person, expected) => {
+  const { settings } = await openAgentSettings('claude', person, {
+    guest: { claudeCodeIncludeInNativeHistory: true }, owner: { claudeCodeIncludeInNativeHistory: false } });
+  expect((await settings.forScope({ kind: 'account' }).snapshot()).values).toEqual(expected);
+});
+
+it.each([
+  ['a guest', 'guest', 'opencode-cli-v2'],
+  ['a guest whose settings stay closed here', 'closed', 'opencode-cli'],
+  ['the owner', 'owner', 'opencode-cli-stable'],
+] as const)('opens a conversation of %s on the OpenCode version that person chose', async (_title, person, executable) => {
+  const { settings, signal } = await openAgentSettings('opencode', person, {
+    guest: { opencodeCliGeneration: 'v2' }, owner: { opencodeCliGeneration: 'stable' } });
+  const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal });
+  // The Agent's own process is the only part replaced.
+  const openAcp = vi.fn(async (_request: unknown, _options: unknown) => ({ send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => {} }));
+  const unset = { value: null, updatedAtMs: 0 };
+  await runtime.sessions?.open({ kind: 'create', sessionId: 'version', cwd: '/repo', configuration: { mode: unset, model: unset, permissionIntent: unset,
+    options: { opencodeBackendMode: { value: 'acp', updatedAtMs: 1 } } } }, { signal, protocols: { acp: { open: openAcp } }, services: { settings,
+    connectedAccounts: { getBinding: async () => null, watch(_purpose: string, listener: (event: unknown) => void) {
+      listener({ kind: 'resync', authorityChanged: false }); return { dispose() {} }; } } } } as unknown as Parameters<NonNullable<typeof runtime.sessions>['open']>[1]);
+  expect(openAcp.mock.calls[0]?.[1]).toMatchObject({ transport: { executable: { kind: 'systemTool', id: executable } } });
 });
 
 it.each([

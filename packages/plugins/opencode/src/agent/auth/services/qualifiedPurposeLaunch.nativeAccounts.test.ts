@@ -16,7 +16,7 @@ import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '../../../../../openai/src/auth
 import { materializeGithubCredential } from '../../../../../scm-github/src/auth/credentialMaterialization.js';
 import { prepareOpenCodeQualifiedConnectedAccounts } from './qualifiedPurposeLaunch.js';
 import { createOpenCodeAgentRuntime } from '../../runtime/nativeRuntime.js';
-import { createContextFixture } from '../../runtime/server/assembly.managedServices.testkit.js';
+import { createContextFixture, unsetAccountSettings } from '../../runtime/server/assembly.managedServices.testkit.js';
 import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from './requestAuth/env.js';
 import { OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID, OPEN_CODE_REQUEST_AUTH_DESCRIPTORS } from './purposes.js';
 
@@ -110,7 +110,7 @@ describe('OpenCode selected native accounts', () => {
       if (scenario === 'session_open_failure' || scenario === 'run_open_failure') {
         const signal = new AbortController().signal;
         // The native ACP process is the external boundary; launch preparation stays real.
-        const native = { ...context, signal, protocols: { acp: {
+        const native = { ...context, services: { ...context.services, settings: unsetAccountSettings }, signal, protocols: { acp: {
           open: async () => { throw primary; }, openExecutionRunConversationV1: async () => { throw primary; },
         } } };
         const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
@@ -169,7 +169,7 @@ describe('OpenCode selected native accounts', () => {
     } });
     const signal = new AbortController().signal;
     const context = { signal, session: { id: 'managed-muse' }, services: {
-      ...f.context.services, exec: boundary.exec, logger: boundary.logger, managedServices: boundary.managedServices,
+      ...f.context.services, settings: unsetAccountSettings, exec: boundary.exec, logger: boundary.logger, managedServices: boundary.managedServices,
       storage: boundary.storage, interactions: { askQuestions: boundary.ui.askQuestions,
         requestApproval: boundary.sessions.current.permissions.requestDecision },
     } } as unknown as AgentRuntimeContext;
@@ -232,7 +232,7 @@ describe('OpenCode selected native accounts', () => {
     const signal = new AbortController().signal;
     // The fake host supplies OS/service transports; every plugin owner stays real.
     const context = { signal, session: { id: 'native-account' }, services: {
-      ...f.context.services, connectedAccounts, exec: boundary.exec, logger: boundary.logger, managedServices: boundary.managedServices,
+      ...f.context.services, settings: unsetAccountSettings, connectedAccounts, exec: boundary.exec, logger: boundary.logger, managedServices: boundary.managedServices,
       storage: boundary.storage, interactions: { askQuestions: boundary.ui.askQuestions,
         requestApproval: boundary.sessions.current.permissions.requestDecision },
     } } as unknown as AgentRuntimeContext;
