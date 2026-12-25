@@ -701,7 +701,7 @@ describe('shared Account workflow run owner', () => {
     { outcome: 'accepted', scope: 'repository', title: 'repo' },
     { outcome: 'accepted', scope: 'changes', title: 'repo · Working tree changes' },
     { outcome: 'accepted', scope: 'changes', title: '#1 · acme/reviews', pullRequest: true },
-  ] as const)('settles a composed Review only when its Workflow admission is definitely $outcome ($title)', async scenario => {
+  ] as const)('keeps a composed Review running only when its Workflow admission was accepted: $outcome ($title)', async scenario => {
     const { outcome, scope, title } = scenario;
     const pullRequestSource = 'pullRequest' in scenario
       ? { kind: 'pullRequest' as const, locator: { providerId: 'github', repository: 'acme/reviews', number: 1 } }
@@ -773,7 +773,7 @@ describe('shared Account workflow run owner', () => {
     if (outcome === 'refused') expect(workflowWrites).toBe(0);
     expect(binding).toBeDefined();
     const record = await records.read(binding!.reviewId);
-    expect(record?.rounds[0]?.state).toBe(outcome === 'refused' ? 'failed' : 'running');
+    expect(record?.rounds[0]?.state).toBe(outcome === 'accepted' ? 'running' : 'failed');
     if (outcome === 'accepted') {
       expect(storageOperations).toEqual(['admit']);
       if (pullRequestSource) {
