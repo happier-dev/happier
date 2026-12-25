@@ -1423,14 +1423,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateNoConnection'
     | 'plugins.channels.surface.bindingCreateNotReadyDescription'
     | 'plugins.channels.surface.bindingCreateNotReadyTitle'
-    | 'plugins.channels.surface.bindingCreatePairingCancel'
-    | 'plugins.channels.surface.bindingCreatePairingChallengeDetails'
     | 'plugins.channels.surface.bindingCreatePairingChallengeTitle'
     | 'plugins.channels.surface.bindingCreatePairingChatConfirmedDescription'
     | 'plugins.channels.surface.bindingCreatePairingChatKnownDescription'
     | 'plugins.channels.surface.bindingCreatePairingChatKnownTitle'
     | 'plugins.channels.surface.bindingCreatePairingClose'
-    | 'plugins.channels.surface.bindingCreatePairingCompleted'
+    | 'plugins.channels.surface.bindingCreatePairingCodeInstruction'
     | 'plugins.channels.surface.bindingCreatePairingCompletedEnabled'
     | 'plugins.channels.surface.bindingCreatePairingCompletedPaused'
     | 'plugins.channels.surface.bindingCreatePairingConfirm'
@@ -1440,8 +1438,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingCopyLink'
     | 'plugins.channels.surface.bindingCreatePairingCopyToken'
     | 'plugins.channels.surface.bindingCreatePairingCountdown'
+    | 'plugins.channels.surface.bindingCreatePairingCreateNew'
     | 'plugins.channels.surface.bindingCreatePairingDescription'
-    | 'plugins.channels.surface.bindingCreatePairingDestination'
     | 'plugins.channels.surface.bindingCreatePairingExpiredDescription'
     | 'plugins.channels.surface.bindingCreatePairingExpiredTitle'
     | 'plugins.channels.surface.bindingCreatePairingExpiresIn'
@@ -1449,6 +1447,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingFinalizing'
     | 'plugins.channels.surface.bindingCreatePairingInvalidDescription'
     | 'plugins.channels.surface.bindingCreatePairingLink'
+    | 'plugins.channels.surface.bindingCreatePairingLinkInstruction'
     | 'plugins.channels.surface.bindingCreatePairingLoadingDescription'
     | 'plugins.channels.surface.bindingCreatePairingLoadingTitle'
     | 'plugins.channels.surface.bindingCreatePairingNewCode'
@@ -1472,6 +1471,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingReviewEnable'
     | 'plugins.channels.surface.bindingCreatePairingRouterGroupDescription'
     | 'plugins.channels.surface.bindingCreatePairingRouterGroupTitle'
+    | 'plugins.channels.surface.bindingCreatePairingScan'
     | 'plugins.channels.surface.bindingCreatePairingSender'
     | 'plugins.channels.surface.bindingCreatePairingSentIn'
     | 'plugins.channels.surface.bindingCreatePairingSentInPrivate'
@@ -1509,10 +1509,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
     | 'plugins.channels.surface.bindingCreatePrivateChatSubtitle'
     | 'plugins.channels.surface.bindingCreateProofChoiceDescription'
-    | 'plugins.channels.surface.bindingCreateProofConnecting'
     | 'plugins.channels.surface.bindingCreateProofDestination'
     | 'plugins.channels.surface.bindingCreateProofDestinationHint'
-    | 'plugins.channels.surface.bindingCreateProofPlace'
     | 'plugins.channels.surface.bindingCreateProofPrivate'
     | 'plugins.channels.surface.bindingCreateProofPrivateHint'
     | 'plugins.channels.surface.bindingCreateProofThread'
@@ -13127,14 +13125,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateNoConnection",
   "plugins.channels.surface.bindingCreateNotReadyDescription",
   "plugins.channels.surface.bindingCreateNotReadyTitle",
-  "plugins.channels.surface.bindingCreatePairingCancel",
-  "plugins.channels.surface.bindingCreatePairingChallengeDetails",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle",
   "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription",
   "plugins.channels.surface.bindingCreatePairingChatKnownDescription",
   "plugins.channels.surface.bindingCreatePairingChatKnownTitle",
   "plugins.channels.surface.bindingCreatePairingClose",
-  "plugins.channels.surface.bindingCreatePairingCompleted",
+  "plugins.channels.surface.bindingCreatePairingCodeInstruction",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled",
   "plugins.channels.surface.bindingCreatePairingCompletedPaused",
   "plugins.channels.surface.bindingCreatePairingConfirm",
@@ -13144,8 +13140,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingCopyLink",
   "plugins.channels.surface.bindingCreatePairingCopyToken",
   "plugins.channels.surface.bindingCreatePairingCountdown",
+  "plugins.channels.surface.bindingCreatePairingCreateNew",
   "plugins.channels.surface.bindingCreatePairingDescription",
-  "plugins.channels.surface.bindingCreatePairingDestination",
   "plugins.channels.surface.bindingCreatePairingExpiredDescription",
   "plugins.channels.surface.bindingCreatePairingExpiredTitle",
   "plugins.channels.surface.bindingCreatePairingExpiresIn",
@@ -13153,6 +13149,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingFinalizing",
   "plugins.channels.surface.bindingCreatePairingInvalidDescription",
   "plugins.channels.surface.bindingCreatePairingLink",
+  "plugins.channels.surface.bindingCreatePairingLinkInstruction",
   "plugins.channels.surface.bindingCreatePairingLoadingDescription",
   "plugins.channels.surface.bindingCreatePairingLoadingTitle",
   "plugins.channels.surface.bindingCreatePairingNewCode",
@@ -13176,6 +13173,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingReviewEnable",
   "plugins.channels.surface.bindingCreatePairingRouterGroupDescription",
   "plugins.channels.surface.bindingCreatePairingRouterGroupTitle",
+  "plugins.channels.surface.bindingCreatePairingScan",
   "plugins.channels.surface.bindingCreatePairingSender",
   "plugins.channels.surface.bindingCreatePairingSentIn",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate",
@@ -13213,10 +13211,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePrivateChatOnly",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle",
   "plugins.channels.surface.bindingCreateProofChoiceDescription",
-  "plugins.channels.surface.bindingCreateProofConnecting",
   "plugins.channels.surface.bindingCreateProofDestination",
   "plugins.channels.surface.bindingCreateProofDestinationHint",
-  "plugins.channels.surface.bindingCreateProofPlace",
   "plugins.channels.surface.bindingCreateProofPrivate",
   "plugins.channels.surface.bindingCreateProofPrivateHint",
   "plugins.channels.surface.bindingCreateProofThread",

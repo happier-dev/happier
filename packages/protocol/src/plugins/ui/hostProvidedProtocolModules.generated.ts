@@ -3730,6 +3730,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/workflowEffectActionIdsV1': () => import('../../workflows/workflowEffectActionIdsV1.js'),
     '@happier-dev/protocol/workflows/workflowEnvironmentNamesV1': () => import('../../workflows/workflowEnvironmentNamesV1.js'),
     '@happier-dev/protocol/workflows/workflowIdsV1': () => import('../../workflows/workflowIdsV1.js'),
+    '@happier-dev/protocol/workflows/workflowInputSessionV1': () => import('../../workflows/workflowInputSessionV1.js'),
     '@happier-dev/protocol/workflows/workflowInvocationIdentityV1': () => import('../../workflows/workflowInvocationIdentityV1.js'),
     '@happier-dev/protocol/workflows/workflowInvocationMembersV1': () => import('../../workflows/workflowInvocationMembersV1.js'),
     '@happier-dev/protocol/workflows/workflowInvocationStructureV1': () => import('../../workflows/workflowInvocationStructureV1.js'),
