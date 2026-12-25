@@ -14,13 +14,36 @@ const exactRead = vi.hoisted(() => vi.fn());
 const readListRows = vi.hoisted(() => vi.fn(async (_addresses: readonly { serverId: string; sessionId: string }[]) => undefined));
 vi.mock('@/sync/sync', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/sync')>(),
-    sync: { ensureSessionVisibleForMessageRoute: exactRead, hydrateSessionListRows: readListRows },
+    sync: { ensureSessionVisibleForMessageRoute: exactRead, hydrateSessionListRows: readListRows, refreshArtifactsByIds: async () => undefined },
 }));
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { storage } = await import('@/sync/domains/state/storage');
 const { useApprovalSessionReading } = await import('./useApprovalSessionReading');
+const { useApprovalReferenceReading } = await import('./approvalReferenceReading');
+
+describe('approval item reference resolution', () => {
+    afterEach(() => standardCleanup());
+
+    it.each([
+        // The kind its Home stores in the clear says what a request to delete it would remove.
+        { kindHint: 'workflow-definition.v1', reads: { text: 'Workflow · Waiting for access', named: false, explained: true } },
+        { kindHint: null, reads: { text: 'locked-item', named: false } },
+    ])('says the kind of an item this Account cannot open: $kindHint', async ({ kindHint, reads }) => {
+        await harness.reset();
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://requester.example',
+            accountId: 'account-1', serverIdentityId: 'srv_requester' });
+        await harness.selectHomes([home]);
+        const scope = { serverId: 'srv_requester', accountId: 'account-1' };
+        storage.setState({ profileScope: scope, settingsScope: scope,
+            artifacts: { 'locked-item': { id: 'locked-item', title: null, header: null, rawHeader: null,
+                storageMode: 'e2ee', kindHint, access: 'edit', isDecrypted: false, headerVersion: 1, createdAt: 1, updatedAt: 1,
+                seq: 1, availability: { kind: 'locked', reason: 'key_not_held' } } } });
+        const hook = await renderHook(() => useApprovalReferenceReading({ kind: 'artifact', id: 'locked-item' }, 'locked-item', home));
+        expect(hook.getCurrent()).toEqual(reads);
+    });
+});
 
 describe('approval session reference resolution', () => {
     beforeEach(async () => {

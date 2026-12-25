@@ -3,6 +3,10 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { classifyArtifactViewKind } from '@/components/artifacts/artifactBrowserModel';
+import { artifactKindLabel } from '@/components/artifacts/artifactKindPresentation';
+import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
+import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { core } from 'zod/mini';
 import { getPreferredLanguage, t } from '@/text';
 import { readMachineDisplayNamesById, storage, useArtifact, useProjectAccountRows } from '@/sync/domains/state/storage';
@@ -139,6 +143,12 @@ function readApprovalArtifactReference(reference: Extract<ApprovalReference, { k
         || kind === 'skill' && artifact.header?.kind === 'prompt_bundle.v2'
             && artifact.header.bundleSchemaId === 'skills.skill_md_v1');
     const title = readable ? artifact.title?.trim() || artifact.header?.title?.trim() : null;
+    // An item this Account can't open still says what it is: the kind its Home stores in the clear.
+    const lockedKind = kind === 'artifact' && artifact?.isDecrypted === false ? readArtifactKindFromHintV1(artifact.kindHint) : null;
+    if (artifact?.isDecrypted === false && lockedKind) {
+        return { text: `${artifactKindLabel(classifyArtifactViewKind({ id, header: { kind: lockedKind } }))} · ${presentLockedArtifact(artifact).title}`,
+            named: false, explained: true };
+    }
     return { text: title || (unavailableWithoutName ? t('common.unavailable') : id), named: Boolean(title),
         ...(title && kind === 'artifact' ? { document: { artifactId: id } } : {}) };
 }
