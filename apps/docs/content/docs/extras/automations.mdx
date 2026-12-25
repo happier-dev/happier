@@ -1646,6 +1646,12 @@ A step that acts on a Session uses the permissions of whoever started the Run.
 The Action keeps its usual approval rules, with no additional approval for
 running it from a Workflow.
 
+When one of your computers starts a scheduled, end-to-end encrypted Workflow
+on a cloud computer, a supported Action set to **Ask** waits for the Run owner.
+Open the Run to see the Action and its inputs, then choose **Allow** or
+**Don’t allow**. Allow runs the step once. Don’t allow ends the Run. Each pass
+through a loop asks again.
+
 In current 0.3 development source, an Action's text field can also hold workflow
 values inside its words, such as `https://example.com/builds?branch=` followed by
 an input, or a sentence that names an earlier step's result. Values are filled in

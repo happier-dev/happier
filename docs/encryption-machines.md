@@ -1204,6 +1204,12 @@ Home decides that once with `canManagedControllerAcquirePresetForRequesterV1`,
 refuses the save, and ends a due Run with
 `placement_preset_managed_by_other_member`. Pressed starts are not affected.
 
+A supported Action step in an own-controller encrypted Run can ask its owner
+to approve the exact invocation. The approved step uses a derived child
+record, the existing Workflow review wake, and the same Run key as its
+parent. The App signs the answer with the Account signing key. The start
+carries the public key the computer uses to verify the answer.
+
 The planned **Held by Happier** option sends scoped arm material to the Home,
 protected by TLS in transit. The server can read this material and seals it with
 its keyring at rest. The Home opens it for the current arm's exact preset, named

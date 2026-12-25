@@ -20,6 +20,7 @@ import { buildWorkflowPlanReviewSeed, deriveWorkflowPlanRunId, readWorkflowPlanR
     validateWorkflowPlanProposal } from '@/sync/domains/workflows/workflowPlanReview';
 import type { WorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { WorkflowFlowView } from '../flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { t } from '@/text';
@@ -76,6 +77,8 @@ export function WorkflowInvocationReview(props: Readonly<{
     const actionApproval = isWorkflowActionApprovalInvocationV1(invocation);
     const approvalFacts = React.useMemo(() => actionApproval
         ? WorkflowActionApprovalFactsV1Schema.safeParse(props.progress.result).data : undefined, [actionApproval, props.progress.result]);
+    const canAnswerActionApproval = approvalFacts !== undefined
+        && props.viewerAccountId === props.run.ownerAccountId && !isTerminalWorkflowRunState(props.run.state);
     // The question's value to read is what the Action would do; the ids around it are bookkeeping.
     const progress = React.useMemo(() => approvalFacts ? { ...props.progress, result: approvalFacts.input } : props.progress, [approvalFacts, props.progress]);
     const waitIdentity = React.useMemo<WorkflowReviewCardProps['waitIdentity']>(() => {
@@ -274,7 +277,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         finally { busy.current = false; if (current() && !awaitingHoldChange.current) setPending(false); }
     };
     const complete = async (choice: WorkflowReviewChoice) => perform(async (current) => {
-        if (actionApproval && (!approvalFacts || props.viewerAccountId !== props.run.ownerAccountId || choice.mode !== 'use_result')) return;
+        if (actionApproval && (!canAnswerActionApproval || choice.mode !== 'use_result')) return;
         if (choice.mode === 'generate' && (!canGenerate || (uncertaintyAcknowledgementRequired
             && props.acknowledgeUncertainPriorEffects?.contentRevision !== choice.expectedContentRevision))) return;
         const result = await workflowRunDetailActions.completeReview({ runId: props.run.id,
@@ -328,7 +331,7 @@ export function WorkflowInvocationReview(props: Readonly<{
             canGenerate={canGenerate} primaryActionPlacement="footer" fillHeight={props.compact} belowResult={props.belowResult}
             pending={pending} problem={error} disabled={!props.confirmed || !props.active || !props.current()}
             readOnly={!props.callerAccess.canEdit || invocation.lifecycle === 'superseded'
-                || (actionApproval && (!approvalFacts || props.viewerAccountId !== props.run.ownerAccountId))
+                || (actionApproval && !canAnswerActionApproval)
                 || (progress.resultContract !== undefined && !contractResult.success)}
             parentPaused={props.run.state === 'paused' || props.run.state === 'pause_requested'}
             machineName={props.machineName} machineReachable={props.machineReachable} />

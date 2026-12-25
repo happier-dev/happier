@@ -148,7 +148,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ actionApproval?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ actionApproval?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -180,8 +180,8 @@ async function harness(options: Readonly<{ actionApproval?: boolean; humanAnswer
     ] }) : definition;
     const projectedResultContract = reviewBlock.kind === 'wait' ? reviewBlock.result : resultContract;
     const origin = { kind: 'direct' as const, ...(options.ownedOrigin ? { originSessionId } : {}) };
-    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, origin, state: options.paused ? 'paused' : 'waiting_for_review', revision: 7, machineId: 'machine-a',
-        availability: { pause: true, cancel: true } });
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, origin, state: options.endedRun ? 'failed' : options.paused ? 'paused' : 'waiting_for_review', revision: 7, machineId: 'machine-a',
+        availability: { pause: !options.endedRun, cancel: !options.endedRun } });
     const acceptedContext = {
         source: { kind: 'inline' as const }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' as const },
         workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
@@ -490,6 +490,13 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             await vi.waitFor(() => expect(h.rows.get(actionApprovalId)?.index.lifecycle).toBe('completed'));
             expect(h.readProgress().result).toEqual({ ...actionApprovalFacts, answer: { decision, revision: '7' } });
         });
+
+    it('shows the scheduled Action details without decision buttons after the Run ends', async () => {
+        const h = await harness({ actionApproval: true, endedRun: true });
+        expect(h.screen.getTextContent()).toContain(actionApprovalFacts.input.serverId);
+        expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+        expect(h.screen.findHostByTestId('workflow-review-stop-wait')).toBeNull();
+    });
 
     it('keeps the scheduled Action waiting when a teammate tries to allow it', async () => {
         const h = await harness({ actionApproval: true, access: 'edit' });
