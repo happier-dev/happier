@@ -14,6 +14,10 @@ test('module diagnosis reuses the component entry graph only when a failure has 
   const witness = fixture.path('entry-loads');
   await mkdir(join(cli, 'src/daemon'), { recursive: true });
   await writeFile(join(cli, 'package.json'), '{"type":"module"}');
+  // The probe takes the loader from the checkout it looks at.
+  await mkdir(fixture.path('packages/cli-common'), { recursive: true });
+  await writeFile(fixture.path('packages/cli-common/registerSourceRuntime.mjs'),
+    `import ${JSON.stringify(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)};`);
   await writeFile(join(cli, 'tsconfig.runtime.json'), '{}');
   await writeFile(join(cli, 'src/daemon/startDaemon.ts'), 'import "./failing-leaf.mjs";');
   await writeFile(leaf, `import {appendFileSync} from 'node:fs';
