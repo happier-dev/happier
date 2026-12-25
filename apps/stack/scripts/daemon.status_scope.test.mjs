@@ -51,7 +51,8 @@ test('daemonStatusSummary uses stack-scoped env for status resolution', async (t
   );
 });
 
-test('daemonStatusSummary falls back to stack state without invoking a source CLI wrapper when its dist is missing', async (t) => {
+for (const dist of ['missing', 'incomplete']) {
+test(`daemonStatusSummary falls back to stack state without a build when its dist is ${dist}`, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-daemon-status-source-dist-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
@@ -70,6 +71,12 @@ test('daemonStatusSummary falls back to stack state without invoking a source CL
     }),
   ]);
   await mkdir(join(repoDir, 'apps', 'cli', 'bin'), { recursive: true });
+  if (dist === 'incomplete') {
+    const distDir = join(repoDir, 'apps', 'cli', 'dist');
+    await mkdir(distDir, { recursive: true });
+    await writeFile(join(distDir, 'part.mjs'), 'export const present = true;\n', 'utf-8');
+    await writeFile(join(distDir, 'index.mjs'), "import { missing } from './part.mjs';\nconsole.log(missing);\n", 'utf-8');
+  }
   await writeFile(
     cliBin,
     [
@@ -98,3 +105,4 @@ test('daemonStatusSummary falls back to stack state without invoking a source CL
   assert.match(status, /Fallback status used because CLI dist entrypoint is missing/);
   assert.equal(existsSync(wrapperMarkerPath), false, 'status must not invoke a source CLI wrapper that can trigger a build');
 });
+}
