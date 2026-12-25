@@ -1,8 +1,10 @@
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
+import type { openRestrictedDaemonSession } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
 import { readKeptScopedSession, type StoppedScopedSession } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
+import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { resolveSessionTransportContextFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { isHeldWorkflowStepSession } from './heldWorkflowStepSession';
@@ -37,12 +39,18 @@ export async function admitEnrolledStepSessionCalls(input: StepSession): Promise
   return true;
 }
 
+type EnrolledStepSession =
+  | Readonly<{ ok: false; reason: 'machine_mismatch' | 'session_unavailable' }>
+  | Readonly<{ ok: true; target: ResolvedSessionTransportTarget;
+      session: NonNullable<Awaited<ReturnType<typeof openRestrictedDaemonSession>>>;
+      authorization: NonNullable<Awaited<ReturnType<typeof signStepSessionCalls>>>['authorization'] }>;
+
 /**
  * Opens the Session a step of the enrolled Run started on this cold computer, through that step's signed start.
  * Undefined for all other credentials: they open Sessions with the person's own sign-in.
  * It takes no Stop signal: its callers check for a Stop next, and take the task back.
  */
-export async function openEnrolledStepSession(input: StepSession) {
+export async function openEnrolledStepSession(input: StepSession): Promise<EnrolledStepSession | undefined> {
   const { credentials, sessionId } = input;
   if (!isEnrolledRunCredentials(credentials)) return undefined;
   const kept = await readEnrolledStepStart(input);

@@ -6,8 +6,9 @@ import { createProviderRuntimeStateStore } from '../runtimeState';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from './presentProviderCliRefusal';
 
 /** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
-type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'model'>
-  & Readonly<{ displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
+type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId'>
+  & Readonly<{ model?: Pick<NonNullable<SessionProviderBindingMetadataV1['model']>, 'id'>;
+    displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
 type FailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
 /** The sentence for a model that the Provider's list, as last loaded on this Machine, doesn't have. */

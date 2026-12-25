@@ -39,7 +39,7 @@ import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
-import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
@@ -84,6 +84,10 @@ type RecoveryActionExecutor = Readonly<{
 
 type WorkflowSessionAuthorizationHeaders = NonNullable<Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders']>;
 
+export type WorkflowAuthorizedSession = Readonly<{
+  target: ResolvedSessionTransportTarget; metadata: Record<string, unknown>; machineId: string;
+}>;
+
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
   sessionCreationTag?: SessionCreationTagV1;
@@ -92,7 +96,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   /** A signed API-token requester reads through its signed Home requests, never a bearer. */
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
-}>) {
+}>): Promise<WorkflowAuthorizedSession | null> {
   const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
   if (enrolled && !enrolled.ok) {
     params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolled.reason,
@@ -137,8 +141,6 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   }
   return { target, metadata, machineId: metadata.machineId };
 }
-
-export type WorkflowAuthorizedSession = NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>;
 
 const verifiedConversationAuthorizations = new WeakMap<
   WorkflowSessionConversation,

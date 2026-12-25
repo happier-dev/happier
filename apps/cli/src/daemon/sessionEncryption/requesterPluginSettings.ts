@@ -52,7 +52,7 @@ const closedAccountSettings: AgentPluginAccountSettingsSource['recordAdapter'] =
 
 /** The person's own Account settings for one plugin; never the Machine Account's in their place. `null` where they stay closed. */
 export function openRequesterAccountSettings(input: Readonly<{
-  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'createPluginSettingsService'> | undefined;
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'createPluginSettingsService'> | null | undefined;
   pluginId: string | undefined;
   source: AgentPluginAccountSettingsSource | null;
   signal?: AbortSignal;

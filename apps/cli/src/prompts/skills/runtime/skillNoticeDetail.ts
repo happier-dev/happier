@@ -35,6 +35,7 @@ const SKILL_NOTICE_DETAIL = {
   skill_rules_changed: 'skill_rules_changed',
   'scope-retired': 'scope_retired',
   loading: 'catalog_loading',
+  failed: 'catalog_failed',
   'account-not-found': 'account_not_found',
   'account-inconsistent': 'account_inconsistent',
   'account-mode-mismatch': 'account_mode_mismatch',

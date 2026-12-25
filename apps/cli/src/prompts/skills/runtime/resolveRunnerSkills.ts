@@ -230,7 +230,7 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
  * the start and stay in memory; one that didn't come is named as unreadable. Their device applied the rules, so what a rule brought
  * stays unless a Run leaves it out. No rule, Project or library of either person is read here.
  */
-async function resolveStartSkills(input: Extract<RunnerSkillsPreparationInput, { run: RunSkillsScope }>, startSkills: StartSkills,
+async function resolveStartSkills(input: RunnerSkillsPreparationInput, startSkills: StartSkills,
   transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
   const agentSkills = resolveAgentSkillsCapability(input.agentId, input.contributes);
   const emptyPlan: SessionSkillPlanV1 = { plan: resolveSkillPlanKindV1({ agentSkills, agentHasActionChannel: input.agentHasActionChannel }),

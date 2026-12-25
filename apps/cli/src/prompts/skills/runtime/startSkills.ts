@@ -13,10 +13,10 @@ export type StartSkills = Readonly<{
   incomplete?: true;
 }>;
 
-export function createStartSkillSource(startSkills: StartSkills): SkillContentSource {
-  return { read: async artifactId => {
+export function createStartSkillSource(startSkills: StartSkills) {
+  return { read: async (artifactId: string) => {
     const skill = startSkills.contents.get(artifactId);
     if (!skill) throw new Error('This Skill did not come with the start');
     return { artifactId, updatedAt: 0, ...readStartSkillArtifactV1(skill) };
-  } };
+  } } satisfies SkillContentSource;
 }

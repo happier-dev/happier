@@ -5973,7 +5973,7 @@ export async function startDaemonSessionControlRuntime(
     }));
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
-  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | undefined): Promise<void> => await (async () => {
+  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined): Promise<void> => await (async () => {
     // Without the person's sign-in only the start their Home signed can read and answer the message.
     if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
       machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId);

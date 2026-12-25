@@ -109,8 +109,8 @@ async function renderSources(input: Context, metadata: Record<string, unknown>,
 }
 
 /** The prompts the requester's start brought: all there is when this Machine can't open their Account. */
-export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks = [], incomplete = false }: Partial<RestrictedStartPromptsV1> = {}): Sources {
-  return { status: 'ready', inheritedBlocks, sessionBlocks, incomplete };
+export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks = [], incomplete }: Partial<RestrictedStartPromptsV1> = {}): Sources {
+  return { status: 'ready', inheritedBlocks, sessionBlocks, incomplete: incomplete === true };
 }
 
 /** Read the placed Session once with its own Account, then render the requested prompt layers. */
