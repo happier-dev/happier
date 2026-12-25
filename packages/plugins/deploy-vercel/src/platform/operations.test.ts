@@ -134,6 +134,17 @@ describe('Vercel internal platform producer', () => {
       expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v13/deployments/dpl_exact?teamId=team_exact']);
     });
 
+  it.each([
+    [{ readyState: 'ERROR', errorCode: 'BUILD_UTILS_SPAWN_1', errorMessage: 'Command "yarn build" exited with 1' }, 'BUILD_UTILS_SPAWN_1'],
+    [{ readyState: 'BLOCKED' }, 'BLOCKED'],
+    [{ readyState: 'READY', target: 'production', aliasError: { code: 'cert_missing', message: 'No certificate' } }, 'cert_missing'],
+  ])('records why Vercel failed a deployment (%j)', async (native, nativeErrorCode) => {
+    const h = boundary([{ body: { id: 'dpl_exact', projectId: project.id, ...native } }]);
+    const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
+    expect(DeploymentTargetRoleResultV1Schema.parse(result)).toMatchObject({ state: 'failed', failureCause: {
+      phase: 'deployment.vercel.observe', errorClass: 'Error', errorCode: 'deployment_failed', httpStatus: null, nativeErrorCode } });
+  });
+
   it('does not replay an ambiguous create and cannot invent an id for recovery', async () => {
     const h = boundary([{ failure: true }]);
     expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))

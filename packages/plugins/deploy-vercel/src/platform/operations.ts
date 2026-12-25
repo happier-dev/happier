@@ -509,7 +509,10 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
     case 'CANCELED': state = 'cancelled'; break;
     default: state = 'outcome_unknown';
   }
+  const reported = record(value.aliasError) ? value.aliasError.code : value.errorCode;
   return { v: 1, state, providerDeploymentId: value.id, observedAtMs: context.now(),
+    ...(state === 'failed' ? { failureCause: { phase: 'deployment.vercel.observe', errorClass: 'Error', errorCode: 'deployment_failed',
+      httpStatus: null, nativeErrorCode: text(reported) ? reported : String(value.readyState) } } : {}),
     ...projectVercelDeploymentAddresses(value, production) };
 }
 
