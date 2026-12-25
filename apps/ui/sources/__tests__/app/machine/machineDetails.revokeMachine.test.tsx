@@ -945,7 +945,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         const screen = await renderMachineSection(React.createElement(MachineSubPageScreen));
         await act(async () => findRemoveMachineButton(screen).onPress());
         await answerNativeReview('machines.remove', 1, true);
-        await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith('common.error', 'machine_not_found'));
+        await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith('common.error', 'machine.notFoundReason'));
         expect(machineState.requests.filter(request => request.path.endsWith('/revoke'))).toEqual([
             expect.objectContaining({ method: 'POST', path: '/v1/machines/machine-1/revoke' }),
         ]);

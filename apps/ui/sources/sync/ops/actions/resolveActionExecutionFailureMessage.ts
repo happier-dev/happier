@@ -652,6 +652,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
     // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
     if (code === 'computer_target_not_available') return t('computerUse.picker.closed');
+    if (code === 'machine_not_found') return t('machine.notFoundReason');
     // A read or run that needs a Machine nobody chose (no Session to run in, and no Machine named).
     if (code === 'machine_not_selected') return t('workflows.page.unavailable.machine_not_selected');
     // A read or run that needs a Session nobody chose (a walkthrough's Narrator choices come from its Session).

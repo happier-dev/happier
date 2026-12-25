@@ -984,6 +984,24 @@ describe('SessionView (direct sessions)', () => {
     });
   }
 
+  function publishTakeoverResult(
+    kind: 'takeover_external_linked' | 'takeover_persisted',
+    status: 'completed' | 'failed' | 'cancelled',
+  ) {
+    const current = canonicalStorage.getState().sessions.s1;
+    if (!current?.metadata) throw new Error('Expected session metadata');
+    canonicalStorage.getState().applySessions([{
+      ...current,
+      metadata: {
+        ...current.metadata,
+        ...(status === 'completed' ? { startedBy: 'terminal' as const } : {}),
+        externalSessionOperationPresentationV1: ExternalSessionOperationSharedPresentationV1Schema.parse({
+          v: 1, operationId: 'operation-1', revision: 2, kind, status, phase: 'finalizing',
+        }),
+      },
+    }]);
+  }
+
   async function renderSessionView(
     wrapSession: (session: React.ReactElement) => React.ReactNode = session => session,
     presentation?: React.ComponentProps<typeof SessionView>['presentation'],
@@ -3329,8 +3347,10 @@ describe('SessionView (direct sessions)', () => {
       action: 'direct',
       targetDirectory: selectedLocalDirectory,
     });
-    (storageState.sessions.s1 as any).metadata.path = remoteProviderDirectory;
-    (storageState.sessions.s1 as any).metadata.machineId = 'machine-remote';
+    storageState.sessions.s1.pendingVersion = 2;
+    storageState.sessions.s1.metadata.version = MINIMUM_CLI_PENDING_QUEUE_V2_VERSION;
+    storageState.sessions.s1.metadata.path = remoteProviderDirectory;
+    storageState.sessions.s1.metadata.machineId = 'machine-remote';
     storageState.machines['machine-1'] = createMachineFixture({
       metadata: { ...createMachineFixture().metadata!, homeDir: localMachineHomeDirectory },
     });
@@ -3343,30 +3363,20 @@ describe('SessionView (direct sessions)', () => {
         source: { kind: 'codexHome', contractVersion: 1 },
       },
     };
-    useCanonicalDraftScope();
-    writeCanonicalSessionDraft({
-      recipient: { kind: 'execution_run', runId: 'run-1' },
-      executionRunRequestedAction: { v: 1, kind: 'send_now' },
+    pendingHttpSpy.mockImplementationOnce(async (_path, input) => {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected Pending enqueue body');
+      const body = input as Readonly<Record<string, unknown>>;
+      return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId } });
     });
     const screen = await renderSessionView();
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
 
     const agentInput = findAgentInput(screen);
-    await act(async () => {
-      agentInput.props.onChangeText('continue this session');
-      agentInput.props.onStructuredInputMentionsChange?.([{
-        kind: 'skill',
-        tokenText: 'continue',
-        start: 0,
-        end: 8,
-        name: 'continue',
-      }]);
-    });
+    await act(async () => { agentInput.props.onChangeText('continue this session'); });
 
-    await act(async () => {
-      await agentInput.props.onSend();
-    });
-    await settleExternalSessionView();
+    let sending: Promise<unknown> | undefined;
+    await act(async () => { sending = agentInput.props.onSend(); });
+    await vi.waitFor(() => expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledTimes(1));
 
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -3401,17 +3411,20 @@ describe('SessionView (direct sessions)', () => {
       },
     });
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
-    expect(readComposerText(findAgentInput(screen))).toBe('continue this session');
-    expect(readCanonicalDraftRecipient()).toEqual({ kind: 'execution_run', runId: 'run-1' });
-    expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
-    expect(readCanonicalDraftMentions()).toEqual([{
-      kind: 'skill',
-      tokenText: 'continue',
-      start: 0,
-      end: 8,
-      name: 'continue',
-    }]);
+    expect(pendingHttpSpy).not.toHaveBeenCalled();
 
+    await act(async () => { publishTakeoverResult('takeover_external_linked', 'completed'); });
+    await act(async () => { await sending; });
+    await waitForHomeGovernance(() => expect(pendingHttpSpy).toHaveBeenCalledExactlyOnceWith(
+      '/v2/sessions/s1/pending',
+      expect.objectContaining({
+        content: { t: 'plain', v: expect.objectContaining({
+          content: expect.objectContaining({ text: 'continue this session' }),
+        }) },
+      }),
+    ));
+    expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+    expect(readComposerText(findAgentInput(screen))).toBe('');
   });
 
   it('keeps the composer draft and emits no input when fresh external status is unavailable', async () => {
@@ -3670,67 +3683,96 @@ describe('SessionView (direct sessions)', () => {
     expect(pendingHttpSpy).not.toHaveBeenCalled();
   });
 
-  it('uses canonical public intent without emitting input when persisting takeover from the send prompt', async () => {
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'persisted',
-      targetDirectory: '/tmp',
-    });
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: false,
-      activity: 'running',
-      canTakeOverDirect: true,
-      canTakeOverPersist: true,
-      canForceStop: true,
-      trustedPid: 123,
-    });
-    (storageState.sessions.s1 as any).metadata.externalSessionV1 = {
-      ...(storageState.sessions.s1 as any).metadata.externalSessionV1,
-      linkedAtMs: 1_000,
-      qualifiedIdentity: {
-        v: 1,
-        agent: { pluginId: 'happier.codex', localId: 'codex' },
-        source: { kind: 'codexHome', contractVersion: 1 },
-      },
-    };
-    const screen = await renderSessionView();
-
-    const agentInput = findAgentInput(screen);
-    await act(async () => {
-      agentInput.props.onChangeText('persist this');
-    });
-
-    await act(async () => {
-      await agentInput.props.onSend();
-    });
-    await settleExternalSessionView();
-
-    expect(machineExternalSessionTakeoverPersistSpy).toHaveBeenCalledWith({
-      request: {
-        v: 1,
-        idempotencyKey: expect.any(String),
-        sessionId: 's1',
-        source: {
-          machineId: 'machine-1',
-          remoteSessionId: 'vendor-session-1',
-          qualifiedIdentity: {
-            v: 1,
-            agent: { pluginId: 'happier.codex', localId: 'codex' },
-            source: { kind: 'codexHome', contractVersion: 1 },
-          },
-          linkGeneration: '1000',
-        },
-        plan: 'takeover',
-        targetStorageMode: 'persisted',
+  it.each(['refused', 'failed', 'cancelled', 'abandoned'] as const)(
+    'uses canonical public intent and restores the draft when persisted takeover is %s',
+    async outcome => {
+      showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
+        action: 'persisted',
         targetDirectory: '/tmp',
-        targetRuntimeMode: 'terminal',
-      },
-    });
-    expect(outboundMessageAckSpy).not.toHaveBeenCalled();
-    expect(readComposerText(findAgentInput(screen))).toBe('persist this');
+      });
+      machineExternalSessionStatusGetSpy.mockResolvedValue({
+        ok: true,
+        machineOnline: true,
+        runnerActive: false,
+        activity: 'running',
+        canTakeOverDirect: true,
+        canTakeOverPersist: true,
+        canForceStop: true,
+        trustedPid: 123,
+      });
+      (storageState.sessions.s1 as any).metadata.externalSessionV1 = {
+        ...(storageState.sessions.s1 as any).metadata.externalSessionV1,
+        linkedAtMs: 1_000,
+        qualifiedIdentity: {
+          v: 1,
+          agent: { pluginId: 'happier.codex', localId: 'codex' },
+          source: { kind: 'codexHome', contractVersion: 1 },
+        },
+      };
+      if (outcome === 'refused') {
+        machineExternalSessionTakeoverPersistSpy.mockResolvedValueOnce(
+          ExternalSessionOperationActionResponseV1Schema.parse({
+            ok: false, error: { code: 'not_allowed', message: 'Takeover not allowed' },
+          }),
+        );
+      }
+      useCanonicalDraftScope();
+      const recipient = { kind: 'execution_run', runId: 'run-1' } as const;
+      const requestedAction = { v: 1, kind: 'send_now' } as const;
+      const mentions = [{ kind: 'skill', tokenText: 'persist', start: 0, end: 7, name: 'persist' }] as const;
+      writeCanonicalSessionDraft({ recipient, executionRunRequestedAction: requestedAction });
+      let screen = await renderSessionView();
 
-  });
+      const agentInput = findAgentInput(screen);
+      await act(async () => {
+        agentInput.props.onChangeText('persist this');
+        agentInput.props.onStructuredInputMentionsChange?.([...mentions]);
+      });
+
+      let sending: Promise<unknown> | undefined;
+      await act(async () => { sending = agentInput.props.onSend(); });
+      await vi.waitFor(() => expect(machineExternalSessionTakeoverPersistSpy).toHaveBeenCalledTimes(1));
+
+      expect(machineExternalSessionTakeoverPersistSpy).toHaveBeenCalledWith({
+        request: {
+          v: 1,
+          idempotencyKey: expect.any(String),
+          sessionId: 's1',
+          source: {
+            machineId: 'machine-1',
+            remoteSessionId: 'vendor-session-1',
+            qualifiedIdentity: {
+              v: 1,
+              agent: { pluginId: 'happier.codex', localId: 'codex' },
+              source: { kind: 'codexHome', contractVersion: 1 },
+            },
+            linkGeneration: '1000',
+          },
+          plan: 'takeover',
+          targetStorageMode: 'persisted',
+          targetDirectory: '/tmp',
+          targetRuntimeMode: 'terminal',
+        },
+      });
+      if (outcome === 'failed' || outcome === 'cancelled') {
+        await act(async () => { publishTakeoverResult('takeover_persisted', outcome); });
+      } else if (outcome === 'abandoned') {
+        await act(async () => { await screen.unmount(); });
+        await act(async () => { await sending; });
+        screen = await renderSessionView();
+        await act(async () => { publishTakeoverResult('takeover_persisted', 'completed'); });
+      }
+      await act(async () => { await sending; });
+      await waitForHomeGovernance(() => {
+        expect(readComposerText(findAgentInput(screen))).toBe('persist this');
+        expect(readCanonicalDraftMentions()).toEqual(mentions);
+        expect(readCanonicalDraftRecipient()).toEqual(recipient);
+        expect(readCanonicalDraftRequestedAction()).toEqual(requestedAction);
+      });
+      expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+      expect(pendingHttpSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps an external-linked Voice composer draft while takeover admission is declined', async () => {
     sendVoiceSessionComposerTextSpy.mockResolvedValueOnce({ ok: true });

@@ -93,7 +93,10 @@ describe('a sent message until its handover', () => {
     it('leaves the box, and a page closed before the handover finds it again with its own identity', () => {
         const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const recipient = { mode: 'manual', recipient: { kind: 'execution_run', runId: 'run-1' } };
+        const requestedAction = { v: 1, kind: 'send_now' };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a',
+            patch: { ...sent, routing: { recipient, executionRunRequestedAction: requestedAction } } });
         const fieldIds = ['composer.text', 'composer.mentions', 'composer.attachments'] as const;
         const currentness = repository.captureSessionDraftCurrentness({ scope, address: sessionAddress, fieldIds });
         expect(repository.holdSubmittedComposerDraft({ scope, address: sessionAddress, currentness, localId: 'sent-1' })).toBe(true);
@@ -107,6 +110,11 @@ describe('a sent message until its handover', () => {
         expect(reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress })).toEqual([]);
         expect(reopened.restoreSubmittedComposerDraft({ scope, address: sessionAddress, currentness })).toBe(true);
         expect(read(reopened)).toEqual(sent);
+        const document = reopened.getSessionDraftSnapshot(scope, sessionAddress)?.document;
+        expect(document?.target).toMatchObject({
+            kind: 'session',
+            routing: { recipient: { value: recipient }, executionRunDelivery: { value: requestedAction } },
+        });
         // The same identity lets a second Send rejoin the message instead of creating another one.
         expect(reopened.captureSessionDraftCurrentness({ scope, address: sessionAddress, fieldIds })).toEqual(currentness);
     });
