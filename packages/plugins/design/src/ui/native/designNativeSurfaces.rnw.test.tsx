@@ -1728,6 +1728,44 @@ describe('Project Design tab (native)', () => {
     }
   });
 
+  it('shows a design system that another place saved to the Project while this tab was open', async () => {
+    const original = respond();
+    const surfaceOf = (current: ProjectSourceV1) => createSurfaceContextFixture({ colorScheme: 'light',
+      accountScope: { serverId: 'home', accountId: 'person' }, target: { ...target, source: { serverId: 'home', source: current } } } as Partial<SurfaceContext>);
+    const alpine = Promise.withResolvers<void>();
+    const view = await mount(renderProject, respond({
+      'artifact.get': async input => {
+        const answer = original('artifact.get', { ...input, artifactId: 'northstar' }) as { artifact: Record<string, unknown> };
+        if (input.artifactId !== 'alpine') return answer;
+        await alpine.promise;
+        return { artifact: { ...answer.artifact, artifactId: 'alpine', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Alpine' } } };
+      },
+    }), { target });
+    expect(view.text()).toContain('Northstar');
+    const saved = { ...source, revision: source.revision + 1, attachments: [{ ...source.attachments[0]!, ref: { kind: 'design_system', serverId: 'home', artifactId: 'alpine' } }] } as ProjectSourceV1;
+    await act(async () => view.page.updateSurface(surfaceOf(saved)));
+    await act(async () => alpine.resolve());
+    await view.settle();
+    expect(view.text()).toContain('Alpine');
+    expect(view.text()).not.toContain('Northstar');
+    const reads = view.calls.length;
+    // What the page already shows, or something older, reads nothing.
+    await act(async () => view.page.updateSurface(surfaceOf({ ...saved, name: 'landing' } as ProjectSourceV1)));
+    await act(async () => view.page.updateSurface(surfaceOf(source as unknown as ProjectSourceV1)));
+    await view.settle();
+    expect(view.text()).toContain('Alpine');
+    expect(view.calls).toHaveLength(reads);
+  });
+
+  it('names a registry item as its preview did', async () => {
+    const view = await mount(renderProject, respond({
+      'artifact.get': input => input.artifactId === 'northstar' ? artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', {
+        ...system, provenance: [{ source: 'https://github.com/example/designs#systems/glassmorphism', revision: 'commit', attributes: ['color'] }],
+      }) : respond()('artifact.get', input),
+    }), { target });
+    expect(view.text()).toContain('Extracted from glassmorphism');
+  });
+
   it('opens the Soul preview, the system flows and linked Works in the Studio with the Project’s short name', async () => {
     const view = await mount(renderProject, respond(), { target });
     await view.press('Open preview');

@@ -34,15 +34,16 @@ export type DesignReference = Readonly<{
 function sourceKindOf(locator: string): DesignSourceKind {
     if (locator.startsWith('workspace:') || locator.startsWith('session:')) return 'repo';
     if (locator.startsWith('computer:')) return 'window';
-    if (locator.startsWith('session-media:')) return 'screenshot';
-    if (/^https?:/u.test(locator)) return 'website';
+    if (locator.startsWith('session-media:') || locator.startsWith('uploaded-screenshot:')) return 'screenshot';
+    // A registry item is `repository#path`; a website is an origin, which has no `#`.
+    if (/^https?:[^#]*$/u.test(locator)) return 'website';
     return 'registry';
 }
 
 function sourceName(locator: string, kind: DesignSourceKind, projectName: string) {
     if (kind === 'repo') return projectName;
     if (kind === 'website') { try { return new URL(locator).host; } catch { return locator; } }
-    if (kind === 'registry') return locator.split('#')[1]?.split('/').filter(Boolean).at(-1) ?? locator;
+    if (kind === 'registry') return locator.split(/[#/]/u).filter(Boolean).at(-1) ?? locator;
     return kind === 'window' ? say('plugins.design.ui.appWindow', 'App window') : say('plugins.design.ui.screenshots', 'Screenshots');
 }
 

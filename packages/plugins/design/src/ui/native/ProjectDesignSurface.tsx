@@ -601,6 +601,7 @@ export function ProjectDesignPage({
   const [source, setSource] = useState<ProjectSourceV1 | undefined>(
     target.source?.serverId === serverId ? target.source?.source : undefined,
   );
+  const shownSource = useRef(source);
   const [canManage, setCanManage] = useState(false);
   const [preferences, setPreferences] = useState<Preferences>({});
   const [breakpointMessage, setBreakpointMessage] = useState<string>();
@@ -701,6 +702,21 @@ export function ProjectDesignPage({
     [execute, project.name, project.checkout],
   );
 
+  /** Shows the newest Project Source: this page's own read, its own change, or one the App was told about. */
+  const showSource = useCallback((next: ProjectSourceV1) => {
+    const shown = shownSource.current;
+    if (shown?.id === next.id && next.revision < shown.revision) return;
+    shownSource.current = next;
+    setSource(next);
+    if (shown && !systemAttachmentChanged(shown, next)) return;
+    setRefresh({ state: 'idle' });
+    void loadSystem(next);
+  }, [loadSystem]);
+  const pushedSource = target.source?.serverId === serverId ? target.source?.source : undefined;
+  useEffect(() => {
+    if (pushedSource && pushedSource !== shownSource.current) showSource(pushedSource);
+  }, [pushedSource, showSource]);
+
   useEffect(() => {
     const lifetime = new AbortController();
     const loadSource = async () => {
@@ -716,10 +732,7 @@ export function ProjectDesignPage({
       } | null;
       if (lifetime.signal.aborted) return;
       setCanManage(read?.ok === true && read.canManage === true);
-      if (read?.ok && read.source) {
-        setSource(read.source);
-        if (systemAttachmentChanged(source, read.source)) void loadSystem(read.source);
-      }
+      if (read?.ok && read.source) showSource(read.source);
     };
     void hostApi.executeAction(DESIGN_ACTION_IDS.settings, {}).then(
       (result) => {
@@ -759,10 +772,7 @@ export function ProjectDesignPage({
         if (result.error === 'source_conflict') {
           setBreakpointUndo(undefined);
           if (result.current) {
-            setSource(result.current);
-            if (systemAttachmentChanged(source, result.current)) {
-              void loadSystem(result.current);
-            }
+            showSource(result.current);
             setBreakpointMessage(say('plugins.design.ui.thisProjectChangedReviewIts', 'This Project changed. Review its current breakpoints before editing again.'));
           } else {
             setBreakpointMessage(say('plugins.design.ui.thisProjectChangedReloadThe', 'This Project changed. Reload the page to edit its breakpoints.'));
@@ -785,7 +795,7 @@ export function ProjectDesignPage({
         setBreakpointMessage(messages[result.error]);
         return;
       }
-      setSource(result.source);
+      showSource(result.source);
       setBreakpointUndo(undo ? undefined : source.designBreakpoints ?? null);
     } catch (error) {
       setBreakpointMessage(
