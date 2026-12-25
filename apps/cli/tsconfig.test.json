@@ -1627,7 +1627,6 @@
     "src/cli/commands/session/shared/sessionCommandUsage.test.ts",
     "src/cli/commands/session/shared/tryHandleApprovalRequestCreated.test.ts",
     "src/cli/commands/session/voiceAgent/start.command.test.ts",
-    "src/cli/commands/session/voiceAgent/start.feat.voice.agent.integration.test.ts",
     "src/cli/commands/setup.runtimeCatalog.integration.test.ts",
     "src/cli/commands/setupDecision.test.ts",
     "src/cli/commands/shared/argvFlags.test.ts",

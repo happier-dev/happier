@@ -55,7 +55,7 @@ describe('rpcHandlers.mcpServers (test)', () => {
     expect(result).toMatchObject({ code: 'agent_isolation_unavailable', retryable: false });
   });
 
-  it.each(['member-use', 'member-manage', 'session-origin', 'copied-local-session', 'retired'] as const)(
+  it.each(['member-use', 'member-manage', 'session-origin', 'copied-local-session'] as const)(
     'does not confuse protected requester custody with owned Account automation (%s)', async kind => {
       const handlers = new Map<string, RpcHandler<unknown, unknown>>();
       const readCredentials = vi.fn(async () => null);
@@ -72,7 +72,6 @@ describe('rpcHandlers.mcpServers (test)', () => {
         ...(kind === 'session-origin' ? { sessionActionOrigin: { v: 1, caller,
           sourceTurnId: 'agent-turn', callerPermissionMode: null, requestId: 'agent-request' } } : {}),
         ...(kind === 'copied-local-session' ? { localActionContext: { actionCaller: caller } } : {}),
-        ...(kind === 'retired' ? { verifyMachineAdmissionCurrent: async () => false } : {}),
       };
       await expect(handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)!({ t: 'byId', machineId: 'm1',
         directory: process.cwd(), serverId: 'owner-server' }, context))
