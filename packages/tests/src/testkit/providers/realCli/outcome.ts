@@ -23,16 +23,18 @@ export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: Ses
     || issue?.failureCause?.failureReason === 'authentication_required');
 }
 
-/** An Agent named for the check must have run. `all` allows Agents this computer lacks and names them. */
-export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[], selection: string): Readonly<{ ok: boolean; table: string }> {
+/** Every chosen Agent must have run. `all` allows Agents this computer lacks and names them; one without any result is never green. */
+export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[], chosen: readonly string[],
+  options: Readonly<{ all?: boolean }> = {}): Readonly<{ ok: boolean; table: string }> {
   const count = (status: RealCliOutcome['status']) => outcomes.filter((outcome) => outcome.status === status).length;
   const width = Math.max(5, ...outcomes.map(({ agentId }) => agentId.length));
   const rows = [['Agent', 'Result', 'Detail'], ...outcomes.map(({ agentId, status, detail }) => [agentId, status, detail])]
     .map(([agent = '', status = '', detail = '']) => `${agent.padEnd(width)}  ${status.padEnd(13)}  ${detail.replaceAll(/\s+/gu, ' ').slice(0, 300)}`.trimEnd());
   const totals = (['passed', 'failed', 'no account', 'not installed'] as const).map((status) => `${count(status)} ${status}`).join(', ');
-  const unchecked = outcomes.filter(({ status }) => status === 'no account' || status === 'not installed');
-  const checked = `Checked ${outcomes.length - unchecked.length} of ${outcomes.length}.${unchecked.length === 0 ? ''
-    : ` NOT checked: ${unchecked.map(({ agentId, status }) => `${agentId} (${status})`).join(', ')}`}`;
-  const ok = count('failed') === 0 && count('passed') > 0 && (selection.trim() === 'all' || unchecked.length === 0);
+  const unavailable = outcomes.filter(({ status }) => status === 'no account' || status === 'not installed');
+  const notRun = chosen.filter((id) => !outcomes.some(({ agentId }) => agentId === id));
+  const unchecked = [...unavailable.map(({ agentId, status }) => `${agentId} (${status})`), ...notRun.map((id) => `${id} (not run)`)];
+  const checked = `Checked ${outcomes.length - unavailable.length} of ${outcomes.length + notRun.length}.${unchecked.length === 0 ? '' : ` NOT checked: ${unchecked.join(', ')}`}`;
+  const ok = count('failed') === 0 && count('passed') > 0 && notRun.length === 0 && (options.all === true || unavailable.length === 0);
   return { ok, table: [...rows, totals, checked].join('\n') };
 }
