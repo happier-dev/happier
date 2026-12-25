@@ -2,7 +2,7 @@ import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/tr
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
-    updateWorkflowTrigger,
+    listWorkflowTriggerSets, updateWorkflowTrigger,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
@@ -43,18 +43,29 @@ export function readTriggerWorkflowSeed(id: string, scope?: ServerAccountScope |
 
 /** Points the originating trigger at the saved workflow, through that trigger's own Action. */
 export async function retargetTriggerToWorkflow(retarget: TriggerRetarget, workflowRef: string,
-    caller?: WorkflowActionCallerContext, accountLifetime?: ServerAccountScopeLifetime | null, operation?: WorkflowActionOperation): Promise<void> {
+    caller?: WorkflowActionCallerContext, accountLifetime?: ServerAccountScopeLifetime | null, operation?: WorkflowActionOperation,
+    retryWhileCurrent?: () => boolean): Promise<void> {
     const target = { kind: 'workflow', ref: workflowRef } as const;
+    const { automationId } = retarget;
     const machineId = retarget.scope === 'session' ? readMachineControlTargetForSession(retarget.sessionId)?.machineId : undefined;
-    await updateWorkflowTrigger({
-        automationId: retarget.automationId,
-        ...(retarget.triggerId === undefined ? {} : { triggerId: retarget.triggerId }),
-        expectedRevision: retarget.expectedRevision,
-        patch: { target },
-    }, {
+    const options = {
         ...(caller === undefined ? {} : { signal: caller.signal }),
         ...operation,
         context: { ...caller, ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } as const } : {}) },
         ...(accountLifetime === undefined ? {} : { accountLifetime }),
-    });
+    };
+    let expectedRevision = retarget.expectedRevision;
+    if (retryWhileCurrent) {
+        const [current] = await listWorkflowTriggerSets(retarget.scope === 'session'
+            ? { automationId, lifetimeSession: { sessionId: retarget.sessionId } }
+            : { automationId }, { ...options, renewal: true });
+        if (!retryWhileCurrent()) return;
+        expectedRevision = current?.revision ?? expectedRevision;
+    }
+    await updateWorkflowTrigger({
+        automationId,
+        ...(retarget.triggerId === undefined ? {} : { triggerId: retarget.triggerId }),
+        expectedRevision,
+        patch: { target },
+    }, options);
 }

@@ -1437,12 +1437,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             dirtyEvalCacheRef.current = { candidate, baseline, dirty: true };
             return true;
         }
-        let fastMatch = candidate.defaults === baseline.defaults
-            && candidate.inputs === baseline.inputs
-            && candidate.roles === baseline.roles
-            && candidate.finalOutput === baseline.finalOutput
-            && candidate.observationFingerprint === baseline.observationFingerprint
-            && candidate.captureProvenance === baseline.captureProvenance;
+        let fastMatch = sameOwnPropsExcept(candidate, baseline, 'blocks');
         for (let i = 0; i < candidate.blocks.length; i += 1) {
             const candBlock = candidate.blocks[i]!;
             const baseBlock = baseline.blocks[i]!;
@@ -1792,7 +1787,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 const retarget = pendingRetargetRef.current;
                 if (retarget !== null && isCurrent()) {
                     try {
-                        await retargetTriggerToWorkflow(retarget, persisted.definitionId, caller, accountLifetime, operation);
+                        await retargetTriggerToWorkflow(retarget, persisted.definitionId, caller, accountLifetime, operation,
+                            retargetFailed ? isCurrent : undefined);
                         if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                         pendingRetargetRef.current = null;
                         setRetargetFailed(false);
@@ -1858,7 +1854,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryFailed, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
+    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryFailed, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -2160,28 +2156,34 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             editability: revision.editability,
             captureProvenance: revision.metadata.captureProvenance,
         });
-        if (accepted && draft !== null && (readDraftDirty(draft, description) || savePending)) {
+        if (accepted && canEditDefinition && draft !== null
+            && (saveConflict !== null || definitionHasChanges(draft) || description !== savedDescriptionRef.current || pendingUpdate !== null)) {
             setSaveConflict({ currentDraft: incoming, currentDescription: revision.metadata.description ?? '',
                 currentRevision: revision.revision, savedBy: revision.savedBy, savedAt: revision.savedAt });
             return;
         }
         const nextDescription = revision.metadata.description ?? '';
         const before = snapshotRef.current;
+        savedDraftRef.current = incoming;
+        initialDraftBaselineRef.current = incoming;
+        savedDescriptionRef.current = nextDescription;
         if (before !== null) {
             const after = { ...before, draft: incoming, description: nextDescription };
             if (accepted || changedBlockIds !== null) history.record(before, after,
                 t(changedBlockIds === null ? 'workflows.editor.history.edited' : 'workflows.editor.history.agent'));
             snapshotRef.current = after;
+            if (accepted && saveConflict === null && deviceDraftBasisRef.current !== null) {
+                persistSnapshot(after, false, revision.revision);
+            }
         }
-        savedDraftRef.current = incoming;
-        initialDraftBaselineRef.current = incoming;
-        savedDescriptionRef.current = nextDescription;
         setDraft(incoming);
         setDescription(nextDescription);
         setSaved({ definitionId: revision.definitionId, revision: revision.revision,
             metadata: revision.metadata, definition: revision.definition });
-        setSaveConflict(null);
-        setSaveFailure(undefined);
+        if (!accepted) {
+            setSaveConflict(null);
+            setSaveFailure(undefined);
+        }
         if (accepted || changedBlockIds !== null) setSavedAtMs(Date.now());
         setSavedByAgent(changedBlockIds !== null);
         setHighlightedBlockIds(changedBlockIds ?? NO_HIGHLIGHTED_BLOCKS);
@@ -2374,10 +2376,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         draftId: string;
         defaults: WorkflowEditorDraft['defaults'];
         draft: WorkflowEditorDraft;
-        block0?: WorkflowEditorDraft['blocks'][number];
-        finalOutput?: WorkflowEditorDraft['finalOutput'];
-        roles?: WorkflowEditorDraft['roles'];
-        empty?: boolean;
     }> | null>(null);
     const hasDescription = description.trim().length > 0;
     const isSaved = saved !== null;
@@ -2406,13 +2404,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             };
             emptyDraftRef.current = cached;
         }
-        if (cached.block0 === first && cached.finalOutput === value.finalOutput && cached.roles === value.roles
-            && cached.empty !== undefined) {
-            return cached.empty;
-        }
-        const empty = workflowEditorSnapshotsEqual(value, cached.draft);
-        emptyDraftRef.current = { ...cached, block0: first, finalOutput: value.finalOutput, roles: value.roles, empty };
-        return empty;
+        return workflowEditorSnapshotsEqual(value, cached.draft);
     }, [hasDescription, isSaved]);
     const draftIsEmpty = useWorkflowEditorSelector(draftStore, selectDraftIsEmpty);
     const readLatestChange = history.readLatestChange;
