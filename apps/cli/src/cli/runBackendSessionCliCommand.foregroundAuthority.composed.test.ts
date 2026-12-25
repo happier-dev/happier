@@ -519,6 +519,8 @@ describe('foreground CLI runner authority scope', () => {
       if (typed) {
         expect(sentMessages, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toHaveLength(1);
         expect(JSON.stringify(sentMessages[0])).toContain('say hello');
+        // This terminal starts the Session; the computer's daemon must not be asked to.
+        expect(sentMessages[0]).toMatchObject({ requestedAction: { kind: 'enqueue' } });
         expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Your message was not sent');
         return;
       }

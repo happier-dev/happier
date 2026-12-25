@@ -33,6 +33,8 @@ function sanitizeSwitchRequest(request: unknown): HostTerminalSwitchRequest {
 
 export function createTerminalRuntimeSwitchHandlerService(params: Readonly<{
     registerHandler: RpcSwitchRegistrar['registerHandler'];
+    /** The terminal can be handed over from here on. */
+    onRegistered?: () => void;
 }>): HostTerminalSwitchHandlerService {
     let active = false;
 
@@ -48,6 +50,7 @@ export function createTerminalRuntimeSwitchHandlerService(params: Readonly<{
                 }
                 return await handler(sanitizeSwitchRequest(request));
             });
+            params.onRegistered?.();
             return {
                 unsubscribe() {
                     active = false;

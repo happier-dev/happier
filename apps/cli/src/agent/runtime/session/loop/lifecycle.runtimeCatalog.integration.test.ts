@@ -43,6 +43,7 @@ import { createNativeAgentSessionInteractionOperations, createNativeAgentSession
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createTerminalRuntimeHostOrchestration } from '@/agent/runtime/session/terminal/orchestration';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
 import { startHappyServer } from '@/mcp/startHappyServer';
@@ -3357,6 +3358,62 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     });
 
     expect(passes).toEqual([false, true]);
+  });
+
+  it('hands over a message that waited before the Agent\'s terminal was up', async () => {
+    const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
+    let switchHandler: ((request: unknown) => Promise<boolean>) | undefined;
+    let wake = () => {};
+    const woken = () => new Promise<void>((resolve) => { wake = resolve; });
+    const session = Object.assign(baseParams.session, {
+      wakePendingMaterialization: () => wake(),
+      rpcHandlerManager: {
+        ...baseParams.session.rpcHandlerManager,
+        registerHandler: (method: string, handler: (request: unknown) => Promise<boolean>) => {
+          if (method === 'switch') switchHandler = handler;
+        },
+        invokeLocal: async (_method: string, request: unknown) =>
+          switchHandler ? await switchHandler(request) : { error: 'RPC method not available' },
+      },
+    });
+    const host = createTerminalRuntimeHostOrchestration({
+      session, messageQueue: new MessageQueue2<string, string>(mode => mode), projection: {} as never, process: {} as never,
+    })!;
+    let launch = () => {};
+    const launched = new Promise<void>((resolve) => { launch = resolve; });
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    const passes: (boolean | undefined)[] = [];
+
+    await runSessionLoopLifecycle({
+      ...baseParams, session,
+      terminalRemoteModeLoop: {
+        startingMode: 'terminal', remoteExitCode: 0,
+        runTerminal: async () => {
+          await launched;
+          await new Promise<void>((resolve) => { host.switching.register(async () => { resolve(); return true; }); });
+          return { type: 'switch' };
+        },
+        runRemote: async () => { await finished; return 'exit'; },
+        onModeChange: () => undefined,
+      },
+      deps: {
+        ...baseParams.deps,
+        runPermissionModePromptLoopFn: async (loopParams) => {
+          let next = woken();
+          passes.push(await loopParams.beforePendingMaterialize?.());
+          launch();
+          for (let pass = 0; pass < 2; pass += 1) {
+            await Promise.race([next, new Promise(resolve => setTimeout(resolve, 1_000))]);
+            next = woken();
+            passes.push(await loopParams.beforePendingMaterialize?.());
+          }
+          finish();
+        },
+      },
+    });
+
+    expect(passes).toEqual([false, false, true]);
   });
 
   it.each([false, true])('settles unresolved native input custody before closing after physical terminal exit (cleanup fails: %s)', async (cleanupFails) => {

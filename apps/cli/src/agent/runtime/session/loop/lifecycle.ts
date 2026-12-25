@@ -919,7 +919,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   });
   let activeTerminalRemoteMode: TerminalRemoteSessionMode =
     resolvedStartingMode.kind === 'switching' ? resolvedStartingMode.startingMode : 'remote';
-  let terminalHandoffFailureRequiresManualAction = false;
   let runtimeTranscriptProjectionSerial = Promise.resolve();
   // A planned host hand-over: the Agent output this Session already took is acknowledged to its
   // holder and never replayed, so its streamed transcript is saved before the holder is released.
@@ -1195,7 +1194,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       message,
     });
     if (observation) {
-      terminalHandoffFailureRequiresManualAction = false;
       terminalTurnStateMachine.observe(observation);
     }
     if (message.kind === 'runtime-ended') {
@@ -1788,18 +1786,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       intent: 'queue',
       nowMs: Date.now(),
     });
-    if (decision.action.type === 'materialize_remote_pending') {
-      terminalHandoffFailureRequiresManualAction = false;
-      return true;
-    }
+    if (decision.action.type === 'materialize_remote_pending') return true;
     if (decision.action.type === 'request_graceful_remote_handoff') {
-      if (terminalHandoffFailureRequiresManualAction) {
-        return false;
-      }
-      const result = await requestGracefulRemoteHandoff(decision.action.reason);
-      if (!result.ok) {
-        terminalHandoffFailureRequiresManualAction = true;
-      }
+      // Refused while the terminal is still starting: its readiness wakes the message again.
+      await requestGracefulRemoteHandoff(decision.action.reason);
       return false;
     }
     if (decision.action.type === 'cancel_terminal_turn_then_handoff') {
@@ -1813,13 +1803,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           source: 'lifecycle_event',
         });
       } catch {
-        terminalHandoffFailureRequiresManualAction = true;
         return false;
       }
-      const result = await requestGracefulRemoteHandoff('switch_now');
-      if (!result.ok) {
-        terminalHandoffFailureRequiresManualAction = true;
-      }
+      await requestGracefulRemoteHandoff('switch_now');
       return false;
     }
     return false;
@@ -1863,9 +1849,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         },
         onModeChange: async (mode) => {
           activeTerminalRemoteMode = mode;
-          if (mode === 'remote') {
-            terminalHandoffFailureRequiresManualAction = false;
-          }
           await terminalRemoteModeLoop.onModeChange(mode);
           publishKeepAlive();
           // The pass that asked for the hand-over took nothing; the message still waits.

@@ -15,6 +15,7 @@ type TerminalHostSession = Readonly<{
     rpcHandlerManager?: Readonly<{
         registerHandler(method: 'switch', handler: (request: unknown) => Promise<boolean>): void;
     }>;
+    wakePendingMaterialization?(): void;
 }>;
 
 export function createTerminalRuntimeHostOrchestration(params: Readonly<{
@@ -37,7 +38,9 @@ export function createTerminalRuntimeHostOrchestration(params: Readonly<{
 
     return Object.freeze({
         input: createTerminalRuntimeInputTriggerService({ messageQueue: params.messageQueue }),
-        switching: createTerminalRuntimeSwitchHandlerService({ registerHandler }),
+        switching: createTerminalRuntimeSwitchHandlerService({ registerHandler,
+            // A message that waited while the terminal was starting can be handed over now.
+            onRegistered: () => params.session.wakePendingMaterialization?.() }),
         process,
         projection: params.projection,
         ...(params.transcriptFollow
