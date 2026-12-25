@@ -714,7 +714,9 @@ describe('private provision broker arm route', () => {
                             expect(await lease()).toMatchObject({ status: 'running', expiresAt: held!.expiresAt });
                         } finally { await worker.stop(); }
                         brokerAvailable = true;
-                        // A Session on it still answers: its last messages are not at the Home yet.
+                        // A stopped Run waits for nothing. One that ended by itself waits while a Session on it still answers:
+                        // its last messages are not at the Home yet.
+                        await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded' } });
                         const binding = { homeId, accountId, sessionId: 'finished-run-session', machineId: enrolledMachineId!, installationId: installation.installationId };
                         await db.session.create({ data: { id: binding.sessionId, tag: binding.sessionId, accountId, metadata: '{}',
                             runtimeMachineTarget: binding, latestTurnStatus: 'in_progress' } });
