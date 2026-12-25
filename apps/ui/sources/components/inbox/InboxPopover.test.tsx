@@ -89,8 +89,9 @@ describe('InboxPopoverContent (lab inbox-I2)', () => {
         storage.setState({ isDataReady: true, artifactsLoaded: true,
             profileScope: { serverId: home.id, accountId: 'account-a' } });
         try {
+            // Padded ids keep the shown cards the same ones while the backlog behind them grows.
             const approvals = (count: number) => Array.from({ length: count }, (_, index) => createInboxApprovalArtifactFixture({
-                id: `approval-${index}`, serverId: home.id,
+                id: `approval-${String(index).padStart(4, '0')}`, serverId: home.id,
             }));
             seedAdmittedArtifactRows(approvals(48), storage);
             expect(Object.keys(storage.getState().artifacts)).toHaveLength(48);
