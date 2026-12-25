@@ -393,6 +393,8 @@ describe('ActivityLocalNotificationRuntime', () => {
                     rule: { kind: 'after-stop', afterMs: 14 * day }, consequence: 'disk-deleted' }] },
         }));
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        // Both Homes sign in on this platform first; that waits on the real clock.
+        await (await renderScreen(<></>)).unmount();
         vi.useFakeTimers();
         vi.setSystemTime(now);
         const census = installTimerCensus(stack => stack.includes('managedMachineDeletionNotification') ? 'reminder' : null);
