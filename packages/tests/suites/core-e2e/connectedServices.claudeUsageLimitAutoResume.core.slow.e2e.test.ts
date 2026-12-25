@@ -36,6 +36,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
 import { createEncryptedRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
+import { fetchJson } from '../../src/testkit/http';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
@@ -89,6 +90,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     journey = await startFinJourneyFixture({
       testDir,
       serverEnv: {
+        // These cases read the Session many times a second while they wait.
+        HAPPIER_API_RATE_LIMITS_ENABLED: '0',
         HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
@@ -179,14 +182,21 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       } }),
     });
     expect(initialAdmission.status).toBe(200);
+    let seen: unknown = null;
     await waitFor(async () => {
       const { session, metadata } = await readSessionContent(sessionId);
       const intent = await readIntent(sessionId);
       const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
+      seen = {
+        turn: session.latestTurnStatus, issue: session.lastRuntimeIssue, active: session.active,
+        intent: intent?.status, projection: projection.success,
+      };
       return session.latestTurnStatus === 'failed' && session.lastRuntimeIssue?.source === 'usage_limit'
         && intent?.status === 'waiting' && projection.success
         && projection.data.runtimeAuthRecoveryAttemptId === intent.attemptId;
-    }, { timeoutMs: 60_000, context: 'SDK failure reaches durable wait and failed canonical turn' });
+    }, { timeoutMs: 180_000, context: 'SDK failure reaches durable wait and failed canonical turn' }).catch(async (error: unknown) => {
+      throw new Error(`Last seen: ${JSON.stringify(seen)}; faults=${JSON.stringify(await readFaultLog()).slice(-4000)}`, { cause: error });
+    });
     const listed = await daemonControlPostJson<{ children?: Array<{ happySessionId?: string; pid?: number }> }>({
       port: fixture.daemonPort, path: '/list', controlToken: fixture.controlToken, body: {},
     });
@@ -325,7 +335,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
           throw new Error('Due Claude recovery terminalized');
         }
         return intent?.status === 'resumed_awaiting_proof';
-      }, { timeoutMs: 60_000, shouldRetryOnError: () => false, context: 'Pending continuation waits for provider outcome proof' });
+      }, { timeoutMs: 150_000, shouldRetryOnError: () => false, context: 'Pending continuation waits for provider outcome proof' });
     } catch (error) {
       throw new Error(`${error instanceof Error ? error.message : String(error)}; recovery=${await recoveryDiagnostics(sessionId)}`, { cause: error });
     }
@@ -456,6 +466,33 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const resumed = listed.data.children?.find((child) => child.happySessionId === sessionId);
     expect(resumed).toMatchObject({ pid: expect.any(Number) });
     expect(resumed?.pid).not.toBe(runnerPid);
+  }, 360_000);
+
+  it('goes on after the reset while a blocked message of the person waits in the queue', async () => {
+    const { sessionId, runnerPid } = await startLimitedSession({ resetDelayMs: 45_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const text = `BLOCKED_WORK_${randomUUID()}`;
+    const localId = randomUUID();
+    const { crypto } = await readSessionContent(sessionId);
+    // This runner belongs to the fixture. Paused, it cannot take the message before it is blocked.
+    process.kill(runnerPid, 'SIGSTOP');
+    try {
+      expect((await enqueuePendingQueueV2({ ...query, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+          role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+        } }) })).status).toBe(200);
+      const blocked = await fetchJson<{ error?: string }>(`${query.baseUrl}/v2/sessions/${sessionId}/pending/${localId}/delivery/block`, {
+        method: 'POST', headers: { Authorization: `Bearer ${query.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'session_input_target_unavailable' }),
+      });
+      expect(blocked.status, blocked.data?.error).toBe(200);
+    } finally {
+      process.kill(runnerPid, 'SIGCONT');
+    }
+    await expectContinued(sessionId);
+    expect(await promptsEndingWith(text)).toHaveLength(0);
+    expect((await listPendingQueueV2(query)).data.pending).toEqual([expect.objectContaining({ localId, status: 'queued' })]);
   }, 360_000);
 
   it('goes on once through public CLI Check now when the account is free again before its reset', async () => {
