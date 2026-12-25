@@ -58,10 +58,11 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const oldHost = host(2147482911);
     const tracked = new Map([[oldHost.trackingKey, oldHost]]);
     let status: 'waiting' | 'failed' | null = 'waiting';
+    let request = waiting;
     const session = () => createSessionRecordFixture({
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
         encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...waiting, status,
+        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...request, status,
             admittedTarget: { homeId: 'home', accountId, sessionId, machineId, installationId } } } : {}),
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -71,7 +72,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         if (pathname === '/v2/sessions') return { status: 200, data: { sessions: status === 'waiting' ? [createCompactSessionListRowFixture(session())] : [], nextCursor: null, hasNext: false } };
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session() }) };
         if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 1, pending: status ? [{
-            localId: waiting.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId,
+            localId: request.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId,
             startAskedByOwner: true, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1050, updatedAt: 1050,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' } } } }] : [] } };
         throw new Error(`Unexpected Home read: ${pathname}`);
@@ -107,7 +108,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
             expect(tracked.size).toBe(0);
             starts.push(options);
             return start(options, pid => {
-                const next = host(pid);
+                const next = { ...host(pid), spawnOptions: options };
                 tracked.set(next.trackingKey, next);
                 return next;
             });
@@ -119,6 +120,8 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
         connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
+    const plannedRestarts = new Set<string>();
+    let shuttingDown = false;
     const checks = vi.fn(() => machine.recoverWaitingSessionStarts());
     const custody = createDaemonSessionMutationCustody({ credentials });
     let connected = false;
@@ -134,7 +137,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
             captureMachineSessionTerminal: async () => ({ v: 1, status: 'already_inactive', sessionId }),
             enqueueDaemonTerminalExactTurnEnd: async () => {}, retireDaemonTerminalSessionMutationOutbox: () => {},
         } as never : null,
-        spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+        spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: plannedRestarts, isShuttingDown: () => shuttingDown,
         startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
         beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
     });
@@ -142,6 +145,9 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     return {
         runtime, tracked, oldHost, starts, checks, refusals,
         messageTaken: () => { status = null; },
+        messageSent: (next: typeof waiting) => { request = next; status = 'waiting'; },
+        planRestart: (runner: TrackedSession) => { plannedRestarts.add(runner.trackingKey); },
+        shutDown: () => { shuttingDown = true; },
         /** A Session's process that ends by itself, as after a sign-in refused for good. */
         end: async (runner: TrackedSession) => {
             await runtime.onChildExited(runner.pid, { reason: 'process-exited', code: 0, signal: null });
@@ -188,6 +194,47 @@ it('gives a refused start its reason once', async () => {
         expect(daemon.refusals).toMatchObject([{ ...waiting, failureCode: 'runtime_start_failed' }]);
         expect(daemon.starts).toHaveLength(1);
         expect(daemon.checks).toHaveBeenCalledTimes(1);
+    } finally { await daemon.close(); }
+});
+
+// Its conversation can't be opened, and the Home hands the message to no runner.
+it.each(['still waits', 'was followed by a newer one'])('starts no second host for a message that %s when its own host ends', async (kind) => {
+    let next: TrackedSession | undefined;
+    const daemon = await daemonWithWorkingHost((_options, host) => {
+        next = host(next ? next.pid + 1 : 2147482920);
+        return { type: 'success', sessionId };
+    });
+    try {
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.starts).toHaveLength(1), { timeout: 10_000 });
+        const newer = { requestId: 'newer-message', requestedAt: 2050 };
+        if (kind !== 'still waits') daemon.messageSent(newer);
+        await daemon.end(next!);
+        await settle();
+        if (kind === 'still waits') {
+            expect(daemon.starts).toHaveLength(1);
+            expect(daemon.refusals).toMatchObject([{ ...waiting, failureCode: 'runtime_start_failed' }]);
+        } else {
+            expect(daemon.starts).toMatchObject([{ executionAuthorization: waiting }, { executionAuthorization: newer }]);
+            expect(daemon.refusals).toEqual([]);
+        }
+    } finally { await daemon.close(); }
+});
+
+it.each(['a planned restart', 'the daemon going down'])('leaves the message waiting for the next host when its host ends for %s', async (kind) => {
+    let next: TrackedSession | undefined;
+    const daemon = await daemonWithWorkingHost((_options, host) => {
+        next = host(2147482930);
+        return { type: 'success', sessionId };
+    });
+    try {
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.starts).toHaveLength(1), { timeout: 10_000 });
+        if (kind === 'a planned restart') daemon.planRestart(next!);
+        else daemon.shutDown();
+        await daemon.end(next!);
+        await settle();
+        expect(daemon.refusals).toEqual([]);
     } finally { await daemon.close(); }
 });
 

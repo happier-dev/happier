@@ -55,7 +55,10 @@ deliveries retain their recoverable custody.
 
 While an earlier runner still ends, a waiting message's start is answered "already
 running". When that runner has ended, the daemon therefore runs the same check for
-waiting starts as after a reconnect, unless a Stop holds the Session.
+waiting starts as after a reconnect, unless a Stop holds the Session. If that runner
+was itself started for the message and ended without taking it, the daemon reports the
+start as failed instead: the message shows it and can be sent again. After a planned
+restart, or while the daemon goes down, the message keeps waiting for the next runner.
 
 UI Pending input and CLI Session input prefer the Session's observed Machine over
 the immutable Machine in its creation recipe. The creation recipe remains a

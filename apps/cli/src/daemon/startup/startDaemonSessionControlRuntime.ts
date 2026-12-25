@@ -5973,7 +5973,8 @@ export async function startDaemonSessionControlRuntime(
     }));
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
-  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined): Promise<void> => await (async () => {
+  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined,
+    onlyRequest?: SpawnSessionOptions['executionAuthorization']): Promise<void> => await (async () => {
     // Without the person's sign-in only the start their Home signed can read and answer the message.
     if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
       machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId);
@@ -5981,8 +5982,10 @@ export async function startDaemonSessionControlRuntime(
     await withSessionProcessContext(sessionId, async context => {
       const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
         token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId }));
+      const pending = rawSession?.pendingActivationAuthorization;
+      if (onlyRequest && (pending?.requestId !== onlyRequest.requestId || pending.requestedAt !== onlyRequest.requestedAt)) return;
       // Not `spawn-rejected`: Home shows that as a setting to change, and nothing was refused here.
-      await reportWaitingStartFailure({ sessionId, context, attribution, pending: rawSession?.pendingActivationAuthorization,
+      await reportWaitingStartFailure({ sessionId, context, attribution, pending,
         failureDetails: { reason: 'ineligible' } });
     }, attribution);
   })().catch(error => logger.warn('[DAEMON RUN] The waiting message could not be told that its Session is not started again', {
@@ -8813,7 +8816,14 @@ export async function startDaemonSessionControlRuntime(
           });
           // While this runner lived, a waiting message's start was answered "already running", and nobody asks again.
           if (sessionRunnerRespawnManager.prepareAutomaticResumeAdmission(trackedBeforeExit.happySessionId)()) {
-            void params.recoverWaitingSessionStarts?.().catch(error => logger.warn(
+            // The message this runner was started for and never took would only end the next one the same way.
+            // While the daemon goes down, the runner may end for that alone; the next daemon asks again.
+            const { happySessionId: ended, spawnOptions } = trackedBeforeExit;
+            const ownRequest = spawnOptions?.executionAuthorization;
+            void (async () => {
+              if (ownRequest && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
+              await params.recoverWaitingSessionStarts?.();
+            })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));
           }
