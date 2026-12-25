@@ -674,7 +674,9 @@ describe('callMachineRpc', () => {
     }));
   });
 
-  it.each(['unsigned', 'signed', 'replaced', 'tampered', 'foreign-custody'] as const)('continues paired-terminal consent by replaying the committed Artifact at its exact daemon (%s)', async mode => {
+  // A Provider request for another person's computer isn't replayed there: the approving app or terminal runs it with the
+  // person's own connection (resolveApprovalExecutor.test.ts).
+  it.each(['unsigned', 'signed', 'replaced', 'tampered'] as const)('continues paired-terminal consent by replaying the committed Artifact at its exact daemon (%s)', async mode => {
     const home = 'https://consent-home.example.test';
     const machineId = 'machine-consent';
     const artifactId = 'consent-artifact';
@@ -690,9 +692,7 @@ describe('callMachineRpc', () => {
         scope: 'machine', machineId, enabled: true } };
     const target = { kind: 'machine' as const, machineId };
     const authorization = { v: 1 as const, token: 'peer-signed-authorization', binding: {
-      // A foreign custodian's Machine needs that Account's reviewer admission,
-      // which this terminal credential can never mint (Protocol reviewer owner).
-      accountId: 'account-consent', custodianAccountId: mode === 'foreign-custody' ? 'account-custodian' : 'account-consent',
+      accountId: 'account-consent', custodianAccountId: 'account-consent',
       authentication: { kind: 'terminal' as const, tokenEpoch: 4 }, serverIdentityId: 'srv_consent',
       machineId, installationId: 'consent-installation', actionId,
       requestId: 'original-consent', requestEnvelopeDigest: 'a'.repeat(43), target, accountEncryptionMode: 'plain' as const } };
@@ -726,14 +726,13 @@ describe('callMachineRpc', () => {
       if (url === `${home}/v1/account/profile`) return { status: 200, data: { id: 'account-consent' } };
       if (url === `${home}/v1/machines`) return { status: 200, data: [{ id: machineId, active: true, activeAt: Date.now(),
         kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-        access: mode === 'foreign-custody' ? { custodian: { accountId: 'account-custodian', displayName: 'Custodian' }, role: 'use',
-          resourceMode: 'plain', accessState: 'ready' } : { custodian: { accountId: 'account-consent', displayName: 'Owner' }, role: 'manage',
+        access: { custodian: { accountId: 'account-consent', displayName: 'Owner' }, role: 'manage',
           resourceMode: 'plain', accessState: 'ready' } }] };
       if (url === `${home}/v1/artifacts/${artifactId}`) return { status: 200, data: row };
       if (url === `${home}/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
         active: true, kind: 'persistent', installationId: 'consent-installation', storageMode: 'plain',
-        access: { custodian: { accountId: mode === 'foreign-custody' ? 'account-custodian' : 'account-consent', displayName: 'Owner' },
-          role: mode === 'foreign-custody' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+        access: { custodian: { accountId: 'account-consent', displayName: 'Owner' },
+          role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         installationPublicKey: encodeBase64(mode === 'replaced'
           ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey, 'base64'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } } };
@@ -776,14 +775,6 @@ describe('callMachineRpc', () => {
           getAccountSettings: () => null } });
       const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { surface: 'cli', authority: 'present_user', actionRequestId: 'decide-consent' });
-      if (mode === 'foreign-custody') {
-        // Refused before consent is recorded: the Ask stays open for a reviewer.
-        expect(decision).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
-        expect(storedRequest()).toMatchObject({ status: 'open' });
-        expect(axiosPost).not.toHaveBeenCalled();
-        expect(socket.emit).not.toHaveBeenCalled();
-        return;
-      }
       if (mode === 'tampered') {
         // The person can record consent, but the deciding host authenticates
         // the proposal before asking the daemon to execute it. The signature never fits again, so the Ask ends.
