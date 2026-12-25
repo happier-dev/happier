@@ -544,6 +544,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 failure ??= 'native_inference_identity_unavailable';
                 continue;
             }
+            // A source read to its end does not tell which models a running total holds.
+            const isComplete = source.coverage?.complete === true && row.observation.scope !== 'session_cumulative';
             const overlap = identity.overlapIdentity(source.agent, source.sourceKey, row.nativeSessionId, row.inferenceId);
             const request: PublishInput = {
                 subject: { kind: 'native', machineId: input.authority.machineId, agent: source.agent,
@@ -551,8 +553,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 nativeSessionLink: resolvedSessionLink(links, row, nativeSessionKey),
                 observation: row.observation, observedAt: row.observedAt, externalKey,
                 projectKey: row.projectKey, workspaceId: row.workspaceId,
-                accounting: { ...row.accounting, ...overlap, status: source.coverage?.complete ? 'available' : 'partial',
-                    ...(source.coverage ? { historyComplete: source.coverage.complete } : {}),
+                accounting: { ...row.accounting, ...overlap, status: isComplete ? 'available' : 'partial',
+                    ...(source.coverage ? { historyComplete: isComplete } : {}),
                     ...(source.asOf !== undefined ? { asOfMs: source.asOf } : {}),
                     ...(row.inferenceId ? { inferenceKey: externalKey } : {}) },
             };

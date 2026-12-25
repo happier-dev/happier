@@ -1529,6 +1529,51 @@ describe('consented native accounting collector', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it('tells the Home that a Codex history is whole, and still not which models a running total holds', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-running-totals-'));
+        const usage = { input_tokens: 10, output_tokens: 2 };
+        await mkdir(join(directory, 'sessions'));
+        await writeFile(join(directory, 'sessions', 'rollout-native-session.jsonl'), [
+            { type: 'session_meta', payload: { id: 'native-session' } },
+            { type: 'turn_context', payload: { turn_id: 'turn', model: 'gpt-5.4' } },
+            { type: 'token_usage_record', payload: { thread_id: 'native-session', response_id: 'reply', model: 'gpt-5.4', usage } },
+            { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: usage } } },
+        ].map((record, index) => JSON.stringify({ ...record, timestamp: `2026-01-01T00:00:0${index}.000Z` }) + '\n').join(''));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const contribution = createCodexExternalSessionsContribution({ env: { NODE_ENV: 'test', CODEX_HOME: directory } });
+        const events: UsageEventIngestRequest[] = [];
+        const facts: string[] = [];
+        const collector = createNativeUsageCollector({ storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage }),
+            discoverSources: async () => [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                source: { kind: 'codexHome', home: 'user', homePath: directory }, sourceKey: directory, root: directory, supported: true }],
+            resolveRoot: async () => { throw new Error('Not used'); },
+            readAccounting: (source, signal) => contribution.readAccounting!({ source: source.source, cursor: source.cursor, ...createExternalSessionsInvocationFixture(signal) }),
+            // Only the OS watcher and HTTP transport boundaries are replaced.
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                postJson: async request => {
+                    const batch = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
+                    events.push(...batch.events.map(event => UsageEventIngestRequestSchema.parse(event)));
+                    if (batch.sourceCoverage) facts.push(batch.sourceCoverage.status);
+                    return { ok: true, data: { acknowledgedCount: batch.events.length } };
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            const [{ sourceId }] = await collector.discover();
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect(facts.at(-1)).toBe('complete');
+            expect(events.map(({ scope, accounting }) => [scope, accounting?.status, accounting?.historyComplete]))
+                .toEqual([['turn_delta', 'available', true], ['session_cumulative', 'partial', false]]);
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it.each(['everything', 'one day', 'one day whose file is gone', 'nothing yet when the daemon dies'] as const)('reads the whole history again once it is allowed after deleting %s', async deleted => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-delete-reread-'));
         const file = join(directory, 'sessions', 'rollout-native-session.jsonl');

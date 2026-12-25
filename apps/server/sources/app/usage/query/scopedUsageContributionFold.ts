@@ -257,6 +257,12 @@ function createSameSourceUsageIncrements() {
     };
 }
 
+/** Can this counter begin without its earlier part? For an Agent's log its source answers that, in the coverage. */
+function canMissBaseline({ accountingEvidence }: ScopedUsageEventRow): boolean {
+    const accounting = accountingEvidence?.accounting;
+    return accounting?.path !== 'native' && accounting?.historyComplete !== true;
+}
+
 function isUsageOccupancyOnly(row: ScopedUsageEventRow): boolean {
     return (row.contextUsedTokens != null || row.contextWindowTokens != null)
         && !usageHasAnyValue(row.tokens, row.cost);
@@ -353,7 +359,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
         const missingBaseline = hasTokenSnapshot && !previousTokenSnapshot
             && row.tokens.total !== null
             && (pendingTokenDeltas.total === null ? row.tokens.total > 0 : row.tokens.total > pendingTokenDeltas.total)
-            && row.accountingEvidence?.accounting?.historyComplete !== true;
+            && canMissBaseline(row);
         const increaseTokens = subtractUsageTokens(row.tokens, baselineTokens);
         if (hasTokenSnapshot && increaseTokens.total !== null && pendingTokenDeltas.total !== null
             && increaseTokens.total < pendingTokenDeltas.total) snapshotReasons.add('ambiguous_overlap');
@@ -847,7 +853,7 @@ function normalizeThreadCheckpoint(row: ThreadUsageObservation, counter: UsageCo
     // An absolute counter below its source's own exact lower bound disagrees
     // with measured facts.
     if (increase !== null && exact !== null && increase < exact) diagnostics.note(row, 'ambiguous_overlap');
-    if (firstCheckpointFloor && row.accountingEvidence?.accounting?.historyComplete !== true) {
+    if (firstCheckpointFloor && canMissBaseline(row)) {
         const excess = admitThreadUsageIncrement(checkpoint, firstCheckpointFloor);
         const reportedBreakdown = row.cost.costSource === 'provider_reported'
             || row.cost.costSource === 'provider_reported_api_equivalent' || row.cost.costSource === 'invoice';

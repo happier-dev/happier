@@ -5,7 +5,7 @@ import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, buildConnectedServiceCredentialRecord
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,7 +23,7 @@ import { headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopu
 import { resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { deleteNativeUsageHistory, recordUsageEvent } from './usageWriteService';
-import { getUsageAnalyticsQueryRequestKey, readUsageAccountingMetadata, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
+import { getUsageAnalyticsQueryRequestKey, readUsageAccountingMetadata, readUsageCoverageTotalBound, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
     UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from '../../../../cli/src/usage/collector/nativeUsageAccountingIdentity';
 import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
@@ -73,6 +73,75 @@ describe('native usage producer → ingest → query', () => {
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('shows at least at Home after a Codex rollout disappears before EOF', async () => {
+        const account = await db.account.create({ data: { publicKey: 'codex-unread-account', encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: 'codex-unread-machine', accountId: account.id, metadata: '{}' } });
+        const directory = await mkdtemp(join(tmpdir(), 'happier-codex-unread-'));
+        const rollouts = join(directory, 'sessions');
+        await mkdir(rollouts);
+        const file = join(rollouts, 'rollout-unread.jsonl');
+        const recordedAt = Date.now();
+        const records = [
+            { type: 'session_meta', payload: { id: 'unread-thread' } },
+            { type: 'turn_context', payload: { turn_id: 'turn', model: 'gpt-5.4' } },
+            ...Array.from({ length: 12 }, (_, index) => ({
+                type: 'event_msg', payload: { type: 'token_count',
+                    info: { total_token_usage: { input_tokens: 10 * (index + 1), output_tokens: 2 } } },
+            })),
+        ];
+        await writeFile(file, records.map((record, index) =>
+            JSON.stringify({ ...record, timestamp: new Date(recordedAt + index).toISOString() }) + '\n').join(''));
+
+        const authority = { serverId: 'home', accountId: account.id, machineId: machine.id };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: directory } });
+        const source = { kind: 'codexHome', home: 'user', homePath: directory };
+        const descriptor = { source, root: directory, sourceKey: directory, supported: true,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        let removed = false;
+        let finalCoverageReason: string | undefined;
+        const collector = createNativeUsageCollector({
+            authority, storage, store: createNativeUsageCaptureStore({ authority, storage, path: join(directory, 'capture.sealed') }),
+            budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [descriptor],
+            resolveRoot: async () => descriptor,
+            async readAccounting(capture, signal) {
+                const result = await contribution.readAccounting!({ source: capture.source, cursor: capture.cursor, signal,
+                    maxSerializedBytes: 5_000 });
+                if (result.ok && result.value.outcome === 'advanced') finalCoverageReason = result.value.coverage.reason;
+                return result;
+            },
+            subscribeSource: async () => ({ dispose() {} }),
+            // The first real publication is the last chance to remove the file before the next page.
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test',
+                emitUsageEvent: () => null,
+                async postJson({ body }) {
+                    const batch = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                    if (!removed && batch.events.length > 0) {
+                        await rename(file, join(directory, 'removed-rollout.jsonl'));
+                        removed = true;
+                    }
+                    return { ok: true, data: await ingestNativeUsageEvents(account.id, batch.events, () => false, batch.sourceCoverage) };
+                },
+            }).publishNativeBatch,
+            async deleteHistory() { throw new Error('No history deletion requested'); },
+        });
+        try {
+            const [capture] = await collector.discover();
+            await collector.setConsent(capture.sourceId, true);
+            await collector.flushPending();
+            const { coverage, totals } = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
+            expect(totals.tokens.total).toBeGreaterThan(0);
+            expect(totals.tokens.total).toBeLessThan(122);
+            expect(finalCoverageReason).toBe('native_history_left_unread');
+            expect(readUsageCoverageTotalBound(coverage, 'tokens')).toBe('at_least');
+            expect(readUsageCoverageTotalBound(coverage, 'cost')).toBe('at_least');
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it.each(['equal', 'larger'] as const)(

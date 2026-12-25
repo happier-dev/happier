@@ -5516,6 +5516,11 @@ report. Rows that a stopped source delivered before it was read to its end stay
 incomplete themselves. The collector sends a stop again
 until the Home has it. PostgreSQL reads these facts in the accounting statement.
 
+A Codex history read to the end can have exact total usage even when a running
+total names no reply. Model attribution may still be partial. If a log
+disappears before the read finishes, Home keeps the usage it received and
+reports it as a lower bound.
+
 In 0.3 development, enable a root with `usage.sources.consent.set` and
 `enabled: true`. The Sources Add control uses this Action. Read the root's
 latest import with `usage.sources.get` and its `sourceId`. Both Actions are

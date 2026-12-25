@@ -468,6 +468,19 @@ describe("resolveScopedUsageContributions", () => {
         expect(resume?.coverageReasons ?? []).toEqual(reasons);
         expect(result.coverageReasons).toEqual(reasons);
     });
+    it.each([['native', []], ['runtime', ['missing_baseline']]] as const)(
+        'asks the counter of path %s itself whether an earlier part is missing', (path, reasons) => {
+            const evidence = { nativeSessionKey: 'a'.repeat(64), status: 'partial', historyComplete: false };
+            const total = { ...row('total', 200, 'session_cumulative', 113), agentId: 'codex', machineId: 'shared-machine',
+                source: path, metadata: { usageAccounting: { path, ...evidence } } };
+            const reply = { ...row('reply', 100, 'turn_delta', 100), agentId: 'codex', machineId: 'shared-machine', source: 'other',
+                metadata: { usageAccounting: { path: path === 'native' ? 'runtime' : 'native', ...evidence, inferenceId: 'reply' } } };
+            for (const [rows, tokens] of [[[total], 113], [[reply, total], 113]] as const) {
+                const result = resolveScopedUsageContributions(rows);
+                expect(result.totalContributions.reduce((sum, item) => sum + (item.tokens.total ?? 0), 0)).toBe(tokens);
+                expect(result.coverageReasons).toEqual(reasons);
+            }
+        });
     const tokenFields = Object.keys(createEmptyUsageTokens()) as (keyof ScopedUsageEventRow['tokens'])[];
     const costFields = ['reportedUsd', 'invoiceUsd'] as const;
     it.each([...tokenFields, ...costFields, 'breakdown'] as const)(

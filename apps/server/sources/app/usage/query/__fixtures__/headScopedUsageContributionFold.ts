@@ -133,6 +133,8 @@ export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[
         const missingBaseline = hasTokenSnapshot && !previousTokenSnapshot
             && row.tokens.total !== null
             && (pendingTokenDeltas.total === null ? row.tokens.total > 0 : row.tokens.total > pendingTokenDeltas.total)
+            // Newer than the rest of this reference: for an Agent's log its source tells what is missing.
+            && row.accountingEvidence?.accounting?.path !== 'native'
             && row.accountingEvidence?.accounting?.historyComplete !== true;
         const increaseTokens = subtractUsageTokens(row.tokens, baselineTokens);
         if (hasTokenSnapshot && increaseTokens.total !== null && pendingTokenDeltas.total !== null

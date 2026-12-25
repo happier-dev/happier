@@ -358,11 +358,12 @@ it('goes on counting when Codex continues from an earlier running total', async 
   ]);
 });
 
-it('drains a bounded legacy backfill while preserving its final partial coverage', async () => {
+it('drains a bounded backfill of running totals to an exact end', async () => {
   const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
   const dir = join(homePath, 'sessions'); await mkdir(dir);
   await writeFile(join(dir, 'rollout.jsonl'), [
     { type: 'session_meta', payload: { id: 'legacy-native' }, timestamp: '2026-01-01T00:00:00.000Z' },
+    { type: 'turn_context', payload: { turn_id: 'turn-native', model: 'gpt-5' }, timestamp: '2026-01-01T00:00:00.500Z' },
     ...Array.from({ length: 12 }, (_, index) => ({
       type: 'event_msg', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index + 1)).toISOString(),
       payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10 * (index + 1), output_tokens: 2 } } },
@@ -374,7 +375,7 @@ it('drains a bounded legacy backfill while preserving its final partial coverage
   const all = await contribution.readAccounting?.(request);
   if (!all?.ok || all.value.outcome !== 'advanced') throw new Error('Legacy accounting setup failed');
   expect(all.value.observations).toHaveLength(12);
-  expect(all.value.coverage).toEqual({ complete: false, reason: 'unrecognized_accounting_record' });
+  expect(all.value.coverage).toEqual({ complete: true });
 
   const maxSerializedBytes = Buffer.byteLength(JSON.stringify(all)) - 1;
   const first = await contribution.readAccounting?.({ ...request, maxSerializedBytes });

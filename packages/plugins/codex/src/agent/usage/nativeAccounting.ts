@@ -128,7 +128,8 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
           cost: estimate ? { reportedUsd: null, estimatedUsd: estimate.estimatedUsd, currency: 'USD', billingContext: 'unknown', costSource: 'pricing_estimate',
             ...(estimate.breakdown ? { breakdown: estimate.breakdown } : {}) } : null,
           contextUsedTokens: null, contextWindowTokens: null } };
-      return { state, observations: [observation], ...(!inferenceId || !modelId ? { incomplete: true } : {}) };
+      // A running total names no reply, but nothing of it is missing.
+      return { state, observations: [observation], ...((scope === 'turn_delta' && !inferenceId) || !modelId ? { incomplete: true } : {}) };
     },
   });
 }

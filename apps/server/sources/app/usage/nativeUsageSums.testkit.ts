@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
 import { readNativeUsageImportCoverage } from './query/readNativeUsageImportCoverage';
 import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
@@ -415,6 +416,47 @@ export function registerNativeUsageSumTests(): void {
                 expect(pages.at(-1), isAgain ? 'read again' : 'read').toEqual(await readPages(reference.accountId, reference.machineId));
             }
             expect(pages[1]).toEqual(pages[0]);
+        });
+
+        it.each([
+            ['running totals only', { totalsOnly: true }],
+            ['replies and running totals', {}],
+        ] as const)('calls %s exact once their source is read to its end, and changes no number', async (_name, options) => {
+            const { accountId, machineId } = owner;
+            // Use two intact counters. A deliberate reset is a separate reason a total can be partial.
+            const events = [0, 1].flatMap(thread => [0, 1].flatMap(index => {
+                const at = START + thread * 24 * 60 * MINUTE + index * 35 * MINUTE;
+                const total = 50;
+                const dimensions = { conversation: `whole-${thread}`, model: thread ? 'model-b' : 'model-a',
+                    project: thread ? 'project-b' : 'project-a' };
+                const reply = observe(machineId, 'codex', { ...dimensions, key: `reply-${index}`, at, total,
+                    estimatedUsd: total / 1024 });
+                const counter = observe(machineId, 'codex', { ...dimensions, key: `counter-${index}`, at: at + MINUTE,
+                    total: total * (index + 1), includes: index + 1, estimatedUsd: total * (index + 1) / 1024 });
+                return options.totalsOnly ? [counter] : [reply, counter];
+            }));
+            const tell = (status: 'partial' | 'complete', sequence: number) => recordNativeUsageEventBatch(accountId, [], () => false, 0,
+                { machineId, agent: agents.codex.subject, sourceRootKey: 'root', sequence, status });
+            const readBounds = async () => {
+                const { coverage } = await readPage(accountId);
+                return [readUsageCoverageTotalBound(coverage, 'tokens'), readUsageCoverageTotalBound(coverage, 'cost'), coverage?.reasons.includes('missing_baseline')];
+            };
+            const readNumbers = async () => JSON.parse(JSON.stringify(await readPages(accountId, machineId),
+                (key, value) => key === 'coverage' || key === 'complete' ? undefined : value));
+            await send(accountId, events);
+            const [rows, numbers] = [await readRows(accountId), await readNumbers()];
+            // An older computer never tells how far it has read.
+            expect(await readBounds()).toEqual(['at_least', 'at_least', false]);
+            await tell('partial', 1);
+            expect(await readBounds()).toEqual(['at_least', 'at_least', false]);
+            await tell('complete', 2);
+            expect(await readBounds()).toEqual(['exact', 'exact', false]);
+            expect(await readNumbers()).toEqual(numbers);
+            // Read again, a reply now says that its source was read to its end.
+            await send(accountId, events.map(event => event.isCumulative ? event
+                : { ...event, accounting: { ...event.accounting!, status: 'available', historyComplete: true } }));
+            expect(await readRows(accountId)).toEqual(rows);
+            expect(await readBounds()).toEqual(['exact', 'exact', false]);
         });
 
         it('settles two batches for the same quarter at once', async () => {
