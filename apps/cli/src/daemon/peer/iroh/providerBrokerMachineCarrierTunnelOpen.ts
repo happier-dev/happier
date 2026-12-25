@@ -105,8 +105,9 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
   nowMs?: () => number;
   fetchImpl?: typeof fetch;
   beginSessionApplicationRequest?: (sessionId: string) => SessionBrokerApplicationOutcomeRecorder | undefined;
-  /** Hands a Session's evidence its carrier's native failure stage, for a
-   * request refused before stream admission and so before any outcome record. */
+  /** Hands a Session's evidence a read for a failure without an outcome record:
+   * it asks Home for a refusal, which that record then carries, and returns the
+   * carrier's native failure stage. */
   observeSessionCarrierFailure?: (sessionId: string, read: () => Promise<MachineCarrierFailureDiagnostic | undefined>) => void;
 }>): (request: Readonly<{
   brokerOpen: Extract<BrokerOpenResponse, { ok: true }>;
@@ -348,7 +349,13 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     const readFailureDiagnostic = tunnel.readFailureDiagnostic;
     if (readFailureDiagnostic && !watcher && payload.consumer.kind === 'session'
       && !('poolRequest' in payload && payload.poolRequest)) {
-      input.observeSessionCarrierFailure?.(payload.consumer.sessionId, readFailureDiagnostic);
+      input.observeSessionCarrierFailure?.(payload.consumer.sessionId, async () => {
+        const diagnostic = await readFailureDiagnostic();
+        // A request that dies on its kept connection opens no stream, so Home
+        // was never asked. Ask it now: its refusal is recorded for this turn.
+        if (refreshBrokerOpen) await refreshHandshake().catch(() => undefined);
+        return diagnostic;
+      });
     }
     let releaseSettled = false;
     let retireInFlight: Promise<void> | null = null;

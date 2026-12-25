@@ -331,6 +331,43 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     }
   });
 
+  it.each([
+    { name: 'names the computer that is off when a kept connection ended without a Home request', previousTurnRefused: false },
+    { name: 'names it again on the next turn after an earlier refusal', previousTurnRefused: true },
+  ])('$name', async ({ previousTurnRefused }) => {
+    let activeTurnId = 'turn-1';
+    let homeRequests = 0;
+    const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: 123,
+      readActiveTurnId: () => activeTurnId, isCurrent: () => true });
+    let handshakeProvider: (() => Promise<unknown>) | undefined;
+    const open = createProviderBrokerMachineCarrierTunnelOpen({
+      accountId: 'account-worker', localMachineId: 'machine-worker',
+      runtime: { endpoint: { endpointId: initiatorEndpoint }, openHttpTunnel: async transport => {
+        handshakeProvider = transport.handshakeProvider;
+        return { localPort: 41_001, localCapability: 'c'.repeat(64), remoteEndpointId: targetEndpoint,
+          observedPath: 'direct', close: async () => undefined,
+          // Native keeps its last refused request, here one from before this turn.
+          readFailureDiagnostic: async () => ({ closingSide: 'initiator', closingStage: 'local_capability' }) };
+      } },
+      resolveTrustRoots: () => [root], nowMs: () => 200,
+      beginSessionApplicationRequest: () => evidence.beginRequest(),
+      observeSessionCarrierFailure: (_sessionId, read) => evidence.observeCarrierFailure(read),
+    });
+    const tunnel = await open({ brokerOpen: brokerOpen(), openedForThisDial: true,
+      refreshBrokerOpen: async () => { homeRequests++; return { ok: false, reasonCode: 'broker_unavailable' }; } });
+    if (previousTurnRefused) {
+      await handshakeProvider?.();
+      await expect(handshakeProvider?.()).rejects.toMatchObject({ code: 'broker_unavailable' });
+      activeTurnId = 'turn-2';
+    }
+    const before = homeRequests;
+    // The Agent's request died on its kept connection: no stream, so no Home request.
+    await expect(evidence.readFailureEvidence(activeTurnId)).resolves.toEqual({
+      denial: { v: 1, resourceId: 'resource-1', reasonCode: 'broker_unavailable' } });
+    expect(homeRequests - before).toBe(1);
+    await tunnel.close();
+  });
+
   it('keeps pending remote retirement in native shutdown custody without redial', async () => {
     let opened = 0;
     let rejectResponse!: (error: Error) => void;

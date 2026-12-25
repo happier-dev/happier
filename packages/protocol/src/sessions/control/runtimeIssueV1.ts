@@ -185,7 +185,7 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   daemon_draining: 'The target machine is temporarily pausing new work. Retry the session when it is ready.',
   daemon_shutting_down: 'Happier is shutting down on the target machine. Restart it there, then retry the session.',
   skills_unavailable: 'Skill delivery is unavailable. Check the target machine, then retry the session.',
-  broker_unavailable: 'The model connection is unavailable. Check it, then retry the session.',
+  broker_unavailable: 'The computer this model connection runs through can’t be reached. Start Happier there, then retry the session.',
   team_credential_provider_selection_not_current: 'The selected Team provider is unavailable. Review the Team model selection, then retry the session.',
   team_credential_model_selection_required: 'Choose a Team model before starting this session.',
   team_credential_binding_not_current: 'The Team model connection on this machine was reset. Send your message again.',

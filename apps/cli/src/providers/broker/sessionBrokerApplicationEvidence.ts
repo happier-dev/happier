@@ -80,8 +80,8 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
   }
 
   return {
-    /** The Session's current carrier. A request the native listener refuses
-     * before stream admission never reaches `beginRequest`. */
+    /** The Session's current carrier. A request that ends before stream
+     * admission never reaches `beginRequest`; this read may record its refusal. */
     observeCarrierFailure(read: () => Promise<MachineCarrierFailureDiagnostic | undefined>): void {
       readCarrierFailure = read;
     },
@@ -94,14 +94,17 @@ export function createSessionBrokerApplicationEvidence(input: Readonly<{
     },
     async readFailureEvidence(turnId: string): Promise<SessionBrokerApplicationFailureEvidence> {
       const current = input.isCurrent();
-      const failure = current && lastFailure?.turnId === turnId ? lastFailure.failure : null;
-      const reason = failure ? undefined : !current ? 'pid_mismatch' : lastFailure ? 'turn_mismatch' : 'no_evidence';
+      const readFailure = () => current && lastFailure?.turnId === turnId ? lastFailure.failure : null;
+      let failure = readFailure();
       let carrierFailure: MachineCarrierFailureDiagnostic | undefined;
-      // Only an unexplained failure reads native status. It names where the
-      // carrier closed and never becomes a refusal.
-      if (reason === 'no_evidence') {
+      // Only an unexplained failure asks the carrier. Its native stage names
+      // where it closed and never becomes a refusal; Home's own refusal does.
+      if (current && !failure) {
         try { carrierFailure = await readCarrierFailure?.(); } catch { /* Diagnostic only. */ }
+        failure = readFailure();
+        if (failure) carrierFailure = undefined;
       }
+      const reason = failure ? undefined : !current ? 'pid_mismatch' : lastFailure ? 'turn_mismatch' : 'no_evidence';
       recordSessionBrokerApplicationEvidenceRead({
         sessionId: input.sessionId, turnId, pid: input.pid,
         ...(input.processStartTimeMs !== undefined ? { processStartTimeMs: input.processStartTimeMs } : {}),

@@ -996,7 +996,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     const refusal = await openThroughRunner().then(() => null, (error: unknown) => error);
     expect(boundary.responseStatus).toBe(200);
     const tunnelFailure = { phase: 'providers.team_credential.tunnel_start',
-      errorClass: 'Error', errorCode: null, nativeErrorCode: 'transport-timeout',
+      errorClass: 'Error', errorCode: 'machines_unreachable_no_relay', nativeErrorCode: 'transport-timeout',
       nativeErrorReason: 'relay_disabled', httpStatus: null };
     expect(boundary.responseBody).toMatchObject({ ok: false, error: {
       code: 'broker_unavailable', failureCause: tunnelFailure,
@@ -1236,8 +1236,9 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       h.tracked.activeTurnId = 'successor-turn';
     } finally { releaseRefresh(); }
     await lateRequest.catch(() => null);
-    expect(await readCurrentRunnerTeamCredentialBrokerFailureEvidence({ authority, turnId: 'successor-turn' })).toMatchObject({ denial: null });
+    // The successor's own question to Home is accepted, so a denial here could only be the old turn's.
     laterRefusal = false;
+    expect(await readCurrentRunnerTeamCredentialBrokerFailureEvidence({ authority, turnId: 'successor-turn' })).toMatchObject({ denial: null });
     const priorBrokerOpens = brokerOpens;
     // Deliberately remove the requester binding once. This is the original
     // mis-wiring: a valid Team selection disappears in the custodian catalog.
