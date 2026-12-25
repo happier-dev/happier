@@ -15,7 +15,7 @@ import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
 
 it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
-  'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected', 'daemon-home-restarted'] as const
+  'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected', 'daemon-home-restarted', 'daemon-answer-cut-off'] as const
 )('resumes the original CLI target approval through its published origin (%s)', async mode => {
   // A standalone external MCP host waits in its own process, like a terminal.
   const surface = mode === 'external-mcp' ? 'mcp' : 'cli';
@@ -191,7 +191,7 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
         serverId: 'original-cli', serverIdentityId: 'srv_tunnel', machineId: 'context-machine',
         target: { kind: 'machine', machineId: 'context-machine' }, actionId: 'action.invoke', requestId: 'original-tunnel-invocation' },
       // A daemon holds this wait and its own connection to the Home comes back.
-      ...(mode === 'daemon-home-restarted' ? { replayPlacement: { serverId: 'original-cli', machineId: 'context-machine' } } : {}),
+      ...(mode === 'daemon-home-restarted' || mode === 'daemon-answer-cut-off' ? { replayPlacement: { serverId: 'original-cli', machineId: 'context-machine' } } : {}),
     });
     if (admitted.status === 'approved' && admitted.settleExecution) {
       effects++;
@@ -251,6 +251,33 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
       expect(await runWithServerHttpBaseUrl(serverUrl, () => decideHere({ artifactId, decision: 'approve',
         context: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' } }))).toMatchObject({ ok: true });
       expect(await pending).toMatchObject({ status: 'approved' });
+      expect(effects).toBe(1);
+      return;
+    }
+    if (mode === 'daemon-answer-cut-off') {
+      // The yes is saved, but the Home goes away before its reply, so the waiting change never hears of it.
+      let homeAway = false;
+      let saves = 0;
+      const decide = createTargetActionApprovalDecision({
+        read: async id => {
+          if (homeAway) { homeAway = false; throw new Error('socket hang up'); }
+          return await store.targetActionApprovalsGet({ artifactId: id });
+        },
+        update: async args => {
+          const saved = await store.targetActionApprovalsUpdate(args);
+          if (saves++ === 0) { homeAway = true; throw new Error('socket hang up'); }
+          return saved;
+        } });
+      const approve = () => runWithServerHttpBaseUrl(serverUrl, () => decide({ artifactId, decision: 'approve',
+        context: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' } }));
+      expect(await approve()).toMatchObject({ ok: false });
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
+        .toMatchObject({ status: 'approved' });
+      expect(effects).toBe(0);
+      // Retry hands the saved yes over; pressing it again only shows the result.
+      expect(await approve()).toMatchObject({ ok: true });
+      expect(await pending).toMatchObject({ status: 'approved' });
+      expect(await approve()).toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(effects).toBe(1);
       return;
     }
