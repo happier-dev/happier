@@ -469,6 +469,15 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                     serverId: 'home', itemId, transitionId: 'finish',
                 }, { surface: 'ui' })).toMatchObject({ kind: 'applied' });
                 expect(writes.map(write => write.role)).toEqual(['transition']);
+                // The state it is in now is no longer offered; a caller that names it again still gets its answer.
+                await withContext(async context => {
+                    const item = (await runtime.resolve({ serverId: 'home', itemIds: [itemId] }, context))[itemId];
+                    expect(item?.category).toBe('completed');
+                    expect(item?.transitions?.map(({ id }) => id)).not.toContain('finish');
+                });
+                expect(await aggregate.invokeAction('work-items/transition-v1', {
+                    serverId: 'home', itemId, transitionId: 'finish',
+                }, { surface: 'agent' })).toMatchObject({ kind: 'applied' });
             } finally { await client.dispose(); }
         }, { accountTasksAvailable: true });
     });

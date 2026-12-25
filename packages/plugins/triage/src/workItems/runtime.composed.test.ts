@@ -79,6 +79,9 @@ describe('internal task Work Items batch', () => {
                 const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, context);
                 expect(itemIds.map(id => first[id]?.title)).toEqual(['Task 0', 'Task 1', 'Task 2']);
                 expect(first[itemIds[0]!]!.parentItemId).toBe(itemIds[1]);
+                // The state a Task is already in isn't offered; every other one is.
+                expect(first[itemIds[0]!]!.categoryLabel).toBe('To do');
+                expect(first[itemIds[0]!]!.transitions?.map(({ label }) => label)).toEqual(['Backlog', 'In progress', 'Ready for review', 'Done', 'Canceled']);
                 expect(first[itemIds[0]!]!.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'session' }]);
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });

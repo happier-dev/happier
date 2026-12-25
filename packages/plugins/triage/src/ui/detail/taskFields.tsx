@@ -14,6 +14,7 @@ import { describeTriageSourceFailureV1, type TriageTaskCreationPlaceV1, type Tri
 import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import type { TriageListRowV1 } from '../../projection/listWindow.js';
+import { isCurrentTriageTaskTransitionV1 } from '../../projection/taskTransitions.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import type { TriageListTaskFactsV1 } from '../list/sections.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
@@ -70,8 +71,7 @@ export const TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1 = 'triage-task-draft-desti
 function taskStatusMenu(transitions: readonly TaskTransition[],
   current: Readonly<{ label: string | null; state?: TriageEntryStateV1 }>, groupLabel: string,
   action: (transition: TaskTransition) => PluginUiActionBinding<string>, text: ReturnType<typeof usePluginTranslation>) {
-  const currentId = transitions.find(transition => (current.label !== null && transition.label === current.label)
-    || (transition.state !== undefined && current.state !== undefined && pluginJsonValuesEqual(transition.state, current.state)))?.id ?? null;
+  const currentId = transitions.find(transition => isCurrentTriageTaskTransitionV1(transition, current))?.id ?? null;
   return {
     currentId,
     items: transitions.map((transition) => {
