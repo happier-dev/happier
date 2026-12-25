@@ -33,6 +33,7 @@ export function projectSessionSpawnFailure(input: SpawnFailureInput): Extract<Se
 }
 
 function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
+  if (input.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) return { type: 'error', code: 'cancelled', retryable: true };
   const normalized = normalizeSpawnSessionNonceResolution({ status: 'error', ...input });
   const creationFailure = SessionCreationTerminalSpawnErrorDetailSchema.safeParse(input.errorDetail);
   if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {

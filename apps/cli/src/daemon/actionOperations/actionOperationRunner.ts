@@ -4,6 +4,7 @@ import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { isProjectCheckoutRemovalActionIdV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { createPendingSessionBirth } from './pendingSessionBirth';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1, MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -405,7 +406,7 @@ export function createActionOperationRunner(deps: Readonly<{
               ...(request.actor !== undefined ? { actor: request.actor } : {}),
               originRunId: deps.store.get(request.scope, operationId)?.originRunId,
               ...(action.actionId === 'session.spawn_new' ? {
-                observeSessionBirth: (read: () => Promise<import('@happier-dev/protocol').SessionSpawnNewResultV1 | null>) => sessionBirth.retain(operationId, read),
+                observeSessionBirth: (read: (launchEndTimeoutMs?: number) => Promise<import('@happier-dev/protocol').SessionSpawnNewResultV1 | null>) => sessionBirth.retain(operationId, read),
               } : {}),
               ...(previousSessionCreationFailure ? { previousSessionCreationFailure } : {}),
               ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}), accept: (result) => {
@@ -719,6 +720,8 @@ export function createActionOperationRunner(deps: Readonly<{
           // Retired pending creation observes birth once; transport failure is
           // still uncertainty and must not replace the original pending reply.
           await sessionBirth.reconcile(request.scope, operationId).catch(() => undefined);
+          // A stopped start answers before its launch has ended; the launch's end is what everyone is told.
+          if (controller.signal.aborted) void sessionBirth.reconcile(request.scope, operationId, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS).catch(() => undefined);
           // Store terminal callbacks synchronously acquire publication custody before this release.
           try { await releaseRequesterOperation?.(); }
           catch (error) { logger.warn('Action operation requester cleanup failed', error); }

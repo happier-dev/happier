@@ -1558,12 +1558,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
           return { ok: true, result: {} };
         } });
       const code = outcome === 'permanent-refusal' ? 'credential_scope_denied' : 'managed_target_unavailable';
-      expect(result).toMatchObject({ type: 'error', errorDetail: { code } });
+      expect(result).toMatchObject(outcome === 'person-cancel' ? { type: 'error', errorCode: 'cancelled' } : { type: 'error', errorDetail: { code } });
       expect(isolated).toEqual([prepared.admitted.attribution]);
       expect(placed).toEqual([prepared.admitted.attribution.accountId]);
       expect(placedBirths).toEqual([expect.objectContaining({ sessionId: 'target-holder-nonce', committedSessionId: sessionId })]);
       expect(targetEffects).toEqual(['birth', 'guest']);
-      expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'fail']);
+      // Somebody stopping the start is not an error of the Agent.
+      expect(mutations.map(mutation => mutation.action)).toEqual(outcome === 'person-cancel' ? [] : ['begin', 'fail']);
       if (outcome === 'permanent-refusal') {
         expect.soft(mutations[1]).toMatchObject({ issue: { failureCause: placementRefusal } });
       }
@@ -1575,7 +1576,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       if (result?.type !== 'error') throw new Error('Expected committed launch failure');
       const action = settleActionOutput('session.spawn_new', completeSpawnActionResult(projectSessionSpawnFailure(result)));
-      expect.soft(action).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: {
+      expect.soft(action).toMatchObject(outcome === 'person-cancel' ? { ok: false, errorCode: 'cancelled', details: { sessionId, retryable: true } }
+        : { ok: false, errorCode: 'spawn_failed', details: {
         sessionId, retryable: outcome !== 'permanent-refusal', launchError: { code,
           ...(outcome === 'permanent-refusal' ? { failureCause: placementRefusal } : {}) },
       } });

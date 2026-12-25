@@ -2924,6 +2924,12 @@ describe('createSpawnedSession replay-seeded creation', () => {
         SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { path: '/repo', host: 'host' },
           system: { sessionCreationCorrespondenceV1: sessionCreationCorrespondence } })),
     }] });
+    // The Session exists before its launch ends, so the launch says how the start ended.
+    callMachineRpc.mockResolvedValue({ status: 'pending' });
+    expect(await observe!()).toBeNull();
+    callMachineRpc.mockResolvedValue({ status: 'error', errorCode: 'cancelled', errorMessage: 'cancelled' });
+    expect(await observe!()).toMatchObject({ type: 'error', code: 'cancelled', retryable: true });
+    callMachineRpc.mockResolvedValue({ status: 'not_found' });
     expect(await observe!()).toMatchObject({ type: 'success', sessionId: 'born-child',
       initialInput: { status: 'outcomeUnknown' } });
     expect(getOrCreateSessionByTag).not.toHaveBeenCalled();

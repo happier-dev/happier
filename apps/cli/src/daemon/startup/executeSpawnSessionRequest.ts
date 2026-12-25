@@ -2772,16 +2772,22 @@ export async function executeSpawnSessionRequest(
             personCancelled = true;
         });
         try {
-            const result = await executeLaunch();
+            const ended = await executeLaunch();
             // Only this creator's fresh row whose runner never started, or ended without
             // ever reporting, belongs to this settlement. A timeout proves no exit.
             // Host-seeded births settle at their creator; resumed/running Sessions
             // keep their existing runner lifecycle.
             const committed = committedBirth as Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null;
-            if (!committed || result.type !== 'error') return result;
-            const runnerEndedUnreported = result.errorDetail?.kind === 'launch_error'
-                && result.errorDetail.childExit !== undefined && !runnerReported();
-            if (committed.created && (!childLaunchSubmitted || runnerEndedUnreported) && !retainResourcesForUntrackedHostedChild) {
+            if (ended.type !== 'error') return ended;
+            const runnerEndedUnreported = ended.errorDetail?.kind === 'launch_error'
+                && ended.errorDetail.childExit !== undefined && !runnerReported();
+            const runnerGone = (!childLaunchSubmitted || runnerEndedUnreported) && !retainResourcesForUntrackedHostedChild;
+            // What a person's Stop ends is stopped, whatever error the stopped step left behind.
+            const result: SpawnSessionResult = personCancelled && runnerGone
+                && !(ended.errorDetail?.kind === 'launch_error' && ended.errorDetail.code === 'STARTUP_RETIREMENT_INCOMPLETE')
+                ? { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' } : ended;
+            if (!committed) return result;
+            if (committed.created && runnerGone) {
                 await committed.starting?.settle(committed.sessionId);
                 // Another person's Session belongs to them, so this Machine settles it with the start they signed.
                 if (scopedSessionRequester) {

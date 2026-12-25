@@ -1416,6 +1416,42 @@ describe('finite host operation custody', () => {
       expect(reads).toBe(2);
     }
   });
+  it('records a stopped Session start as cancelled when its launch ends, without waiting for somebody to read it', async () => {
+    let published: unknown;
+    const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
+      publishSnapshot: snapshot => { published = snapshot; },
+      generateOperationId: () => 'stopped-start', supportsCoreCancellation: () => true });
+    const input = { executionTarget: { serverId: 'home', machineId: 'guest' }, directory: { kind: 'managed' as const },
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } };
+    let endLaunch!: () => void;
+    const launchEnded = new Promise<void>(resolve => { endLaunch = resolve; });
+    let ended = false;
+    let submitted!: () => void;
+    const launched = new Promise<void>(resolve => { submitted = resolve; });
+    const setup = { kind: 'projectCommand' as const, purpose: 'setup' as const, serverId: 'home', machineId: 'guest',
+      workspaceRefId: 'checkout', cwd: '/repo' };
+    const start = runtime.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: 'stopped-start-request',
+      execute: async ({ signal, operationAcceptance, operationOwnerUpdate }) => {
+        operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: 'created-session' });
+        operationOwnerUpdate!.update({ domainRef: setup });
+        operationAcceptance!.observeSessionBirth!(async (launchEndTimeoutMs = 0) => {
+          if (launchEndTimeoutMs > 0) await launchEnded;
+          return ended ? { type: 'error', code: 'cancelled', retryable: true, sessionId: 'created-session' } : null;
+        });
+        const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        submitted();
+        await stopped;
+        return { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
+      } });
+    await launched;
+    expect(await runtime.handlers.cancel({ operationId: 'stopped-start' })).toEqual({ kind: 'requested' });
+    await start;
+    // The setup is still stopping: a read answers at once and claims no end.
+    expect(await runtime.handlers.getV2({ operationId: 'stopped-start' })).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+    ended = true;
+    endLaunch();
+    await expect.poll(() => published).toMatchObject({ state: 'cancelled', domainRef: { destinationSessionId: 'created-session' } });
+  });
   it.each(['opted', 'terminal'] as const)('selects committed Session acceptance separately for every observer when the first caller is %s', async first => {
     const runtime = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',
       generateOperationId: () => 'committed-spawn-operation' });

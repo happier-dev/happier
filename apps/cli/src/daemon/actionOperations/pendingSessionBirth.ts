@@ -4,7 +4,7 @@ import type { ActionOperationStore } from './actionOperationStore';
 
 /** Retains the admitted creator's passive reader, never its executor. */
 export function createPendingSessionBirth(store: ActionOperationStore, isActive: (id: string) => boolean) {
-  const readers = new Map<string, () => Promise<SessionSpawnNewResultV1 | null>>();
+  const readers = new Map<string, (launchEndTimeoutMs?: number) => Promise<SessionSpawnNewResultV1 | null>>();
   const pending = new Map<string, Promise<void>>();
   const destinationRef = (scope: ActionOperationScope, id: string, result: SessionSpawnNewActionResultV1) => {
     if (!('sessionId' in result) || result.sessionId === undefined) return;
@@ -29,7 +29,7 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
     store.fail(id, { errorCode: result.code, error: result.code, ...(failureCause ? { failureCause } : {}) },
       failureCause ? { ...result, failureCause } : result);
   };
-  const reconcile = async (scope: ActionOperationScope, id: string): Promise<void> => {
+  const reconcile = async (scope: ActionOperationScope, id: string, launchEndTimeoutMs?: number): Promise<void> => {
     const read = readers.get(id);
     if (!read || isActive(id)) return;
     const current = store.get(scope, id);
@@ -38,10 +38,10 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
       readers.delete(id);
       return;
     }
-    const joined = pending.get(id);
+    const joined = launchEndTimeoutMs === undefined ? pending.get(id) : undefined;
     if (joined) return await joined;
     const observation = Promise.resolve().then(async () => {
-      const result = await read();
+      const result = await read(launchEndTimeoutMs);
       // Explicit same-key resume may have acquired execution while I/O was in flight.
       if (isActive(id) || store.get(scope, id)?.state !== 'running' || !result || result.type === 'pending') return;
       const projected = projectSessionSpawnNewActionResultV1(result);
@@ -51,10 +51,11 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
         if (projected.type === 'error') settleFailure(id, projected);
       }
       readers.delete(id);
-    }).finally(() => { pending.delete(id); });
-    pending.set(id, observation);
+    }).finally(() => { if (launchEndTimeoutMs === undefined) pending.delete(id); });
+    // A reader joins another short read, never the wait for the launch's end.
+    if (launchEndTimeoutMs === undefined) pending.set(id, observation);
     await observation;
   };
-  return { retain(id: string, read: () => Promise<SessionSpawnNewResultV1 | null>) { readers.set(id, read); },
+  return { retain(id: string, read: (launchEndTimeoutMs?: number) => Promise<SessionSpawnNewResultV1 | null>) { readers.set(id, read); },
     reconcile, settleFailure, retainDestination, destinationRef };
 }

@@ -13,6 +13,8 @@ export async function settleCommittedSessionLaunchFailure(args: Readonly<{
   authorizeRequest?: Parameters<typeof deliverSessionTurnMutation>[0]['resolveAuthorizationHeaders'];
 }>): Promise<void> {
   const failure = projectSessionSpawnFailure(args.failure);
+  // Its person stopped the start: no turn ran and nothing failed.
+  if (failure.code === 'cancelled') return;
   const launchError = 'launchError' in failure ? failure.launchError : undefined;
   const providerError = 'providerError' in failure ? failure.providerError : undefined;
   const code = launchError?.code ?? providerError?.code ?? args.failure.errorCode;

@@ -1508,15 +1508,16 @@ async function createSpawnedSessionInTransportScope(
   };
   const observationServerId = params.serverId;
   if (observationServerId && params.sessionCreationTag && params.sessionCreationCorrespondence) {
-    params.observeSessionBirth?.(async () => {
+    params.observeSessionBirth?.(async (launchEndTimeoutMs = 0) => {
+      // The Session's row exists before its launch ends, so the launch answers first.
+      // This only reads the existing nonce authority: no launch, restoration or input.
+      const nonce = await resolveSpawnSessionByNonce(spawnNonce, launchEndTimeoutMs);
+      if (nonce.status === 'error') return projectSessionSpawnFailure(nonce);
+      if (nonce.status === 'pending') return null;
+      // An absent row is not a negative.
       const existing = await rejoinExistingCreation(false, true);
-      if (existing) return { type: 'success', ...existing,
-        executionTarget: { serverId: observationServerId, machineId: exactMachineId } };
-      // An absent tag row is not a negative. This is a snapshot read of the
-      // existing nonce authority, with no wait, launch, restoration or input.
-      const nonce = await resolveSpawnSessionByNonce(spawnNonce, 0);
-      if (nonce.status !== 'error') return null;
-      return projectSessionSpawnFailure(nonce);
+      return existing ? { type: 'success', ...existing,
+        executionTarget: { serverId: observationServerId, machineId: exactMachineId } } : null;
     });
   }
   const existingCreation = await rejoinExistingCreation();

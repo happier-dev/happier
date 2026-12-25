@@ -1850,10 +1850,14 @@ after the actual create was issued still retains the existing pending/unknown
 settlement and creation key; this classification adds no retry or effect replay.
 In unreleased 0.3, after an uncertain Session creation invocation retires, and
 on a later operation get/wait, the admitted creator observes birth once through
-its existing tag/correspondence and nonce readers. An authenticated Session,
-including an archived or inactive one, settles creation successfully. A missing
-row with a pending or unavailable nonce remains uncertain; only the nonce
-owner's typed refusal settles failure. Observation does not restore, relaunch or
+its existing nonce and tag/correspondence readers. The Session's row exists before
+its launch ends, so the nonce owner answers first: a pending launch remains
+uncertain and its typed refusal settles failure. After a launch that succeeded or
+is no longer known, an authenticated Session, including an archived or inactive
+one, settles creation successfully; a missing row remains uncertain. When a
+person stops the creation, the operation waits in the background for the
+launch's end and settles with it: cancelled, unless the launch had already
+succeeded. Observation does not restore, relaunch or
 send input. A later failed turn cannot undo birth. Initial input may remain
 unconfirmed: the person can open the created Session and resend it. Explicit
 same-key resume retains its launch/input completion behavior.
