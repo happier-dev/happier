@@ -128,7 +128,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                 const queryRawUnsafe = tx.$queryRawUnsafe;
                 const findRelease = tx.accountPluginRelease.findUnique;
                 const findReleases = tx.accountPluginRelease.findMany;
-                const findSourceStatus = tx.automationEventSourceStatus.findUnique;
+                const findTrigger = tx.automationTrigger.findFirst;
                 const findCatalogStatus = tx.automationEventSourceCatalogStatus.findUnique;
                 try {
                     observe(tx);
@@ -138,13 +138,24 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     tx.$queryRawUnsafe = queryRawUnsafe;
                     tx.accountPluginRelease.findUnique = findRelease;
                     tx.accountPluginRelease.findMany = findReleases;
-                    tx.automationEventSourceStatus.findUnique = findSourceStatus;
+                    tx.automationTrigger.findFirst = findTrigger;
                     tx.automationEventSourceCatalogStatus.findUnique = findCatalogStatus;
                 }
             },
                 { ...options, ...(forceReadCommitted ? { isolationLevel: "ReadCommitted" as const } : {}) })) as typeof db.$transaction;
         try { return await run(); }
         finally { db.$transaction = original; }
+    }
+
+    /** A source report reads its stored status together with the trigger it admits. */
+    function afterSourceStatusRead(tx: Tx, after: () => Promise<void>): void {
+        const find = tx.automationTrigger.findFirst.bind(tx.automationTrigger);
+        // Observe the real persistence boundary; the delegate retains its generic result contract.
+        tx.automationTrigger.findFirst = (async (args: Parameters<typeof find>[0]) => {
+            const row = await find(args);
+            if (args?.select?.eventSourceStatus) await after();
+            return row;
+        }) as unknown as typeof tx.automationTrigger.findFirst;
     }
 
     it.each([
@@ -218,13 +229,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                 });
             };
             if (kind === "source") {
-                const find = tx.automationEventSourceStatus.findUnique.bind(tx.automationEventSourceStatus);
-                // Observe the real persistence boundary; the delegate retains its generic result contract.
-                tx.automationEventSourceStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                    const row = await find(args);
-                    await withdraw();
-                    return row;
-                }) as unknown as typeof tx.automationEventSourceStatus.findUnique;
+                afterSourceStatusRead(tx, withdraw);
             } else {
                 const find = tx.automationEventSourceCatalogStatus.findUnique.bind(tx.automationEventSourceCatalogStatus);
                 tx.automationEventSourceCatalogStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {
@@ -366,12 +371,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         if (exists) await input.report(input.source(1));
         let interleaved = false;
         await observeTransactions(tx => {
-            const find = tx.automationEventSourceStatus.findUnique.bind(tx.automationEventSourceStatus);
-            tx.automationEventSourceStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                const row = await find(args);
+            afterSourceStatusRead(tx, async () => {
                 if (!interleaved) { interleaved = true; await input.report(input.source(5)); }
-                return row;
-            }) as unknown as typeof tx.automationEventSourceStatus.findUnique;
+            });
         }, () => input.report(input.source(2)));
         expect(await db.automationEventSourceStatus.findUniqueOrThrow({ where: { triggerId: input.trigger.id } }))
             .toMatchObject({ observedCount: exists ? 8 : 7, admittedCount: exists ? 8 : 7, revision: exists ? 3 : 2 });
@@ -422,11 +424,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         });
         let committed = false;
         const initial = await observeTransactions(tx => {
-            const find = tx.automationEventCatalogState.findUnique.bind(tx.automationEventCatalogState);
-            tx.automationEventCatalogState.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                const catalog = await find(args);
-                if (!committed) {
-                    expect(catalog).toBeNull();
+            const query = tx.$queryRaw.bind(tx);
+            tx.$queryRaw = (async (...args: Parameters<typeof query>) => {
+                const rows = await query(...args);
+                const text = typeof args[0] === "object" && "sql" in args[0] ? String(args[0].sql) : "";
+                if (!committed && text.includes('"AutomationEventCatalogState"')) {
+                    expect(rows).toEqual([expect.objectContaining({ eventSourceDefinitionsRevision: null })]);
                     // Commit the source and its first revision on another connection after the
                     // reader captured the revision, before it retrieves the matching definitions.
                     await inTx(async peer => {
@@ -454,8 +457,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     });
                     committed = true;
                 }
-                return catalog;
-            }) as unknown as typeof tx.automationEventCatalogState.findUnique;
+                return rows;
+            }) as typeof tx.$queryRaw;
         }, read, false);
 
         expect(committed).toBe(true);
@@ -492,15 +495,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         const input = await fixture();
         let interleaved = false;
         await observeTransactions(tx => {
-            const find = tx.automationEventSourceStatus.findUnique.bind(tx.automationEventSourceStatus);
-            tx.automationEventSourceStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                const row = await find(args);
-                if (!interleaved) {
-                    interleaved = true;
-                    expect(await deleteAutomation({ accountId: input.account.id, automationId: input.automation.id })).not.toBe(false);
-                }
-                return row;
-            }) as unknown as typeof tx.automationEventSourceStatus.findUnique;
+            afterSourceStatusRead(tx, async () => {
+                if (interleaved) return;
+                interleaved = true;
+                expect(await deleteAutomation({ accountId: input.account.id, automationId: input.automation.id })).not.toBe(false);
+            });
         }, () => input.report(input.source(1)));
         expect(await db.automationEventSourceStatus.count({ where: { triggerId: input.trigger.id } })).toBe(1);
         expect(await db.automation.findUniqueOrThrow({ where: { id: input.automation.id } }))
@@ -521,10 +520,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                 await db.account.update({ where: { id: input.account.id }, data: { seq: { increment: 1 } } });
             };
             if (kind === "source") {
-                const find = tx.automationEventSourceStatus.findUnique.bind(tx.automationEventSourceStatus);
-                tx.automationEventSourceStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                    const row = await find(args); await advance(); return row;
-                }) as unknown as typeof tx.automationEventSourceStatus.findUnique;
+                afterSourceStatusRead(tx, advance);
             } else {
                 const find = tx.automationEventSourceCatalogStatus.findUnique.bind(tx.automationEventSourceCatalogStatus);
                 tx.automationEventSourceCatalogStatus.findUnique = (async (args: Parameters<typeof find>[0]) => {

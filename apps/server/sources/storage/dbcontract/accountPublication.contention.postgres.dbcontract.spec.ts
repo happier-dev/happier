@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { resolveAccountVoiceSelection } from "@/app/session/follow/accountFollowService";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -38,7 +37,7 @@ import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileProvider
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from "@happier-dev/protocol/providers/connections/connectionRowsV1";
 import { upsertAccountHomeDirectoryEntry, deleteAccountHomeDirectoryEntry, setPreferredAccountHome, listAccountHomeDirectory } from "@/app/accountDirectory/accountDirectoryService";
 import { HomeConnectionDescriptorV1Schema } from "@happier-dev/protocol/auth/accountDirectory";
-import { PROMPT_LIBRARY_ROWS_ROUTE_V1, buildPromptLibraryPhysicalKeyV1, PromptLibraryRowMutationResponseV1Schema,
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowMutationResponseV1Schema,
     PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from "@happier-dev/protocol/prompts/library/promptLibraryRowsV1";
 
 function deferred() {
@@ -260,6 +259,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         let predicateLocks = -1;
         let attempts = 0;
         const locksObserved = deferred();
+        // One statement is coherent by itself: these reads open no transaction. History reads several.
+        const singleStatement = !catalog.startsWith("settings-history");
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
@@ -297,9 +298,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                 else if (catalog === "settings-history-row") expect(response.json()).toMatchObject({ version: 0, content: null });
                 else expect(response.json()).toEqual({ status: "absent" });
                 // A route may send its captured result before inTx finishes.
-                await locksObserved.promise;
-                expect(predicateLocks).toBe(0);
-                expect(attempts).toBe(1);
+                if (!singleStatement) await locksObserved.promise;
+                expect(predicateLocks).toBe(singleStatement ? -1 : 0);
+                expect(attempts).toBe(singleStatement ? 0 : 1);
             });
         } finally {
             release.resolve();
@@ -308,26 +309,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         }
     });
 
-    it.each(["prompt-row", "prompt-list", "settings-history-row", "settings-history-list"] as const)(
+    it.each(["settings-history-row", "settings-history-list"] as const)(
         "keeps %s in the Account capture when a publisher commits between reads", async catalog => {
             const account = await db.account.create({ data: { encryptionMode: "plain" } });
-            const prompt = catalog.startsWith("prompt");
             const transaction = db.$transaction;
-            await withAuthenticatedTestApp(app => { registerPromptLibraryRoutes(app); registerAccountSettingsHistoryRoutes(app); }, async app => {
+            await withAuthenticatedTestApp(registerAccountSettingsHistoryRoutes, async app => {
                 const headers = { "x-test-user-id": account.id };
-                if (prompt) {
-                    const response = await app.inject({ method: "POST", url: `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`, headers,
-                        payload: { expectedRevision: "absent", sourceSettingsVersion: 0,
-                            content: { t: "plain", v: { key: "skill-rules", value: { v: 1, rules: [] } } } } });
-                    expect(response.statusCode).toBe(200);
-                    expect(PromptLibraryRowMutationResponseV1Schema.parse(response.json()).status).toBe("updated");
-                } else {
-                    await db.accountSettingsSnapshot.create({ data: { accountId: account.id, version: 0,
-                        encryptionMode: "plain", settingsDbValue: null, contentKind: "empty" } });
-                }
+                await db.accountSettingsSnapshot.create({ data: { accountId: account.id, version: 0,
+                    encryptionMode: "plain", settingsDbValue: null, contentKind: "empty" } });
                 let published = false;
                 // Schedule a real committed publication after Account admission,
-                // before the catalog/history SELECT. ReadCommitted would mix revisions.
+                // before the history SELECT. ReadCommitted would mix revisions.
                 db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
                     const callback = args[0];
                     if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
@@ -341,9 +333,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                                     published = true;
                                     await Reflect.apply(transaction, db, [async (peer: Tx) => {
                                         await peer.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
-                                        if (prompt) await peer.userKVStore.update({ where: { accountId_key: {
-                                            accountId: account.id, key: buildPromptLibraryPhysicalKeyV1("skill-rules") } }, data: { version: 1 } });
-                                        else await peer.accountSettingsSnapshot.update({ where: { accountId_version: {
+                                        await peer.accountSettingsSnapshot.update({ where: { accountId_version: {
                                             accountId: account.id, version: 0 } }, data: { version: 1 } });
                                     }]);
                                 }
@@ -353,14 +343,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     } })), ...args.slice(1)]);
                 } });
                 try {
-                    const response = await app.inject({ method: "GET", headers, url: catalog === "prompt-row"
-                        ? `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules` : catalog === "prompt-list" ? PROMPT_LIBRARY_ROWS_ROUTE_V1
-                        : catalog === "settings-history-row" ? "/v2/account/settings/history/0" : "/v2/account/settings/history" });
+                    const response = await app.inject({ method: "GET", headers,
+                        url: catalog === "settings-history-row" ? "/v2/account/settings/history/0" : "/v2/account/settings/history" });
                     expect(response.statusCode).toBe(200);
                     expect(published).toBe(true);
-                    if (catalog === "prompt-row") expect(PromptLibraryRowReadResponseV1Schema.parse(response.json())).toMatchObject({ status: "present", revision: 0 });
-                    else if (catalog === "prompt-list") expect(PromptLibraryRowsListResponseV1Schema.parse(response.json())).toMatchObject({ rows: [{ revision: 0 }] });
-                    else if (catalog === "settings-history-row") expect(response.json()).toMatchObject({ version: 0 });
+                    if (catalog === "settings-history-row") expect(response.json()).toMatchObject({ version: 0 });
                     else expect(response.json()).toMatchObject({ snapshots: [{ version: 0 }] });
                 } finally { db.$transaction = transaction; }
             });
@@ -472,7 +459,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                         expectedWait = !keyShare || peerChangesAccountKey;
                         const locked = deferred(), release = deferred();
                         const peer = Reflect.apply(transaction, db, [async (peerTx: Tx) => {
-                            if (peerChangesAccountKey) await acquireAccountSessionOwnerMetadataFenceInTx(peerTx, account.id, "exclusive");
+                            // Raw: the admission owner would take this nested peer for the waiting transaction itself.
+                            if (peerChangesAccountKey) await peerTx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${account.id} FOR UPDATE`;
                             await peerTx.account.update({ where: { id: account.id }, data: peerChangesAccountKey
                                 ? { encryptionMode: "e2ee", ...createSignedAccountContentBinding() }
                                 : operation === "manager-inactive" || operation === "delivery-mute-inactive" || operation === "delivery-mute-session-inactive"
@@ -590,7 +578,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     if (operation.startsWith("profile")) {
                         const id = randomUUID();
                         const content = { t: "plain", v: { v: 1, id, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
-                            definition: { kind: "inline", profile: { v: 2, id, name: "Held-writer profile", extraEnvironmentVariables: [],
+                            definition: { kind: "inline", profile: { v: 3, id, name: "Held-writer profile", extraEnvironmentVariables: [],
                                 defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } } } };
                         const headers = { "x-test-user-id": account.id };
                         const response = await app.inject({ method: "POST", url: PROFILE_RECORDS_ROUTE_V1, headers,
