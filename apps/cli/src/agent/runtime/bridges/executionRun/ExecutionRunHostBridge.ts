@@ -5138,15 +5138,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
     }
     const question = outstanding && isAgentStructuredQuestionRequest(outstanding) ? outstanding : null;
-    const answerDetails = 'answers' in params ? params.answerDetails : undefined;
-    const answers = 'answers' in params
+    const answered = 'answers' in params
       ? question && !question.nativeChoices
         ? normalizeStructuredQuestionPermissionAnswers({
             toolName: question.toolName, toolInput: question.toolInput, questionV1: question.questionV1,
-            answers: params.answers, answerDetails,
+            answers: params.answers, answerDetails: params.answerDetails,
           })
-        : params.answers
+        : params
       : null;
+    const answers = answered?.answers ?? null;
+    const answerDetails = answered?.answerDetails;
     if (question && !question.nativeChoices
       && ('answers' in params || ('approved' in params && params.approved)) && !answers) {
       return { ok: false, errorCode: 'execution_run_invalid_question_answer', error: 'Invalid structured question answer' };

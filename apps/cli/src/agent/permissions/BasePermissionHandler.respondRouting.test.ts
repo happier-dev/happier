@@ -187,6 +187,33 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     });
   });
 
+  it('takes an answer that names the question and its choice in the words the person read', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Question words]' });
+    const pending = handler.handleToolCall('worded-question', 'AskUserQuestion', { questions: [
+      { id: 'q:0', question: 'Which colour?', options: [{ id: 'q:0:1', label: 'Green' }], allowNote: true },
+      { id: 'q:1', question: 'Sure?', options: [{ id: 'q:1:0', label: 'Yes' }] },
+      { id: 'q:2', question: 'Sure?', options: [{ id: 'q:2:0', label: 'Yes' }] },
+    ] });
+    await vi.waitFor(() => expect(session.agentState.requests['worded-question']).toBeDefined());
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const answer = (answers: Record<string, string[]>, answerDetails?: Record<string, { note: string }>) =>
+      rpc({ id: 'worded-question', approved: true, answers, ...(answerDetails ? { answerDetails } : {}) });
+    // Two questions with the same words, one question named twice, or a choice that isn't offered: say so and keep waiting.
+    for (const answers of [
+      { 'Which colour?': ['Green'], 'Sure?': ['Yes'], 'q:2': ['Yes'] },
+      { 'Which colour?': ['Green'], 'q:0': ['Green'], 'q:1': ['Yes'], 'q:2': ['Yes'] },
+      { 'Which size?': ['Green'], 'q:1': ['Yes'], 'q:2': ['Yes'] },
+    ]) expect(await answer(answers)).toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+      errorMessage: expect.stringContaining('question') });
+    expect(session.agentState.requests['worded-question']).toBeDefined();
+
+    await expect(answer({ 'Which colour?': ['Green'], 'q:1': ['Yes'], 'q:2': ['Yes'] }, { 'Which colour?': { note: 'Light' } }))
+      .resolves.toBeUndefined();
+    await expect(pending).resolves.toMatchObject({ decision: 'approved',
+      answers: { 'q:0': ['q:0:1'], 'q:1': ['q:1:0'], 'q:2': ['q:2:0'] }, answerDetails: { 'q:0': { note: 'Light' } } });
+  });
+
   it('withdraws an open native question on explicit foreground Stop', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stop]' });

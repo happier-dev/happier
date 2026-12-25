@@ -196,6 +196,7 @@ export interface PermissionResult {
  */
 const NATIVE_CHOICE_GRANT_UNAVAILABLE = 'native_choice_grant_unavailable';
 const STOP_NOT_OFFERED = 'stop_not_offered';
+const QUESTION_ANSWER_MISMATCH = 'question_answer_mismatch';
 
 /**
  * A response that switches the Agent's mode passes the same Session mode admission
@@ -216,7 +217,7 @@ const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found' }
-    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | 'permission_exceeds_ceiling' | 'policy_denied_field' };
+    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | typeof QUESTION_ANSWER_MISMATCH | 'permission_exceeds_ceiling' | 'policy_denied_field' };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -2127,6 +2128,8 @@ export abstract class BasePermissionHandler {
                     ok: false,
                     errorCode: 'permission_response_invalid',
                     requestId: requestIdFor(response),
+                    ...(outcome.cause === QUESTION_ANSWER_MISMATCH ? { errorMessage:
+                        "The answer doesn't match the waiting question or its choices, so it wasn't sent." } : {}),
                 } as const;
             }
             return undefined;
@@ -4001,12 +4004,12 @@ export abstract class BasePermissionHandler {
         }
 
         if (response.approved && isAgentStructuredQuestionRequest(context)) {
-            const answers = normalizeStructuredQuestionPermissionAnswers({
+            const answered = normalizeStructuredQuestionPermissionAnswers({
                 toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers: response.answers ?? {},
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
             });
-            if (!answers) return { status: 'invalid' };
-            response = { ...response, answers };
+            if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
+            response = { ...response, ...answered };
         }
 
         const completed = await this.handlePermissionResponseWithContext({

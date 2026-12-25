@@ -77,6 +77,18 @@ export function normalizeQuestionAnswers(
     return Object.freeze(output);
 }
 
+/** An answer may name a question in the words the person read, as it may name a choice. The words must fit one question only. */
+function keyByQuestionId<T>(questions: readonly InteractionTransientQuestionV1[], entries: Readonly<Record<string, T>>): Readonly<Record<string, T>> | null {
+    const keyed = Object.create(null) as Record<string, T>;
+    for (const [name, value] of Object.entries(entries)) {
+        const byPrompt = questions.some((question) => question.id === name) ? [] : questions.filter((question) => question.prompt === name);
+        const id = byPrompt.length === 1 ? byPrompt[0]!.id : name;
+        if (Object.prototype.hasOwnProperty.call(keyed, id)) return null;
+        keyed[id] = value;
+    }
+    return keyed;
+}
+
 /** Adapt the incumbent persisted/legacy form to the same native answer owner. */
 export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
     toolName: string;
@@ -84,20 +96,23 @@ export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
     questionV1?: unknown;
     answers: QuestionAnswersWire;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
-}>): StructuredQuestionAnswersV1 | null {
+}>): Readonly<{ answers: StructuredQuestionAnswersV1; answerDetails?: StructuredQuestionAnswerDetailsV1 }> | null {
     const questions = readStructuredQuestionPermissionQuestions(input);
     if (questions.length === 0) return null;
-    const normalized = normalizeQuestionAnswers(questions, input.answers, input.answerDetails);
+    const rawAnswers = keyByQuestionId(questions, input.answers);
+    const answerDetails = input.answerDetails && keyByQuestionId(questions, input.answerDetails);
+    if (!rawAnswers || answerDetails === null) return null;
+    const normalized = normalizeQuestionAnswers(questions, rawAnswers, answerDetails);
     if (!normalized) return null;
     const answers = Object.fromEntries(Object.entries(normalized).map(([id, answer]) => {
         if (answer.kind === 'text') return [id, [answer.value]];
         const selections = answer.kind === 'singleChoice' ? [answer.answer] : answer.answers;
         return [id, selections.flatMap((selection) => selection.kind === 'choice'
             ? [selection.choiceId]
-            : input.answerDetails?.[id] ? [] : [selection.value])];
+            : answerDetails?.[id] ? [] : [selection.value])];
     }));
     const parsed = StructuredQuestionAnswersV1Schema.safeParse(answers);
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? { answers: parsed.data, ...(answerDetails === undefined ? {} : { answerDetails }) } : null;
 }
 
 /** The same normalized form drives answers and the manager's question offer. */
