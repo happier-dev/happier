@@ -824,7 +824,7 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     effectClaimToken: string,
     replace: (current: TIntent) => TIntent | null | undefined,
   ): Promise<boolean> {
-    const settled = await this.#store?.transact?.<{ applied: boolean; intent: TIntent | null } | null>(sessionId, (current) => {
+    const save = async () => await this.#store?.transact?.<{ applied: boolean; intent: TIntent | null } | null>(sessionId, (current) => {
       if (current.effectClaimToken !== effectClaimToken) return { ...current, result: null };
       const intent = current.intent === null ? null : this.#normalizeIntent(current.intent);
       const replacement = intent === null ? undefined : replace(intent);
@@ -835,6 +835,18 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
         result: { applied, intent: applied ? replacement : intent },
       };
     });
+    let settled: Awaited<ReturnType<typeof save>>;
+    for (let failures = 0; ; failures += 1) {
+      try {
+        settled = await save();
+        break;
+      } catch (error) {
+        if (this.#disposed) throw error;
+        logger.warn('[recovery] The result of a recovery could not be saved', { sessionId, error: readErrorMessage(error) });
+        // Only the save is repeated: a second check could make the Session go on twice.
+        await new Promise<void>(resolve => this.#scheduleNotBefore({}, this.#resolveNextRetryAtMs(failures), resolve));
+      }
+    }
     if (!settled) return false;
     if (settled.intent === null) {
       this.#intentsBySessionId.delete(sessionId);
