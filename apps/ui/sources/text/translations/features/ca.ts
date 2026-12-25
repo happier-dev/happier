@@ -24721,6 +24721,7 @@ const ca: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No hi ha activadors de connectors a ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `S’estan carregant els activadors de connectors a ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Ara no es poden llegir els activadors de connectors a ${machine}`,
+        pluginTriggersNeedComputer: "Els activadors de connectors venen d’un ordinador, i aquest preajust encara no en té cap.",
         empty: "Afegeix un activador perquè també s’executi segons un horari o quan passi alguna cosa.",
         manualSentence: "Quan prems Executa ara",
         session: "Sessió",

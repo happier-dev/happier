@@ -13,6 +13,8 @@ import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/wo
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
+import { usePresetMachine } from '@/components/settings/machines/managed/usePresetMachine';
+import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
@@ -51,6 +53,7 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
+import { PluginTriggerSourceLine, PluginTriggersNeedComputerLine } from './PluginTriggerSourceLine';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
@@ -106,6 +109,7 @@ const styles = StyleSheet.create((theme) => ({
     addLabel: { ...Typography.variant('label'), color: theme.colors.text.secondary },
     menuFoot: { ...Typography.variant('meta'), color: theme.colors.text.secondary, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8,
         borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    menuFootLine: { paddingHorizontal: theme.space.s12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     addNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1, textAlign: 'right' },
     // A muted line on the clause's own edge: no rule, no inset (it is the clause's note, not a menu's foot).
     pendingReason: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
@@ -347,20 +351,26 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const reachesOthers = rows.some((row) => row.trigger.kind === 'action' && 'phase' in row.trigger && row.trigger.phase === 'before')
         && rows.every((row) => row.trigger.kind !== 'action' || !('phase' in row.trigger) || row.trigger.phase !== 'before'
             || ('reachesOthers' in row.trigger && row.trigger.reachesOthers === true));
-    const catalog = useWorkflowTriggerEventOptions({ ...placement, accountLifetime: props.accountLifetime, enabled: catalogDemanded || showsEvent });
+    const catalogNeeded = catalogDemanded || showsEvent;
+    // Where the Workflow names a saved cloud computer alone, that preset's own computer has the plugins.
+    const presetId = runsOn?.machineId === undefined && runsOn?.sessionPlacement?.kind === 'preset' ? runsOn.sessionPlacement.presetId : null;
+    const presetMachine = usePresetMachine(serverId, catalogNeeded ? presetId : null);
+    const eventMachineId = placement.machineId ?? (presetMachine?.kind === 'machine' ? presetMachine.machineId : null);
+    const waitingMachine = useWaitingMachine(serverId, catalogNeeded ? eventMachineId : null);
+    const catalog = useWorkflowTriggerEventOptions({ serverId, machineId: eventMachineId, accountLifetime: props.accountLifetime, enabled: catalogNeeded });
     const startOptions = React.useMemo(() => buildWorkflowTriggerStartOptions(catalog.events, undefined, props.startContext),
         [catalog.events, props.startContext]);
     const referencedMachineIds = React.useMemo(() => [
-        ...(placement.machineId ? [placement.machineId] : []),
+        ...(eventMachineId ? [eventMachineId] : []),
         ...(props.set?.placements ?? []).map((entry) => entry.machineId),
         ...pending.flatMap((item) => item.nativeEvent?.machineId ? [item.nativeEvent.machineId] : []),
-    ], [pending, placement.machineId, props.set?.placements]);
+    ], [pending, eventMachineId, props.set?.placements]);
     const machineNamesById = useMachineDisplayNamesById(referencedMachineIds, { serverId: serverId ?? undefined });
     const lifecycleSubject = (when: TriggerWhenValue | null) => when !== null && isSessionLifecycleWhen(when) ? when.subject : undefined;
     const scopeName = useSessionLifecycleScopeNames(rowWhens.map(lifecycleSubject), serverId);
     // The menu's foot says where plugin triggers come from: the trigger set's Machine.
-    const catalogMachineName = placement.machineId === null ? null
-        : machineNamesById[placement.machineId] ?? t('machine.unnamedMachine');
+    const catalogMachineName = eventMachineId === null ? null
+        : machineNamesById[eventMachineId] ?? t('machine.unnamedMachine');
     const legacy = props.set ? describeLegacyTriggerSet(props.set,
         (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })) : null;
     const readState = props.status === 'ready' ? null : rows.length > 0 || legacy ? (
@@ -457,6 +467,18 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ? catalog.events.length === 0 ? t('workflows.triggers.card.noPluginTriggersOn', { machine: catalogMachineName }) : null
             : catalog.status === 'unavailable' ? t('workflows.triggers.card.pluginTriggersUnavailable', { machine: catalogMachineName })
                 : t('workflows.triggers.card.pluginTriggersLoading', { machine: catalogMachineName });
+    // The computer that lists and sets up plugin triggers is off, still being made or not there yet: that, and its one step.
+    const renderCatalogWait = (testID: string): React.ReactElement | null => {
+        if (presetMachine?.kind === 'making') return <PluginTriggerSourceLine testID={testID} busy={!presetMachine.failed}
+            tone={presetMachine.failed ? 'warning' : 'neutral'} reason={presetMachine.line} />;
+        if (presetMachine?.kind === 'none' && serverId !== null && presetId !== null) {
+            return <PluginTriggersNeedComputerLine testID={testID} serverId={serverId} presetId={presetId} />;
+        }
+        if (waitingMachine === null) return null;
+        const line = waitingMachine.action && catalog.status !== 'ready' && catalogReason !== null ? catalogReason : waitingMachine.title;
+        return <PluginTriggerSourceLine testID={testID} busy={waitingMachine.action === undefined} tone={waitingMachine.tone}
+            reason={[line, waitingMachine.reason].filter(Boolean).join('\n')} action={waitingMachine.action} />;
+    };
     const pendingRows = pending.map(item => {
         const eventRef = item.when.kind === 'pluginEvent' ? item.when.value?.eventRef ?? item.when.eventRef : undefined;
         const native = item.nativeEvent;
@@ -465,7 +487,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         const environment = item.deploymentEvent
             ? item.deploymentEnvironmentName ?? t('projects.deployments.review.environment') : undefined;
         const reason = environment !== undefined ? null
-            : native !== undefined ? native.machineId === placement.machineId && name === null ? catalogReason : null
+            : native !== undefined ? native.machineId === eventMachineId && name === null ? catalogReason : null
             : item.when.kind !== 'pluginEvent' ? null
                 : selected?.failure ? resolvePluginEventSourceFailureCopy(selected.failure) ?? t('automations.form.trigger.sourceUnavailable')
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
@@ -518,7 +540,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
                     onStartsOpenChange={demandCatalog}
                     onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set))}
-                    {...placement}
+                    {...placement} eventMachineId={eventMachineId}
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
                     retainedEvent={props.retainedEvent}
@@ -551,14 +573,15 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     candidate.clientId === item.clientId ? { ...candidate, enabled: !(candidate.enabled ?? true) } : candidate)) })}
                 onStartsOpenChange={demandCatalog}
                 onSelectStart={(id) => selectStart(item.when, id, (next) => editPending(item.clientId, next))}
-                {...placement} workspaceRefId={runsOn?.workspaceRefId} accountLifetime={props.accountLifetime} sessionId={lifetimeSessionId} sessionContext={sessionContext}
+                {...placement} eventMachineId={eventMachineId} workspaceRefId={runsOn?.workspaceRefId} accountLifetime={props.accountLifetime} sessionId={lifetimeSessionId} sessionContext={sessionContext}
                 onChangeWhen={(when) => editPending(item.clientId, when)}
                 onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: `new:${item.clientId}`, anchorRef })}
                 onRemove={() => removePending(item.clientId, title)} />
         )),
         // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
     ].map((block) => <TriggerApprovalHostContext.Provider key={block.key} value={approvalHost}>{block}</TriggerApprovalHostContext.Provider>);
-    const addFooter = catalogMachineName === null ? undefined : (
+    const catalogWait = catalog.status === 'ready' ? null : renderCatalogWait(`${props.testIDPrefix}-triggers-add-source`);
+    const addFooter = catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
         <Text testID={`${props.testIDPrefix}-triggers-add-source`} style={styles.menuFoot}>
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}
         </Text>
@@ -673,7 +696,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : turnOffPending ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
-                        pendingReason={pendingReason} />} editable />
+                        pendingReason={pendingReason} pendingWait={pendingRows.some(row => row.item.when.kind === 'pluginEvent' && row.item.nativeEvent === undefined && row.incomplete)
+                            ? renderCatalogWait(`${props.testIDPrefix}-triggers-pending-reason`) : null} />} editable />
                 {controllerField ?? (rows.length > 0 && runsOnDiffers
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
@@ -922,12 +946,12 @@ type WorkflowTriggerCustodyProps = Readonly<{ testIDPrefix: string; custody: Tri
  * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), and the custody row only while it
  * holds a choice for the person or a step can't run there. The card states the custody in every case.
  */
-function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string }>) {
+function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null }>) {
     const custody = props.custody?.action || props.custody?.cannotStart ? props.custody : null;
-    if (!props.pendingReason && !custody) return null;
+    if (!props.pendingReason && !props.pendingWait && !custody) return null;
     return (
         <WorkflowSentenceWhereStatusPlace>
-            {props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null}
+            {props.pendingWait ?? (props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null)}
             {/* The row stands on the sentence's own edge. */}
             {custody ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" surface="none">
                 <TriggerCustodyItem testID={`${props.testIDPrefix}-trigger-custody`} custody={custody} />

@@ -24640,6 +24640,7 @@ const ja: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} にプラグインのトリガーはありません`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `${machine} のプラグインのトリガーを読み込み中…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `${machine} のプラグインのトリガーを今は読み込めません`,
+        pluginTriggersNeedComputer: "プラグインのトリガーはコンピューターから読み込みます。このプリセットにはまだコンピューターがありません。",
         empty: "トリガーを追加すると、スケジュールや何かが起きたときにも実行できます。",
         manualSentence: "「今すぐ実行」を押したとき",
         session: "セッション",

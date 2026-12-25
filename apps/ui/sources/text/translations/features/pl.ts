@@ -24732,6 +24732,7 @@ const pl: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Brak wyzwalaczy z wtyczek na ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Wczytywanie wyzwalaczy z wtyczek na ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Nie można teraz odczytać wyzwalaczy z wtyczek na ${machine}`,
+        pluginTriggersNeedComputer: "Wyzwalacze z wtyczek pochodzą z komputera, a to ustawienie jeszcze go nie ma.",
         empty: "Dodaj wyzwalacz, aby uruchamiać go też według harmonogramu lub gdy coś się wydarzy.",
         manualSentence: "Gdy naciśniesz Uruchom teraz",
         session: "Sesja",

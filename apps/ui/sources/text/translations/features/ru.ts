@@ -24743,6 +24743,7 @@ const ru: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `На ${machine} нет триггеров плагинов`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Загрузка триггеров плагинов на ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Сейчас не удаётся прочитать триггеры плагинов на ${machine}`,
+        pluginTriggersNeedComputer: "Триггеры плагинов берутся с компьютера, а у этого пресета его пока нет.",
         empty: "Добавьте триггер, чтобы запускать его также по расписанию или при событии.",
         manualSentence: "Когда вы нажимаете «Запустить сейчас»",
         session: "Сессия",

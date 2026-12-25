@@ -40,6 +40,7 @@ const { forgetDaemonProjectionSectionStore } = await import('@/sync/ops/machineP
 const { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS,
     WORKFLOW_TRIGGER_EVENT_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
 const { storage } = await import('@/sync/domains/state/storage');
+const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -382,6 +383,22 @@ describe('useWorkflowActionCatalog', () => {
             expect(hook.getCurrent().events).toEqual(expect.arrayContaining([
                 expect.objectContaining({ eventRef: { pluginId: 'acme.deploy', localId: 'released' } }),
             ]));
+        } finally { await hook.unmount(); }
+    });
+
+    it('lists the plugin triggers of a sleeping computer by itself once it is up', async () => {
+        deferred = releaseEventProjection();
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        transportUnavailable = true;
+        const hook = await renderHook(() => useWorkflowTriggerEventOptions({ machineId: 'machine-1', serverId, enabled: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+            const readsWhileAsleep = manifestReads;
+            transportUnavailable = false;
+            await act(async () => { clearMachineRequestReachabilityForMachine({ serverId, accountId: 'account-a' }, 'machine-1'); });
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(hook.getCurrent().events.map(event => event.title)).toEqual(['A release ships']);
+            expect(manifestReads - readsWhileAsleep).toBe(1);
         } finally { await hook.unmount(); }
     });
 

@@ -24643,6 +24643,7 @@ const es: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No hay disparadores de plugins en ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Cargando disparadores de plugins en ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Ahora no se pueden leer los disparadores de plugins en ${machine}`,
+        pluginTriggersNeedComputer: "Los disparadores de plugins vienen de un ordenador y este preajuste aún no tiene ninguno.",
         empty: "Añade un disparador para ejecutarlo también según un horario o cuando ocurra algo.",
         manualSentence: "Cuando pulsas Ejecutar ahora",
         session: "Sesión",

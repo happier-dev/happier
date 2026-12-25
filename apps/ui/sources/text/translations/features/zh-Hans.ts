@@ -24580,6 +24580,7 @@ const zhHans: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} 上没有插件触发器`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `正在加载 ${machine} 上的插件触发器…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `暂时无法读取 ${machine} 上的插件触发器`,
+        pluginTriggersNeedComputer: "插件触发器来自计算机，而此预设还没有计算机。",
         empty: "添加触发器，让它也能按计划或在发生某件事时运行。",
         manualSentence: "当你按下“立即运行”时",
         session: "会话",

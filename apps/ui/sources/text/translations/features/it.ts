@@ -24704,6 +24704,7 @@ const it: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Nessun trigger dai plugin su ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Caricamento dei trigger dai plugin su ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Al momento non è possibile leggere i trigger dai plugin su ${machine}`,
+        pluginTriggersNeedComputer: "I trigger dai plugin arrivano da un computer e questo preset non ne ha ancora uno.",
         empty: "Aggiungi un trigger per eseguirlo anche secondo una pianificazione o quando succede qualcosa.",
         manualSentence: "Quando premi Esegui ora",
         session: "Sessione",

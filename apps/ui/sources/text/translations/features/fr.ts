@@ -24781,6 +24781,7 @@ const fr: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Aucun déclencheur de plugin sur ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Chargement des déclencheurs de plugins sur ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Impossible de lire les déclencheurs de plugins sur ${machine} pour l’instant`,
+        pluginTriggersNeedComputer: "Les déclencheurs de plugins viennent d’un ordinateur, et ce préréglage n’en a pas encore.",
         empty: "Ajoutez un déclencheur pour l’exécuter aussi selon un horaire ou quand quelque chose se produit.",
         manualSentence: "Quand vous appuyez sur Exécuter maintenant",
         session: "Session",

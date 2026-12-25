@@ -24600,6 +24600,7 @@ const zhHant: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} 上沒有外掛觸發器`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `正在載入 ${machine} 上的外掛觸發器…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `暫時無法讀取 ${machine} 上的外掛觸發器`,
+        pluginTriggersNeedComputer: "外掛觸發器來自電腦，而此預設還沒有電腦。",
         empty: "新增觸發器，讓它也能依排程或在發生某件事時執行。",
         manualSentence: "當你按下「立即執行」時",
         session: "工作階段",

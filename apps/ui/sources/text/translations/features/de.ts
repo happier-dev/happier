@@ -24220,6 +24220,7 @@ const de: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Keine Plugin-Auslöser auf ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Plugin-Auslöser auf ${machine} werden geladen…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Plugin-Auslöser auf ${machine} sind gerade nicht lesbar`,
+        pluginTriggersNeedComputer: "Plugin-Auslöser kommen von einem Computer, und diese Vorlage hat noch keinen.",
         empty: "Füge einen Auslöser hinzu, damit er auch nach Zeitplan oder bei einem Ereignis läuft.",
         manualSentence: "Wenn du „Jetzt ausführen“ drückst",
         session: "Session",

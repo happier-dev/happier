@@ -724,6 +724,7 @@ export const en = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No plugin triggers on ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Loading plugin triggers on ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Plugin triggers on ${machine} can’t be read right now`,
+        pluginTriggersNeedComputer: "Plugin triggers come from a computer, and this preset doesn’t have one yet.",
         empty: "Add a trigger to also run it on a schedule or when something happens.",
         manualSentence: "When you press Run now",
         session: "Session",

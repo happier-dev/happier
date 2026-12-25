@@ -201,6 +201,8 @@ export function WorkflowTriggerBlock(
     /** A saved before-trigger the Home scoped to its author's own Actions on a subject they can only view (R22). */
     viewOnlySubject?: boolean;
     machineId: string | null;
+    /** The Machine plugin events are listed and set up on, when it is not `machineId` (a saved cloud computer's own). */
+    eventMachineId?: string | null;
     serverId: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
     workspaceRefId?: string;
@@ -280,7 +282,7 @@ export function WorkflowTriggerBlock(
       testID={props.testID}
       when={when}
       onChange={props.onChangeWhen}
-      machineId={props.machineId}
+      machineId={props.eventMachineId ?? props.machineId}
       serverId={props.serverId}
       accountLifetime={props.accountLifetime}
       eventEdit={props.eventEdit}

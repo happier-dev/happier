@@ -24689,6 +24689,7 @@ const pt: WorkflowTriggersCopy = {
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Nenhum gatilho de plugin em ${machine}`,
         pluginTriggersLoading: ({ machine }: { machine: string }) => `Carregando gatilhos de plugins em ${machine}…`,
         pluginTriggersUnavailable: ({ machine }: { machine: string }) => `Não é possível ler os gatilhos de plugins em ${machine} agora`,
+        pluginTriggersNeedComputer: "Os gatilhos de plugins vêm de um computador, e este predefinido ainda não tem nenhum.",
         empty: "Adicione um gatilho para também executá-lo em uma programação ou quando algo acontecer.",
         manualSentence: "Quando você toca em Executar agora",
         session: "Sessão",
