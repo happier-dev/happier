@@ -1130,6 +1130,33 @@ it('lets a limited token use only the Session its person gave it', async () => {
   });
 }, 90_000);
 
+it('tells a limited token whether its Session runs and when it is idle', async () => {
+  await withRemoteAssistantHome(async ({ permittedSdk, machineId, sessionId, mountSessionRunner }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const target = { kind: 'session' as const, sessionId };
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] },
+      actions: { ids: ['session.transcript.get', 'session.message.send', 'session.status.get', 'session.wait.idle'], families: [] } };
+    const client = await permittedSdk({ grant });
+    try {
+      const read = () => client.actions.session.status.get({ sessionId }, { target });
+      const running = await read();
+      expect.soft(running, JSON.stringify(running)).toMatchObject({ session: { id: sessionId, active: true, title: TITLE_CANARY } });
+      await expect.soft(client.sessions.get(sessionId).waitForIdle({ timeoutSeconds: 10 })).resolves.toMatchObject({ idle: true });
+      await db.session.update({ where: { id: sessionId }, data: { active: false } });
+      await expect.soft(read()).resolves.toMatchObject({ session: { id: sessionId, active: false } });
+      // Its key opens this Session only: nothing of the person's own notes about it comes along.
+      expect.soft(running).not.toHaveProperty('observedControls');
+      expect.soft(running).not.toHaveProperty('connectedServices');
+    } finally {
+      await client.close();
+    }
+    const elsewhere = await permittedSdk({ grant: { ...grant, targets: { sessions: [], machines: [machineId] } } });
+    // The token's computer is right, but it never received this Session's key.
+    try { await expect.soft(elsewhere.actions.session.status.get({ sessionId }, { target })).rejects.toThrow(); }
+    finally { await elsewhere.close(); }
+  });
+}, 90_000);
+
 /** The Agent these starts use. Only its program is replaced. */
 async function installAgent() {
   const directory = await mkdtemp(join(tmpdir(), 'limited-token-start-'));
@@ -1712,6 +1739,28 @@ it.each(['assistant', 'sdk'] as const)('starts an encrypted Review and its secon
     const reopened = await readReview(reviewId);
     expect(reopened, again).toMatchObject({ rounds: [{ ordinal: 1 }, { ordinal: 2, comparisonId: expect.any(String) }] });
     expect(reopened!.rounds[1]!.comparisonId).not.toBe(first!.rounds[0]!.comparisonId);
+  });
+}, 90_000);
+
+it("says that a limited token can't start a Review yet", async () => {
+  await withPersonReview(async ({ accountId, machineId, sessionId, start, permittedSdk }) => {
+    const before = await readApprovals(accountId);
+    const actions = { ids: ['session.transcript.get', REVIEW_START_ACTION_ID_V1], families: [] };
+    for (const targets of [{ sessions: [sessionId], machines: [] }, { sessions: [], machines: [machineId] }, null]) {
+      const client = await permittedSdk({ grant: { ...API_TOKEN_FULL_GRANT_V1, actions, targets } });
+      try {
+        const { sessionId: _attached, ...review } = start(accountId);
+        // One Review of the Session it holds, the others of a folder on the computer.
+        await expect.soft(targets?.sessions.length
+          ? client.actions.execute(REVIEW_START_ACTION_ID_V1, start(accountId) as never, { target: { kind: 'session', sessionId } })
+          : client.actions.execute(REVIEW_START_ACTION_ID_V1, { ...review, target: { kind: 'detached' } } as never, { target: { kind: 'machine', machineId } }),
+        JSON.stringify(targets))
+          .rejects.toMatchObject({ code: 'credential_scope_denied', message: "A limited API token can't start a Review yet. Start it in Happier, or use a full-access token." });
+      } finally {
+        await client.close();
+      }
+    }
+    expect(await readApprovals(accountId)).toEqual(before);
   });
 }, 90_000);
 

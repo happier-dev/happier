@@ -133,7 +133,8 @@ computer or in one of your Sessions, and its findings are saved with the Review 
 created. If its access includes the Review comment Actions, it can also read and change
 the comments of one Review at a time on your own computer. It can't apply findings or
 settle them as a group: do that in the app, or with the CLI while signed in.
-With an encrypted account, a token can't start a Review on a computer yet.
+With an encrypted account, a token can't start a Review on a computer yet. A limited token
+can't start a Review yet: start it in Happier, or use a full-access token.
 
 A limited token can start or continue a Run in one of your Sessions, or in the
 background on your own computer, if its Actions and computers allow it and the Run's
@@ -173,7 +174,8 @@ approvals work as before.
   you chose, not what your Home reports.
 - The token's message wakes an idle Session. If you stopped the Session yourself, it stays
   stopped and the caller is told so. The token can still read its Sessions after they
-  stopped, which doesn't wake them.
+  stopped, which doesn't wake them. If its Actions allow it, it can also ask whether a Session
+  runs and wait until it is idle.
 - Limited tokens created before this version keep working as they did. To use one
   with an encrypted Account, create a new token.
 - Give the token an end date. Revoking a token takes effect at your Home; the end

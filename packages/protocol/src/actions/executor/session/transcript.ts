@@ -155,7 +155,7 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
           }
           const timeoutSeconds = typeof data.timeoutSeconds === 'number' ? data.timeoutSeconds : 300;
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const res = await deps.sessionWaitIdle({ sessionId, timeoutSeconds, ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          const res = await deps.sessionWaitIdle({ sessionId, timeoutSeconds, context: ctx, ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
           return completeActionResult(res);
         }
   return null;

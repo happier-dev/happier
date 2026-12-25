@@ -542,12 +542,12 @@ export function readSessionPresentationContent(params: SessionPresentationConten
   return readSessionMetadataViews(params).presentation;
 }
 
-/** One metadata opening for callers that consume both presentation and owner facts. */
-export function readSessionMetadataViews(params: SessionPresentationContentInput): Readonly<{
+/** One metadata opening for callers that consume both presentation and owner facts. Pass `ctx` when the caller already opened this Session's key. */
+export function readSessionMetadataViews(params: SessionPresentationContentInput & Readonly<{ ctx?: SessionEncryptionContext }>): Readonly<{
   presentation: SessionPresentationContent;
   ownerMetadata: Record<string, unknown> | null;
 }> {
-  const { shared, ownerMetadata } = readOpenedSessionMetadataViews(params);
+  const { shared, ownerMetadata } = readOpenedSessionMetadataViews(params, params.ctx && { ctx: params.ctx });
   return { presentation: { ...shared, metadata: ownerMetadata ?? shared.metadata }, ownerMetadata };
 }
 

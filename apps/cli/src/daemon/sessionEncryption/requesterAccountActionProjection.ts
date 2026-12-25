@@ -337,6 +337,8 @@ export function isProvenStartOfSavedWorkflow(authorization: ExternalActionExecut
 export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown,
   authorization?: ExternalActionExecutionAuthorizationV1) {
   if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)) return undefined;
+  // The Action owner refuses this Review and says why.
+  if (actionId === REVIEW_START_ACTION_ID_V1 && readProvenLimitedApiToken(authorization)) return undefined;
   // Saved Secret content effects and external link delivery need requester keys.
   if (personalSavedSecretMutationRequiresAccountContentV1(actionId) || EXTERNAL_LINK_ACTION_IDS.some(id => id === actionId)) {
     return encryptionUnavailable;

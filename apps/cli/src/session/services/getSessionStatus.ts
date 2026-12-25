@@ -113,6 +113,8 @@ export async function getSessionStatus(params: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
   resolveAuthorizationHeaders?: Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders'];
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  /** The key of this Session that the caller proved, for a read without the Account's keys. */
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
 }>): Promise<GetSessionStatusResult> {
   const sessionTarget = await resolveSessionTransportContext({
     reason: 'session-query',
@@ -122,6 +124,7 @@ export async function getSessionStatus(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
+    ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
   });
   if (!sessionTarget.ok) {
     return {
@@ -181,6 +184,7 @@ export async function getSessionStatus(params: Readonly<{
     accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
     recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
     rawSession: sessionTarget.rawSession,
+    ...(params.exactSessionMaterial && sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
   });
   const effectiveAccess = SessionEffectiveAccessV1Schema.safeParse(sessionTarget.rawSession.effectiveAccess);
   const accessRole = effectiveAccess.success

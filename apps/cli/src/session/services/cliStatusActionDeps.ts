@@ -20,6 +20,7 @@ import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projec
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { createCliMachineInventoryActionDeps } from '@/session/actions/cliActionDeps/machineInventory';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
@@ -43,6 +44,13 @@ export function createCliSessionStatusActionDeps(
     readHomeDomainAction: () => ActionExecutorDeps['homeDomainAction'];
   }>,
 ): FamilyActionDeps {
+  // A limited token's call opens its one Session with the key it proved, as its history read does.
+  const provenSessionKey = (context: ActionExecutorContext | undefined, sessionId: string) => {
+    const authorization = context?.externalActionExecutionAuthorization;
+    const exactSessionMaterial = readProvenLimitedApiToken(authorization)
+      ? readRequesterApiTokenExactSessionMaterial(authorization, sessionId) : undefined;
+    return exactSessionMaterial ? { exactSessionMaterial } : {};
+  };
   return {
 
     sessionStatusGet: async ({ sessionId, live, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, context, signal, serverId }) => {
@@ -67,7 +75,7 @@ export function createCliSessionStatusActionDeps(
         && params.token === credentials.token;
       const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
       const { getSessionStatus } = await import("@/session/services/getSessionStatus");
-      const read = () => getSessionStatus({ credentials, idOrPrefix: sessionId, live: live === true,
+      const read = () => getSessionStatus({ credentials, idOrPrefix: sessionId, live: live === true, ...provenSessionKey(context, sessionId),
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
@@ -220,7 +228,7 @@ export function createCliSessionStatusActionDeps(
       return await callResolvedSessionRpc(sessionId, SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, {});
     },
 
-	    sessionWaitIdle: async ({ sessionId, timeoutSeconds, signal }) => {
+	    sessionWaitIdle: async ({ sessionId, timeoutSeconds, context, signal }) => {
 	      if (!params.credentials) {
 	        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
 	      }
@@ -230,6 +238,7 @@ export function createCliSessionStatusActionDeps(
       return await waitForSessionIdle({
 	        credentials: params.credentials,
 	        idOrPrefix: sessionId,
+	        ...provenSessionKey(context, sessionId),
 	        timeoutMs: resolveSessionIdleWaitDurationMs(timeoutSeconds),
 	        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
 	        ...(signal ? { signal } : {}),

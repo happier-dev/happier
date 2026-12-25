@@ -13,6 +13,8 @@ export async function waitForSessionIdle(params: Readonly<{
   signal?: AbortSignal;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   resolveAuthorizationHeaders?: Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders'];
+  /** The key of this Session that the caller proved, for a wait without the Account's keys. */
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
 }>) {
   return await waitForObservedSessionIdle({
     timeoutMs: params.timeoutMs,
@@ -22,6 +24,7 @@ export async function waitForSessionIdle(params: Readonly<{
         reason: 'session-control', credentials: params.credentials, idOrPrefix: params.idOrPrefix, signal,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
         ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
+        ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
       });
       if (!session.ok) return session;
       const connection = { token: params.credentials.token, sessionId: session.sessionId,

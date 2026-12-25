@@ -153,8 +153,8 @@ In 0.3 development, your Happier app gives an embed the key of each encrypted Se
 you allow. It does this when the app starts, reconnects, or saves the embed. Until then the
 SDK answers `session_key_pending`; forward it so your user can see that the Session isn't ready.
 
-After you replace your recovery key, the embed needs a new key before it can open
-more encrypted Sessions. Choose **Create a new key** on its settings page.
+Replacing your recovery key ends all your embeds and API tokens. Create a new embed
+afterwards.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
 metadata return `session_key_not_transferable`. A new chat returns the same result
