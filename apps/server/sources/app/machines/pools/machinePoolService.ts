@@ -312,7 +312,7 @@ export async function getMachinePool(params: Readonly<{
         if (access && 'error' in access) return { error: access.error };
         return access ? { stored, access } : null;
     });
-    if (result && 'error' in result) return { ok: false, error: { code: result.error } };
+    if (result?.error !== undefined) return { ok: false, error: { code: result.error } };
     return result
         ? { ok: true, value: projectPool(result.stored,
             await inventoryFor(result.stored.accountId, params.io, [result.stored]), result.access, params.accountId) }
@@ -762,7 +762,7 @@ export async function resolveMachinePool(params: Readonly<{
     existingOnly?: boolean;
 }> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
     // Worker selection needs exact target status at the Action caller, not server presence alone.
-    if (params.input.purpose === "finite" || params.input.purpose === "service-start" || params.input.purpose === 'managed-preset') {
+    if (params.input.purpose !== undefined && params.input.purpose !== 'session') {
         return { ok: false, error: { code: "invalid_request", message: "Worker placement requires the Action resolver." } };
     }
     const stored = await readOwnedPool(db, params.accountId, params.input.poolId);

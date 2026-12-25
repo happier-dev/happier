@@ -286,7 +286,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         if (!ref) return new Response(null, { status: 404 });
         if (url.pathname === "/v1/subscriptions/") reads.push(ref);
         if (ref === failing.id && fail) return new Response(null, { status: 503 });
-        const items = url.pathname !== "/v1/subscriptions/" ? [] : ref === team.id ? [{
+        const items: object[] = url.pathname !== "/v1/subscriptions/" ? [] : ref === team.id ? [{
             id: "team-subscription", status: "active", product_id: teamProductId, units: teamUnits,
             recurring_interval: "month",
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },

@@ -56,23 +56,31 @@ function parseProviderPlanSnapshot(value: string | undefined) {
 // Each selected Account needs one key binding for the candidate snapshot read.
 export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
 
+const readGrantAccounts = (after: string | undefined) => db.planGrant.groupBy({
+    by: ["accountId"],
+    ...(after ? { where: { accountId: { gt: after } } } : {}),
+    orderBy: { accountId: "asc" },
+    take: BILLING_RECONCILE_PAGE_SIZE,
+});
+
 /** Local grants can change the plan even when the provider snapshot is still current. */
 export async function* readDueLocalPlanGrantAccountIds(now: Date, lastScan?: Date): AsyncGenerator<string> {
     const yielded = new Set<string>();
     // Arm 1: active/newly-started non-revoked grants driven directly from PlanGrant's index.
+    const readActiveGrantAccounts = (after: string | undefined) => db.planGrant.groupBy({
+        by: ["accountId"],
+        where: {
+            ...(after ? { accountId: { gt: after } } : {}),
+            revokedAt: null,
+            startsAt: { lte: now, ...(lastScan ? { gt: lastScan } : {}) },
+            OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+        },
+        orderBy: { accountId: "asc" },
+        take: BILLING_RECONCILE_PAGE_SIZE,
+    });
     let afterActiveGrantAccountId: string | undefined;
     do {
-        const activeGrantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
-            by: ["accountId"],
-            where: {
-                ...(afterActiveGrantAccountId ? { accountId: { gt: afterActiveGrantAccountId } } : {}),
-                revokedAt: null,
-                startsAt: { lte: now, ...(lastScan ? { gt: lastScan } : {}) },
-                OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-            },
-            orderBy: { accountId: "asc" },
-            take: BILLING_RECONCILE_PAGE_SIZE,
-        });
+        const activeGrantAccounts = await readActiveGrantAccounts(afterActiveGrantAccountId);
         for (const { accountId } of activeGrantAccounts) {
             yielded.add(accountId);
             yield accountId;
@@ -85,12 +93,7 @@ export async function* readDueLocalPlanGrantAccountIds(now: Date, lastScan?: Dat
     // Drive from PlanGrant's covering accountId index, then check Account by primary key.
     let afterGrantAccountId: string | undefined;
     do {
-        const grantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
-            by: ["accountId"],
-            ...(afterGrantAccountId ? { where: { accountId: { gt: afterGrantAccountId } } } : {}),
-            orderBy: { accountId: "asc" },
-            take: BILLING_RECONCILE_PAGE_SIZE,
-        });
+        const grantAccounts = await readGrantAccounts(afterGrantAccountId);
         const uncheckedIds = grantAccounts
             .map(({ accountId }) => accountId)
             .filter((accountId) => !yielded.has(accountId));
@@ -232,17 +235,18 @@ async function readPaidAccountBillingPage(
 }
 
 async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
+    const readPendingAccounts = (after: string | undefined) => db.alwaysOnAddOnChange.groupBy({
+        by: ["accountId"],
+        where: {
+            phase: { in: admittedAlwaysOnChangePhases },
+            ...(after ? { accountId: { gt: after } } : {}),
+        },
+        orderBy: { accountId: "asc" },
+        take: BILLING_RECONCILE_PAGE_SIZE,
+    });
     let afterId: string | undefined;
     do {
-        const accounts: { accountId: string }[] = await db.alwaysOnAddOnChange.groupBy({
-            by: ["accountId"],
-            where: {
-                phase: { in: admittedAlwaysOnChangePhases },
-                ...(afterId ? { accountId: { gt: afterId } } : {}),
-            },
-            orderBy: { accountId: "asc" },
-            take: BILLING_RECONCILE_PAGE_SIZE,
-        });
+        const accounts = await readPendingAccounts(afterId);
         for (const { accountId } of accounts) yield accountId;
         afterId = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.accountId : undefined;
     } while (afterId);
@@ -287,12 +291,7 @@ export async function* readDueAccountBillingIds(
     // from PlanGrant's covering accountId index and resolved by primary key.
     let afterGrantAccountId: string | undefined;
     do {
-        const grantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
-            by: ["accountId"],
-            ...(afterGrantAccountId ? { where: { accountId: { gt: afterGrantAccountId } } } : {}),
-            orderBy: { accountId: "asc" },
-            take: BILLING_RECONCILE_PAGE_SIZE,
-        });
+        const grantAccounts = await readGrantAccounts(afterGrantAccountId);
         const candidateIds = grantAccounts
             .map(({ accountId }) => accountId)
             .filter((accountId) => !visitedAccountIds.has(accountId));

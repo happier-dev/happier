@@ -322,7 +322,7 @@ export function registerTeamBillingRoutes(
             return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price: billing.price };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
-        if ("error" in admission) {
+        if (admission.error !== undefined) {
             if (admission.error === "plan_capacity_reached") return reply.code(409).send({ error: admission.error });
             const status = teamErrorHttpStatusV1(admission.error);
             return reply.code(status).send({ error: admission.error });

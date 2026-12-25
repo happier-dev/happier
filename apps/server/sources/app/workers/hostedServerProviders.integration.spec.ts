@@ -12,7 +12,7 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginJsonValueV2 } from '@happier-dev/protocol';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { admitHostedPresetSandbox, findAndClaimStoppedHostedPresetMachineInTx, findReusableHostedPresetMachineCandidateInTx, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
@@ -57,7 +57,7 @@ function signedInServer(name: HostedServerProviderName, web: ReturnType<typeof c
         const content = ManagedMachinePresetStoredContentV1Schema.parse(presetContent?.content);
         if (content.t !== 'plain' || !content.v.launch || !isManagedOpaquePresetMachineV1(managed)) throw new Error('Expected the plain preset');
         web.servers.set(serverId, { id: serverId, managedId: managed.id, power: 'on', userData: '' });
-        const nativeResource: JsonObject = name === 'hetzner' ? { serverId, owned: { volumeIds: [], primaryIpIds: [7] } } : { dropletId: serverId, ownedVolumeIds: [] };
+        const nativeResource: Record<string, PluginJsonValueV2> = name === 'hetzner' ? { serverId, owned: { volumeIds: [], primaryIpIds: [7] } } : { dropletId: serverId, ownedVolumeIds: [] };
         const nativeResult = { kind: 'bound' as const, resource: { contributionRef: hostedServerProviders[name].provider, schemaVersion: 1,
             origin: 'created' as const, value: nativeResource } };
         const correlation = { homeId, requestId: job.requestId, managedId: managed.id, expectedIntentRevision: managed.intentRevision };
@@ -528,7 +528,7 @@ it.each([['its owner turned off', 'result'], ['its owner turned off', 'Run'], ['
         await worker.stop();
 
         const connection = Object.assign(new EventEmitter(), { status: 'ready', subscribe: async () => 1, disconnect: () => undefined });
-        const redisClient = { publish: async () => 1, duplicate: () => connection } as unknown as NonNullable<Parameters<typeof startHostedPresetWorker>[0]['redisClient']>;
+        const redisClient = { publish: async () => 1, duplicate: () => connection } as unknown as NonNullable<NonNullable<Parameters<typeof startHostedPresetWorker>[0]>['redisClient']>;
         const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: true, redisClient, fetch: web.fetch, onError: vi.fn() });
         try {
             await restarted.settled();

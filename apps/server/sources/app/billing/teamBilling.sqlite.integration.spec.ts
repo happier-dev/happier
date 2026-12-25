@@ -490,6 +490,30 @@ describe("Team seats and checkout (SQLite integration)", () => {
         expect(await db.accountChange.count({ where: { accountId: member.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } })).toBe(1);
     });
 
+    it("tells the owner to sign in for the Team before checkout and starts nothing at the provider", async () => {
+        const team = await db.team.create({ data: { name: "Restricted checkout", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+        } } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ url: "https://buy.polar.sh/team-fixture" }));
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env: { POLAR_ACCESS_TOKEN: "polar_oat_team_fixture", HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] } }) }, fetchImpl });
+        try {
+            const response = await app.inject({
+                method: "POST", url: `/v1/teams/${team.id}/billing/checkout`, headers: { "x-test-user-id": owner.id },
+            });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: "team_authentication_required" });
+            expect(fetchImpl).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
     it("keeps Team billing closed when Plans is off or signed activation is unavailable", async () => {
         const team = await db.team.create({ data: { name: "Unavailable billing" } });
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });

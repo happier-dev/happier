@@ -318,9 +318,10 @@ describe("Wave-26 clean interactive-tx serialization cluster (SQLite)", () => {
             });
             return { managerAdmit, targetAdmit };
         });
-        if (!admitted.managerAdmit.ok || !admitted.targetAdmit.ok) {
+        if (!admitted.managerAdmit.ok || !admitted.targetAdmit.ok || !('membership' in admitted.targetAdmit)) {
             throw new Error("Expected W26 envelope team admission to succeed");
         }
+        const { teamMembershipId } = admitted.targetAdmit.membership;
         const ownedSession = await db.session.create({
             data: {
                 accountId: manager.id,
@@ -347,7 +348,7 @@ describe("Wave-26 clean interactive-tx serialization cluster (SQLite)", () => {
                 subject: {
                     kind: "team",
                     teamId: envTeam.id,
-                    teamMembershipId: admitted.targetAdmit.membership.teamMembershipId,
+                    teamMembershipId,
                 },
                 query: { state: "action_required", limit: 10 },
                 authentication: {

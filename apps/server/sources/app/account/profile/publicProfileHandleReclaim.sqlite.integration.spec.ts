@@ -54,7 +54,8 @@ describe('Home public-profile handle reclaim', () => {
             const reclaim = (actor: string, targetAccountId = account.id, username = 'Reviewed_Handle') => {
                 const request = bindHomeDomainActionHttpRequestV1('home.public_profiles.handle_reclaim', { accountId: targetAccountId,
                     username, reason: 'Abusive identity', notice: 'Your username was reclaimed. Contact this Home operator to appeal.' });
-                return injectJson(app, { method: request.method, url: request.path, headers: { 'x-test-user-id': actor }, payload: request.body });
+                expect(request.method).toBe('POST');
+                return injectJson(app, { method: 'POST', url: request.path, headers: { 'x-test-user-id': actor }, payload: request.body });
             };
             expect((await reclaim(account.id)).statusCode).toBe(403);
             expect((await reclaim(admin.id, owner.id, 'operator_handle')).statusCode).toBe(403);

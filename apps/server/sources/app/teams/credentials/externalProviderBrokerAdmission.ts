@@ -13,30 +13,23 @@ import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceC
 import { resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx } from './externalApiKey';
 
 type ExternalAdmissionFailure = Extract<TeamCredentialExternalProviderAdmissionResponseV1, { ok: false }>;
+type ExternalProviderKey = NonNullable<Awaited<ReturnType<typeof readExternalBrokerOperationKeyInTx>>>;
 const failure = (
     reasonCode: ExternalAdmissionFailure['reasonCode'],
     usageLimit?: ExternalAdmissionFailure['usageLimit'],
 ): ExternalAdmissionFailure => ({ ok: false, reasonCode, ...(usageLimit ? { usageLimit } : {}) });
 
-async function authorizeExternalProviderKeyInTx(
-    tx: Tx,
+function authorizeExternalProviderKey(
+    key: ExternalProviderKey | null,
     input: Readonly<{
         authenticatedBrokerAccountId: string;
         binding: Extract<TeamCredentialExternalProviderAdmissionV1['binding'], { kind: 'external_api_key' }>;
         brokerMachineId: string;
         expectedResourceRevision: number;
-        observedAt: Date;
     }>,
 ) {
     const { binding, brokerMachineId, expectedResourceRevision } = input;
-    const key = binding.operationId === null
-        ? await resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(tx, {
-            kind: 'admitted_key',
-            keyId: binding.externalApiKeyId,
-        }, input.observedAt)
-        : await readExternalBrokerOperationKeyInTx(tx, binding.externalApiKeyId);
     if (!key) return failure('operation_not_current');
-    if ('ok' in key && !key.ok) return failure(key.reason);
     if (key.resourceId !== binding.resourceId || key.teamId !== binding.teamId
         || key.assignedTeamMembershipId !== binding.assignedTeamMembershipId
         || key.assignedAccountId !== binding.assignedAccountId) return failure('operation_not_current');
@@ -87,13 +80,19 @@ export async function authorizeTeamCredentialExternalProviderModelCatalogInTx(
 ): Promise<ProviderBrokerModelCatalogAuthorizationResponseV1> {
     const parsed = TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema.safeParse(input.request);
     if (!parsed.success) return failure('invalid_request');
-    const authorized = await authorizeExternalProviderKeyInTx(tx, {
-        authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
-        binding: parsed.data.binding,
-        brokerMachineId: parsed.data.brokerMachineId,
-        expectedResourceRevision: parsed.data.expectedResourceRevision,
-        observedAt: input.observedAt,
-    });
+    const { binding } = parsed.data;
+    // Without a retained operation the key's own current access decides, with its own refusal (also a missing seat).
+    const current = binding.operationId === null ? await resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(tx, {
+        kind: 'admitted_key', keyId: binding.externalApiKeyId,
+    }, input.observedAt) : null;
+    if (current?.ok === false) return { ok: false, reasonCode: current.reason };
+    const authorized = authorizeExternalProviderKey(
+        current ?? await readExternalBrokerOperationKeyInTx(tx, binding.externalApiKeyId), {
+            authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
+            binding,
+            brokerMachineId: parsed.data.brokerMachineId,
+            expectedResourceRevision: parsed.data.expectedResourceRevision,
+        });
     if (!authorized.ok) return authorized;
     if (authorized.source === null) {
         // Before the first inference, authorize this standalone disclosure without establishing custody.
@@ -148,12 +147,11 @@ export async function admitTeamCredentialExternalProviderRequestInTx(
         ? 'openai-responses'
         : requestFacts.routeKind === 'openai_chat_completions' ? 'openai-chat' : 'anthropic';
     if (application.protocol !== expectedProtocol) return failure('invalid_request');
-    const authorized = await authorizeExternalProviderKeyInTx(tx, {
+    const authorized = authorizeExternalProviderKey(await readExternalBrokerOperationKeyInTx(tx, binding.externalApiKeyId), {
         authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
         binding,
         brokerMachineId,
         expectedResourceRevision,
-        observedAt: input.observedAt,
     });
     if (!authorized.ok) return authorized;
     const { resource, source } = authorized;

@@ -122,7 +122,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
     const vaultRegion = readBackupVaultB2Config(params.env)?.region;
-    const showAlwaysOnOffer = hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
+    const showAlwaysOnOffer = table.ok && hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
     const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
     const artifactUsage = resolved.limits.artifactStorageBytes === null
