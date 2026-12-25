@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     captureMarkdownSelectionAnchor,
     createMarkdownReviewAnchorsV1,
+} from './markdownReviewAnchors';
+import {
     decodeMarkdownTextQuoteAnchor,
     encodeMarkdownTextQuoteAnchor,
     type MarkdownTextQuoteAnchorV1,
-} from './markdownReviewAnchors';
+} from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
 import { mountPublicShareReviewPanel } from './publicShareReviewPanel';
 import { renderPublicShareViewerLandingHtml } from './publicShareViewerLanding';

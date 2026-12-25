@@ -1051,6 +1051,9 @@ describe("stored-content public share owner (real SQLite)", () => {
                 return listed.ok ? listed.value.discussions.map(row => row.publicReviewLinkV1) : listed;
             };
             expect(await reviewLink()).toEqual([{ artifactId: preview, shareId: publicShare.id, everyoneSeesComments: false }]);
+            // The first guest comment opens a Plain link's Discussion under its Document's title.
+            if (mode === 'plain') expect(await db.discussion.findFirst({ where: { publicReviewArtifactId: preview } }))
+                .toMatchObject({ titleContent: { t: 'plain', v: { title: 'Design' } } });
             const reply = await app.inject({ method: 'POST', url: `${settings}/review-comments`, headers: ownerHeaders, payload: {
                 artifactId: preview, comment: { localId: crypto.randomUUID(), replyTo: commentId, content: await reviewContent({
                     v: 1, parts: [{ t: 'text', text: 'Updated the headline' }], publicReview: { name: 'Owner' },

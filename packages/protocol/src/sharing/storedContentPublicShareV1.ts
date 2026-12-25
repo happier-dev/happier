@@ -515,3 +515,9 @@ export function readStoredContentPublicShareSecretV1(fragment: string): string |
   const secret = values.get('k');
   return secret && /^[A-Za-z0-9_-]{43}$/.test(secret) ? secret : null;
 }
+
+/** A public link's review Discussion carries the shared Artifact's title, so the owner can tell two of them apart. */
+export function readPublicReviewDiscussionTitleV1(header: unknown): string {
+  const title = header && typeof header === 'object' && 'title' in header ? header.title : null;
+  return typeof title === 'string' && title.trim() ? title.normalize('NFC') : 'Link review';
+}

@@ -430,7 +430,7 @@ describe('keyholding Artifact public-link Actions', () => {
     let issued: ArtifactPublicLinkIssuedV1 | undefined;
     let seed = 0;
     const execute = createArtifactPublicLinkActionsV1({
-      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1', title: 'Winter plan' },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(++seed),
       resolveOwnerContentPublicKey: async () => ownerPublic,
@@ -441,7 +441,7 @@ describe('keyholding Artifact public-link Actions', () => {
     await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', commentMode } });
     expect(requests[0]).toMatchObject({ reviewKeys: { sealedDiscussionKey: expect.any(String),
       dataEncryptionKey: expect.any(String), titleContent: { t: 'encrypted' } } });
-    const body = requests[0] as { reviewKeys: { sealedDiscussionKey: string; dataEncryptionKey: string } };
+    const body = requests[0] as { reviewKeys: { sealedDiscussionKey: string; dataEncryptionKey: string; titleContent: { c: string } } };
     const guestKey = openPublicShareDataKeyV1({ encryptedDataKey: body.reviewKeys.sealedDiscussionKey, secret: issued!.secret });
     expect(readEncryptedDataKeyEnvelopeV1Base64Tag(body.reviewKeys.dataEncryptionKey)).toBe(
       ENCRYPTED_DATA_KEY_OTHER_TAG);
@@ -450,6 +450,8 @@ describe('keyholding Artifact public-link Actions', () => {
         : { recipientSecretKeyOrSeed: ownerSecret }) });
     expect(guestKey).toEqual(ownerKey);
     expect(guestKey).not.toEqual(new Uint8Array(32).fill(43));
+    // Two shared Documents give two Discussions a person can tell apart.
+    expect(await openSessionDataKeyBundleV0(decodeBase64(body.reviewKeys.titleContent.c, 'base64'), guestKey!)).toEqual({ status: 'authenticated', value: { v: 1, title: 'Winter plan' } });
     expect(JSON.stringify(requests)).not.toContain(issued!.secret);
   });
 

@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { Prisma } from '@prisma/client';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { isXWingBoxEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, PublicShareCommentModeV1Schema, PublicShareCommentVisibilityV1Schema, PublicShareReviewCommentV1Schema, PublicShareReviewEmailV1Schema, type PublicShareReviewCommentInputV1,
+import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, PublicShareCommentModeV1Schema, PublicShareCommentVisibilityV1Schema, PublicShareReviewCommentV1Schema, PublicShareReviewEmailV1Schema, readPublicReviewDiscussionTitleV1, type PublicShareReviewCommentInputV1,
     type PublicShareReviewCommentV1, type PublicShareReviewKeyMaterialV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { MessageReactionMutationV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { validateInitialDiscussionGrantsInTx } from '@/app/discussions/accessService';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
@@ -270,6 +271,13 @@ export async function setGuestReviewCommentReactionInTx(
     return edited;
 }
 
+async function readPlainArtifactReviewTitleInTx(tx: Tx, accountId: string, artifactId: string) {
+    const artifact = await tx.artifact.findUnique({ where: { id: artifactId }, select: { header: true, dataEncryptionKey: true } });
+    const header = artifact && openArtifactStoredContentBytes({ accountId, artifactId, mode: 'plain', field: 'header',
+        dataEncryptionKey: artifact.dataEncryptionKey, content: artifact.header });
+    return readPublicReviewDiscussionTitleV1(header && decodePlainArtifactStoredContent(header));
+}
+
 export async function postGuestReviewCommentInTx(tx: Tx, access: ReviewAccess, comment: PublicShareReviewCommentInputV1) {
     const { share, mode, guestHash, review } = access;
     const admitted = admitDiscussionStoredContent(comment.content, mode, 'message');
@@ -286,7 +294,7 @@ export async function postGuestReviewCommentInTx(tx: Tx, access: ReviewAccess, c
     const discussionId = share.reviewDiscussionId ?? await createLinkDiscussionInTx(tx, {
         shareId: share.id, artifactId: share.artifactId, ownerAccountId: share.createdByUserId, mode: 'plain',
         dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
-        titleContent: { t: 'plain', v: { v: 1, title: 'Link review' } },
+        titleContent: { t: 'plain', v: { v: 1, title: await readPlainArtifactReviewTitleInTx(tx, share.createdByUserId, share.artifactId) } },
     });
     const reply = comment.replyTo ? await tx.discussionMessage.findFirst({
         where: { id: comment.replyTo, discussionId, ...visibleGuestMessages(access) },

@@ -23,7 +23,7 @@ import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMat
   ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema,
   StoredContentPublicSharesListResponseV1Schema, PublicShareReviewOwnerCommentsV1Schema,
-  type PublicShareReviewEncryptedEmailV1, type WorkflowPublicShareCopyMutationV1 } from '../../sharing/storedContentPublicShareV1.js';
+  type PublicShareReviewEncryptedEmailV1, type WorkflowPublicShareCopyMutationV1, readPublicReviewDiscussionTitleV1 } from '../../sharing/storedContentPublicShareV1.js';
 import { DiscussionTextMessageContentV1Schema } from '../../discussions/content.js';
 import type { StrictSessionStoredMessageContentEnvelope } from '../../sessions/messages/sessionStoredMessageContent.js';
 import { ArtifactAccessErrorCodeV1Schema, type ArtifactAccessErrorCodeV1 } from '../../artifacts/artifactAccessV1.js';
@@ -252,6 +252,8 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
 type ReviewKeyCustody = Readonly<{
   randomBytes: (length: number) => Uint8Array;
   resolveOwnerSealRecipient?: (signal?: AbortSignal) => Promise<AdmittedAccountSealRecipient>;
+  /** The opened header of the shared Artifact, when this host holds it; its title names the review Discussion. */
+  header?: unknown;
 }>;
 
 async function prepareArtifactPublicReviewKeys(secret: string, params: ReviewKeyCustody, signal?: AbortSignal) {
@@ -269,7 +271,7 @@ async function prepareArtifactPublicReviewKeys(secret: string, params: ReviewKey
     signal?.throwIfAborted();
     return { sealedDiscussionKey, dataEncryptionKey: owner.encryptedDataKey,
       expectedOwnerContentPublicKeyFingerprint: owner.recipientContentPublicKeyFingerprint,
-      titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Link review' }, dataKey)) } };
+      titleContent: { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: readPublicReviewDiscussionTitleV1(params.header) }, dataKey)) } };
   } finally {
     dataKey.fill(0);
   }
@@ -420,7 +422,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       const { shareId, cloudDestination: _cloudDestination, ...settings } = update;
       const body = ArtifactPublicShareUpdateRequestV1Schema.parse(settings);
       const request = { method: 'PATCH' as const, path: `/v1/public-shares/${encodeURIComponent(shareId)}`, body, signal: args.signal };
-      const response = await updateArtifactPublicReviewSettingsV1({ artifactId: settings.artifactId, shareId }, params,
+      const response = await updateArtifactPublicReviewSettingsV1({ artifactId: settings.artifactId, shareId }, { ...params, header: resource.header },
         activation => params.request(activation ? { ...request, body: { ...body, activation } } : request), args.signal);
       const result = ArtifactPublicShareUpdateResponseV1Schema.parse(response);
       args.signal?.throwIfAborted();
@@ -481,7 +483,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     const { commentMode } = create;
     const mayPrepareReview = !convertLegacy && audience === 'anonymous' && resource.encryptionMode === 'e2ee'
       && hasReviewRecipient;
-    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, params, args.signal) : undefined;
+    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: resource.header }, args.signal) : undefined;
     args.signal?.throwIfAborted();
     const publish = async (workflowCopyMutation?: WorkflowPublicShareCopyMutationV1) => {
       const body = audience === 'signed_in' ? ArtifactSignedInLinkCreateRequestV1Schema.parse({ artifactId: targetArtifactId,
@@ -509,7 +511,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         // for an existing enabled link whose settings the caller left unchanged.
         if (!mayPrepareReview || reviewKeys || !requiresReviewKey(error)) throw error;
         args.signal?.throwIfAborted();
-        return params.request({ ...request, body: { ...body, reviewKeys: await prepareArtifactPublicReviewKeys(material.secret, params, args.signal) } });
+        return params.request({ ...request, body: { ...body, reviewKeys: await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: resource.header }, args.signal) } });
       });
       return (create.preserveExisting ? ArtifactSignedInLinkEnsureResponseV1Schema : StoredContentPublicShareCreateResponseV1Schema).parse(response);
     };

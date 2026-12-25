@@ -6,7 +6,7 @@ import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@hap
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER, readPublicShareGuestSecret } from './publicShareReviewClient';
-import { decodeMarkdownTextQuoteAnchor, encodeMarkdownTextQuoteAnchor } from './markdownReviewAnchors';
+import { decodeMarkdownTextQuoteAnchor, encodeMarkdownTextQuoteAnchor } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 
 // One browser HTTP signature keeps URL admission typed (the network is the boundary under test).
 type BrowserFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
