@@ -18,7 +18,8 @@ import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/erro
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
-import { leavesConversationWithProvider, type AgentId, type RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import type { AgentId, RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import { leavesConversationWithProvider } from '@happier-dev/agents/models';
 import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export type AuthorizedSessionModelTransitionTarget = Readonly<{
