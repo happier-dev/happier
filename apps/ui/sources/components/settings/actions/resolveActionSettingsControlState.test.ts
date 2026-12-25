@@ -229,16 +229,19 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(state).not.toHaveProperty('approvalLooseningNotice');
     });
 
-    it.each(['agent', 'mcp'] as const)('restores default approval when Ask first is chosen again on %s', (targetId) => {
+    it.each([
+        ['agent', { value: 'ask_first', override: true }],
+        ['mcp', { value: 'default', override: null }],
+    ] as const)('asks again when Ask first is chosen after Allowed on %s', (targetId, expected) => {
         const actionId = 'mcp.servers.signIn.start';
         const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
         expect(resolveControlState({ settings: allowed, actionId, targetId }))
             .toMatchObject({ value: 'allowed', approvalRequiredByPolicy: false });
 
         const restored = applyControlState({ settings: allowed, actionId, targetId, value: 'ask_first' });
-        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBeNull();
+        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBe(expected.override);
         expect(resolveControlState({ settings: restored, actionId, targetId }))
-            .toMatchObject({ value: 'default', approvalRequiredByPolicy: true });
+            .toMatchObject({ value: expected.value, approvalRequiredByPolicy: true });
     });
 
     it('restores a direct UI default while preserving other audience and Action preferences', () => {

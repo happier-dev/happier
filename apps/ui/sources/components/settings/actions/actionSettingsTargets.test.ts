@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import {
     applyActionSettingsTargetControlState,
@@ -191,5 +193,25 @@ describe('actionSettingsTargets', () => {
         });
         expect(resolveActionSettingsTargetControlState({ settings: allowed, actionId, targetId }))
             .toMatchObject({ kind: 'approval', value: 'default', approvalRequiredByPolicy: false });
+    });
+
+    it('keeps the Ask a person chooses for a command that asks by default, so a step of their own Workflow asks too', () => {
+        const choice = { actionId: 'machines.command.run', targetId: 'agent' } as const;
+        const ownStepAsks = (settings: typeof DEFAULT_ACTIONS_SETTINGS_V1) => resolveActionApprovalRouting({
+            actionId: choice.actionId, spec: getActionSpec(choice.actionId), input: {}, settings,
+            context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run', stepSavedByOwner: true,
+                startApprovedByOwner: true, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+        }).required;
+        expect(resolveActionSettingsTargetControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, ...choice }))
+            .toMatchObject({ value: 'default', approvalRequiredByPolicy: true });
+        expect(ownStepAsks(DEFAULT_ACTIONS_SETTINGS_V1)).toBe(false);
+
+        const asks = applyActionSettingsTargetControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, ...choice, value: 'ask_first' });
+        expect(resolveActionSettingsTargetControlState({ settings: asks, ...choice })).toMatchObject({ value: 'ask_first' });
+        expect(ownStepAsks(asks)).toBe(true);
+
+        // "Use default" takes it back.
+        const reset = applyActionSettingsTargetControlState({ settings: asks, ...choice, value: 'default' });
+        expect(ownStepAsks(reset)).toBe(false);
     });
 });

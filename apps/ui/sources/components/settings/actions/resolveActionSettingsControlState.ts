@@ -198,8 +198,7 @@ export function resolveActionSettingsTargetControlState(
     const approvalLooseningNotice = permissionChanging && effectiveMode === 'allowed' ? resolveActionApprovalLooseningNoticeData({
         spec, actionId: params.actionId, audience: approvalSurface, scope: params.scope,
         mode: effectiveMode, ...approvalPolicy,
-        // Keep Ask first is the same choice as picking Ask first on this row: it restores inheritance
-        // when the inherited answer already asks, and writes only this exact key.
+        // Keep Ask first is the same choice as picking Ask first on this row, and writes only this exact key.
         keepAskFirst: resolveActionSettingsTargetPolicyInput({ ...params, value: 'ask_first' }),
     }) : undefined;
     return {
@@ -226,7 +225,9 @@ export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettin
             : { ...params, settings: setActionTargetApprovalRequired({ ...params, approvalRequired: null }) });
         // Choosing a constant inherited answer restores inheritance, including after a waiver.
         // An explicit choice for an input-dependent default stays explicit.
-        if ((value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
+        // For Agents and plugins Ask first stays too: a step of the person's own Workflow drops the default question, never theirs.
+        const asksInOwnWorkflow = value === 'ask_first' && (surface === 'agent' || surface === 'plugin');
+        if (!asksInOwnWorkflow && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
             && inheritedPolicy.approvalAskedForInput !== true) value = 'default';
     }
     const target = resolveActionSettingsTargetDefinition(params);

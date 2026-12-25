@@ -63,7 +63,8 @@ describe('ActionSettingsTargetModeControl', () => {
         expect(screen.findByTestId('confirmation:mode:allowed')?.props.accessibilityState.checked).toBe(true);
         await screen.pressByTestIdAsync('confirmation:mode:ask_first');
         expect(screen.findByTestId('confirmation:mode:ask_first')?.props.accessibilityState.checked).toBe(true);
-        // Choosing the inherited answer restores the default without a second reset press.
+        // An Agent's Ask is the person's own choice, also where Ask is the default. "Use default" takes it back.
+        await screen.pressByTestIdAsync('confirmation:mode:useDefault');
         expect(screen.findByTestId('confirmation:mode:useDefault')).toBeNull();
         const inherited = ['ask_first', 'allowed'].map((id) => screen.findByTestId(`confirmation:mode:${id}`)).find((node) => node?.props.accessibilityState.checked);
         expect(inherited?.props.accessibilityLabel).toContain('capabilities.detail.inheritedValue');
