@@ -328,6 +328,8 @@ describe('accepted Project list grouping', () => {
         const projects = headers([row('first', 'one', 'm1', '/one', 1), row('second', 'two', 'm1', '/two', 2),
             row('third', 'three', 'm1', '/three', 3)], 'home-a', [remote('one'), remote('two')]);
         expect(projects.map(item => item.title).sort()).toEqual(['one', 'three', 'two']);
+        // Its folder is on no Machine of this Home, so a Session started from the group isn't sent there.
+        expect(projects.find(item => item.title === 'one')?.workspaceScopeHint).toBeNull();
     });
 
     it('completes only the open Home and preserves missing-row frontiers through the visible projection', () => {

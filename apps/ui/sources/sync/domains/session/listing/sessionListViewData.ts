@@ -35,7 +35,7 @@ import {
 import { buildSessionListDateGroups } from './sessionListDateGroups';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { SessionListOccurrenceRole } from '../../sessionList/sessionListIndex';
-import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type QualifiedProjectKeyV1, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createSessionProjectKeyResolverV1, resolveSessionProjectKeyV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
@@ -486,7 +486,7 @@ function resolveWorkspaceScopeHintForGroup(params: Readonly<{
     const serverId = normalizeTrimmedString(params.serverId);
     if (params.group.projectKey) {
         const baseline = params.group.baseline;
-        return baseline ? { serverId: baseline.serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null;
+        return baseline && !isManagedWorkspaceRefV2(baseline) ? { serverId: baseline.serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null;
     }
     // Chats are not a workspace: a private folder never becomes a project or a scope.
     if (!serverId || params.group.bucket === 'managed') {

@@ -40,7 +40,7 @@ export async function createWorkspaceSyncRelationshipOnController(
     // daemon would otherwise link a Workspace the person did not select.
     const resolution = resolveWorkspaceRefById(refs, input.sourceWorkspaceRefId, request.serverId ?? undefined);
     const source = resolution.kind === 'resolved' ? resolution.ref : null;
-    if (!source) {
+    if (!source?.machineId) {
         throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
     }
     return await machineRpcWithServerScope<unknown, unknown>({
@@ -69,7 +69,7 @@ export async function observeWorkspaceSyncRelationshipCreationOnController(
         throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
     }
     const source = resolveWorkspaceRefById(rows.workspaceRefs, request.input.sourceWorkspaceRefId, request.serverId);
-    if (source.kind !== 'resolved') throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
+    if (source.kind !== 'resolved' || !source.ref.machineId) throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
     const result = await machineRpcWithServerScope<unknown, unknown>({ serverId: request.serverId,
         accountId: account.accountId, machineId: source.ref.machineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE,
