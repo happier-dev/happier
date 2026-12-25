@@ -123,6 +123,11 @@ export function getPluginExecutionOriginCandidateOrigin(candidate: PluginExecuti
     return 'source' in candidate ? candidate.source.origin : composePluginMachineExecutionOriginV1(candidate.materialization);
 }
 
+/** The installation is known, but its Machine must be asked before it can be a choice. */
+export function isPluginExecutionOriginCandidateAwaitingSource({ validation }: PluginExecutionOriginCandidateV1): boolean {
+    return validation.kind === 'rejected' && (validation.reason === 'source_not_ready' || validation.reason === 'stale');
+}
+
 export function getPluginExecutionOriginCandidateVersion(candidate: PluginExecutionOriginCandidateV1): string {
     return 'source' in candidate ? candidate.source.version : candidate.materialization.version;
 }
@@ -793,11 +798,9 @@ export function resolvePluginMachineProjectionTarget(params: Parameters<typeof r
     // same placement intent. Neither grants current execution admission.
     // Keep the incumbent when its runtime answers with a visible refusal.
     const descriptors = params.state.candidates.filter(candidate =>
-        (matchesTarget(candidate) || candidate.validation.kind === 'rejected'
-            && (candidate.validation.reason === 'source_not_ready'
-                || candidate.validation.reason === 'stale'
-                || candidate.validation.reason === 'non_portable'
-                    && ('source' in candidate || !candidate.materialization.portableRelease)))
+        (matchesTarget(candidate) || isPluginExecutionOriginCandidateAwaitingSource(candidate)
+            || candidate.validation.kind === 'rejected' && candidate.validation.reason === 'non_portable'
+                && ('source' in candidate || !candidate.materialization.portableRelease))
         && (!params.renderedVersion || getPluginExecutionOriginCandidateVersion(candidate) === params.renderedVersion));
     const candidate = rankPluginMachineExecutionOriginCandidates(params, descriptors, descriptors.find(matchesTarget));
     return candidate ? targetOf(candidate) : null;

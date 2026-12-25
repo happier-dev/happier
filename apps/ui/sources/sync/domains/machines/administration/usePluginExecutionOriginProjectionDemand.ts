@@ -8,7 +8,7 @@ import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/d
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS, PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginCandidateV1 } from './pluginExecutionOrigin';
+import { getPluginExecutionOriginCandidateOrigin, isPluginExecutionOriginCandidateAwaitingSource, type PluginExecutionOriginCandidateV1 } from './pluginExecutionOrigin';
 
 export const PLUGIN_COMPOSER_PROJECTION_SECTIONS = [...PLUGIN_UI_SECTIONS,
     'familiesById.composerControls', 'familiesById.composerRegions',
@@ -56,13 +56,14 @@ export function usePluginExecutionOriginProjectionDemand(target: MachineAdminist
         accountLifetime: options.accountLifetime, sections: options.sections ?? PLUGIN_UI_SECTIONS, observe: options.observe });
 }
 
-/** Portable releases already have Account declarations; source rows need their owning Machine. */
+/** Portable releases already have Account declarations unless their source still has to answer; source rows need their owning Machine. */
 export function readPluginPresentedExecutionOriginProjectionTargets(
     candidates: readonly PluginExecutionOriginCandidateV1[],
 ): readonly MachineAdministrationTargetV1[] {
     const targets = new Map<string, MachineAdministrationTargetV1>();
     for (const candidate of candidates) {
-        if (!('source' in candidate) && candidate.materialization.portableRelease) continue;
+        if (!('source' in candidate) && candidate.materialization.portableRelease
+            && !isPluginExecutionOriginCandidateAwaitingSource(candidate)) continue;
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
         const target = { serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
         targets.set(JSON.stringify([target.serverIdentityId, target.machineId]), target);

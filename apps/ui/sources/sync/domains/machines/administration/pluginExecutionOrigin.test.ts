@@ -12,6 +12,7 @@ import {
     type PluginMachineExecutionOriginCandidateV1,
 } from './pluginExecutionOrigin';
 import { resolveFleetMachineRejection } from './fleetUnion';
+import { readPluginPresentedExecutionOriginProjectionTargets } from './usePluginExecutionOriginProjectionDemand';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/machineInventorySnapshots';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -199,7 +200,11 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(executionOrigins.resolvePluginMachineProjectionTarget({ ...params, state }))
             .toEqual({ serverIdentityId: 'srv_one', machineId: 'machine-c4' });
         expect(executionOrigins.resolvePluginMachineProjectionTarget({ ...params, state, autoPick: false })).toBeNull();
+        // The open picker asks it too, so the row can become a choice beside a remembered Machine that is away.
+        expect(readPluginPresentedExecutionOriginProjectionTargets([installed]))
+            .toEqual([{ serverIdentityId: 'srv_one', machineId: 'machine-c4' }]);
         const admitted = { ...installed, validation: { kind: 'admitted' as const } };
+        expect(readPluginPresentedExecutionOriginProjectionTargets([admitted])).toEqual([]);
         expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [admitted] }).kind).toBe('selected');
     });
 
