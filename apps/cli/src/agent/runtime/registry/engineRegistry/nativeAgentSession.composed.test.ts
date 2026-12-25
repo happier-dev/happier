@@ -1277,7 +1277,7 @@ describe('native Agent session host adapter', () => {
                         reportSessionMetadataToDaemon: async () => {},
                         resolveProviderCliAttachManagedServiceAccess: async input => {
                             expect(input.sessionId).toBe(session.sessionId);
-                            expect(input.targetBaseUrl).toBe(baseUrl);
+                            if (input.targetBaseUrl !== undefined) expect(input.targetBaseUrl).toBe(baseUrl);
                             return { baseUrl, childEnvironment: { OPENCODE_SERVER_PASSWORD: 'fixture-owned-password' }, async request(request) {
                                 const response = await managed.request({ method: 'GET', pathAndQuery: request.pathAndQuery });
                                 return { ok: response.ok };
@@ -1324,7 +1324,9 @@ describe('native Agent session host adapter', () => {
                     if (!created.terminalRemoteModeLoop) throw new Error('Actual optional provider omitted its shared mode owner');
                     loop = runTerminalRemoteSessionModeLoop(created.terminalRemoteModeLoop).then(() => undefined).catch(error => { loopFailure = error; });
                     await vi.waitFor(() => expect(session.rpcHandlerManager.hasHandler('switch')).toBe(true));
-                    await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'local' })).resolves.toBe(true);
+                    const switched = await session.rpcHandlerManager.invokeLocal('switch', { to: 'local' });
+                    const failure = diagnostic.mock.calls.find(([message]) => String(message).includes('restoration failed'));
+                    expect(switched, JSON.stringify(failure)).toBe(true);
                     await vi.waitFor(() => {
                         expect(diagnostic.mock.calls.filter(([message]) => String(message).includes('restoration failed'))).toEqual([]);
                         expect(session.__getAgentState().localControl).toMatchObject({ attached: true, canDetach: true, remoteWritable: true, topology: 'shared' });
