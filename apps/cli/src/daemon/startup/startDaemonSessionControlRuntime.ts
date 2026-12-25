@@ -15478,7 +15478,7 @@ export async function startDaemonSessionControlRuntime(
                   const placedBroker = binding.deliveryMode === 'brokered'
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
                   const providerTarget = placedBroker ? tracked.sessionProviderTarget : undefined;
-                  if (placedBroker && !providerTarget) throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable');
+                  if (placedBroker && !providerTarget) throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint');
                   return await openTeamBinding({
                   sessionId,
                   teamId: binding.teamId,

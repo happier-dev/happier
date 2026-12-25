@@ -5,6 +5,7 @@ import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } fr
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { t } from '@/text';
 
@@ -23,7 +24,7 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     details?: unknown;
     errorDetail?: unknown;
     failureCause?: ActionExecuteFailure['failureCause'];
-}>, fallbackMessage: string, agentTarget?: PersistedBackendTargetRefV2 | null): ResumeFailurePresentation {
+}>, fallbackMessage: string, agentTarget?: PersistedBackendTargetRefV2 | null, session?: SharedModelSession | null): ResumeFailurePresentation {
     const errorCode = typeof result.errorCode === 'string' ? result.errorCode.trim() : '';
     if (errorCode === 'team_authentication_required') {
         const signInTeamId: unknown = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'signInTeamId') : undefined;
@@ -76,6 +77,8 @@ export function resolveResumeFailurePresentation(result: Readonly<{
             launchError: { kind: 'launch_error', code: diagnostic.code, uxDiagnostic: diagnostic, message: fallbackMessage } }) };
     const ownerCode = cause ?? errorCode;
     const runtimeCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+    const sharedModel = describeSessionSharedModelRefusal(ownerCode, runtimeCause, session);
+    if (ownerCode && sharedModel) return { kind: 'alert', errorCode: ownerCode, message: sharedModel };
     const causeMessage = presentSessionStartupFailureCause(ownerCode, undefined, runtimeCause);
     if (ownerCode && causeMessage) return { kind: 'alert', errorCode: ownerCode,
         message: t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };

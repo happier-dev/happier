@@ -165,6 +165,22 @@ export function describeUnreadableConnectionKeyV1(connection: Readonly<{ name: s
   return `${UNREADABLE_KEY[0]}${plain(connection.name)}${UNREADABLE_KEY[1]}${way}.`;
 }
 
+/** The step at which the computer that runs the Agent could not pass a shared model on to it. The sharing computer did its part. */
+export const SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 = 'providers.team_credential.consumer_endpoint';
+
+/**
+ * A start on a model that runs through the computer of the person who shares it, refused there. The caller knows that
+ * the model is such a shared one; the refusal itself carries that computer's cause, which stays out of the sentence.
+ */
+export function isSharedModelRefusedByItsComputerV1(code: unknown, failureCause?: Readonly<{ actionCause?: unknown }> | null): boolean {
+  const cause = failureCause?.actionCause;
+  return code === 'provider_endpoint_unavailable' && !(isRecord(cause) && cause.phase === SHARED_MODEL_OWN_ENDPOINT_PHASE_V1);
+}
+
+/** Its sentence where nobody can be named. The App, which knows who shares the model, says it with the name. */
+export const SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1 =
+  'The computer of the person who shares this model couldn’t open it right now. Try again, or ask them.';
+
 /** A Provider refusal as the Action failure every caller reads. */
 export function failProviderActionV1(refusal: ProviderErrorV1): ActionExecuteFailure & { details: ProviderErrorV1 } {
   return { ok: false, errorCode: refusal.code, error: describeProviderRefusalV1(refusal), details: refusal };

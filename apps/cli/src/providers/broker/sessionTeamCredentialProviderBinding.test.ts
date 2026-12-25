@@ -474,6 +474,35 @@ describe('Session Team credential Provider binding', () => {
     expect(exposeAborted).toBe(true);
   });
 
+  it('marks a refusal of this computer\u2019s own Agent endpoint, so nobody blames the computer that shares the model', async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
+      res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    const { port } = server.address() as { port: number };
+    const refused = await openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+      exposeEndpoint: async () => {
+        // The own owner's cause carries a step of its own.
+        throw Object.assign(new Error('no route into the container'), { failureCause: {
+          phase: 'providers.runtime_start', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } });
+      },
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: port, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    }).then(() => null, (error: unknown) => error);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused });
+    expect(issue).toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: { actionCause: {
+      phase: 'providers.team_credential.consumer_endpoint', errorCode: 'ECONNREFUSED' } } });
+  });
+
   it.each(['brokered', 'direct', 'vendor-native'] as const)('admits an experimental Team pairing without anyone confirming (%s)', async deliveryMode => {
     const sourceFacts = { ...row.sourceFacts, compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
       ...override, status: 'experimental' as const,

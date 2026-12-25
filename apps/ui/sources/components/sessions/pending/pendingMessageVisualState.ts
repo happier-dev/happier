@@ -421,7 +421,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
     const startFailure = !cause && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
-        ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
+        ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
     const refusedStart = !cause && reason === 'session_input_target_unavailable'
         ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;

@@ -7,6 +7,7 @@ import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSessio
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { isSessionSpawnBrokerUnavailable } from '@happier-dev/protocol/spawnSession';
+import { isSharedModelRefusedByItsComputerV1, SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1 } from '@happier-dev/protocol/providers/refusalTextV1';
 
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
 
@@ -155,7 +156,12 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             const failureCause = opened.status === 'construction_failed' ? opened.failure.failureCause : opened.failureCause;
             const agentId = code === 'agent_cli_not_runnable' && options.backendTarget?.kind === 'backend'
                 ? options.backendTarget.backendId : undefined;
-            const sentence = readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
+            const sharedModelRefused = (options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'
+                && options.modelSelection.ref.deliveryMode === 'brokered'
+                || options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model'
+                    && binding.resourceId !== null && binding.deliveryMode === 'brokered') === true)
+                && isSharedModelRefusedByItsComputerV1(code, failureCause);
+            const sentence = sharedModelRefused ? SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1 : readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
                 failureCause);
             const preview = sentence
                 ?? (opened.status === 'construction_failed'
@@ -163,7 +169,8 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                     : 'Agent runner exited before native Session startup completed');
             // These are the native owner's sanitized diagnostics, retained before runner retirement.
             // The sentence already says what this failure's own code means.
-            const diagnostic = [sentence && failureCause?.providerErrorCode === code ? undefined : failureCause?.providerErrorCode, failureCause?.providerErrorMessage]
+            // What failed on the computer of the person who shares the model is not for the member's sentence.
+            const diagnostic = sharedModelRefused ? '' : [sentence && failureCause?.providerErrorCode === code ? undefined : failureCause?.providerErrorCode, failureCause?.providerErrorMessage]
                 .filter(value => value !== undefined).join(': ');
             const message = diagnostic ? `${preview}: ${diagnostic}` : preview;
             const failure = { type: 'error' as const, sessionId: result.sessionId,

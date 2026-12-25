@@ -5055,7 +5055,7 @@ export function useSessionComposerController({
                 if (showCloudConsent(result.errorCode, result.error)) return false;
                 const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details,
                     failureCause: result.failureCause },
-                    t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));
+                    t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend), session);
                 const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
                 if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
                 if (presentation.kind === 'plugin_disabled' && presentation.pluginId) {
@@ -6389,6 +6389,7 @@ export function useSessionComposerController({
             return queuedInputDeliverable === null ? null : resolveSessionStartFailureNotice({
                 issue: session.lastRuntimeIssue,
                 sessionActive: session.active === true,
+                session,
                 appliedProviderBinding: providerLaunchBinding,
                 queuedInputDeliverable,
                 permissionModeUpdatedAt: session.permissionModeUpdatedAt,
@@ -6396,7 +6397,8 @@ export function useSessionComposerController({
                 conversationGoneIssue: pendingMessages.reduce<ReturnType<typeof readConversationGoneIssue>>((found, message) =>
                     found ?? readConversationGoneIssue(message.pendingDeliveryRuntimeIssue), null),
             });
-        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
+            // The catalog can bring the name of the person who shares the Session's model.
+        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, teamCredentialCatalog.resources]);
         // The account the person chose after the refusal; the Session's own sign-in has no name here.
         const startFailureChosenAccount = startFailureNotice
             && typeof ownerMetadata?.connectedServicesUpdatedAt === 'number'

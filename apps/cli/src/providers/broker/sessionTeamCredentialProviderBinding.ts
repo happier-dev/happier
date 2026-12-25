@@ -42,6 +42,8 @@ import type { SessionBrokerApplicationOutcomeRecorder } from './providerBrokerAp
 import { assertTeamCredentialModelAdmission, type TeamCredentialModelCompatibilityInput } from './teamCredentialModelCompatibility';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
 import { ProviderErrorCodeV1Schema, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
+import { SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
   ProviderBrokerTeamPolicyRefusalV1Schema,
@@ -367,7 +369,9 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         if (!endpointResult.ok) throw endpointResult.error;
         if (!exposureResult.ok) {
           input.signal.throwIfAborted();
-          throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'binding', exposureResult.error);
+          // This computer failed here, not the one that shares the model: the step says so whatever the error's own cause is.
+          throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint', {
+            failureCause: { ...projectActionFailureCauseV1(exposureResult.error), phase: SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 } });
         }
         controllerEndpointUrl = endpointResult.url;
       } finally {

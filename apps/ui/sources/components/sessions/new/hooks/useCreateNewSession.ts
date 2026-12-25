@@ -2401,6 +2401,7 @@ export function useCreateNewSession(params: Readonly<{
             // Set once the committed Session was presented at its commit receipt (before the launch settled).
             const presentedFirstTurn = createPresentedFirstTurnSettlement({
                 draftId: current.draftId ?? null,
+                sharedConnection: current.sharedModelConnection,
                 readCanonicalOperation: () => readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId),
                 write: (presented, settlement) => {
                     if (presented.firstTurnLocalId) settleNewSessionFirstTurnLaunch({

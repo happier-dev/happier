@@ -13,7 +13,7 @@ export type TeamCredentialLaunchFailureCode = TeamCredentialBrokerApplicationFai
 /** Owner-local diagnostic locations; never launch options or provider content. */
 export type TeamCredentialLaunchFailurePhase = 'binding' | 'agent_requirements' | 'teams_catalog'
   | 'resource_catalog' | 'catalog_revision' | 'connected_services' | 'agent_target'
-  | 'resource_selection' | 'purpose_binding' | 'model_source' | 'model_selection' | 'model_catalog' | 'readiness';
+  | 'resource_selection' | 'purpose_binding' | 'model_source' | 'model_selection' | 'model_catalog' | 'readiness' | 'consumer_endpoint';
 
 function readCode(value: unknown): TeamCredentialLaunchFailureCode | null {
   if (typeof value !== 'string') return null;

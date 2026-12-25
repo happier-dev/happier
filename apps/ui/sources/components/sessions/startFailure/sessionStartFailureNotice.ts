@@ -2,6 +2,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 
 import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
+import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 export type SessionStartFailureNotice = Readonly<{
@@ -58,6 +59,8 @@ function hasChangedCauseSince(
 export function resolveSessionStartFailureNotice(input: Readonly<{
     issue: SessionRuntimeIssueV1 | null | undefined;
     sessionActive: boolean;
+    /** The Session itself, where the message is shown: its model may run through the computer of the person who shares it. */
+    session?: SharedModelSession;
     appliedProviderBinding?: NonNullable<Parameters<typeof presentSessionRuntimeIssue>[1]>['appliedProviderBinding'];
     /**
      * A queued message waits to be delivered (`offersPendingDeliverAndResume`): a cause whose step is "send it
@@ -75,7 +78,8 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
     if (issue.failureCause?.phase === 'turn' || hasChangedCauseSince(issue, input)) return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
     const message = queuedStepKey ? t(queuedStepKey)
-        : presentSessionStartupFailureRecovery([issue.code])?.message ?? presentSessionStartupFailureCause(issue.code, issue);
+        : presentSessionStartupFailureRecovery([issue.code])?.message
+            ?? describeSessionSharedModelRefusal(issue.code, issue.failureCause, input.session) ?? presentSessionStartupFailureCause(issue.code, issue);
     const providerFailure = input.appliedProviderBinding
         ? presentSessionRuntimeIssue(issue, { appliedProviderBinding: input.appliedProviderBinding }).providerFailure : null;
     return message === null ? null : {

@@ -6,7 +6,12 @@ import { readProviderCatalogConnection } from '@/sync/store/settings/providerCat
 import { t } from '@/text';
 
 /** A shared connection as the start that uses it knows it; `sharedBy` is null when nobody can be named. */
-export type SharedConnectionName = Readonly<{ connectionName: string; sharedBy: string | null }>;
+export type SharedConnectionName = Readonly<{
+    connectionName: string;
+    sharedBy: string | null;
+    /** The chosen model runs through the computer of the person who shares it. */
+    brokered?: boolean;
+}>;
 
 /** A start whose shared connection's key can't be read right now. The command line's words are `describeUnreadableConnectionKeyV1`. */
 export function describeSharedUnreadableKey({ connectionName, sharedBy }: SharedConnectionName): string {

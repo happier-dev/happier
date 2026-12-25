@@ -8,6 +8,16 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { t } from '@/text';
 
 describe('session resume failure presentation', () => {
+    it('says that the computer of the person who shares the model could not open it, without a code', () => {
+        const code = 'provider_endpoint_unavailable';
+        const session = { acceptedTeamCredentialBinding: { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource-1',
+            teamId: 'team-1', expectedResourceRevision: 1, deliveryMode: 'brokered' as const } };
+        const errorDetail = { kind: 'launch_error', code, message: 'Private diagnostic' };
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, 'Resume failed', null, session)).toEqual({
+            kind: 'alert', errorCode: code,
+            message: 'The computer of the person who shares this model couldn\u2019t open it right now. Try again, or ask them.' });
+    });
+
     it.each(['action', 'wake'] as const)('keeps the native writer recovery available on %s', source => {
         const code = 'agent_resume_session_in_use';
         const errorDetail = { kind: 'launch_error', code, message: 'Private diagnostic /private/session' };

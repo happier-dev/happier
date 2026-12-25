@@ -19,6 +19,7 @@ import { presentSessionAccessReason } from '@/components/sessions/access/present
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeOwnUnreadableKey, describeSharedUnreadableKey, type SharedConnectionName } from '@/providers/connection/unreadableKey';
+import { describeSharedModelRefusal } from '@/providers/connection/sharedModelRefusal';
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
@@ -209,9 +210,12 @@ export function resolveSessionSpawnNewResultFailureMessage(
     /** The shared connection this start chose; the refusal itself names none. */
     sharedConnection?: SharedConnectionName | null,
 ): string {
-    const message = sharedConnection && result.type === 'error' && result.code === 'spawn_failed' && !result.providerError
-        && result.launchError?.code === 'provider_secret_unavailable' ? describeSharedUnreadableKey(sharedConnection)
-        : resolveSessionSpawnNewResultFailureBody(result, codePlacement);
+    const refusal = sharedConnection && result.type === 'error' && result.code === 'spawn_failed' && !result.providerError
+        ? result.launchError : undefined;
+    const shared = !sharedConnection || !refusal ? null
+        : refusal.code === 'provider_secret_unavailable' ? describeSharedUnreadableKey(sharedConnection)
+        : sharedConnection.brokered ? describeSharedModelRefusal(refusal.code, refusal.failureCause, sharedConnection.sharedBy) : null;
+    const message = shared ?? resolveSessionSpawnNewResultFailureBody(result, codePlacement);
     return requestId && codePlacement === 'inline' ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
 }
 

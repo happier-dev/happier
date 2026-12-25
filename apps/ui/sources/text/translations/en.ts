@@ -7691,6 +7691,8 @@ const enSettingsProviders = {
     secretUnavailableTitle: 'Saved Secret unavailable',
     secretUnavailableDescription: 'Refresh your Saved Secrets, then try again.',
     keyUnreadableOwn: ({ connection }: { connection: string }) => `The key of ${connection} can’t be read right now. Try again, or save the key again in Settings.`,
+    sharedModelNotOpenedNamed: ({ owner }: { owner: string }) => `${owner}’s computer couldn’t open this shared model right now. Try again, or ask ${owner}.`,
+    sharedModelNotOpened: 'The computer of the person who shares this model couldn’t open it right now. Try again, or ask them.',
     keyUnreadableSharedNamed: ({ connection, owner }: { connection: string; owner: string }) => `The key of ${connection} can’t be read right now. Try again, or ask ${owner}.`,
     keyUnreadableShared: ({ connection }: { connection: string }) => `The key of ${connection} can’t be read right now. Try again, or ask the person who shares it.`,
     sourceUnavailableTitle: 'Provider plugin unavailable',

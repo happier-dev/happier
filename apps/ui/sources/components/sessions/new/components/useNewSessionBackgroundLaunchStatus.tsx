@@ -49,7 +49,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
             ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle') : null;
     // The Session's start-failure banner is the one voice for why it did not start; the receipt repeats its words.
     const startFailure = session
-        ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true }) : null;
+        ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session }) : null;
     const failureText = startFailure?.message ?? firstTurnNotice ?? (launchFailure?.state === 'failed' ? launchFailure.message : null);
     const { openSession, openDraft } = actions;
     return React.useMemo(() => {

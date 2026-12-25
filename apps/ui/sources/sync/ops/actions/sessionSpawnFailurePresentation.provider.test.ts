@@ -47,6 +47,37 @@ describe('Provider causes in Session-start failures', () => {
         }
         setPreferredLanguageFromSettings('en');
     });
+    it('says in every language that the computer of the person who shares the model could not open it', async () => {
+        const refused = (phase: string) => {
+            const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: true,
+                launchError: { kind: 'launch_error', code: 'provider_endpoint_unavailable', message: 'PRIVATE_DAEMON_BODY',
+                    failureCause: { phase: 'authentication', failureReason: 'unknown', providerErrorCode: 'plugin_packaged_runtime_binary_unavailable',
+                        actionCause: { phase, errorClass: 'Error', errorCode: 'plugin_packaged_runtime_binary_unavailable', httpStatus: null } } } });
+            if (result.type !== 'error') throw new Error('Expected refusal');
+            return result;
+        };
+        const ada = { connectionName: 'Work pool', sharedBy: 'Ada', brokered: true };
+        try {
+            for (const language of SUPPORTED_LANGUAGE_CODES) {
+                await preloadTranslations(language);
+                setPreferredLanguageFromSettings(language);
+                const say = (phase: string, shared: Parameters<typeof resolveSessionSpawnNewResultFailureMessage>[3]) =>
+                    resolveSessionSpawnNewResultFailureMessage(refused(phase), undefined, 'details', shared);
+                const general = say('providers.runtime_start', null);
+                const named = say('providers.runtime_start', ada);
+                const unnamed = say('providers.runtime_start', { ...ada, sharedBy: null });
+                expect(named, language).toContain('Ada');
+                expect(new Set([general, named, unnamed]).size, language).toBe(3);
+                for (const sentence of [named, unnamed]) {
+                    expect(sentence, language).not.toMatch(/PRIVATE_DAEMON_BODY|plugin_packaged|provider_endpoint|settingsProviders\.|undefined|null/);
+                    expect(sentence, language).not.toContain(t('settingsProviders.errors.genericTitle'));
+                }
+                // The person's own computer failed, or the model never ran through the other computer: Ada is not blamed.
+                expect(say('providers.team_credential.consumer_endpoint', ada), language).toBe(general);
+                expect(say('providers.runtime_start', { ...ada, brokered: false }), language).toBe(general);
+            }
+        } finally { setPreferredLanguageFromSettings('en'); }
+    });
     it('localizes each typed workspace refusal without exposing producer prose', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await preloadTranslations(language);

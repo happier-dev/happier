@@ -7,6 +7,8 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { storage } from '@/sync/domains/state/storage';
+import { applyTeamCredentialResourceCatalog, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { t } from '@/text';
 
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -27,6 +29,7 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     standardCleanup();
     newSessionBackgroundLaunches.resetForTests();
     storage.setState(initialState, true);
+    resetTeamsSnapshotsForTests();
   });
 
   it('recovers the retained draft when a presented Session later fails to start', async () => {
@@ -63,6 +66,27 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     act(() => { status?.action?.onPress(); });
     expect(openDraft).toHaveBeenCalledWith('draft-1');
     expect(openSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the person who shares the model', 'resource-1', 'Ada\u2019s computer couldn\u2019t open this shared model right now. Try again, or ask Ada.'],
+    ['nobody by name while that is unknown', 'resource-2',
+      'The computer of the person who shares this model couldn\u2019t open it right now. Try again, or ask them.'],
+  ])('names %s when their computer could not open it', async (_case, resourceId, text) => {
+    const scope = { serverId: 'home-1', accountId: 'member-1' };
+    applyTeamCredentialResourceCatalog({ scope, address: { serverId: scope.serverId, teamId: 'team-1' }, observedAt: 1,
+      resources: [{ ...teamCredentialResourceFixture(), id: 'resource-1', teamId: 'team-1', sourceOwnerDisplayName: 'Ada',
+        providerModels: [], connectedServiceSelections: [] }] });
+    storage.setState({
+      settingsScope: scope,
+      sessions: { ...storage.getState().sessions, s1: createSessionFixture({ id: 's1', active: false,
+        lastRuntimeIssue: { ...issue, code: 'provider_endpoint_unavailable', source: 'agent_session_error' },
+        acceptedTeamCredentialBinding: { v: 1, slot: { kind: 'provider_model' }, resourceId, teamId: 'team-1',
+          expectedResourceRevision: 1, deliveryMode: 'brokered' } }) },
+    });
+    newSessionBackgroundLaunches.started('/session/s1');
+    const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus(actions));
+    expect(hook.getCurrent()?.text).toBe(text);
   });
 
   it('recovers the launch-owned draft when its first-message projection settles failed', async () => {

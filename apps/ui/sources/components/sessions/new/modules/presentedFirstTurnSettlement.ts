@@ -1,6 +1,7 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import type { SharedConnectionName } from '@/providers/connection/unreadableKey';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { SessionSpawnNewActionResult } from '@/sync/ops/actions/sessionSpawnNewAction';
 import {
@@ -20,6 +21,8 @@ export type PresentedFirstTurnSettlement = Exclude<NonNullable<PendingMessage['p
  */
 export function createPresentedFirstTurnSettlement(params: Readonly<{
     draftId: string | null;
+    /** The shared connection this launch chose, for a refusal that is about it. */
+    sharedConnection?: SharedConnectionName | null;
     readCanonicalOperation: () => Pick<ActionOperationSnapshotV1, 'state' | 'error' | 'result'> | null;
     write: (presented: PresentedFirstTurn, settlement: PresentedFirstTurnSettlement) => void;
 }>) {
@@ -29,7 +32,7 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
 
     const resolveFailureMessage = (result: SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1 | null,
         operation: ReturnType<typeof params.readCanonicalOperation>): string | null => {
-        if (result?.type === 'error') return resolveSessionSpawnNewResultFailureMessage(result);
+        if (result?.type === 'error') return resolveSessionSpawnNewResultFailureMessage(result, undefined, undefined, params.sharedConnection);
         if (lastResult?.ok) return null;
         const known = operation?.state === 'failed' || operation?.state === 'cancelled';
         if (lastResult && known) return resolveSessionSpawnNewActionFailureMessage(lastResult);

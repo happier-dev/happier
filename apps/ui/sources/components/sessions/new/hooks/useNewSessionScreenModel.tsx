@@ -2659,7 +2659,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const inheritedTeamVisibility = teamCredentialModelRequirement.inheritedTeamVisibility;
     const sharedModelResource = selectedTeamCredentialModel && teamCredentialCatalog.resources.find(resource =>
         resource.teamId === selectedTeamCredentialModel.teamId && resource.id === selectedTeamCredentialModel.resourceId);
-    const sharedModelConnection = sharedModelResource ? readSharedConnectionName(sharedModelResource, teamCredentialCatalog.displayNames) : null;
+    const sharedModelName = sharedModelResource ? readSharedConnectionName(sharedModelResource, teamCredentialCatalog.displayNames) : null;
+    const sharedModelConnection = sharedModelName && { ...sharedModelName, brokered: selectedTeamCredentialModel?.deliveryMode === 'brokered' };
     const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
     const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
     const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),

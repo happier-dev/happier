@@ -42,7 +42,7 @@ function presentSendNowFailure(
     failure: Extract<Awaited<ReturnType<ReturnType<typeof createDefaultActionExecutor>['execute']>>, { ok: false }>,
 ): void {
     const presentation = resolveResumeFailurePresentation({ errorCode: failure.errorCode, errorMessage: failure.error,
-        details: failure.details, failureCause: failure.failureCause }, t('session.pendingMessages.errors.sendFailed'));
+        details: failure.details, failureCause: failure.failureCause }, t('session.pendingMessages.errors.sendFailed'), null, session);
     if (presentation.kind !== 'agent_setup') {
         Modal.alert(t('common.error'), presentation.kind === 'directory_missing' ? failure.error : presentation.message);
         return;

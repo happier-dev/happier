@@ -232,6 +232,27 @@ describe('resume native startup observation', () => {
             errorMessage: message, errorDetail: { code: 'agent_tool_list_unsupported', message } });
     });
 
+    it.each([
+        ['that computer refused', 'providers.runtime_start', true],
+        ['this computer could not pass the model on to its Agent', 'providers.team_credential.consumer_endpoint', false],
+    ] as const)('blames the computer behind a shared model only when %s', async (_case, phase, blamed) => {
+        const errorCode = 'plugin_packaged_runtime_binary_unavailable';
+        const spawn = createSessionStartupProjectSpawn({
+            context: undefined,
+            stopSession: async () => true,
+            spawnSession: async () => ({ type: 'success', sessionId: 'refused-session' }),
+            awaitAgentSessionOpen: async () => ({ status: 'runner_exited', code: 'provider_endpoint_unavailable',
+                failureCause: { phase: 'authentication', failureReason: 'unknown', providerErrorCode: errorCode,
+                    actionCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } } }),
+        });
+        const result = await spawn({ directory: '/repo', existingSessionId: 'refused-session', modelSelection: { v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 1, deliveryMode: 'brokered',
+            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5' } } });
+        const sentence = 'The computer of the person who shares this model couldn\u2019t open it right now. Try again, or ask them.';
+        if (blamed) expect(result).toMatchObject({ errorMessage: sentence, errorDetail: { message: sentence } });
+        else expect(result).toMatchObject({ errorMessage: expect.not.stringContaining('who shares') });
+    });
+
     it('preserves a successfully opened resume without a project setup operation', async () => {
         const spawn = createSessionStartupProjectSpawn({
             context: undefined,
