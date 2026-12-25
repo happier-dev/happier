@@ -6,10 +6,9 @@ import { createDeploymentSocketHome } from '../../../../server/sources/testkit/d
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { inTx } from '../../../../server/sources/storage/inTx';
-import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
-import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { sealMachineRecipientEnvelopeFixture, setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { createEnrolledE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } from '../../../../server/sources/app/machines/machineAccess';
-import nacl from 'tweetnacl';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { reloadConfiguration } from '@/configuration';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -23,8 +22,7 @@ import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, computeContentPublicKeyFingerprint,
-    sealEncryptedDataKeyEnvelopeV1, encodeBase64, type ActionId, type JsonValue } from '@happier-dev/protocol';
+import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, type ActionId, type JsonValue } from '@happier-dev/protocol';
 import { acquireEnrollmentJourneyGuest } from './enrollmentJourney.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -147,26 +145,23 @@ it.skipIf(process.platform !== 'linux')('public-only author enrolls its retained
     expect(JSON.stringify(summary)).not.toContain(directory);
     // A real Manage recipient may inspect the summary, but receives neither shell bytes
     // nor a way to mutate another requester's terminal. Home signs both calls.
-    const keys = nacl.box.keyPair();
-    const member = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-    const token = await auth.createToken(member.id, undefined, { kind: 'account', authority: 'present_user',
+    const member = await createEnrolledE2eeFixtureAccount();
+    const token = await auth.createToken(member.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user',
         authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId,
         machineId: guest.machineId, principal: { kind: 'account', accountId: member.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
     const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: home.accountId, machineId: guest.machineId }));
     if ('kind' in census || !guest.machineEncryptionKey) throw new Error('Missing guest recipient census');
+    const memberEnvelope = await sealMachineRecipientEnvelopeFixture(member.id, guest.machineEncryptionKey);
     expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: home.accountId, machineId: guest.machineId,
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
         expectedDaemonStateVersion: census.content.daemonStateVersion,
-        recipientKeyEnvelopes: [{ recipientAccountId: member.id,
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: guest.machineEncryptionKey,
-                recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }],
+        recipientKeyEnvelopes: [memberEnvelope],
     }))).toMatchObject({ appliedRecipientAccountIds: [member.id] });
     const memberCredentials = decodeStoredCredentials(encodeStoredCredentials({ token,
-        encryption: { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey } }));
+        encryption: member.cliEncryption }));
     if (!memberCredentials) throw new Error('Missing recipient credentials');
     const memberExecute = executeAs(memberCredentials, member.id);
     await expect(execute('machines.terminal.write', { ...routing, terminalId,
@@ -191,7 +186,7 @@ it.skipIf(process.platform !== 'linux')('public-only author enrolls its retained
     expect(JSON.stringify(memberSummary)).not.toContain(directory);
     expect(JSON.stringify(memberSummary)).not.toContain('a03-public-terminal');
     const foreignRead = await memberExecute('machines.terminal.read', { ...routing, terminalId, byteOffset: 0 });
-    expect(foreignRead, JSON.stringify(foreignRead)).toMatchObject({ ok: true, result: { ok: false, code: 'terminal_forbidden' } });
+    expect(foreignRead, JSON.stringify(foreignRead)).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
     expect(foreignRead).not.toHaveProperty('result.frames');
     const foreignClose = await memberExecute('machines.terminal.close', { ...routing, terminalId });
     expect(foreignClose, JSON.stringify(foreignClose)).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });

@@ -289,7 +289,7 @@ lines.close(); process.stdin.destroy();\n`);
                 stdout = JSON.stringify({ type: 'result', result }) + '\n';
             }
             else if (ports.native?.publicAuthor && (command.includes('managed_guest_cli_absent') || command.includes('mkdir -p')
-                || command.startsWith('umask 077;') || command.startsWith('cat -- ') || command.startsWith('mv -- ')
+                || command.startsWith('umask 077;') || command.startsWith('chmod 600 ') || command.startsWith('cat -- ') || command.startsWith('mv -- ')
                 || command.includes('mktemp') || command.includes('version_path')
                 || command.includes('tar ') || command.includes('__install-payload') || command.includes('rm -'))) {
                 // Install and promotion run in a real, private host HOME. System
