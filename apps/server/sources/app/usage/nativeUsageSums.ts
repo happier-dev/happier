@@ -233,7 +233,7 @@ export function toNativeUsageSumRow({ data, sum, amounts, atMs, stored }: Native
         metadata: { ...measured.metadata as Prisma.JsonObject, usageSum: sum } };
 }
 
-export function fromStoredNativeUsageSum(row: SumData & StoredSum): NativeUsageSum | null {
+export function fromStoredNativeUsageSum(row: Omit<SumData, 'metadata'> & StoredSum): NativeUsageSum | null {
     const sum = readUsageSum(row.metadata);
     if (!sum) return null;
     const { id, createdAt, updatedAt: _updatedAt, metadata, ...data } = row;
