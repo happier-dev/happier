@@ -25,7 +25,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
-import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
+import { createExecutionRunCodedError, markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { findCatalogEntry } from '@/agent/catalog/registry';
@@ -1537,6 +1537,15 @@ describe('createExecutionRunRpcActionExecutor', () => {
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'Error' } },
       failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: 'execution_run_profile_preparation_failed', httpStatus: null },
     });
+
+    // A Run's coded refusal says why, and the person reads that instead of the code.
+    const refusedStart = vi.fn(async () => {
+      throw markExecutionRunStartPreparationFailure(
+        createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.'), 'execution_run_failed');
+    });
+    await expect(createAgentExecutionRunStartExecutor(refusedStart).execute(
+      'execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc' },
+    )).resolves.toMatchObject({ ok: false, errorCode: 'review_import_unsupported', error: 'This reviewer cannot import saved results.' });
   });
 
   it('preserves the typed Team credential refusal when Run Start throws it', async () => {

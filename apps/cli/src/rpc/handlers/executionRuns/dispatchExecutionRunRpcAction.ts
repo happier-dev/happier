@@ -979,7 +979,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (refusalCode) {
         return classifyFailure({
           ok: false,
-          error: refusalCode,
+          // A Run's coded refusal says why, with secrets masked. Any other error sends only its code.
+          error: error && typeof error === 'object' && 'executionRunErrorCode' in error ? readExecutionRunErrorMessage(error, refusalCode) : refusalCode,
           errorCode: refusalCode,
           ...(rawDetails !== undefined ? { details: rawDetails } : {}),
         }, runCreation, error);
