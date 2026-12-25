@@ -27,7 +27,7 @@ const codexAcpInstallableDescriptorBase = ManagedDependencyDescriptorSchema.pars
   display: {
     name: 'Codex ACP',
   },
-  description: { key: 'plugins.codex.text.codexAcpDependencyUsedByTheCodex', fallback: 'Codex ACP dependency used by the Codex ACP backend' },
+  description: CODEX_ACP_MANAGED_DEPENDENCY.description.fallback,
   source: {
     ...codexAcpReleaseSource,
     kind: 'github_release_binary',
