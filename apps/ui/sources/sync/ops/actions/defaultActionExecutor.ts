@@ -4528,9 +4528,15 @@ function deferActionPort<T>(create: () => T): () => T {
 
     admitOpenApprovalDecision: ({ artifactId, request }) => {
       if (!accountContext) return null;
+      const executor = resolveApprovalExecutor(request);
+      // Its daemon or the window that waits on it takes the answer only from an Account sign-in. Another one
+      // is refused before it records consent, so the Ask stays open for the person.
+      if (accountContext.credentialAuthorityKind !== 'account' && (executor.kind === 'daemon' || executor.kind === 'live_invocation')
+        && !(request.actionId === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview))) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+      }
       // This App holds the original waiter: the decision resolves it here, whichever Machine the Ask names.
       if (holdsLiveApprovalWaiter(artifactId)) return { kind: 'local' };
-      const executor = resolveApprovalExecutor(request);
       if (executor.kind === 'app') return { kind: 'local' };
       // An unsigned blocking Ask that names no Machine is finished only by the window that waits on it (a signed one
       // is held by its daemon; a live terminal has its own route). Another window refuses before it records
@@ -4538,11 +4544,6 @@ function deferActionPort<T>(create: () => T): () => T {
       if (executor.kind === 'live_invocation' && !executor.daemonMachineId && request.approval?.flow === 'blocking'
         && !request.executionOriginV1.externalActionExecutionAuthorization && readLiveCliApprovalOriginScope(request) === null) {
         return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
-      }
-      // Leave the Ask open when the exact daemon needs an Account credential.
-      if (accountContext.credentialAuthorityKind !== 'account' && executor.kind === 'daemon'
-        && !(request.actionId === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview))) {
-        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
       }
       return null;
     },

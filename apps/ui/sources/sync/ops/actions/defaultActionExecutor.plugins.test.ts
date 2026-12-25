@@ -414,9 +414,14 @@ describe('plugin-management Actions in the UI host', () => {
         expect(await createDefaultActionExecutor().execute('approval.request.decide',
             { artifactId: observed.artifactId, decision: 'approve' }, { serverId }))
             .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        // Nothing is recorded for a sign-in that may not decide: the Ask stays open for the person.
+        const refused: unknown = JSON.parse(homes.artifacts(serverId).readPlainBody(observed.artifactId) ?? 'null');
+        expect(refused).toMatchObject({ status: 'open' });
+        expect(refused).not.toHaveProperty('decision');
+        expect(refused).not.toHaveProperty('automaticChecks.humanDecision');
         await connection?.dispose();
         connection = null;
-        expect(await pending).toMatchObject({ status: 'unavailable' });
+        expect(await pending).toMatchObject({ status: 'refused', errorCode: 'cancelled' });
         expect(values).toEqual({ enabled: false });
         expect(revision).toBe(7);
         await projection.unmount();
