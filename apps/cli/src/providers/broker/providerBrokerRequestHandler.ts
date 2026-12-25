@@ -70,6 +70,7 @@ export type ProviderBrokerRequestAdmission = Readonly<{
     streamLifetime?: ProviderBrokerApplicationStreamLifetime;
     expectedResourceRevision: number;
     expectedSourceRevision: string;
+    sourceCatalog?: ProviderSourceModelCatalog;
     selectedSource: TeamCredentialSourceBindingV1;
     share: AdmittedTeamCredentialSource;
     requestId: string;
@@ -92,6 +93,8 @@ export type ProviderBrokerRequestPolicySnapshot = Readonly<{
     modelCatalog: TeamCredentialRequestModelCatalog;
     source: TeamCredentialSourceBindingV1;
     borrowedEndpointUrl?: string;
+    /** The admitted models. An account a pool moves on to is opened with them, not with a list of its own. */
+    sourceCatalog?: ProviderSourceModelCatalog;
 }>;
 
 export type ProviderBrokerExternalRequestPolicySnapshot =
@@ -314,7 +317,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         authority: ProviderBrokerModelRouteGrantPayloadV1;
         request: ManagedServiceRequest;
         authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
-    }>) => Promise<(ProviderBrokerRequestPolicySnapshot & Readonly<{ sourceCatalog?: ProviderSourceModelCatalog }>) | null>;
+    }>) => Promise<ProviderBrokerRequestPolicySnapshot | null>;
     /**
      * Checks Home job activity for private metadata-only catalog reads. This is
      * deliberately separate from effect admission so listing models cannot
@@ -626,17 +629,13 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (!admittedPolicy && !authorizedResource) return teamPrivateEndpointUnavailable('provider_catalog_unavailable');
             request.signal?.throwIfAborted();
         }
-        const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, async () => {
-            const resolved = await input.resolveRequestPolicy({
+        const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
+            input.resolveRequestPolicy({
                 authority: authority.payload,
                 request,
                 ...(authorizedResource ? { authorizedResource } : {}),
-            });
-            if (!resolved) return null;
-            const { sourceCatalog, ...snapshot } = resolved;
-            return { snapshot, sourceCatalog };
-        }, phaseDiagnostic);
-        const policySnapshot = admittedPolicy ?? freshPolicy?.snapshot;
+            }), phaseDiagnostic);
+        const policySnapshot = admittedPolicy ?? freshPolicy;
         if (!policySnapshot) return resolvingEndpoint ? teamPrivateEndpointUnavailable('provider_catalog_unavailable')
             : { ok: false, reasonCode: 'resource_unavailable' };
         // The admitted policy is retained across streams of the same signed
@@ -692,7 +691,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                     expectedResourceRevision: policySnapshot.resourceRevision,
                     application: authority.payload.application,
                     modelId, sourceRevision: policySnapshot.sourceRevision,
-                    ...(freshPolicy?.sourceCatalog ? { sourceCatalog: freshPolicy.sourceCatalog } : {}),
+                    ...(policySnapshot.sourceCatalog ? { sourceCatalog: policySnapshot.sourceCatalog } : {}),
                 }), phaseDiagnostic);
             if (!selected) return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             if ('reasonCode' in selected) return selected;
@@ -735,6 +734,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             ...(streamLifetime ? { streamLifetime } : {}),
             expectedResourceRevision: policySnapshot.resourceRevision,
             expectedSourceRevision: policySnapshot.sourceRevision,
+            ...(policySnapshot.sourceCatalog ? { sourceCatalog: policySnapshot.sourceCatalog } : {}),
             selectedSource: policySnapshot.source,
             share,
             requestId,

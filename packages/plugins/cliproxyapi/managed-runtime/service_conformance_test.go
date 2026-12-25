@@ -817,6 +817,52 @@ func TestPinnedSDKDoesNotReplayOrCoolDownManagedEntry(t *testing.T) {
 	assertNoRuntimeStateFiles(t, cfg.RuntimeDir)
 }
 
+// The pool moves on to its next account. The gateway keeps one entry for the whole pool, so a used-up
+// account must not hold back the request that follows it.
+func TestPinnedSDKSendsTheNextAccountsRequestAfterAUsedUpSubscription(t *testing.T) {
+	cfg := Config{
+		Host:             "127.0.0.1",
+		Port:             reserveLoopbackPort(t),
+		DownstreamBearer: "downstream-session-bearer",
+		RuntimeDir:       t.TempDir(),
+		AuthEntries:      []AuthEntry{testAuthEntry("codex", ProviderCodex, "openai-upstream")},
+		Protocols:        []ProviderProtocol{ProtocolOpenAIResponses},
+	}
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{
+		validLease("member-a", map[string]string{"Chatgpt-Account-Id": "account-a"}),
+		validLease("member-b", map[string]string{"Chatgpt-Account-Id": "account-b"}),
+	}}
+	fixture := &protocolFixtureRoundTripper{}
+	upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response, err := fixture.RoundTrip(request)
+		if err != nil || request.Header.Get("Chatgpt-Account-Id") != "account-a" {
+			return response, err
+		}
+		_ = response.Body.Close()
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Request: request,
+			Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
+				`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":%d,"resets_in_seconds":3600}}`,
+				time.Now().Add(time.Hour).Unix())))}, nil
+	})
+	gateway, err := NewGateway(cfg, testRuntimeIdentity(), broker, upstream)
+	if err != nil {
+		t.Fatalf("NewGateway() error = %v", err)
+	}
+	cancel, runResult := runGateway(t, gateway)
+	defer stopGateway(t, cancel, runResult)
+	_ = awaitManagedHealthIdentity(t, cfg)
+
+	for i, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
+		response := postJSON(t, cfg, "/v1/responses", `{"model":"gpt-6.1-sol","stream":true,"input":"hello"}`)
+		body := readResponse(t, response)
+		if response.StatusCode != want || len(fixture.requests()) != i+1 {
+			t.Fatalf("request %d: status %d after %d vendor requests, want %d after %d; body=%s",
+				i+1, response.StatusCode, len(fixture.requests()), want, i+1, body)
+		}
+	}
+}
+
 func TestPinnedSDKComposesOneLeafCurrentnessRetryWithoutManagerOrBootstrapReplay(t *testing.T) {
 	testCases := []struct {
 		name               string

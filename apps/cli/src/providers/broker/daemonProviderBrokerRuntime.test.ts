@@ -64,6 +64,7 @@ import {
 
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import type { ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
+import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { logger } from '@/ui/logger';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
@@ -141,6 +142,16 @@ const connectedPoolSource = {
   kind: 'connected_pool' as const,
   target: { kind: 'group' as const, service: source.target.account.service, groupId: 'pool-1' },
   poolIncarnation: 'pool-incarnation-1',
+};
+
+const gpt5 = { id: 'gpt-5', name: 'GPT-5' };
+const gpt5Catalog: Extract<ProviderSourceModelCatalogResult, { status: 'success' }>['catalogs'][number] = {
+  application: authority.payload.application, sourceRevision: authority.payload.sourceRevision,
+  rows: [{ application: authority.payload.application, descriptor: gpt5, sources: { probe: true, manual: false, static: false },
+    confidence: 'probe', compatibility: { ...projectProviderModelSourceStateV1({ endpoint: {
+      id: authority.payload.application.endpointTemplateId, protocol: 'openai-responses', capabilities: {
+        streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'unknown' } } }, gpt5), confirmed: false },
+    endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }],
 };
 
 const closeTasks: Array<() => Promise<void>> = [];
@@ -2510,7 +2521,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         { ...request, before: () => target.advanceAdmittedJob(8, 'd'.repeat(64)) }]);
       expect(original).toContain('HTTP/1.1 200');
       expect(withdrawn).toContain('HTTP/1.1 403');
-      expect(target.sourceProjectionReads()).toBe(1);
+      // The source opens with the models its policy was admitted with.
+      expect(target.sourceProjectionReads()).toBe(0);
       await target.infer();
       expect(target.catalogReads()).toBe(2);
       target.changeCatalogRevision('later-provider-publication');
@@ -2589,12 +2601,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       const run = { kind: 'execution_run' as const, executionRunId: 'retained-run' };
       await target.infer(run);
       expect(target.catalogReads()).toBe(1);
-      const sourceReadsAtAdmission = target.sourceProjectionReads();
-      expect(sourceReadsAtAdmission).toBeGreaterThan(0);
       target.changeCatalogRevision('later-provider-publication');
       await target.infer(run);
       expect(target.catalogReads()).toBe(1);
-      expect(target.sourceProjectionReads()).toBe(sourceReadsAtAdmission);
+      expect(target.sourceProjectionReads()).toBe(0);
       expect(target.homeAdmissions()).toBe(2);
       expect(target.child(run)).toMatchObject({ starts: 1, current: true });
     });
@@ -2642,6 +2652,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       catalogError?: ProviderErrorV1;
       sourceError?: ProviderErrorV1;
       sourceCatalogError?: ProviderErrorV1;
+      /** The custodian's own model list, as the policy and the source opening read it now. */
+      readCatalog?: () => ProviderSourceModelCatalogResult;
       /** A Connected Pool source; the selector reads the Pool's current member. */
       pool?: Readonly<{ source: typeof connectedPoolSource; currentMember: () => string }>;
     }> = {},
@@ -2722,10 +2734,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       shareAdmission: options.shareAdmission ?? plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150,
-      resolveRequestPolicy: options.catalogError ? async ({ authority, request }) => await resolveTeamCredentialBrokerRequestPolicy({
+      resolveRequestPolicy: options.catalogError || options.readCatalog ? async ({ authority, request }) => await resolveTeamCredentialBrokerRequestPolicy({
         authority, machineId: 'broker-machine', signal: request.signal ?? new AbortController().signal,
         readResource: async () => ({ ...brokerResource, source: brokerSource, revision: 2 }),
-        readSourceModelCatalogs: async () => ({ status: 'error', error: options.catalogError! }),
+        readSourceModelCatalogs: async () => options.readCatalog?.() ?? { status: 'error', error: options.catalogError! },
       }) : async () => ({
         resourceRevision: resourceRevision(),
         sourceRevision: options.sourceRevision?.() ?? 'source-revision-7',
@@ -2758,6 +2770,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           ...(borrowed ? { readBrokerSelection } : {}),
           resolveBindingIntentSelection,
           custody,
+          ...(options.readCatalog ? { readModelProjection: async () => options.readCatalog!() } : {}),
           ...(options.sourceCatalogError ? { readModelProjection: async () => ({ status: 'error' as const, error: options.sourceCatalogError! }) } : {}),
         }),
         openProviderConnectionSource: async () => null,
@@ -2904,6 +2917,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         operation: request.authority.payload.consumer, usageEventId: `usage-${admittedMembers.length}`, quotaVisible: true };
     }, {
       pool: { source: connectedPoolSource, currentMember: () => members[current]! },
+      // Only the first account's models were ever read on this computer.
+      readCatalog: () => current === 0 ? { status: 'success', catalogs: [gpt5Catalog] }
+        : { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') },
       providerRequest: async request => {
         bodies.push(new TextDecoder().decode(request.body as Uint8Array));
         const account = members[current]!;

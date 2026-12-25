@@ -533,6 +533,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: request.authority.payload.application,
           modelId: request.requestFacts.modelId,
           sourceRevision: request.expectedSourceRevision,
+          ...(request.sourceCatalog ? { sourceCatalog: request.sourceCatalog } : {}),
           admittedSource: selectedMember,
         }));
       if (!selected) return unavailable;
