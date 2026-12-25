@@ -359,8 +359,9 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
   const secretEnvironmentNames = Object.keys(secretEnvironment);
 
-  // A picked Provider is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.
+  // A picked Provider or Team model is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.
   const defaultAccounts = spawnInput.agentTarget && spawnInput.connectedServices === undefined && !connectionId
+    && !spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')
     ? Object.entries((await input.readAgentSignInDefault(spawnInput.agentTarget))?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source === 'connected')
     : [];
   let connectedServices: ConnectedServiceBindingsV2 | undefined = defaultAccounts.length > 0

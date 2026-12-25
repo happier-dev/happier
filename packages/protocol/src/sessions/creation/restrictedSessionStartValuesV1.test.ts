@@ -140,6 +140,11 @@ describe('start values for another person\'s Machine', () => {
       await expect(picked.result).resolves.toEqual({ ok: true });
       expect(picked.reads.readAgentSignInDefault).not.toHaveBeenCalled();
     }
+    // A Team's model is the Agent's sign-in, as a picked Provider is.
+    const teamModel = prepare({ signInDefault: signInDefault(single), spawnInput: { agentTarget: claude, teamCredentialBindings: [{
+      slot: { kind: 'provider_model' }, teamId: 'team', resourceId: 'team-models', expectedResourceRevision: 2, deliveryMode: 'brokered' }] } });
+    await expect(teamModel.result).resolves.toEqual({ ok: true });
+    expect(teamModel.reads.readAgentSignInDefault).not.toHaveBeenCalled();
   });
 
   it("sends the Preset of the start's Crew row, over one the start only inherited", async () => {
