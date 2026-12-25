@@ -48,7 +48,7 @@ describe('physical control dispatch on a scoped Machine mount', () => {
         await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0,
             machineId, installationId: 'mounted-installation', execute: () => ({ rows: ['current'] }) });
         await publishMachineInventoryForTest({ serverId, accountId }, [
-            createHydratedPlainMachineFixture({ id: machineId, accountId }),
+            createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { active: true, activeAt: Date.now() } }),
         ]);
         const held = createDeferred<void>();
         const projectionRequested = createDeferred<void>();

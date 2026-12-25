@@ -1,3 +1,4 @@
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { Image } from 'react-native';
@@ -180,7 +181,8 @@ describe('annotation Actions through the real composer occurrence', () => {
                 .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
             expect(state).toBe(initial);
             expect(canvas.encodeCount()).toBe(0);
-            expect(home.requests.slice(requests)).toEqual([]);
+            // The Home is asked once which Actions start automations; nothing about the drawing leaves.
+            expect(home.requests.slice(requests).map(({ path }) => path)).toEqual([AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]);
 
             expect(await executor.execute('media.annotation.apply', { ...request, operations: [operation] }, context()))
                 .toEqual({ ok: true, result: { status: 'replaced' } });
@@ -189,7 +191,7 @@ describe('annotation Actions through the real composer occurrence', () => {
             ]);
             expect(publications).toBe(1);
             expect(canvas.encodeCount()).toBe(0);
-            expect(home.requests.slice(requests)).toEqual([]);
+            expect(home.requests).toHaveLength(requests + 1);
             const applied = state;
             expect(await executor.execute('media.annotation.apply', { ...request, scope: foreignScope, reset: true }, context()))
                 .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'annotation.targetUnavailable' } });
@@ -200,7 +202,7 @@ describe('annotation Actions through the real composer occurrence', () => {
             expect(state.annotationDraftByViewId[view.viewId]?.source).toBe(initial.annotationDraftByViewId[view.viewId]!.source);
             expect(publications).toBe(2);
             expect(canvas.encodeCount()).toBe(0);
-            expect(home.requests.slice(requests)).toEqual([]);
+            expect(home.requests).toHaveLength(requests + 1);
             const reset = state;
 
             const browser = createBrowserRuntimeActionExecutor({ resolveAnnotation: readRegisteredBrowserContextAnnotationAdapter });

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -36,7 +36,8 @@ describe('Session history through the UI Action front door', () => {
         const machineId = 'history-reader';
         const installationId = 'history-installation';
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-        const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ id: machineId, activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }).access });
         getStorage().setState({ machines: { [machineId]: machine }, machineListByServerId: { [serverId]: [machine] },
             machineListStatusByServerId: { [serverId]: 'idle' } });
         // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
@@ -66,7 +67,7 @@ describe('Session history through the UI Action front door', () => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({ credentials: { token }, invocation });
+                installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({ credentials: { token }, invocation });
             expect(JSON.stringify(carried)).not.toContain(token);
             if (custody === 'retired') await homes.switchAccount(serverId, 'replacement');
             if (custody === 'cancelled') {

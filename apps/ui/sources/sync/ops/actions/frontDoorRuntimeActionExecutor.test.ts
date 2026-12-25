@@ -14,6 +14,8 @@ import { McpServerCatalogRowMutationV1Schema, McpServerCatalogRowMutationRespons
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -75,6 +77,13 @@ await import('./defaultActionExecutor');
 await import('@/components/approvals/useMountedActionExecution');
 await import('@/components/sessions/actions/sessionActionExecution');
 
+/** One Home answer for its features: both routes, and the snapshot `addHome` already primed. */
+async function answerFeatures(serverId: string, features: ReturnType<typeof createRootLayoutFeaturesResponse>) {
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+}
+
 describe('composed UI Action front-door adapters', () => {
     beforeEach(async () => {
         await homes.reset(); clipboard.mockReset(); daemonRpc.mockReset();
@@ -92,7 +101,8 @@ describe('composed UI Action front-door adapters', () => {
         const machine = createHydratedPlainMachineFixture({ id: 'asleep-guest', accountId: 'alice', machine: {
             active: false, isShared: false, managedMachineRef: { homeId: serverIdentityId, managedId: 'managed-guest' },
         } });
-        const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine });
+        const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }),
+            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, '/v1/machines', { body: [row] });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json(),
@@ -203,6 +213,7 @@ describe('composed UI Action front-door adapters', () => {
     });
 
     it('prepares and confirms through the captured Account host on a non-UI surface without borrowing focused Voice policy', async () => {
+        await loadSyncSingletonForTests();
         const serverId = await homes.addHome({ name: 'Requested Home', serverUrl: 'https://confirmed-voice-home.test',
             serverIdentityId: 'srv_confirmed_voice_home', accountId: 'alice', currentAccount: true });
         await setServerProfileIdentityForUrl('https://confirmed-voice-home.test', 'srv_confirmed_voice_home');
@@ -210,7 +221,7 @@ describe('composed UI Action front-door adapters', () => {
             accountId: 'bob', currentAccount: true });
         const features = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
-        homes.answer(serverId, '/v1/features', { body: features });
+        await answerFeatures(serverId, features);
         let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
             t: 'plain', v: { voice: { canApproveRequests: true } },
         };

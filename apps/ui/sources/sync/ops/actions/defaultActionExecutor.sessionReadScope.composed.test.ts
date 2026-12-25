@@ -63,7 +63,7 @@ it('reads an MCP App from the exact selected Session and preserves the refusal o
 it.each([
     { state: 'retired origin', rpcRefused: false, response: { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'Private upstream error' }, action: 'rerun' },
     { state: 'stopped origin', rpcRefused: true, response: { ok: false as const, errorCode: 'target_unavailable', error: 'Private upstream error' }, action: 'resume' },
-    { state: 'live renderer', rpcRefused: false, response: { ok: true, result: { html: '<main>App</main>' } }, action: 'reload' },
+    { state: 'live renderer', rpcRefused: false, response: { ok: true, result: { html: '<main>App</main>' } }, action: 'none' },
 ] as const)('keeps the ordinary MCP result and uses the recovery for a $state', async ({ rpcRefused, response, action }) => {
     const { createElement } = await import('react');
     const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
@@ -96,9 +96,12 @@ it.each([
         if (action === 'rerun') {
             expect(screen.getTextContent()).toContain(t('session.mcpAppRerun'));
             expect(screen.findByTestId(actionTestId)).toBeNull();
+        } else if (action === 'none') {
+            // Loading it again can't help a client that can't isolate the App at all.
+            expect(screen.getTextContent()).toContain(t('browserShell.frame.errorTitle'));
+            expect(screen.findByTestId(actionTestId)).toBeNull();
         } else {
-            const label = action === 'resume' ? t('sessionGitPane.paused.resume') : t('browserShell.toolbar.reload');
-            expect(screen.getTextContent()).toContain(label);
+            expect(screen.getTextContent()).toContain(t('sessionGitPane.paused.resume'));
             await screen.pressByTestIdAsync(actionTestId);
         }
         expect(onResumeSession).toHaveBeenCalledTimes(action === 'resume' ? 1 : 0);

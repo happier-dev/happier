@@ -52,7 +52,7 @@ describe('SCM Action target binding', () => {
             expect.objectContaining({ key: 'requestId', value: refusal.requestId }),
             expect.objectContaining({ key: 'effectAttempted', value: 'false' }),
             expect.objectContaining({ key: 'causePhase', value: refusal.failureCause!.phase }),
-            expect.objectContaining({ key: 'causeCode', value: refusal.failureCause!.errorCode }),
+            expect.objectContaining({ key: 'code', value: refusal.failureCause!.errorCode }),
         ]));
     });
 

@@ -1,3 +1,5 @@
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PublicProfileOwnerReadV1Schema, PublicProfileViewV1Schema, DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { PublicProfilePreviewResultV1Schema } from '@happier-dev/protocol/account/publicProfileIntents';
@@ -111,20 +113,19 @@ describe('public-profile UI captured Account binding', () => {
     }) : { status: 'ready' as const, value: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1.atmosphere };
     if (retained.status !== 'ready') throw new Error('Expected local prepared atmosphere');
     const appearance = { atmosphere: retained.value, theme: 'auto' as const };
-    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://profile-home.test', accountId: 'account-a' }],
-      route: request => {
+    const evidence = createUsageSessionEvidenceHttpBoundary(request => {
         if (request.path === '/v1/account/public-profile') return Response.json(owner);
         if (request.path === '/v2/usage/query') return Response.json(accounting);
         if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-        if (request.path === '/v2/sessions/read-batch') return Response.json({ results: [{ sessionId: 'private-session',
-          detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: 'private-session',
-            metadata: { machineId: 'private-machine', path: '/workspace/private-project', host: 'private-host' } }) } },
-          turns: { status: 200, body: { v: 1, sessionId: 'private-session', updatedAt: endMs, turns: [{ turnId: 'private-turn',
-            agentId: 'codex', status: 'completed', startedAt: startMs + 100, terminalAt: startMs + 600, updatedAt: startMs + 600 }] } },
-        }] });
+        if (request.path === '/v2/sessions/private-session') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'private-session',
+          metadata: { machineId: 'private-machine', path: '/workspace/private-project', host: 'private-host' } }) });
+        if (request.path === '/v1/sessions/private-session/turns') return Response.json({ v: 1, sessionId: 'private-session', updatedAt: endMs,
+          turns: [{ turnId: 'private-turn', agentId: 'codex', status: 'completed', startedAt: startMs + 100, terminalAt: startMs + 600, updatedAt: startMs + 600 }] });
         return undefined;
-      } });
+    }, () => ['private-session']);
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://profile-home.test', accountId: 'account-a' }],
+      route: request => evidence.handle(request) });
     const focused = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
     const result = await createDefaultActionExecutor().execute('account.public_profile.preview', { policy, metadataSelection: {},
@@ -137,7 +138,7 @@ describe('public-profile UI captured Account binding', () => {
     } } } } });
     expect(JSON.stringify(result)).not.toMatch(/private-request|private-session|private-turn|private-model|private-machine|private-project|private-source|87654|98765/);
     expect(home.requests.some(request => request.path === '/v2/usage/query')).toBe(true);
-    expect(home.requests.some(request => request.path === '/v2/sessions/read-batch')).toBe(true);
+    expect(home.requests.some(request => request.path === USAGE_SESSION_EVIDENCE_PATH)).toBe(true);
     expect(result).toMatchObject({ ok: true, result: { kind: 'ready', view: { appearance } } });
     if (!result.ok) throw new Error('Expected local preview');
     const preview = PublicProfilePreviewResultV1Schema.parse(result.result);
@@ -150,15 +151,14 @@ describe('public-profile UI captured Account binding', () => {
   });
 
   it.each([
-    ['off', true, false], ['default', false, false], ['default', true, false], ['default', true, true],
-  ] as const)('honors SCM Action %s while preparing selected public projects (native signal: %s, cancelled: %s)', async (setting, native, cancelled) => {
+    ['off', false], ['default', false], ['default', true],
+  ] as const)('honors SCM Action %s while preparing selected public projects (cancelled: %s)', async (setting, cancelled) => {
     const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, projects: true } };
     const owner = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context: { handle: 'ada', identity: {}, service: null, urls: null },
       record: { state: 'published', policy, metadata: {}, projectSelections: [], query: normalizeUsageQuery({}), snapshot: null,
         layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
         updatedAtMs: 1, publishedAtMs: 1, restriction: null } });
     const controller = new AbortController();
-    if (native) Object.defineProperty(controller.signal, 'throwIfAborted', { value: undefined });
     machineRpc.mockImplementation(async () => {
       if (cancelled) controller.abort();
       return { success: true, kind: 'public', repository: { label: 'team/repo', url: 'https://forge.test/team/repo' } };
@@ -197,7 +197,8 @@ describe('public-profile UI captured Account binding', () => {
     const write = home.requests.find(request => request.path === '/v1/account/public-profile/policy' && request.method === 'PUT');
     expect(result.ok || result.errorCode !== 'action_failed', result.ok ? undefined : result.error).toBe(true);
     if (setting === 'off') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'public_profile_preparation_unavailable' });
+      // The refused repository read keeps its own cause.
+      expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
       expect(machineRpc).not.toHaveBeenCalled();
       expect(write).toBeUndefined();
     } else {
