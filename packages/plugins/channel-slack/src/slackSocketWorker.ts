@@ -67,6 +67,8 @@ export function startSlackSocketWorker(input: SlackSocketWorkerInput): SlackSock
       await input.reportConnectionStatus?.('ready');
       while (!signal.aborted) {
         const frame = await receiveFrame(socket, signal);
+        // Our own stop closes the socket too; only a close nobody asked for is a loss.
+        if (signal.aborted) break;
         if (!isRecord(frame)) return { kind: 'historyGap', reason: 'providerHistoryUnavailable' };
         if (frame.type === 'disconnect') {
           if (frame.reason === 'warning') continue;

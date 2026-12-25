@@ -518,7 +518,11 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         logger: context.services.logger,
       });
       entry.worker = worker;
-      result = await worker.result;
+      // A socket has no natural end, so it closes when this connection's account is removed or replaced.
+      const account = context.services.connectedAccounts.watch(DISCORD_BOT_CREDENTIAL_PURPOSE, event => {
+        if (event.authorityChanged) worker.stop();
+      });
+      try { result = await worker.result; } finally { account.dispose(); }
     } catch (error) {
       if (!stopOnCollectionUpdateRequired(error, context) && !isAbort(error, context.signal) && !entry.controller.signal.aborted) {
         result = {

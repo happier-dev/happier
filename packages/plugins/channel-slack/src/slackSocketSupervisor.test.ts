@@ -57,7 +57,7 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   let current = snapshot;
   const unavailable = { list: false, read: input.unreadable ?? false, account: false };
   let rateLimitedOnce = input.retryAfterSeconds !== undefined;
-  let resyncCredentials = (_event: ConnectedAccountBindingEvent) => {};
+  const accountListeners = new Set<(event: ConnectedAccountBindingEvent) => void>();
   let background!: BackgroundServiceContext;
   const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
     if (action === 'automation.event.sources.list') { sourceLists += 1; return { kind: 'page', revision: '1', nextCursor: null, definitions: [{
@@ -108,7 +108,7 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   const services = {
     actions: { execute },
     connectedAccounts: { async materialize() { return { kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' } }; },
-      watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void) { resyncCredentials = listener; return { dispose() {} }; } },
+      watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void) { accountListeners.add(listener); return { dispose() { accountListeners.delete(listener); } }; } },
     http: { async openWebSocket() { socketsOpened += 1; return openSocket(socketsOpened === 1 ? frames : [{ type: 'hello', connection_info: { app_id: 'A1' } }]); }, async request({ url }: Readonly<{ url: string }>) {
       if (rateLimitedOnce && url.includes('auth.test')) {
         rateLimitedOnce = false;
@@ -128,7 +128,7 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
     surface: 'background', invokedAtMs: 1700000000000, signal: controller.signal, services };
   return { supervisor, background, admissions, facts, sourceStatuses, controller, unavailable,
     setSnapshot(value: typeof snapshot) { current = value; },
-    resyncCredentials: (authorityChanged = true) => resyncCredentials({ kind: 'resync', authorityChanged }),
+    resyncCredentials(authorityChanged = true) { for (const listener of [...accountListeners]) listener({ kind: 'resync', authorityChanged }); },
     get lists() { return lists; }, get reads() { return reads; }, get socketsOpened() { return socketsOpened; },
     get sourceLists() { return sourceLists; },
     get socketsClosed() { return socketsClosed; } };
@@ -237,9 +237,11 @@ describe('Slack socket supervisor through real target worker Action', () => {
       expect(h.reads).toBe(0);
       h.resyncCredentials();
       await vi.advanceTimersByTimeAsync(0);
-      expect(h.lists).toBe(before.lists + 2);
+      // The changed account opens its socket anew; its close and its readiness each take one census.
+      expect(h.lists).toBe(before.lists + (empty ? 2 : 4));
       expect(h.reads).toBe(0);
-      expect(h.socketsOpened).toBe(empty ? 0 : 1);
+      expect(h.socketsOpened - h.socketsClosed).toBe(empty ? 0 : 1);
+      expect(h.socketsOpened).toBe(empty ? 0 : 2);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
@@ -304,6 +306,23 @@ describe('Slack socket supervisor through real target worker Action', () => {
       h.resyncCredentials();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.facts.at(-1)?.fact).toEqual({ kind: 'providerReadiness', status: 'ready' });
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('closes the socket when the connection’s account is removed, and asks for it again', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened - h.socketsClosed).toBe(1);
+      h.unavailable.account = true;
+      h.resyncCredentials();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened - h.socketsClosed).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.facts.at(-1)?.fact).toMatchObject({ kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid' });
+      expect(h.facts.some(report => report.fact.kind === 'historyGap')).toBe(false);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 

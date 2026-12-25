@@ -161,7 +161,7 @@ function supervisorBackgroundHarness(input: Readonly<{
     }),
   };
   background = backgroundContext(
-    { actions, connectedAccounts: input.connectedAccounts, http: input.http },
+    { actions, connectedAccounts: { watch: () => ({ dispose() {} }), ...input.connectedAccounts }, http: input.http },
     input.signal,
   );
   return Object.freeze({ actions, background });
@@ -977,6 +977,35 @@ describe('Discord Gateway supervisor', () => {
         fact: expect.objectContaining({ kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid' }),
       }));
     });
+    await supervisor.dispose();
+  });
+
+  it('stops the worker when the connection’s own account is removed', async () => {
+    const listeners = new Set<(event: ConnectedAccountBindingEvent) => void>();
+    let settle!: (value: DiscordGatewayWorkerResult) => void;
+    const stop = vi.fn(() => settle({ kind: 'stopped' }));
+    const supervisor = createDiscordGatewaySupervisor({
+      workerFactory: () => ({ result: new Promise(resolve => { settle = resolve; }), stop }),
+    });
+    const { background } = supervisorBackgroundHarness({
+      supervisor,
+      connectedAccounts: {
+        materialize: async () => ({ kind: 'environment', env: { DISCORD_BOT_TOKEN: 'bot-token' } }),
+        watch: (_purpose, listener) => { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
+      },
+      http: { request: async ({ url }) => response(url.endsWith('/oauth2/applications/@me')
+        ? { id: 'application-1', flags: 1 << 18, flags_new: String(1 << 18) }
+        : { id: 'bot-1', username: 'Happier Bot', bot: true }) },
+      executeCore: async action => action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList
+        ? { [snapshot().connectionId]: snapshot() } : { kind: 'recorded' },
+    });
+    await supervisor.reconcile(background);
+    await vi.waitFor(() => expect(listeners.size).toBe(1));
+    for (const listener of listeners) listener({ kind: 'resync', authorityChanged: false });
+    expect(stop).not.toHaveBeenCalled();
+    for (const listener of listeners) listener({ kind: 'resync', authorityChanged: true });
+    expect(stop).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
     await supervisor.dispose();
   });
 
@@ -1801,7 +1830,7 @@ it('reports the continuity gap of a resumable worker whose runner generation ret
       watch: vi.fn((purpose: string, listener: (event: ConnectedAccountBindingEvent) => void) => {
         expect(purpose).toBe('discord-bot-credential');
         credentialResyncListeners.push(listener);
-        return { dispose: vi.fn() };
+        return { dispose() { credentialResyncListeners.splice(credentialResyncListeners.indexOf(listener), 1); } };
       }),
     };
     const http = {

@@ -135,8 +135,8 @@ export function createSlackSocketSupervisor() {
     await Promise.allSettled(entries.map(entry => entry.completion));
   };
   const recordResult = (entry: WorkerEntry, result: SlackSocketWorkerResult): void => {
-    if (result.kind === 'stopped' && !result.unprovenContinuity && entry.stopIntent === null) {
-      // Routine Socket Mode refresh is ready for immediate reconciliation.
+    if (result.kind === 'stopped' && entry.stopIntent === null) {
+      // A routine Socket Mode refresh or a changed account is ready for immediate reconciliation.
       retryAt.set(entry.snapshot.connectionId, Date.now());
     }
     if (result.kind === 'historyGap') addFact(entry.snapshot, result);
@@ -198,7 +198,11 @@ export function createSlackSocketSupervisor() {
           }
         },
       });
-      result = await entry.worker.result;
+      // A socket has no natural end, so it closes when this connection's account is removed or replaced.
+      const account = context.services.connectedAccounts.watch(SLACK_CREDENTIAL_PURPOSE, event => {
+        if (event.authorityChanged) entry.worker?.stop();
+      });
+      try { result = await entry.worker.result; } finally { account.dispose(); }
     } catch (error) {
       if (!stopOnCollectionUpdateRequired(error, context) && !context.signal.aborted && !entry.controller.signal.aborted) result = { kind: 'notReady', failure: {
         kind: 'notReady', reason: 'network', diagnostic: 'Slack Socket Mode could not be initialized.' } };
