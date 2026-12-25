@@ -313,6 +313,14 @@ describe('VoiceStatusLine', () => {
         expect(screen.getTextContent()).toContain('OpenAI Realtime isn’t set up on this device');
     });
 
+    it('says on the pill while connecting that Voice does not listen yet', async () => {
+        screen = await renderScreen(<VoiceTopBarPresence voice={projection('connecting')} />);
+        expect(screen.getTextContent()).toContain(t('voicePresence.captions.connecting'));
+        await screen.unmount();
+        screen = await renderScreen(<VoiceTopBarPresence voice={projection('listening')} />);
+        expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.connecting'));
+    });
+
     it('lets a failure\'s own short word stand alone on the pill, and keeps the whole reason in the card', async () => {
         const reason = t('settingsVoice.local.machineErrors.voice_in_use');
         const failureTitle = t('voice.readiness.short.voiceInUse');

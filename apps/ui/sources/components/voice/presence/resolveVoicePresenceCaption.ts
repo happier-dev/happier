@@ -1,3 +1,5 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { t } from '@/text';
 
@@ -29,8 +31,9 @@ export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null 
  * the caption cannot report the phase beneath it, and Mute shows itself on its own button), then
  * muted, otherwise the conversing/connection state's caption.
  * A call waiting on Send says so: silence alone never ends the person's turn there.
- * Connecting to a bound Session reads its instructions (lab `b-voice C`, D38): one caption inside the
- * existing connecting state, not a new lifecycle step. `targetName` is null in global mode.
+ * Connecting says first that Voice does not listen yet, because words said now can be lost. To a bound Session it
+ * also reads its instructions (lab `b-voice C`, D38): one caption inside the existing connecting state, not a new
+ * lifecycle step. `targetName` is null in global mode.
  */
 export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
     if (voice.surfaceState === 'ending') return t('voiceAssistant.ending');
@@ -42,7 +45,9 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     if (voice.awaitingSend) return t('voicePresence.captions.listeningSend');
     if (voice.surfaceState === 'live') return voice.captionLabel.trim() || null;
     if (voice.live && waitsForReply(voice)) return t('voicePresence.captions.thinkingInputUnavailable');
-    if (voice.surfaceState === 'connecting' && targetName) return t('sessionVoice.preparing', { name: targetName });
+    if (voice.surfaceState === 'connecting' && targetName) {
+        return joinHappierFacts(t('voicePresence.captions.connecting'), t('sessionVoice.preparing', { name: targetName }));
+    }
     if (CAPTIONED.has(voice.surfaceState)) return t(`voicePresence.captions.${voice.surfaceState as CaptionedState}`);
     return null;
 }

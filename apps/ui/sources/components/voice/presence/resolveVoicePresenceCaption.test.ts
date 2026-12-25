@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 const previousLanguage = getPreferredLanguage();
@@ -63,13 +64,13 @@ describe('Voice presence captions for a bound Session target', () => {
     expect(resolveVoicePresenceCaption({ ...waiting, awaitingSend: false })).toBe(t('voicePresence.captions.listening'));
   });
 
-  it('captions connecting to a Session as reading its instructions, and global connecting unchanged', () => {
+  it('says while connecting that Voice does not listen yet, ahead of reading the instructions of a Session', () => {
     expect(
       resolveVoicePresenceCaption(
         { ...base, surfaceState: 'connecting' },
         'Release captain',
       ),
-    ).toBe(t('sessionVoice.preparing', { name: 'Release captain' }));
+    ).toBe(joinHappierFacts(t('voicePresence.captions.connecting'), t('sessionVoice.preparing', { name: 'Release captain' })));
     expect(
       resolveVoicePresenceCaption(
         { ...base, surfaceState: 'connecting' },

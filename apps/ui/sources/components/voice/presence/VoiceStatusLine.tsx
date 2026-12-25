@@ -69,6 +69,9 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
     const hero = props.size === 'hero';
     // The pill has no caption line: the next step a call waits on, or why it failed, rides the status line.
     const failureReason = props.size === 'pill' && props.voice.tone === 'error' ? resolveVoiceBarCaption(props.voice) : null;
+    const nextStep = props.size !== 'pill' ? null
+        : props.voice.awaitingSend ? t('voicePresence.captions.listeningSend')
+            : props.voice.surfaceState === 'connecting' ? t('voicePresence.captions.connecting') : null;
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>
             <Text
@@ -91,10 +94,10 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
                     {failureReason}
                 </Text>
             ) : null}
-            {props.size === 'pill' && props.voice.awaitingSend ? (
+            {nextStep ? (
                 // It gives way before the state word.
                 <Text numberOfLines={1} style={[styles.nextStep, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
-                    {t('voicePresence.captions.listeningSend')}
+                    {nextStep}
                 </Text>
             ) : null}
             {endedSeconds !== null && !hero ? (
