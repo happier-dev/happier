@@ -2590,6 +2590,8 @@ jobs:
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
+        # It needs about ten minutes; one once stood still until the six-hour limit, and the log was lost with it.
+        timeout-minutes: 90
         env:
           HAPPIER_TEST_BROWSER_RUNTIME_HOME: ${{ runner.temp }}/browser-home
           HAPPIER_TEST_IROH_NODE_ADDON_PATH: ${{ github.workspace }}/packages/iroh-native/native-test/happier-iroh-native-lifecycle-test.linux-x64.node
