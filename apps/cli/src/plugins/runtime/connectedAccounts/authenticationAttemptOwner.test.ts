@@ -186,6 +186,7 @@ function harness(input: Readonly<{
         authenticationModeId: string;
         credentialRevision: string;
         configurationRevision: string | null;
+        providerIdentity?: ConnectedAccountAttemptSettlementRequest['providerIdentity'];
     }> | null;
     readAccount?: () => Promise<Readonly<{
         account: typeof accountA;
@@ -3081,6 +3082,40 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
             }),
         }));
         expect(h.settle).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        // Accounts saved by 0.2.16 and earlier hold no organization, and their service names one today.
+        { saved: undefined, returned: 'org-a', reconnects: true },
+        { saved: null, returned: 'org-a', reconnects: true },
+        { saved: 'org-a', returned: 'org-a', reconnects: true },
+        { saved: 'org-a', returned: 'org-b', reconnects: false },
+        { saved: null, returned: 'org-a', user: 'another-user', reconnects: false },
+    ])('reconnects the same provider account when it was saved without an organization ($saved, $returned, $user)', async ({ saved, returned, user, reconnects }) => {
+        const settle = vi.fn(async (_request: ConnectedAccountAttemptSettlementRequest) => ({ status: 'connected' as const, account: accountA }));
+        const providerIdentity = { accountId: user ?? 'provider-user', organizationId: returned };
+        const h = harness({
+            admittedMode: manualMode('persisted-mode'),
+            account: {
+                account: accountA,
+                authenticationModeId: 'persisted-mode',
+                credentialRevision: 'credential-7',
+                configurationRevision: null,
+                providerIdentity: { accountId: 'provider-user', ...(saved === undefined ? {} : { organizationId: saved }) },
+            },
+            settle,
+            invoke: async () => ({ status: 'connected', providerIdentity, displayName: 'Work', scopes: [] }),
+        });
+
+        await h.owner.beginReconnect({ account: accountA });
+        const outcome = await h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'replacement' } });
+        if (reconnects) {
+            expect(outcome).toMatchObject({ status: 'connected', account: accountA });
+            expect(settle).toHaveBeenCalledWith(expect.objectContaining({ providerIdentity }));
+        } else {
+            expect(outcome).toMatchObject({ status: 'rejected', code: 'connected_account_reconnect_identity_mismatch' });
+            expect(settle).not.toHaveBeenCalled();
+        }
     });
 
     it('returns configurationRequired without allocating an attempt or invoking provider work', async () => {

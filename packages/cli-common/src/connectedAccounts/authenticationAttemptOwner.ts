@@ -2006,9 +2006,11 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             return await resolveReconciliationCurrentness(attempt, drift);
         }
         const expectedIdentity = attempt.expectedProviderIdentity;
+        // Accounts saved before 0.2.17 hold no organization; the same provider account then gains the one it signs in with.
+        const savedOrganizationId = expectedIdentity?.organizationId ?? null;
         const identityMismatch = expectedIdentity?.accountId && result.providerIdentity?.accountId
             && (expectedIdentity.accountId !== result.providerIdentity.accountId
-                || (expectedIdentity.organizationId ?? null) !== (result.providerIdentity.organizationId ?? null));
+                || (savedOrganizationId !== null && savedOrganizationId !== (result.providerIdentity.organizationId ?? null)));
         if (attempt.account && (identityMismatch
             || (result.accountId !== undefined && attempt.account.accountId !== result.accountId))) {
             attempt.phase = 'rejected';
