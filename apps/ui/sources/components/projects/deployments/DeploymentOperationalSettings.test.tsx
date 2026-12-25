@@ -622,9 +622,9 @@ it('opens Environment alert setup before its first deployment instead of showing
   } finally { controller.retire(); context.dispose(); }
 });
 
-it('brings the addressed Settings section into view: Open backups lands on Backups, not Servers & build', async () => {
+it.each(['backups', 'checks-alerts'] as const)('brings the addressed Settings section into view, not Servers & build (%s)', async section => {
   home = await createSecretSettingsTestHarness({ mode: 'plain', settings: authoringSettings,
-    token: authoringToken, serverIdentityId: `srv_${'5'.repeat(32)}`,
+    token: authoringToken, serverIdentityId: `srv_${(section === 'backups' ? '5' : '7e').repeat(section === 'backups' ? 32 : 16)}`,
     handleRequest: async path => path === '/v3/automations/query'
       ? Response.json({ automations: [], nextCursor: null }) : null });
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -641,14 +641,14 @@ it('brings the addressed Settings section into view: Open backups lands on Backu
     await renderScreen(<ModalProvider><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
       definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
       demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
-      focusSection="backups" /></ModalProvider>, {
+      focusSection={section} /></ModalProvider>, {
       createNodeMock: (element) => {
         const testID = (element.props as { children?: { props?: { testID?: unknown } } }).children?.props?.testID;
         return typeof testID === 'string' && testID.startsWith('project-deployments.environment.settings.')
           ? { scrollIntoView: () => { revealed.push(testID); } } : null;
       },
     });
-    await vi.waitFor(() => expect(revealed).toEqual(['project-deployments.environment.settings.backups']));
+    await vi.waitFor(() => expect(revealed).toEqual([`project-deployments.environment.settings.${section}`]));
   } finally { controller.retire(); context.dispose(); }
 });
 

@@ -578,6 +578,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
             lifetime={props.lifetime ?? null} />
         </View>
 
+        <View ref={revealHost('checks-alerts')} collapsable={false}>
         <ItemGroup
           testID={section('checks-alerts')}
           title={t('projects.deployments.sectionChecks')}
@@ -618,6 +619,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
             />
           ) : null}
         </ItemGroup>
+        </View>
         {props.databaseWorkbenchAvailable ? (
           <View ref={revealHost('database-access')} collapsable={false}>
             <DeploymentDatabaseAccessSettings environment={detail.environment} lifetime={props.lifetime ?? null}
