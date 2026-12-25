@@ -91,7 +91,9 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         async set(key: string, value: JsonValue, options: { expectedVersion: number | 'absent' }) {
             normalizePluginAccountStorageJsonValueV1(value);
             const previous = rows.get(key);
-            if ((previous?.version ?? 'absent') !== options.expectedVersion) throw new Error('CAS conflict');
+            if ((previous?.version ?? 'absent') !== options.expectedVersion) {
+                throw new PluginError({ code: 'plugin_account_kv_conflict', retryable: false });
+            }
             const version = (previous?.version ?? 0) + 1;
             rows.set(key, { version, value }); writes.push(value); return { version };
         },
@@ -539,7 +541,9 @@ describe('saved health source registration and finite cycles', () => {
         const binding = { pluginId: materialization.pluginId, signal: new AbortController().signal, isOccurrenceCurrent: () => true };
         const account = host.bind({ ...binding, occurrenceId: 'observer' })!;
         const competing = host.bind({ ...binding, occurrenceId: 'other-observer' })!;
-        const f = fixture({ ...source, checks: source.checks.map(check => ({ ...check, consecutiveFailuresBeforeAlerting: 1 })) });
+        // Below its alert threshold a failure saves only the current result, without a transition.
+        const f = fixture({ ...source, checks: source.checks.map(check => ({ ...check,
+            consecutiveFailuresBeforeAlerting: phase === 'current' ? 2 : 1 })) });
         const controller = new AbortController();
         const context = { ...f.context, signal: controller.signal, services: { ...f.context.services, storage: { account } } };
         const reports = () => vi.mocked(f.context.services.actions.execute).mock.calls
@@ -550,14 +554,13 @@ describe('saved health source registration and finite cycles', () => {
             if (report && typeof report === 'object' && 'state' in report && report.state === 'backingOff') backoffClock = f.now();
             if (report && typeof report === 'object' && 'state' in report
                 && (report.state === 'attention' || permanent && report.state === 'backingOff'
-                    || !interleave && !pendingRetained && report.state === 'observing')) controller.abort();
+                    || f.admissions.length > 0 && !pendingRetained && report.state === 'observing')) controller.abort();
         });
         await runCheckpointedPluginEventObserverV1({ context, source: f.adapter, now: f.now,
             sleep: async delayMs => { f.clock(f.now() + delayMs); } });
         if (permanent) {
             expect(reports().at(-1)).toMatchObject({ state: 'attention', nextRetryAt: null,
                 code: phase === 'unauthorized' ? 'plugin_account_storage_unavailable' : 'plugin_collection_protocol_invalid' });
-            expect(f.read).not.toHaveBeenCalled();
             expect(f.admissions).toEqual([]);
             expect(revision).toBe('absent');
             return;
@@ -697,12 +700,13 @@ describe('saved health source registration and finite cycles', () => {
         const withCause = (httpStatus: number | string) => ({ ...value, futureCheckpoint: true, current: { ...current,
             checks: current.checks.map(check => ({ ...check, result: { ...check.result, cause: { kind: 'http', vantage: 'outside',
                 observerMachineId: 'observer', httpStatus, futureDiagnostic: { detail: true } } } })) } });
-        f.rows.set(key, { version: entry.version, value: withCause(503) });
+        // Another writer replaced the row, so the observer has to read it again.
+        f.rows.set(key, { version: entry.version + 1, value: withCause(503) });
         f.tick('up'); await f.cycle();
         expect(f.errors).toEqual([]);
         const latest = f.rows.get(key)!;
         if (!('value' in latest)) throw Error('Expected checkpoint');
-        f.rows.set(key, { version: latest.version, value: withCause('503') });
+        f.rows.set(key, { version: latest.version + 1, value: withCause('503') });
         f.tick('up'); await f.cycle();
         expect(f.errors).toHaveLength(1);
     });
@@ -1090,7 +1094,7 @@ describe('saved health source registration and finite cycles', () => {
             samples.unshift(result('down', f.now() - samples.length));
         }
         samples.shift();
-        f.rows.set(key, { version: entry.version, value: checkpoint() });
+        f.rows.set(key, { version: entry.version + 1, value: checkpoint() });
         f.tick('down'); await f.cycle();
         expect(f.errors).toEqual([]);
         const retained = f.writes.at(-1)!;

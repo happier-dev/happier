@@ -99,7 +99,6 @@ it('admits API setup at the authored Action surface once its physical plugin is 
 
 
 it('loads default alerts through the actual mounted Health Event Action RPC', async () => {
-    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     // Home HTTP is the boundary: preserve source selection, defaults bootstrap,
     // installed plugin activation, mounted admission and Action execution.
