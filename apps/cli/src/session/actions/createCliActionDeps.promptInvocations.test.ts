@@ -81,6 +81,7 @@ describe('CLI Action prompt catalog admission', () => {
     let available: boolean;
     let retireDuringBody: boolean;
     let retirementObserved: boolean;
+    let bodyReads: number;
     let artifactCreationFails: boolean;
     let registrySources: Readonly<{ v: 2; disabledSourceIds: string[]; sources: RegistrySourceV1[] }> | null;
     let folders: PromptFoldersV1;
@@ -92,6 +93,17 @@ describe('CLI Action prompt catalog admission', () => {
     const settingsWrites: AccountSettingsV2UpdateRequest[] = [];
 
     beforeAll(() => {
+        const readSelectedBody = () => {
+            bodyReads += 1;
+            if (retireDuringBody) {
+                publication.clearActiveAccountSettingsSnapshot();
+                retirementObserved = true;
+            }
+            return { id: 'body', ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Selected' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Private retired content', createdAtMs: 1, updatedAtMs: 1 }) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        };
         boundary.setHandler(async (request, response) => {
             const path = new URL(request.url ?? '/', 'http://localhost').pathname;
             requests.push(path);
@@ -99,7 +111,9 @@ describe('CLI Action prompt catalog admission', () => {
             let status = 200;
             let body = '';
             for await (const chunk of request) body += String(chunk);
-            if (request.headers.authorization !== `Bearer ${token}`) { status = 401; data = { error: 'unauthorized' }; }
+            // Anybody may ask which Home answers; a saved Home is asked before it receives the sign-in.
+            if (path === '/v1/features') data = { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_library_a' } } };
+            else if (request.headers.authorization !== `Bearer ${token}`) { status = 401; data = { error: 'unauthorized' }; }
             else if (!available) { status = 503; data = { error: 'unavailable' }; }
             else if (path === '/v1/account/profile') data = { id: 'account' };
             else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 0 };
@@ -158,6 +172,7 @@ describe('CLI Action prompt catalog admission', () => {
             }
             else if (path === '/v1/artifacts/read' && request.method === 'POST') {
                 data = artifactReadResponse(JSON.parse(body), id => {
+                    if (id === 'body') return readSelectedBody();
                     const row = createdArtifacts.get(id);
                     return row ? { ...row, id } : null;
                 }).data;
@@ -180,14 +195,7 @@ describe('CLI Action prompt catalog admission', () => {
                 } else data = stored;
             }
             else if (path === '/v1/artifacts/body') {
-                if (retireDuringBody) {
-                    publication.clearActiveAccountSettingsSnapshot();
-                    retirementObserved = true;
-                }
-                data = { id: 'body', ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
-                    header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Selected' }),
-                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Private retired content', createdAtMs: 1, updatedAtMs: 1 }) }),
-                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                data = readSelectedBody();
             } else { status = 404; data = { error: 'not_found' }; }
             response.writeHead(status, { 'Content-Type': 'application/json' });
             response.end(JSON.stringify(data));
@@ -204,6 +212,7 @@ describe('CLI Action prompt catalog admission', () => {
         available = true;
         retireDuringBody = false;
         retirementObserved = false;
+        bodyReads = 0;
         artifactCreationFails = false;
         registrySources = null;
         folders = { v: 1, folders: [{ id: 'owned-folder', name: 'Owned folder' }] };
@@ -308,7 +317,7 @@ describe('CLI Action prompt catalog admission', () => {
         const deps = createDeps();
         if (!deps.promptInvocationResolve) throw new Error('Missing invocation Action owner');
         const result = await deps.promptInvocationResolve({ invocationId: 'selected', sessionId: null });
-        expect(requests, JSON.stringify(result)).toContain('/v1/artifacts/body');
+        expect(bodyReads, JSON.stringify({ result, requests })).toBe(1);
         expect(retirementObserved).toBe(true);
         expect(result).toEqual({ status: 'unavailable', invocationId: 'selected' });
     });
@@ -322,7 +331,7 @@ describe('CLI Action prompt catalog admission', () => {
             items: [{ id: 'local', target: { kind: 'doc', artifactId: 'body' } }] });
         expect(await deps.promptInvocationResolve?.({ invocationId: 'local', sessionId: null }))
             .toEqual({ status: 'unavailable', invocationId: 'local' });
-        expect(requests).not.toContain('/v1/artifacts/body');
+        expect(bodyReads).toBe(0);
     });
 
 });
