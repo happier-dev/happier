@@ -1270,12 +1270,14 @@ vi.mock('../connectedServices/recoveryScheduler/recoveryIntentFileStore', async 
         ...actual,
         createRecoveryIntentFileStore: ((path: string) => {
             const store = actual.createRecoveryIntentFileStore(recoveryIntentFile(path));
-            return { ...store, transact: ((...input: Parameters<typeof store.transact>) => {
-                const write = store.transact(...input);
+            const transact = store.transact;
+            if (!transact) return store;
+            return { ...store, transact: ((...input: Parameters<typeof transact>) => {
+                const write = transact(...input);
                 recoveryIntentFiles.writing.add(write);
                 void write.catch(() => {}).then(() => { recoveryIntentFiles.writing.delete(write); });
                 return write;
-            }) as typeof store.transact };
+            }) as typeof transact };
         }) as typeof actual.createRecoveryIntentFileStore,
     };
 });
