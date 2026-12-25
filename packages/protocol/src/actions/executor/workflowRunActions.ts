@@ -6,6 +6,7 @@ import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '../../workflows/workflowE
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { readSessionPlacementProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
@@ -35,7 +36,7 @@ import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1,
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
-  type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
+  readWorkflowFullReplayRequestV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -61,7 +62,7 @@ import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipie
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
-import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
+import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
@@ -379,6 +380,47 @@ function parseSnapshot(value: unknown) {
     rootProgress: parsed.rootProgress,
     heldProgress: parsed.heldProgress,
   };
+}
+
+function readStoredAcceptedContent(runId: string, snapshot: ReturnType<typeof parseSnapshot>, enc: WorkflowRunEncryptionV1) {
+  const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
+  if (!envelope) throw workflowError('content_unavailable');
+  const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
+    ...openMode(enc), binding: { v: 1, purpose: 'accepted_snapshot', accountId: snapshot.keyCensus.ownerAccountId, runId }, envelope,
+  });
+  if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
+  return opened.content;
+}
+
+/** The owner's device lends a source key only after it opens that Run's accepted content. */
+export async function prepareOwnedWorkflowReplaySourceKeyV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  targetMachineId: string;
+  storage: WorkflowAccountRunActionDeps['storage'];
+  encryption: WorkflowRunReadEncryptionV1;
+  openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
+  signal?: AbortSignal;
+}>) {
+  const { accountId, runId, targetMachineId, storage, encryption, openOwnerKey, signal } = params;
+  let snapshot: ReturnType<typeof parseSnapshot>;
+  try {
+    snapshot = parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
+  } catch (error) {
+    if (isNotFound(error)) throw workflowError('run_not_found');
+    translateStorageError(error);
+  }
+  const { keyCensus: census } = snapshot;
+  if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
+  if (census.access !== 'owner' || census.ownerAccountId !== accountId || census.encryptionMode !== 'e2ee') return undefined;
+  const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, ...(openOwnerKey ? { openOwnerKey } : {}) });
+  signal?.throwIfAborted();
+  if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+  const enc = resolved.encryption;
+  if (enc.runCrypto.mode !== 'e2ee') return undefined;
+  const accepted = readStoredAcceptedContent(runId, snapshot, enc);
+  if (accepted.machineId !== targetMachineId) return undefined;
+  return { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) };
 }
 
 function principal(args: RunArgs) {
@@ -1217,22 +1259,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     signal?: AbortSignal,
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
-    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true }>,
+    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true }>,
   ) => {
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
     const accountId = snapshot.keyCensus.ownerAccountId;
     const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus,
-      ...(options?.accountMadeOnly ? { accountMadeOnly: true } : {}) });
+      ...(options?.accountMadeOnly ? { accountMadeOnly: true } : {}),
+      ...(options?.readReplaySource ? { readReplaySource: true } : {}) });
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
-    const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
-    if (!envelope) throw workflowError('content_unavailable');
-    const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
-      ...openMode(enc), binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope,
-    });
-    if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
-    return { accountId, enc, snapshot, accepted: opened.content };
+    return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc) };
   };
   const readAccepted = async (...args: Parameters<typeof readAcceptedContent>) => {
     const { accepted, ...opened } = await readAcceptedContent(...args);
@@ -1480,7 +1517,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       || (executionAdmission && (input.origin || input.onComplete || input.subject))) throw workflowError('invalid_input');
     const inputSource = occurrenceReplay?.targetRevision && rawSource.kind === 'inline' && rawSource.sourceArtifactId
       ? { kind: 'saved' as const, definitionId: rawSource.sourceArtifactId, revision: occurrenceReplay.targetRevision } : rawSource;
-    const replaySource = replayRequest && !occurrenceReplay ? await readAccepted(replayRequest.runId, args.context.signal) : undefined;
+    const fullReplay = readWorkflowFullReplayRequestV1(rawSource);
+    const replaySource = fullReplay
+      ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
     const seededSource = seedAddress && fromOccurrencePath ? await readAccepted(seedAddress.seededFromRunId, args.context.signal) : undefined;
     if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
       throw workflowError('invalid_input');

@@ -251,6 +251,11 @@ export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObjec
     addressingMessageId: DiscussionMessageIdSchema })),
   onComplete: z.optional(WorkflowRunOnCompleteV1Schema),
 }));
+/** A full rerun reopens its previous Run. An editor replay seeds a specific occurrence. */
+export function readWorkflowFullReplayRequestV1(source: z.infer<typeof WorkflowRunSourceV1Schema>) {
+  return source.kind === 'inline' && source.replay?.intent !== 'from_occurrence' ? source.replay : undefined;
+}
+
 export function matchesWorkflowRequesterConfirmationInputV1(
   confirmation: Readonly<{ runId: string; inputDigest: string }>,
   input: unknown,

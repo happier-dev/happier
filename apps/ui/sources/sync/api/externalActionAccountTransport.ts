@@ -56,7 +56,7 @@ import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protoco
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowFullReplayRequestV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
@@ -132,7 +132,7 @@ import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/reque
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
@@ -1311,6 +1311,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
+        let workflowReplaySourceKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowReplaySourceKey'];
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
         let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
@@ -1359,6 +1360,23 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 else {
                     // The other computer opens neither this person's Settings nor their saved Workflows, so this start brings both.
                     if (!confirmedRun?.success) return failure('invalid_parameters');
+                    const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
+                    if (replay && replay.runId !== confirmedRun.data.runId) {
+                        const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
+                        const { prepareOwnedWorkflowReplaySourceKeyV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+                        workflowReplaySourceKey = await prepareOwnedWorkflowReplaySourceKeyV1({
+                            accountId: account.accountId, runId: replay.runId, targetMachineId: root.machineId,
+                            storage: createWorkflowRunAccountStorage(account),
+                            encryption: { witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
+                                accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: ownerMaterial.contentRoot },
+                            }) },
+                            openOwnerKey: async envelope => (await (await account.resolveAccountEncryption(params.signal)).encryption
+                                ?.decryptEncryptionKey(encodeBase64(envelope), {
+                                    dataKeyPurpose: 'workflow-run', workClass: 'interactive', signal: params.signal,
+                                })) ?? null,
+                            signal: params.signal,
+                        });
+                    }
                     requesterSettings ??= settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
@@ -1608,6 +1626,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
+                        ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
                         ...(reviewRunKey ? { reviewRunKey } : {}), ...(installationXWing ? { installationXWing } : {}),
                         ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...await prepareSyncRows(),

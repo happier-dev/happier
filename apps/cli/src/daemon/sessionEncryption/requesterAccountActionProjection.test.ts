@@ -1882,7 +1882,8 @@ describe('admitted requester Action projection', () => {
       suite: 'self', purpose: 'workflow-run', contentRoot: accountSecrets.guest, dataKey: runDataKey, randomBytes: nacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
     const token = fixtureAccountToken('bob', 'bob-guest');
-    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth,
+    const workflowReplaySourceKey = { runId: '22222222-2222-4222-8222-222222222222', runDataKey: encodeBase64(new Uint8Array(32).fill(51)) };
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth, workflowReplaySourceKey,
       credentials: { token, accountXWingPublicKey: guestPublicKey },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
         requesterPolicy: { actionId: 'workflow.run.start', requestId: 'start', approvalRequired: false } },
@@ -1902,6 +1903,7 @@ describe('admitted requester Action projection', () => {
     const happyHomeDir = mkdtempSync(join(tmpdir(), 'guest-run-key-'));
     try {
       expect(admitted.credentials).toMatchObject({ token, encryption: null });
+      expect(admitted.credentials.heldWorkflowRun?.replaySourceKey).toEqual(workflowReplaySourceKey);
       const attribution = { serverId: 'home-profile', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
       const custody = createWorkflowRequesterCustody({ happyHomeDir, attribution, credentials: admitted.credentials,
         serverHttpBaseUrl: 'https://requester-home.test', machineAdmission: admitted.savedSecretOperationContext.machineAdmission });
@@ -1917,7 +1919,8 @@ describe('admitted requester Action projection', () => {
       expect((await acquire('saved-trigger'))?.credentials.token).toBe(token);
       expect((await acquire('saved-trigger'))?.credentials.heldWorkflowRun).toBeUndefined();
       // Whatever prints or forwards the sign-in never carries the Run's keys.
-      for (const key of [workflowRunBirth.runDataKey, workflowRunBirth.questionKey, workflowRunBirth.namedSessions[0]!.dataKey]) {
+      for (const key of [workflowRunBirth.runDataKey, workflowRunBirth.questionKey, workflowRunBirth.namedSessions[0]!.dataKey,
+        workflowReplaySourceKey.runDataKey]) {
         expect(JSON.stringify(admitted.credentials)).not.toContain(key);
         expect(inspect(admitted.credentials, { depth: null })).not.toContain(key);
       }

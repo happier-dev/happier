@@ -12,7 +12,7 @@ import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
   WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from './workflowRunKeyV1.js';
-import type { WorkflowRunBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import type { WorkflowReplaySourceKeyV1, WorkflowRunBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import type { AccountScopedCryptoMaterialSnapshotV1, ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
@@ -28,7 +28,9 @@ export type WorkflowRunReadEncryptionV1 =
 /** One Run an encrypted guest's device started on another person's computer, with the key it chose for that Run. */
 export type HeldWorkflowRunV1 = Readonly<{ runId: string; birth: WorkflowRunBirthV1;
   /** Present only while its start runs; private custody never keeps them. */
-  savedSources?: readonly WorkflowRunSavedSourceV1[] }>;
+  savedSources?: readonly WorkflowRunSavedSourceV1[];
+  /** A full rerun opens its source during admission; the new Run's custody never keeps this key. */
+  replaySourceKey?: WorkflowReplaySourceKeyV1 }>;
 
 /** This computer holds one Run's key for its owner and no Account key. */
 export type HeldWorkflowRunEncryptionV1 = Readonly<{
@@ -318,6 +320,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
+  /** Only the full rerun admission can use its invocation's source key. */
+  readReplaySource?: true;
   /** For work that starts without a person: only a key made with the Account's own secret opens the Run. */
   accountMadeOnly?: true;
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
@@ -334,8 +338,11 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   // An erased owner's receipt has no owner envelope. A member who already holds one still opens it.
   if (!census.dataEncryptionKey && !census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
   if ('heldRun' in params.encryption) {
-    const runDataKey = openHeldWorkflowRunKey(params.encryption.heldRun, census.runId);
-    return runDataKey ? { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } } }
+    const { heldRun } = params.encryption;
+    const source = params.readReplaySource && census.access === 'owner' ? heldRun.replaySourceKey : undefined;
+    const runDataKey = source?.runId === census.runId ? decodeBase64(source.runDataKey)
+      : openHeldWorkflowRunKey(heldRun, census.runId);
+    return runDataKey?.length === 32 ? { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } } }
       : { kind: 'unavailable', reason: 'waiting_for_keys' };
   }
   if (params.encryption.witness.mode !== 'e2ee' || !('material' in params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };

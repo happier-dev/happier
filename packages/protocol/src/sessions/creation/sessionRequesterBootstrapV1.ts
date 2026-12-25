@@ -1,4 +1,5 @@
 import { SessionIdSchema } from '../idsV1.js';
+import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { splitExternalActionInvocationContentV1, type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../../providers/providerActionIdsV1.js';
@@ -517,6 +518,12 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
 
+const WorkflowReplaySourceKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+}));
+export type WorkflowReplaySourceKeyV1 = Readonly<z.infer<typeof WorkflowReplaySourceKeyV1Schema>>;
+
 const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   reviewDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
@@ -544,6 +551,8 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
   workflowRunBirth: z.optional(WorkflowRunBirthV1Schema),
+  /** The owner's device opens this one source Run for the signed rerun. Custody keeps only the new Run's birth. */
+  workflowReplaySourceKey: z.optional(WorkflowReplaySourceKeyV1Schema),
   /** Only this start reads them; the accepted Run then holds its own copy. */
   workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
   /** The accounts an encrypted guest's device lends one background Run, and their default for its Agent. */
@@ -558,6 +567,10 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
 z.refine(({ authorization, purpose, workflowRunBirth }) =>
   carriesWorkflowRunBirthV1(authorization.binding, purpose.kind) === (workflowRunBirth !== undefined)),
 z.refine(({ workflowRunSources, workflowRunBirth }) => !workflowRunSources || workflowRunBirth !== undefined),
+z.refine(({ authorization: { binding }, workflowReplaySourceKey, workflowRunBirth }) => !workflowReplaySourceKey
+  || workflowRunBirth !== undefined && binding.workflowRequesterConfirmation !== undefined
+    && binding.accountId !== binding.custodianAccountId
+    && workflowReplaySourceKey.runId !== binding.workflowRequesterConfirmation.runId),
 z.refine(({ authorization, purpose, runSignIns, reviewRunKey }) =>
   !runSignIns && !reviewRunKey || purpose.kind === 'external_action' && startsEncryptedForeignRunV1(authorization.binding)),
 z.refine(admitsWorkspaceSyncRowsV1),
@@ -1181,6 +1194,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
   /** Required exactly when `requiresWorkflowRunBirthV1` holds for the signed start. */
   workflowRunBirth?: WorkflowRunBirthV1;
+  workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
   workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   runSignIns?: WorkflowRunSignInsV1;
@@ -1225,6 +1239,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),
     credentials: input.credentials,
     ...(input.workflowRunBirth ? { workflowRunBirth: input.workflowRunBirth } : {}),
+    ...(input.workflowReplaySourceKey ? { workflowReplaySourceKey: input.workflowReplaySourceKey } : {}),
     ...(input.workflowRunSources?.length ? { workflowRunSources: input.workflowRunSources } : {}),
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRunKey ? { reviewRunKey: input.reviewRunKey } : {}),
@@ -1286,7 +1301,8 @@ export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipi
 type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
-    provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
+    provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
+    workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
     runSignIns?: WorkflowRunSignInsV1; reviewRunKey?: ReviewRunKeyV1;
     workspaceSyncRows?: WorkspaceSyncRequestRowsV1; secretAnswer?: RequestedSecretAnswerV1;
   }> | null;
@@ -1294,6 +1310,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
   z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
     invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1;
+    workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
     workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1; workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
     reviewRunKey?: ReviewRunKeyV1; secretAnswer?: RequestedSecretAnswerV1 }> | null {
   const plaintext = openInstallationContext(input);
@@ -1302,6 +1319,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
   const { accountKeyProof, ...request } = plaintext;
   return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
     ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
+    ...(plaintext.workflowReplaySourceKey ? { workflowReplaySourceKey: plaintext.workflowReplaySourceKey } : {}),
     ...(plaintext.workflowRunSources ? { workflowRunSources: plaintext.workflowRunSources } : {}),
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
     ...(plaintext.reviewRunKey ? { reviewRunKey: plaintext.reviewRunKey } : {}),

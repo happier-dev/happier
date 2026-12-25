@@ -455,8 +455,11 @@ describe('shared Account workflow run owner', () => {
   it.each([
     { mode: 'plain', computer: 'own' },
     { mode: 'e2ee', computer: 'own' },
-    { mode: 'e2ee', computer: 'shared' },
-  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account', async ({ mode, computer }) => {
+    { mode: 'e2ee', computer: 'shared', lendsSource: false },
+    { mode: 'e2ee', computer: 'shared', lendsSource: true },
+  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account (source key: $lendsSource)', async (variant) => {
+    const { mode, computer } = variant;
+    const lendsSource = 'lendsSource' in variant && variant.lendsSource;
     const { prepareWorkflowRunStartV1 } = await import('../../workflows/workflowStartPreparationV1.js');
     const { encryption, census } = await currentRunAccountFixture(mode);
     const originalKey = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
@@ -494,7 +497,10 @@ describe('shared Account workflow run owner', () => {
       const dataEncryptionKey = base64.encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
         purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
       }));
+      if (originalKey.runCrypto.mode !== 'e2ee') throw new Error('shared_run_source_key_unavailable');
+      const replaySourceKey = { runId, runDataKey: base64.encodeBase64(originalKey.runCrypto.runDataKey) };
       const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+        ...(lendsSource ? { replaySourceKey } : {}),
         runId: replayRunId, birth: { runDataKey: base64.encodeBase64(runDataKey), dataEncryptionKey,
           launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
             allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
@@ -530,7 +536,7 @@ describe('shared Account workflow run owner', () => {
     const input = WorkflowRunStartRequestV1Schema.parse({ runId: replayRunId, source: prepared.source,
       inputs: prepared.inputs, executionTarget: prepared.executionTarget });
     const start = owner.execute({ actionId: 'workflow.run.start', input, context });
-    if (computer === 'shared') {
+    if (computer === 'shared' && !lendsSource) {
       await expect(start).rejects.toMatchObject({ code: 'waiting_for_keys' });
       expect(replay).toBeUndefined();
       return;

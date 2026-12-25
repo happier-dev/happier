@@ -1852,7 +1852,8 @@ async function prepareRequesterAccountActionContextWithCustody(
     if (!credentials) return refused('requester_credentials_open');
     const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
     if (encoded?.workflowRunBirth && workflowRunId) bindHeldWorkflowRun(credentials, { runId: workflowRunId, birth: encoded.workflowRunBirth,
-      ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}) });
+      ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
+      ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
     // Home verifies the signed root and the ordinary bearer independently.
     // Only borrow identity from custody for the exact bearer opened above.
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody

@@ -20,12 +20,15 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
         const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
         const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });
         // What an updated computer registers: it keeps a guest's work apart, and has the key an encrypted guest's start is sealed to.
+        const installationXWingSeeds = new Map<string, Uint8Array>();
         for (const machine of server.machines) {
             await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                     requesterExecutionIsolation: { protocolVersions: [1] } } } });
             if (!encryptedGuest) continue;
-            const { publicKey } = await createXWingDraft11Recipient(crypto.getRandomValues(new Uint8Array(32)));
+            const seed = crypto.getRandomValues(new Uint8Array(32));
+            const { publicKey } = await createXWingDraft11Recipient(seed);
+            installationXWingSeeds.set(machine.id, seed);
             await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Uint8Array.from(publicKey) } });
         }
         const foreign = await server.createForeignAccount();
@@ -41,6 +44,7 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
         return {
             ...server,
             custodianAccountId: server.accountId,
+            installationXWingSeeds,
             guest: { accountId: guest.id, currentness,
                 /** What an encrypted guest's own device holds. */
                 encryption: encryptedGuest?.cliEncryption ?? null,

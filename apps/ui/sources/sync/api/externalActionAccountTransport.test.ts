@@ -2225,8 +2225,9 @@ describe('captured Account Action response decoding', () => {
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 
-    it.each(['signed encrypted', 'signed plain', 'other installation key'] as const)(
-        'gives an encrypted Workflow on another person’s Machine only that Run’s key (%s)', async variant => {
+    it.each(['signed encrypted', 'encrypted replay', 'unreadable encrypted replay',
+        'replay away from the computer that ran it', 'signed plain', 'other installation key'] as const)(
+        'gives an encrypted Workflow on another person’s Machine the keys for its start (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -2251,7 +2252,13 @@ describe('captured Account Action response decoding', () => {
             body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } }),
             access: 'owner' as const };
         vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => id === savedWorkflowId ? savedWorkflow : null);
-        const input = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline', definition: {
+        const sourceRunId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
+        const sourceKey = getRandomBytes(32);
+        const otherComputer = variant === 'replay away from the computer that ran it';
+        const sourceMachineId = otherComputer ? 'machine-source' : machineId;
+        const replay = variant === 'encrypted replay' || variant === 'unreadable encrypted replay' || otherComputer;
+        const input = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline',
+            ...(replay ? { replay: { runId: sourceRunId } } : {}), definition: {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
@@ -2282,6 +2289,38 @@ describe('captured Account Action response decoding', () => {
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     ownerMetadata: { ...owner.ownerMetadata, sessionId: id }, randomBytes: getRandomBytes }) }) };
         };
+        const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';
+        let sourceSnapshot: unknown;
+        if (replay) {
+            const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+            const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
+                await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+            const accepted = await materializeWorkflowAcceptedSnapshotV1({
+                definition: { version: 1, defaults: {}, blocks: [{ kind: 'code', id: 'check', code: 'return true;', input: [] }] },
+                context: { source: { kind: 'inline' }, inputs: {}, machineId: sourceMachineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId: sourceMachineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+                effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' },
+            });
+            if (!accepted.ok) throw new Error(accepted.error.code);
+            const contentRoot = deriveAccountContentRootV2(secret);
+            const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+                contentRoot, dataKey: sourceKey, randomBytes: getRandomBytes }));
+            const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'e2ee', runDataKey: sourceKey, randomBytes: getRandomBytes, acceptedSnapshot: accepted.snapshot,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: captured.accountId,
+                    runId: variant === 'unreadable encrypted replay' ? input.runId : sourceRunId },
+            }));
+            const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+            const run = createWorkflowRunSummaryFixture({ id: sourceRunId, ownerAccountId: captured.accountId, machineId: sourceMachineId });
+            sourceSnapshot = { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: {
+                runId: sourceRunId, ownerAccountId: captured.accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
+                ownerAccountCurrentness: { mode: 'e2ee', version: 1,
+                    contentKeyFingerprint: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials).contentKeyFingerprint },
+                dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [],
+            } };
+            homes.answer(serverId, workflowStoragePath, { body: sourceSnapshot });
+        }
         const askedSessions = vi.fn();
         const servedSessions = new Map(await Promise.all([...sessionKeys.keys()].map(async id => [id, await servedSession(id)] as const)));
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => {
@@ -2346,7 +2385,12 @@ describe('captured Account Action response decoding', () => {
             machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
         });
 
-        if (variant !== 'signed encrypted') {
+        if (variant === 'unreadable encrypted replay') {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
+        if (variant !== 'signed encrypted' && variant !== 'encrypted replay' && !otherComputer) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             expect(received).not.toHaveBeenCalled();
             return;
@@ -2362,6 +2406,37 @@ describe('captured Account Action response decoding', () => {
         expect(opened.credentials.accountXWingPublicKey).toBeDefined();
         const contentRoot = deriveAccountContentRootV2(secret);
         const { runDataKey, dataEncryptionKey } = opened.workflowRunBirth;
+        if (otherComputer) {
+            const { createWorkflowAccountRunActionOwner } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+            const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+            const { admitHeldWorkflowRunEncryptionV1 } = await import('@happier-dev/protocol/workflows/workflowRunDataKeyV1');
+            const encryption = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: { mode: 'e2ee', version: 1,
+                contentKeyFingerprint: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials).contentKeyFingerprint } },
+            { runId: input.runId, birth: opened.workflowRunBirth,
+                ...(opened.workflowReplaySourceKey ? { replaySourceKey: opened.workflowReplaySourceKey } : {}) });
+            if (encryption.kind !== 'available') throw new Error('Expected the held Run');
+            const owner = createWorkflowAccountRunActionOwner({
+                resolveAccountId: async () => captured.accountId,
+                resolveEncryption: async () => encryption,
+                storage: { execute: async operation => {
+                    if (operation.operation === 'get' && operation.runId === sourceRunId) return sourceSnapshot;
+                    throw new Error('Unexpected Run storage operation');
+                } },
+                definitions: { get: async () => { throw new Error('Unexpected definition read'); } },
+                normalizeAbsolutePath: path => path,
+                randomBytes: getRandomBytes,
+            });
+            await expect(owner.execute({ actionId, input: WorkflowRunStartRequestV1Schema.parse(input),
+                context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default',
+                    externalActionTarget: { kind: 'machine', machineId } } })).rejects.toMatchObject({ code: 'waiting_for_keys' });
+            expect(opened.workflowReplaySourceKey === undefined).toBe(true);
+        } else if (replay) {
+            expect(opened).toMatchObject({ workflowReplaySourceKey: { runId: sourceRunId, runDataKey: encodeBase64(sourceKey) } });
+            expect(JSON.stringify(authorization).includes(encodeBase64(sourceKey))).toBe(false);
+        } else {
+            expect(opened).not.toHaveProperty('workflowReplaySourceKey');
+        }
+        expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(replay ? 1 : 0);
         expect(encodeBase64(openEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', contentRoot,
             envelope: decodeBase64(dataEncryptionKey, 'base64') })!) === runDataKey).toBe(true);
         // That computer opens neither the person's Settings nor their saved Workflow, so the start brings both.
