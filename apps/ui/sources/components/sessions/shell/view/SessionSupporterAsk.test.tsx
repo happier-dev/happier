@@ -6,6 +6,7 @@ import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { createConstantSessionSurfacePresenceSignal } from '../sessionSurfacePresence';
@@ -17,6 +18,7 @@ afterEach(async () => {
     await standardCleanup();
     resetRuntimeFetch();
     resetServerFeaturesClientForTests();
+    actionOperationStore.reset();
 });
 
 it('waits for a quiet window after a live completion on this Home and renders the due prompt', async () => {
@@ -46,6 +48,17 @@ it('waits for a quiet window after a live completion on this Home and renders th
         expect(askRequests).toHaveLength(0);
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         expect(askRequests).toHaveLength(1);
+        expect(screen.findAllByTestId('session-supporter-ask').length).toBeGreaterThan(0);
+        // A question to this person has its buttons where the card floats: the card makes room until it is answered.
+        const now = Date.now();
+        const publish = (revision: number, open: boolean) => actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ version: 1 as const,
+            operationId: 'run', actionId: 'execution.run.start', state: 'running' as const, title: 'Start run', createdAt: now, startedAt: now,
+            scope: { accountId: scope.accountId, machineId: 'machine', sessionId: 'ask-session' }, cancellation: 'supported' as const, revision,
+            ...(open ? { setupReview: { kind: 'pendingApproval' as const, code: 'project_setup_consent_required' as const,
+                reviewedEffectDigest: 'reviewed', reviewedEffect: {} } } : {}) }] });
+        await act(async () => { publish(1, true); });
+        expect(screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+        await act(async () => { publish(2, false); });
         expect(screen.findAllByTestId('session-supporter-ask').length).toBeGreaterThan(0);
     } finally {
         await act(async () => { binding.dispose(); });

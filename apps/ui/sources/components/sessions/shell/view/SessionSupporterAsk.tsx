@@ -20,6 +20,7 @@ import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQua
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { isSupporterAskClosedOnDevice } from '@/sync/domains/state/planOfferDismissalUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useSessionOpenApproval } from '@/sync/store/hooks';
 import { tracking } from '@/track';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { isHostWindowFocused } from '@/utils/runtime/readHostWindowFocus';
@@ -71,6 +72,9 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
     const visibleModal = useVisibleModalKind();
     const modal = React.useRef(visibleModal);
     React.useLayoutEffect(() => { modal.current = visibleModal; }, [visibleModal]);
+    const waitsForAnswer = useSessionOpenApproval(serverId, sessionId) !== null;
+    const waiting = React.useRef(waitsForAnswer);
+    React.useLayoutEffect(() => { waiting.current = waitsForAnswer; }, [waitsForAnswer]);
     const [card, setCard] = React.useState<Card | null>(null);
     const [state, setState] = React.useState<'ready' | 'pending' | 'web' | 'done'>('ready');
     const clearCard = React.useCallback(() => setCard(null), []);
@@ -106,7 +110,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                     && isRuntimeActive() && (Platform.OS !== 'web' || isHostWindowFocused()),
                 eligible: () => {
                     const current = readSession();
-                    if (current?.access?.level !== 'owner' || modal.current !== null) return false;
+                    if (current?.access?.level !== 'owner' || modal.current !== null || waiting.current) return false;
                     const pending = derivePendingRequestFlagsFromSession(current);
                     return !pending.hasPendingPermissionRequests && !pending.hasPendingUserActionRequests;
                 },
@@ -160,7 +164,8 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
         return () => { subscription.dispose(); stopPresence(); };
     }, [clearCard, lifetime, presence]);
 
-    if (!card || !card.lifetime.isCurrent()) return null;
+    // A question that opens under the card has its buttons there: the card comes back once it is answered.
+    if (!card || waitsForAnswer || !card.lifetime.isCurrent()) return null;
     const { presentation, machineId } = card;
     const admitted = card.lifetime;
 

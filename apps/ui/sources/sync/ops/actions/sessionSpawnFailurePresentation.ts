@@ -176,6 +176,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
+    const cancelled = presentCancelledStart(result.errorCode);
+    if (cancelled) return cancelled;
     if (readSessionStartOwnAccountRecoveryV1(result.details)) {
         const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(result.errorCode);
         return reason.success ? presentSessionTeamCredentialBindingRejection(reason.data)
@@ -289,9 +291,14 @@ function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; 
     }
 }
 
+/** Somebody stopped this start: nothing failed, so no failure and no code is shown. */
+function presentCancelledStart(code: string): string | null {
+    return code === 'cancelled' || code === 'action_cancelled' ? t('inbox.actionOperations.status.cancelled') : null;
+}
+
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
-    const crewRow = describeCrewRowStartRefusal(code);
-    if (crewRow) return crewRow;
+    const known = describeCrewRowStartRefusal(code) ?? presentCancelledStart(code);
+    if (known) return known;
     switch (code) {
         case 'organization_invalid':
             return cause && !('kind' in cause) && cause.errorCode ? describeSessionListDropReason(cause.errorCode).message : null;
