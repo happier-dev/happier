@@ -20604,7 +20604,7 @@ const german: TeamsTranslationRoot = {
             emailUnavailable: 'E-Mail-Versand ist auf diesem Home nicht verfügbar. Teile stattdessen einen Link.',
             emailSetUpOwner: 'Richte ihn auf der E-Mail-Seite des Home ein.',
             reissue: 'Neuen Link erstellen',
-            reissueNotice: "Beim erneuten Ausstellen wird der bisherige Link ungültig. Möglicherweise steht kein Ersatzlink zum Kopieren bereit.",
+            reissueNotice: "Beim erneuten Ausstellen wird der bisherige Link ungültig.",
             revoke: 'Einladung widerrufen',
             revokeTitle: 'Diese Einladung widerrufen?',
             revokeBody: 'Der Link funktioniert sofort nicht mehr. Du kannst jederzeit einen neuen erstellen.',

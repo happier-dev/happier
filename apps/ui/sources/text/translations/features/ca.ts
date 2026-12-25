@@ -20810,7 +20810,7 @@ const catalan: TeamsTranslationRoot = {
             emailUnavailable: 'L’enviament de correu no està disponible en aquest Home. Comparteix un enllaç en lloc d’això.',
             emailSetUpOwner: 'Configureu-lo a la pàgina Correu de la Home.',
             reissue: 'Crea un enllaç nou',
-            reissueNotice: "Si tornes a emetre la invitació, l’enllaç anterior deixarà de funcionar. Pot ser que no puguis copiar l’enllaç nou.",
+            reissueNotice: "Si tornes a emetre la invitació, l’enllaç anterior deixarà de funcionar.",
             revoke: 'Revoca la invitació',
             revokeTitle: 'Vols revocar aquesta invitació?',
             revokeBody: 'L’enllaç deixa de funcionar immediatament. Pots crear-ne un de nou quan vulguis.',

@@ -20693,7 +20693,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             emailUnavailable: '此 Home 無法寄送郵件，請改為分享連結。',
             emailSetUpOwner: '在此 Home 的「電子郵件」頁面中設定。',
             reissue: '建立新連結',
-            reissueNotice: "重新發出邀請後，舊連結將失效。新連結可能無法複製。",
+            reissueNotice: "重新發出邀請後，舊連結將失效。",
             revoke: '撤銷邀請',
             revokeTitle: '要撤銷此邀請嗎？',
             revokeBody: '該連結會立即停止運作。你隨時可以建立新的連結。',

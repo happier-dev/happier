@@ -20825,7 +20825,7 @@ const polish: TeamsTranslationRoot = {
             emailUnavailable: 'Wysyłka e-maili jest niedostępna w tym Home. Udostępnij link.',
             emailSetUpOwner: 'Skonfiguruj go na stronie E-mail tego Home.',
             reissue: 'Utwórz nowy link',
-            reissueNotice: "Ponowne wystawienie zaproszenia unieważni poprzedni link. Nowy link może nie być dostępny do skopiowania.",
+            reissueNotice: "Ponowne wystawienie zaproszenia unieważni poprzedni link.",
             revoke: 'Unieważnij zaproszenie',
             revokeTitle: 'Unieważnić to zaproszenie?',
             revokeBody: 'Link przestaje działać natychmiast. W każdej chwili możesz utworzyć nowy.',

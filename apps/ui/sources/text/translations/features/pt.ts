@@ -20782,7 +20782,7 @@ const portuguese: TeamsTranslationRoot = {
             emailUnavailable: 'O envio de e-mail está indisponível neste Home. Partilhe uma ligação em vez disso.',
             emailSetUpOwner: 'Configure-o na página E-mail da Home.',
             reissue: 'Criar uma nova ligação',
-            reissueNotice: "Voltar a emitir o convite invalida a ligação anterior. Pode não haver uma ligação nova disponível para copiar.",
+            reissueNotice: "Voltar a emitir o convite invalida a ligação anterior.",
             revoke: 'Revogar convite',
             revokeTitle: 'Revogar este convite?',
             revokeBody: 'A ligação deixa de funcionar de imediato. Pode criar uma nova quando quiser.',

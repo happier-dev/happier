@@ -20732,7 +20732,7 @@ const spanish: TeamsTranslationRoot = {
             emailUnavailable: 'El envío de correo no está disponible en este Home. Comparte un enlace en su lugar.',
             emailSetUpOwner: 'Configúralo en la página Correo de la Home.',
             reissue: 'Crear un enlace nuevo',
-            reissueNotice: "Si vuelves a emitir la invitación, el enlace anterior dejará de funcionar. Es posible que no haya un nuevo enlace que puedas copiar.",
+            reissueNotice: "Si vuelves a emitir la invitación, el enlace anterior dejará de funcionar.",
             revoke: 'Revocar invitación',
             revokeTitle: '¿Revocar esta invitación?',
             revokeBody: 'El enlace deja de funcionar de inmediato. Puedes crear uno nuevo cuando quieras.',

@@ -20870,7 +20870,7 @@ const french: TeamsTranslationRoot = {
             emailUnavailable: 'L’envoi d’e-mails est indisponible sur ce Home. Partage un lien à la place.',
             emailSetUpOwner: 'Configurez-le dans la page E-mail de la Home.',
             reissue: 'Créer un nouveau lien',
-            reissueNotice: "Le lien précédent cessera de fonctionner si tu renouvelles l’invitation. Il se peut qu’aucun lien de remplacement ne soit disponible à copier.",
+            reissueNotice: "Le lien précédent cessera de fonctionner si tu renouvelles l’invitation.",
             revoke: 'Révoquer l’invitation',
             revokeTitle: 'Révoquer cette invitation ?',
             revokeBody: 'Le lien cesse de fonctionner immédiatement. Tu peux en créer un nouveau à tout moment.',

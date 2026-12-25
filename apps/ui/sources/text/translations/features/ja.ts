@@ -20733,7 +20733,7 @@ const japanese: TeamsTranslationRoot = {
             emailUnavailable: 'この Home ではメール送信を利用できません。代わりにリンクを共有してください。',
             emailSetUpOwner: 'Home のメールページで設定できます。',
             reissue: '新しいリンクを作成',
-            reissueNotice: "再発行すると以前のリンクは使えなくなります。新しいリンクをコピーできない場合があります。",
+            reissueNotice: "再発行すると以前のリンクは使えなくなります。",
             revoke: '招待を取り消す',
             revokeTitle: 'この招待を取り消しますか？',
             revokeBody: 'リンクはただちに使えなくなります。新しいものはいつでも作成できます。',

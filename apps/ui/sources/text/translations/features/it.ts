@@ -20797,7 +20797,7 @@ const italian: TeamsTranslationRoot = {
             emailUnavailable: 'L’invio di e-mail non è disponibile su questo Home. Condividi un collegamento.',
             emailSetUpOwner: 'Configuralo nella pagina Email della Home.',
             reissue: 'Crea un nuovo collegamento',
-            reissueNotice: "Se emetti di nuovo l’invito, il link precedente smetterà di funzionare. Potrebbe non esserci un nuovo link da copiare.",
+            reissueNotice: "Se emetti di nuovo l’invito, il link precedente smetterà di funzionare.",
             revoke: 'Revoca invito',
             revokeTitle: 'Revocare questo invito?',
             revokeBody: 'Il collegamento smette subito di funzionare. Puoi crearne uno nuovo quando vuoi.',

@@ -1039,7 +1039,7 @@ export const english = {
             emailUnavailable: 'Email delivery is unavailable on this Home. Share a link instead.',
             emailSetUpOwner: 'Set it up on the Home’s Email page.',
             reissue: 'Create a new link',
-            reissueNotice: "The previous link will stop working. A replacement link may not be available to copy.",
+            reissueNotice: "The previous link will stop working.",
             revoke: 'Revoke invitation',
             revokeTitle: 'Revoke this invitation?',
             revokeBody: 'The link stops working immediately. You can create a new one at any time.',
