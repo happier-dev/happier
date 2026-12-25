@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
+import { getComponentDir, getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { getComponentArtifactBuildTargetUnavailableReason } from '../../../../packages/cli-common/componentArtifactTarget.mjs';
 import {
@@ -9,7 +9,7 @@ import {
 } from '../runtime/shared/runtime_paths.mjs';
 import { readComponentArtifactSupportReference, readReusableArtifactManifest } from '../runtime/shared/artifact_manifest.mjs';
 import { collectBuildSourceMetadata } from './collect_build_source_metadata.mjs';
-import { buildWebArtifact } from './build_web_artifact.mjs';
+import { buildWebArtifact, ensureWebUiDependencies } from './build_web_artifact.mjs';
 import { buildDaemonArtifact } from './build_daemon_artifact.mjs';
 import { buildServerArtifact } from './build_server_artifact.mjs';
 import {
@@ -236,10 +236,14 @@ export async function buildRuntimeArtifactComponents({
   collectBuildSourceMetadataImpl = collectBuildSourceMetadata,
   resolveRuntimeBuildRequestIdentityImpl = resolveRuntimeBuildRequestIdentity,
   buildSelectedStackArtifactsImpl = buildSelectedStackArtifacts,
+  ensureDepsInstalledImpl,
   prepareBundledPluginPublicationInputsImpl = prepareBundledPluginPublicationInputs,
 }) {
   env = { ...env, [WORKSPACE_BUILD_MODE_ENV]: 'qa-runtime' };
   assertSelectedBuildPrerequisitesImpl({ selection, env });
+  if (selection.components.web) {
+    await ensureWebUiDependencies({ uiDir: getComponentDir(rootDir, 'happier-ui', env), env, ensureDepsInstalledImpl });
+  }
   let initialSourceMetadata = await collectBuildSourceMetadataImpl({ rootDir, env });
   let buildRequest = await resolveRuntimeBuildRequestIdentityImpl({
     rootDir,

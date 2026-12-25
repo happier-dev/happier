@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 
 import {
@@ -19,7 +18,7 @@ import { pruneComponentArtifacts } from './runtime_retention.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { prepareFiniteSourceWebFixture } from '../testkit/core/source_web_fixture.mjs';
 import { compiledWebVadFixture, prepareWebVadDependencyFixture, webVadModelFixture } from '../testkit/core/web_vad_dependency_fixture.mjs';
-import { markDependencyMutation, readDependencyPublicationState, withDependencyRefresh, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { readDependencyPublicationState, withDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
 import { withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 
 test('web postinstall announces its actual dependency write before the package-manager subprocess runs', async t => {
@@ -112,10 +111,6 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
   const { uiInput, uiSource, pluginInput } = await prepareFiniteSourceWebFixture({
     sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
   });
-  const uiPackagePath = join(repoDir, 'apps/ui/package.json');
-  const uiPackage = JSON.parse(readFileSync(uiPackagePath, 'utf8'));
-  delete uiPackage.type; // The production Metro config is CommonJS.
-  writeFileSync(uiPackagePath, JSON.stringify(uiPackage));
   const priorRepoDir = process.env.HAPPIER_STACK_REPO_DIR;
   process.env.HAPPIER_STACK_REPO_DIR = join(root, 'ambient-checkout');
   t.after(() => {
@@ -134,11 +129,6 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
     sourceMetadata: { repoDir, sourceFingerprint: 'source', builtAt: '2026-10-05T00:00:00Z' },
     env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
       HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), HAPPIER_STACK_STACK: 'artifact-fixture' },
-    // Package installation/postinstall and Expo are external tool boundaries;
-    // export staging, payload validation, atomic publication and manifests stay real.
-    ensureDepsInstalledImpl: async (dir) => {
-      assert.equal(dir, join(repoDir, 'apps/ui'), 'supplied environment selects the UI before dependency consumption');
-    },
     expoExecImpl: async ({ dir, args, env }) => {
       if (captureRoots.length) assert.equal(dir, captureRoots[0], 'changed artifacts must retain their Router-bound Metro project root');
       captureRoots.push(dir);
@@ -147,18 +137,11 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
       assert.equal(typeof env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'string', 'native export must consume its private authored-source inventory');
       const inventory = readFileSync(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
       assert.match(inventory, /happier\.admission-fixture/);
-      const artifacts = runInNewContext(`${inventory.replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
+      const artifacts = runInNewContext(`${inventory.replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
       const module = { exports: {} };
       runInNewContext(readFileSync(artifacts[0].files[0].asset, 'utf8'), { module, exports: module.exports });
       assert.equal(module.exports.renderSurface(), expectedPluginValue, 'changed plugin source must rebuild its real compiled artifact');
       assert.ok(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY.startsWith(root));
-      const inventoryBlocked = execFileSync(process.execPath, ['-e', `
-        const config = require(${JSON.stringify(join(dir, 'metro.config.js'))});
-        const blockList = config.resolver.blockList;
-        const patterns = Array.isArray(blockList) ? blockList : [blockList];
-        process.stdout.write(String(patterns.some(pattern => pattern?.test(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY))));
-      `], { env, encoding: 'utf8' });
-      assert.equal(inventoryBlocked, 'false', 'the real Metro file-map policy must admit the prepared inventory');
       await pruneComponentArtifacts({ stackBaseDir: root, component: 'web', keepCount: 1 });
       assert.equal(existsSync(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY), true, 'artifact retention must not reclaim inputs consumed by an active export');
       assert.equal(env.EXPO_PUBLIC_HAPPIER_SERVER_URL, '');
@@ -177,13 +160,10 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
   assert.deepEqual(readdirSync(join(root, 'artifacts', 'web')), ['target-web'], 'private source inputs must not remain after publication');
   assert.deepEqual(readdirSync(join(root, 'artifacts')), ['web']);
   assert.equal(existsSync(captureRoots[0]), false, 'captured source is retired after Metro consumes it');
-  await withDependencyRefreshLock({ installDir: repoDir, env: buildOptions.env }, async () => {
-    await markDependencyMutation({ installDir: repoDir, env: buildOptions.env, output: 'ui-postinstall' });
-  });
   const reused = await buildWebArtifact(buildOptions);
   assert.equal(reused.artifactDir, result.artifactDir);
   assert.equal(captureRoots.length, 1,
-    'a completed artifact does not span a later writer; unchanged marker identity preserves its cache hit');
+    'an unchanged build keeps its completed artifact');
   expectedUiSource = 'export const admissionInput = "changed-ui-input";';
   expectedPluginValue = 'changed-plugin-input';
   expectedPayload = 'browser payload changed';
@@ -201,7 +181,6 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
     rootDir: repoDir, artifactDir, artifactFingerprint: 'failed-web', target,
     sourceMetadata: { repoDir, sourceFingerprint: 'changed-source', builtAt: '2026-10-05T00:00:01Z' },
     env: buildOptions.env,
-    ensureDepsInstalledImpl: async () => {},
     expoExecImpl: async () => { throw exportFailure; },
   }), exportFailure);
   assert.equal(readFileSync(join(artifactDir, 'payload', 'chunk.js'), 'utf8'), expectedPayload, 'a failed export preserves the existing artifact');

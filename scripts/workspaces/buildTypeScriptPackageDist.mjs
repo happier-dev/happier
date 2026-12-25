@@ -206,9 +206,14 @@ async function runStagedOutputScripts({
 
 async function runChecked(command, args, options, runCommandImpl) {
   const result = await runCommandImpl(command, args, { ...options, ownedProcessGroup: true });
+  assertTypeScriptBuildCommandSucceeded(result);
+}
+
+export function assertTypeScriptBuildCommandSucceeded(result, label = 'TypeScript package build') {
   if (result?.error) throw result.error;
   if (result?.signal || (result?.status ?? 0) !== 0) {
-    const error = new Error(`TypeScript package build failed with code ${result?.status ?? 'unknown'}`);
+    const outcome = result?.signal ? `signal ${result.signal}` : `code ${result?.status ?? 'unknown'}`;
+    const error = new Error(`${label} failed with ${outcome}`);
     error.exitCode = result?.status;
     error.signal = result?.signal;
     throw error;

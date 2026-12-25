@@ -36,6 +36,17 @@ describe('cli-common atomic build contract', () => {
       await expect(build({ packageDir, packageJson, env: { ...env, npm_lifecycle_event: 'prepack' } }))
         .rejects.toThrow(/failed with code/);
       expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toBe(prior);
+
+      await expect(build({
+        packageDir, packageJson, env,
+        runCommandImpl: (_command, args) => {
+          const outDir = args[args.indexOf('--outDir') + 1];
+          mkdirSync(outDir, { recursive: true });
+          writeFileSync(join(outDir, 'index.js'), 'export const partial = true;\n');
+          return { status: null, signal: 'SIGKILL' };
+        },
+      })).rejects.toMatchObject({ signal: 'SIGKILL' });
+      expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toBe(prior);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

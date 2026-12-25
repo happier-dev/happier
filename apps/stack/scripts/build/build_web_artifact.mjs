@@ -199,7 +199,6 @@ export async function buildWebArtifact({
   stalePackages = [],
   forceRebuild = false,
   env = process.env,
-  ensureDepsInstalledImpl = ensureDepsInstalled,
   expoExecImpl = runPreparedWebExport,
 }) {
   void forceRebuild;
@@ -213,7 +212,6 @@ export async function buildWebArtifact({
   }
 
   await requireDir('happier-ui', uiDir);
-  await ensureWebUiDependencies({ uiDir, env, ensureDepsInstalledImpl });
 
   await withSingleTrailingBuildPass({ run: () => buildIntoTempThenReplace(artifactDir, async (tmpArtifactDir) => {
     const payloadDir = artifactPayloadDir(tmpArtifactDir);

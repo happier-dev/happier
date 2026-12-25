@@ -987,10 +987,7 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   const { buildWebArtifact } = await import(pathToFileURL(artifactOwnerPath));
   const artifact = await buildWebArtifact({ rootDir: repoDir, artifactDir: fixture.path('artifacts/web/finite'),
     artifactFingerprint: 'finite', sourceMetadata: { sourceFingerprint: 'fixture', builtAt: '2026-10-12T00:00:00Z' },
-    env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: fixture.path('home') },
-    // Installation is the package-manager boundary. Capture, SDK preparation,
-    // finite admission, Expo execution and artifact publication remain real.
-    ensureDepsInstalledImpl: async () => {} });
+    env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: fixture.path('home') } });
   assert.equal(await exports(), 10);
   assert.match(await readFile(join(artifact.artifactDir, 'payload/app.js'), 'utf8'), /"0"/);
   assert.deepEqual(await readdir(fixture.path('artifacts/web')), ['finite']);
@@ -1391,7 +1388,7 @@ test('source web export retains captured UI and workspace inputs across live add
       assert.equal(await readFile(join(inputRepo, workspaceInput), 'utf8'), 'export const value = "captured-workspace";');
       await assert.rejects(access(join(cwd, 'sources/createdDuringExport.ts')), { code: 'ENOENT' });
       assert.equal(createHash('sha256').update(await readFile(join(inputRepo, toolInput))).digest('hex'), toolDigest);
-      const inventory = (await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8')).replaceAll('export const ', 'const ');
+      const inventory = (await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8')).replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ');
       const artifacts = runInNewContext(`${inventory}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
       assert.deepEqual(Array.from(artifacts, artifact => artifact.pluginId), ['happier.admission-fixture']);
       const module = { exports: {} };
@@ -1466,7 +1463,7 @@ test('finite source export retains reused plugin assets inside its private Metro
     env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
     runImpl: async (_command, args, { env }) => {
       const inventory = await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
-      const artifacts = runInNewContext(`${inventory.replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
+      const artifacts = runInNewContext(`${inventory.replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
       const retained = artifacts.find(artifact => artifact.pluginId === 'happier.admission-fixture');
       assert.ok(retained, 'last-green UI must remain admitted');
       for (const file of retained.files) {

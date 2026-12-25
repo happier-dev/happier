@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { assertTypeScriptBuildCommandSucceeded } from '../../../scripts/workspaces/buildTypeScriptPackageDist.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { copyDirectoryContents } from '../../../scripts/workspaces/copyDirectoryContents.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
@@ -63,16 +64,6 @@ export async function withWorkspaceDistBuildLock(fn, options) {
   );
 }
 
-function runChecked(command, args, options, runCommandImpl) {
-  const result = runCommandImpl(command, args, options);
-  if (result?.error) {
-    throw result.error;
-  }
-  if ((result?.status ?? 0) !== 0) {
-    throw new Error(`${command} ${args.join(' ')} failed with code ${result?.status ?? 'unknown'}`);
-  }
-}
-
 function sleepSync(ms) {
   if (ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -124,9 +115,10 @@ async function runTscBuild({
     stagingDistDir,
     env,
   });
-  runChecked(invocation.command, invocation.args, {
+  const result = runCommandImpl(invocation.command, invocation.args, {
     cwd: packageDir, env: { ...env, ...invocation.compilerThreadEnv }, stdio,
-  }, runCommandImpl);
+  });
+  assertTypeScriptBuildCommandSucceeded(result, `${invocation.command} ${invocation.args.join(' ')}`);
 }
 
 function resolveDefaultPackageDir() {

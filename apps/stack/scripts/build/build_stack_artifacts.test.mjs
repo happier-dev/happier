@@ -141,7 +141,7 @@ test('a component publication composes a complete selectable snapshot while pres
   assert.equal(readFileSync(join(authority.producerStackBaseDir, 'runtime', 'current.json'), 'utf8'), pointerBeforeFailure);
 });
 
-test('matching component inputs reuse artifacts before preparation, while missing outputs and source changes prepare', async (t) => {
+test('matching component inputs reuse artifacts without plugin preparation, while missing outputs and source changes prepare', async (t) => {
   const repoDir = mkdtempSync(join(tmpdir(), 'runtime-build-warm-inputs-'));
   t.after(() => rmSync(repoDir, { recursive: true, force: true }));
   const uiDir = join(repoDir, 'apps', 'ui');
@@ -210,6 +210,7 @@ test('matching component inputs reuse artifacts before preparation, while missin
   // Identity resolution, artifact validation and the real web builder stay real.
   const options = {
     rootDir, stackBaseDir, selection, env,
+    ensureDepsInstalledImpl: async (dir) => { assert.equal(dir, uiDir); },
     prepareBundledPluginPublicationInputsImpl: async () => { throw new Error('compiler boundary invoked'); },
   };
   const result = await buildModule.buildRuntimeArtifactComponents(options);
@@ -598,7 +599,7 @@ test('assertSelectedBuildPrerequisites accepts bun from BUN_INSTALL even when PA
 
 
 
-test('web-only publication recaptures component identity after preparing a cache miss', async () => {
+test('web publication refreshes dependencies before capturing identity and recaptures on a cache miss', async () => {
   const events = [];
   const target = { platform: 'linux', arch: 'arm64' };
   const sourceMetadata = { repoDir: '/repo', sourceFingerprint: 'source-a' };
@@ -611,8 +612,9 @@ test('web-only publication recaptures component identity after preparing a cache
       activateRuntime: false,
       forceRebuild: false,
     },
-    env: {},
+    env: { HAPPIER_STACK_REPO_DIR: '/repo' },
     assertSelectedBuildPrerequisitesImpl: () => {},
+    ensureDepsInstalledImpl: async () => { events.push('web-dependencies'); },
     prepareBundledPluginPublicationInputsImpl: async () => { events.push('plugin-inputs'); },
     collectBuildSourceMetadataImpl: async () => { events.push('source-metadata'); return sourceMetadata; },
     resolveRuntimeBuildRequestIdentityImpl: async (input) => {
@@ -628,7 +630,7 @@ test('web-only publication recaptures component identity after preparing a cache
       }),
     }),
   });
-  assert.deepEqual(events, ['source-metadata', 'identity', 'plugin-inputs', 'source-metadata', 'identity', 'web-build']);
+  assert.deepEqual(events, ['web-dependencies', 'source-metadata', 'identity', 'plugin-inputs', 'source-metadata', 'identity', 'web-build']);
 });
 
 
