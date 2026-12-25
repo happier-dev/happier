@@ -85,6 +85,21 @@ describe('InlineTextField web geometry', () => {
         expect(resting()?.props.numberOfLines).toBe(2);
     });
 
+    it('stays on one line while a long title is edited in a bar that holds one', async () => {
+        const long = 'Run this exact shell command once, wait until it ends, then say its output';
+        const screen = await renderScreen(<InlineTextField editor={{ value: long, placeholder: 'Name',
+            accessibilityLabel: 'Name', onChangeText: () => {}, testID: 'title' }} style={{ fontSize: 15 }} oneLine />);
+        const input = screen.findHostByTestId('title')!;
+        expect(screen.findHostByTestId('title-resting')?.props.numberOfLines).toBe(1);
+        expect(input.props.multiline).toBe(false);
+        await act(async () => input.props.onFocus());
+        // The words it covers keep its place in the bar; the field shows its own.
+        expect(screen.findHostByTestId('title-resting')?.props.numberOfLines).toBe(1);
+        const { StyleSheet } = await import('react-native');
+        expect(StyleSheet.flatten(screen.findHostByTestId('title')!.props.style).opacity).not.toBe(0);
+        expect(screen.findHostByTestId('title') === input).toBe(true);
+    });
+
     it('keeps the same input when an initially empty clamped title receives its first value', async () => {
         function Title() {
             const [value, setValue] = React.useState('');

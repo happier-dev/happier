@@ -32,6 +32,8 @@ export function InlineTextField(props: Readonly<{
      * all of it, and focusing it shows everything.
      */
     restingLines?: number;
+    /** For a bar that holds one title line: at rest it ends with an ellipsis, and while edited its words move under the caret instead of wrapping. */
+    oneLine?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { editor } = props;
@@ -91,20 +93,24 @@ export function InlineTextField(props: Readonly<{
             inputRef.current?.blur?.();
         }
     }, [singleLine]);
-    const resting = props.restingLines !== undefined && !focused && editor.value.length > 0;
+    const restingLines = props.oneLine ? 1 : props.restingLines;
+    const value = focused ? editingValue : editor.value;
+    const resting = restingLines !== undefined && !focused && value.length > 0;
+    // A field of one line keeps the clamped words' place while it is edited, so the bar doesn't move around it.
+    const editingInPlace = props.oneLine === true && focused && value.length > 0;
     const field = (
         <TextInput
             ref={setInputRef}
             testID={editor.testID}
             accessibilityLabel={editor.accessibilityLabel}
             accessibilityHint={editor.accessibilityHint}
-            value={focused ? editingValue : editor.value}
+            value={value}
             placeholder={editor.placeholder}
             placeholderTextColor={props.placeholderTone === 'ink' ? theme.colors.text.primary : theme.colors.text.tertiary}
             editable={editor.editable !== false}
             autoFocus={editor.autoFocus}
-            multiline
-            {...(Platform.OS === 'web' ? { numberOfLines: 1, onContentSizeChange: handleContentSizeChange, onLayout: handleLayout } : {})}
+            multiline={props.oneLine !== true}
+            {...(Platform.OS === 'web' && !props.oneLine ? { numberOfLines: 1, onContentSizeChange: handleContentSizeChange, onLayout: handleLayout } : {})}
             submitBehavior={singleLine ? 'blurAndSubmit' : 'newline'}
             onSubmitEditing={singleLine ? () => latestRef.current.onCommit?.() : undefined}
             onKeyPress={handleKeyPress as never}
@@ -121,31 +127,36 @@ export function InlineTextField(props: Readonly<{
                 latestRef.current.onChangeText(value);
             }}
             scrollEnabled={false}
-            style={[props.style, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : null]}
+            style={[props.style, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : editingInPlace ? EDITING_FIELD_STYLE : null]}
         />
     );
-    if (props.restingLines === undefined) return field;
+    if (restingLines === undefined) return field;
     // Keep the input's parent and child slot stable through focus and empty-value transitions.
     return (
         <View style={RESTING_FRAME_STYLE}>
-            {resting ? <Text
+            {resting || editingInPlace ? <Text
                 testID={editor.testID ? `${editor.testID}-resting` : undefined}
-                numberOfLines={props.restingLines}
+                numberOfLines={restingLines}
                 aria-hidden
                 importantForAccessibility="no-hide-descendants"
-                style={props.style}
+                style={editingInPlace ? [props.style, INVISIBLE_STYLE] : props.style}
             >
-                {editor.value}
+                {value}
             </Text> : null}
             {field}
         </View>
     );
 }
 
-const RESTING_FRAME_STYLE = { position: 'relative' } as const;
+/** Beside other parts of a row the clamped words give way, as the read-only title does. */
+const RESTING_FRAME_STYLE = { position: 'relative', flexShrink: 1, minWidth: 0 } as const;
+const IN_PLACE_FIELD_STYLE = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, height: '100%' } as const;
+/** The caret after the last letter needs room past the words the field covers. */
+const EDITING_FIELD_STYLE = { ...IN_PLACE_FIELD_STYLE, right: -2 } as const;
+const INVISIBLE_STYLE = { opacity: 0 } as const;
 /** The field lies over the clamped words, invisible, so pressing them edits the title where it was pressed. */
 const RESTING_FIELD_STYLE = {
-    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, height: '100%',
+    ...IN_PLACE_FIELD_STYLE,
     // UIKit excludes zero-alpha views from hit-testing and accessibility; hide only the native glyphs.
     ...(Platform.OS === 'web' ? { opacity: 0 } : { color: 'transparent' }),
 } as const;

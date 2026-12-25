@@ -291,8 +291,8 @@ export type PaneHeaderContent = Readonly<{
     actions?: React.ReactNode;
     /**
      * A band's own control that takes the band's free room and stands against the actions, such as a view switch
-     * (lab workflow-canvas-v2 `wc-eh`). Beside it the identity keeps its own width, up to half the band, so a long
-     * name ellipsizes before the control loses its room. Band only.
+     * (lab workflow-canvas-v2 `wc-eh`). A long name ellipsizes, down to a readable room, before the control gives up
+     * any of its own width. Band only.
      */
     toolbar?: React.ReactNode;
     /** View controls aligned with the facts rather than with the title actions. */
@@ -615,8 +615,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     largeTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, marginLeft: 'auto' },
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-    identityBesideToolbar: { flexGrow: 0, flexShrink: 1, flexBasis: 'auto', maxWidth: '50%' },
-    toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
+    // So much more than the toolbar's 1 that its share stays under a pixel's fraction: less ends its words with an ellipsis.
+    identityBesideToolbar: { flexGrow: 0, flexShrink: 100_000, flexBasis: 'auto', minWidth: HAPPIER_PAGE_METRICS.sectionTextMinWidthPx },
+    toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, marginLeft: theme.space.s8, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
     // A large header's identity: the mark and title on one row, the facts beneath at its full width.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     largeIdentityColumn: { minWidth: 0 },

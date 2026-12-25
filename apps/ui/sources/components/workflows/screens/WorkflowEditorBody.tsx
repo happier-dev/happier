@@ -815,7 +815,7 @@ function WorkflowEditorIdentity(props: Readonly<{
                 title={title}
                 leading={<WorkflowEditorBandMark onWidth={setBandMarkWidth} />}
                 {...(titleEditor === null ? {} : {
-                    titleControl: <InlineTextField editor={{ ...titleEditor, value: name }} style={styles.bandTitleInput} restingLines={1} />,
+                    titleControl: <InlineTextField editor={{ ...titleEditor, value: name }} style={styles.bandTitleInput} oneLine />,
                 })}
                 line={{ segments: band.facts }}
                 lineEnd={band.status === null ? null : (
