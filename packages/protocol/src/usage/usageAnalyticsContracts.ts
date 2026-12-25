@@ -526,6 +526,8 @@ export const UsageAccountingMetadataSchema = lazyZodSchema(() => z.strictObject(
   longCacheWriteTokens: z.optional(NonNegativeNumberSchema),
   /** What the newest request added to a running total. A reopened conversation can go on from an earlier total. */
   lastRequest: z.optional(UsageObservationTokensSchema),
+  /** The running total goes on from the conversation this one was forked from. Its own use starts with `lastRequest`. */
+  forked: z.optional(z.boolean()),
 }));
 export type UsageAccountingMetadata = z.infer<typeof UsageAccountingMetadataSchema>;
 

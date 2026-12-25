@@ -2526,10 +2526,9 @@ export function createCodexAppServerRuntime(
             // input cannot certify an exact request. Keep its private counters,
             // context and admitted host correlation without request proof.
             // A forked thread continues its parent's running total, which its
-            // parent already reported. Its own requests are measured one by one.
-            const { tokens: _tokens, cost: _cost, ...withoutTotal } = observation;
+            // parent already reported. Codex sends its requests in no other way.
             publishUsageObservation(forkedThreadId === threadId && observation.scope === 'session_cumulative'
-              ? withoutTotal : observation, notificationParams, false);
+              ? { ...observation, accounting: { ...observation.accounting, forked: true } } : observation, notificationParams, false);
           }
         },
       });

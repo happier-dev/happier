@@ -78,7 +78,8 @@ describe('handleTokenUsageNotification', () => {
         cacheWrite: null,
         total: 20_019,
       },
-      accounting: { nativeSessionId: 'thread-1', inputIncludesCache: true, outputIncludesReasoning: true },
+      accounting: { nativeSessionId: 'thread-1', inputIncludesCache: true, outputIncludesReasoning: true,
+        lastRequest: { input: 301, output: 18, reasoning: 10, cacheRead: 80, cacheWrite: null, total: 319 } },
       context: {
         v: 1,
         modelId: 'gpt-5.4',

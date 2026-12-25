@@ -115,6 +115,9 @@ export function buildCodexAppServerTokenCountObservationInput(params: Readonly<{
         tokenUsage.modelContextWindow ?? tokenUsage.model_context_window,
     );
     const lastUsageTokens = deltaUsage ? normalizeCodexTokenUsage(deltaUsage) : null;
+    // After a compaction Codex estimates the context here. That is no request, so it adds nothing to the total.
+    const lastRequest = lastUsageTokens?.input === 0 && lastUsageTokens.output === 0
+        ? { ...lastUsageTokens, total: 0 } : lastUsageTokens;
     const cost = params.modelSource === 'provider'
         ? null
         : estimateUsageModelCost(modelId, tokens
@@ -147,7 +150,7 @@ export function buildCodexAppServerTokenCountObservationInput(params: Readonly<{
                 source: 'codex-app-server-token-usage',
                 scope: defaultScope,
                 accounting: { inputIncludesCache: true, outputIncludesReasoning: true,
-                    ...(totalUsage && lastUsageTokens ? { lastRequest: lastUsageTokens } : {}) },
+                    ...(totalUsage && lastRequest ? { lastRequest } : {}) },
                 ...(modelId ? { modelId } : {}),
                 ...(runtimeTokens ? { tokens: runtimeTokens } : {}),
                 ...(runtimeCost ? { cost: runtimeCost } : {}),

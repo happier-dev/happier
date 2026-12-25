@@ -46,8 +46,6 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
           : null;
       if (!observation) return { state: nextState, observations: [],
         ...(isClaudeSdkUsageResult(record) ? { incomplete: true } : {}) };
-      // Claude sets some copied replies to 0 and leaves only their details. Such a copy must not take the place of the reply's own record.
-      if (observation.tokens.total === 0) return { state: nextState, observations: [] };
       if (!countedSessionId || observedAt === null || !nativeRecordId) return { state: nextState, observations: [], incomplete: true };
       const modelId = readString(observation.modelId) ?? null;
       const transcript = readClaudeProjectTranscriptPath(root, filePath);

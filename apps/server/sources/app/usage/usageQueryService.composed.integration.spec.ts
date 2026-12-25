@@ -1508,17 +1508,28 @@ describe('native usage producer → ingest → query', () => {
         });
     });
 
-    it('counts only the new request when Codex reopens a conversation with an earlier running total', async () => {
-        const account = await db.account.create({ data: { publicKey: 'codex-reopened-runtime-usage' } });
-        const machine = await db.machine.create({ data: { id: 'codex-reopened-runtime-machine', accountId: account.id, metadata: '{}' } });
+    const codexUsage = (inputTokens: number, outputTokens: number) => ({ totalTokens: inputTokens + outputTokens, inputTokens, outputTokens });
+    it.each([
+        // Codex says once more where it goes on, then counts from there.
+        { conversation: 'reopened at an earlier total', openedFirst: undefined, fixtureOptions: { initiallyMaterialized: true },
+            first: [[codexUsage(1_000, 100), codexUsage(1_000, 100)], [codexUsage(5_000, 500), codexUsage(4_000, 400)]],
+            second: [[codexUsage(1_000, 100), codexUsage(1_000, 100)], [codexUsage(1_200, 130), codexUsage(200, 30)], [codexUsage(1_500, 170), codexUsage(300, 40)]],
+            counted: [5_500, 570, 6_070] },
+        // Codex 0.177.3 sends a fork its parent's total plus its own, and no single replies. After a compaction the newest "request" is an estimate.
+        { conversation: 'forked from another one', openedFirst: 'fresh-thread', fixtureOptions: { initiallyMaterialized: true, threadForkedFromId: 'parent-thread' },
+            first: [[codexUsage(9_000, 900), { totalTokens: 700, inputTokens: 0, outputTokens: 0 }], [codexUsage(9_100, 910), codexUsage(100, 10)], [codexUsage(9_300, 930), codexUsage(200, 20)]],
+            second: [[codexUsage(9_350, 935), codexUsage(50, 5)]],
+            counted: [350, 35, 385] },
+    ])('counts only its own new requests for a Codex conversation $conversation', async ({ openedFirst, fixtureOptions, first, second, counted }) => {
+        const account = await db.account.create({ data: { publicKey: `codex-running-total-${fixtureOptions.threadForkedFromId ?? 'reopened'}` } });
+        const machine = await db.machine.create({ data: { id: `codex-running-total-${fixtureOptions.threadForkedFromId ?? 'reopened'}`, accountId: account.id, metadata: '{}' } });
         const session = await db.session.create({ data: {
-            accountId: account.id, tag: 'codex-reopened-runtime-usage', encryptionMode: 'plain', metadata: '{}',
+            accountId: account.id, tag: 'codex-running-total', encryptionMode: 'plain', metadata: '{}',
         } });
-        const usage = (inputTokens: number, outputTokens: number) => ({ totalTokens: inputTokens + outputTokens, inputTokens, outputTokens });
         await withCodexNativeAttachFixture(async fixture => {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(fixture.directory, 'reopened-usage-device.key') });
             const writes: Array<ReturnType<typeof recordUsageEvent>> = [];
-            const run = async (name: string, threadId: string | undefined, totals: ReadonlyArray<readonly [ReturnType<typeof usage>, ReturnType<typeof usage>]>) => {
+            const run = async (name: string, threadId: string | undefined, totals: ReadonlyArray<ReadonlyArray<ReturnType<typeof codexUsage>>>) => {
                 const native = await fixture.openConfiguredSession(threadId);
                 const observe = createNativeAgentSessionUsageObserver({
                     provider: 'codex',
@@ -1549,13 +1560,12 @@ describe('native usage producer → ingest → query', () => {
                     await native.dispose();
                 }
             };
-            await run('first', undefined, [[usage(1_000, 100), usage(1_000, 100)], [usage(5_000, 500), usage(4_000, 400)]]);
-            // Codex says once more where it goes on, then counts from there.
-            await run('second', 'fresh-thread', [[usage(1_000, 100), usage(1_000, 100)], [usage(1_200, 130), usage(200, 30)], [usage(1_500, 170), usage(300, 40)]]);
+            await run('first', openedFirst, first);
+            await run('second', 'fresh-thread', second);
             expect((await Promise.all(writes)).every(write => write.ok)).toBe(true);
             const { totals } = await queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({}));
-            expect([totals.tokens.input, totals.tokens.output, totals.tokens.total]).toEqual([5_500, 570, 6_070]);
-        }, { initiallyMaterialized: true });
+            expect([totals.tokens.input, totals.tokens.output, totals.tokens.total]).toEqual(counted);
+        }, fixtureOptions);
     });
 
     it.each([

@@ -156,32 +156,6 @@ describe('prospective native request account scope', () => {
     });
   });
 
-  it('leaves the running total a forked conversation continues out of its usage', async () => {
-    await withCodexNativeAttachFixture(async fixture => {
-      const session = await fixture.openConfiguredSession('forked-thread');
-      const events: AgentSessionRuntimeEvent[] = [];
-      const subscription = session.watch(event => events.push(event));
-      try {
-        await session.send({ inputIds: ['fork-input'], input: { text: 'Continue in the fork' },
-          delivery: { kind: 'newTurn', turnId: 'host-fork' } });
-        const usage = { totalTokens: 3, inputTokens: 2, outputTokens: 1 };
-        fixture.emitNotification('rawResponse/completed', { threadId: 'forked-thread', turnId: 'provider-turn-1',
-          responseId: 'fork-response', usage });
-        fixture.emitNotification('thread/tokenUsage/updated', { threadId: 'forked-thread', turnId: 'provider-turn-1', tokenUsage: {
-          total: { totalTokens: 9_003, inputTokens: 9_002, outputTokens: 1 }, last: usage, modelContextWindow: 200_000,
-        } });
-        await expect.poll(() => events.filter(event => event.kind === 'usage-observed').length).toBe(2);
-        const [request, total] = events.filter(event => event.kind === 'usage-observed');
-        expect(request).toMatchObject({ scope: 'turn_delta', tokens: { total: 3 } });
-        expect(total).toMatchObject({ context: { usedTokens: 3, windowTokens: 200_000 } });
-        expect(total).not.toHaveProperty('tokens');
-        expect(total).not.toHaveProperty('cost');
-      } finally {
-        subscription.dispose();
-      }
-    }, { threadForkedFromId: 'parent-thread' });
-  });
-
   it('does not echo A plan onto B refresh and qualifies only the next fresh B request', async () => {
     const context = {
       signal: new AbortController().signal,

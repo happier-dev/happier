@@ -53,6 +53,9 @@ export function buildClaudeAssistantUsageObservation(params: Readonly<{
     const total = inputTokens === null || outputTokens === null
         || cacheCreationTokens === null || cacheReadTokens === null
         ? null : inputTokens + outputTokens + cacheCreationTokens + cacheReadTokens;
+    // An error notice from Claude itself is no request. Some copied replies are set to 0 too, with only their details left;
+    // such a copy must not take the place of the reply's own record.
+    if (total === 0) return null;
     const tokens: ClaudeUsageObservation['tokens'] = {
         total,
         input: inputTokens,

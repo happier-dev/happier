@@ -90,6 +90,8 @@ export const AgentUsageObservedPayloadV1Schema = lazyZodSchema(() => z.strictObj
       longCacheWriteTokens: z.optional(z.number().check(z.nonnegative())),
       /** What the newest request added to a running total. */
       lastRequest: z.optional(UsageTokensSchema),
+      /** The running total goes on from the conversation this one was forked from. */
+      forked: z.optional(z.boolean()),
       historyComplete: z.optional(z.boolean()),
     })),
     ...UsageMeasurementShape,

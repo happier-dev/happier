@@ -3632,6 +3632,13 @@ An earlier 0.3 development daemon doesn't send the field, and its rows keep thei
 answer: a lower total counts as a new counter. An earlier Home drops the field, so
 the rows it took in keep that answer too, also after its update.
 
+A forked Codex conversation goes on with the total of the one it came from.
+`usageAccounting.forked` says so, and the Home counts only the newest request of its
+first reading. An earlier Home drops the field and counts the first conversation's
+total again. An earlier 0.3 development daemon leaves a fork's total out, so its live
+use shows only once the Codex history has been read. Update the Home before the
+daemons: rows that an earlier Home took in stay wrong after its update.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing

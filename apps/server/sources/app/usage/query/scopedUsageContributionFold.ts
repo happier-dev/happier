@@ -710,15 +710,16 @@ function threadUsageSource(row: ScopedUsageEventRow): ThreadUsageSource {
 /**
  * An Agent can reopen a conversation at an earlier running total and count on from there. Only its newest request is
  * new then, and nothing when it first repeats the reading it goes on from. Every other fall stays a new counter.
+ * A forked conversation goes on with the total of the one it came from, so its first reading adds only its newest request.
  */
 function continueReopenedCounters(rows: readonly ScopedUsageEventRow[], ranks: ReadonlyMap<string, number>): readonly ScopedUsageEventRow[] {
-    const lastRequestOf = (row: ScopedUsageEventRow) => readScopedUsageAccountingEvidence(row).accounting?.lastRequest;
-    if (!rows.some(lastRequestOf)) return rows;
+    const accountingOf = (row: ScopedUsageEventRow) => readScopedUsageAccountingEvidence(row).accounting;
+    if (!rows.some(row => accountingOf(row)?.lastRequest)) return rows;
     const counters = new Map<ThreadUsageSource, { row: ScopedUsageEventRow; own: UsageMeasurements; readings: Set<string> }>();
     const continued = new Map<string, ScopedUsageEventRow>();
     for (const row of [...rows].sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)!)) {
         if (!row.isCumulative || row.tokens.total === null) continue;
-        const last = lastRequestOf(row);
+        const { lastRequest: last, forked } = accountingOf(row) ?? {};
         const path = threadUsageSource(row);
         const reading = JSON.stringify([row.tokens, last]);
         const before = counters.get(path);
@@ -726,8 +727,8 @@ function continueReopenedCounters(rows: readonly ScopedUsageEventRow[], ranks: R
         if (before && row.tokens.total >= before.row.tokens.total!) {
             if (before.own !== before.row) own = addUsageMeasurements(before.own, {
                 tokens: subtractUsageTokens(row.tokens, before.row.tokens), cost: subtractUsageCost(row.cost, before.row.cost) });
-        } else if (before && last) {
-            own = before.readings.has(reading) ? before.own : addUsageMeasurements(before.own, {
+        } else if (last && (before || forked)) {
+            own = before?.readings.has(reading) ? before.own : addUsageMeasurements(before?.own ?? emptyUsageMeasurements(row.cost.currency), {
                 tokens: last, cost: withAdmittedUsageEstimate(row, row, last, createEmptyUsageCost(row.cost.currency)) });
         }
         if (own !== row) continued.set(row.id, { ...row, tokens: own.tokens, cost: { ...row.cost, ...own.cost } });

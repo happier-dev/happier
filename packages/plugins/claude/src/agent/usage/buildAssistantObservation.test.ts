@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { buildClaudeAssistantUsageObservation } from './buildAssistantObservation.js';
 
 describe('buildClaudeAssistantUsageObservation', () => {
-    it('keeps explicit zero but does not turn omitted counters or billing into zero', () => {
+    it('gives no usage for a reply that used nothing, and does not turn omitted counters or billing into zero', () => {
         const partial = buildClaudeAssistantUsageObservation({ modelId: 'claude-sonnet-4-6', usage: { input_tokens: 0 } });
         expect(partial?.tokens).toEqual({ input: 0, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null });
-        const measured = buildClaudeAssistantUsageObservation({ modelId: 'claude-sonnet-4-6', usage: {
+        expect(partial?.cost).toBeNull();
+        // Claude writes its own error notices like this.
+        expect(buildClaudeAssistantUsageObservation({ modelId: '<synthetic>', usage: {
             input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
-        } });
-        expect(measured?.tokens).toEqual({ input: 0, output: 0, reasoning: null, cacheRead: 0, cacheWrite: 0, total: 0 });
-        expect(measured?.cost).toBeNull();
+        } })).toBeNull();
     });
     it.each([
         { cache_creation: { ephemeral_1h_input_tokens: 20, ephemeral_5m_input_tokens: 10 }, ttlMs: 3_600_000 },
