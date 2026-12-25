@@ -844,7 +844,8 @@ describe('buildTargetActionInvocationRegistry', () => {
                         "providerEnvironment": "production"
             },
             "providerEnvironment": {
-                        "kind": "production"
+                        "kind": "native",
+                        "selection": { "kind": "production" }
             },
             "repository": {
                         "kind": "github",
@@ -925,8 +926,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                                     result_info: { page: 1, total_pages: 1 } };
                             } else if (worker && url.pathname.endsWith('/workers/scripts')) {
                                 value = { success: true, result: [{ id: 'app', tag: 'b'.repeat(32) }] };
+                            } else if (worker && ['app', 'b'.repeat(32)].some(id => url.pathname.endsWith(`/workers/workers/${id}`))) {
+                                // The exact Worker answers to its script name and to its immutable ID.
+                                value = { success: true, result: { id: 'b'.repeat(32), name: 'app' } };
                             } else if (worker && url.pathname.endsWith('/workers/workers/app/previews')) {
-                                value = { success: true, result: [{ id: previewId, name: previewName }] };
+                                value = { success: true, result: [{ id: previewId, name: previewName }],
+                                    result_info: { page: 1, total_pages: 1 } };
                             } else if (worker) {
                                 if (request.method === 'POST') submittedCommits.push(JSON.parse(new TextDecoder().decode(request.body)));
                                 const previewPreparation = provider === 'preview' && request.method === 'GET'
@@ -1050,8 +1055,8 @@ describe('buildTargetActionInvocationRegistry', () => {
                     ? { providerAccountId: 'team-selected', providerResourceId: 'prj-selected', providerEnvironment: 'production' }
                     : { providerAccountId: 'a'.repeat(32), providerResourceId: 'b'.repeat(32),
                         providerEnvironment: provider === 'preview' ? `preview:${JSON.stringify(['app', previewName])}` : 'script:app' },
-                providerEnvironment: provider === 'vercel' ? { kind: 'production' } : provider === 'preview'
-                    ? { kind: 'preview', scriptName: 'app', previewName } : { kind: 'script', scriptName: 'app' },
+                providerEnvironment: { kind: 'native', selection: provider === 'vercel' ? { kind: 'production' } : provider === 'preview'
+                    ? { kind: 'preview', scriptName: 'app', previewName } : { kind: 'script', scriptName: 'app', workerTag: 'b'.repeat(32) } },
                 repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/project' },
                 ...(worker ? { product: 'workers' } : {}),
                 ...(provider === 'workers' ? { triggerUuid: 'trigger-selected' } : {}),
@@ -1079,14 +1084,18 @@ describe('buildTargetActionInvocationRegistry', () => {
                 : provider === 'preview' ? [
                     { method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews/${encodeURIComponent(previewName)}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/previews/${previewId}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}` }]
                 : provider === 'workers' ? [{ method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/triggers` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/triggers` }]
                 : [{ method: 'GET', path: '/client/v4/accounts/account-selected/cfd_tunnel/tunnel-selected' },
                     { method: 'GET', path: '/client/v4/accounts/account-selected/cfd_tunnel/tunnel-selected/configurations' },
@@ -1183,7 +1192,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                 // Only the host's exact admitted child can continue this deployment.
                 const capabilities = stored.state.environment.environment.capabilities;
                 stored.state.environment.environment.capabilities = { role: 'reader', read: true, deploy: false,
-                    manage: false, manageBindings: false, manageTargets: false, delete: false };
+                    editData: false, manage: false, manageBindings: false, manageTargets: false, delete: false };
                 let deployed = await invokeRole('deploy', deployInput);
                 expect(deployed).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
                 const action = { pluginId, localId: provider === 'vercel' ? 'deploy' : 'workers-deploy' };
@@ -1755,7 +1764,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                         } else if (body.query.includes('serializedConfig')) {
                             data = { template, project, environment };
                         } else if (body.query.includes('externalWorkspaces')) {
-                            data = { externalWorkspaces: [] };
+                            data = { me: { workspaces: [{ id: workspaceId, name: 'Workspace' }] }, externalWorkspaces: [] };
                         } else if (body.query.includes('me { workspaces')) {
                             data = { me: { workspaces: [{ id: workspaceId, name: 'Workspace' }] } };
                         } else if (body.query.includes('projects(')) {
@@ -1842,8 +1851,8 @@ describe('buildTargetActionInvocationRegistry', () => {
                 pluginId, localId, surface: 'cli', input: { v: 1, serverId: 'home', environmentId: stored.input.environmentId,
                     expectedRevision: stored.input.expectedRevision, credentialRef: account,
                     credentialPrincipal: credentialPrincipal(localId, accountId),
-                    providerEnvironment: { kind: 'native', selection: {} }, providerAccountId: workspaceId,
-                    workspaceId, projectId, railwayEnvironmentId, ...operands },
+                    providerEnvironment: { kind: 'native', selection: {} }, providerAccountId: projectId,
+                    workspaceId, railwayEnvironmentId, ...operands },
                 requestCurrentIntent: async ({ fingerprint }) => {
                     approvedIntentCount++;
                     return { status: 'approved', fingerprint };
@@ -1853,8 +1862,8 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(provisioned.status, 'code' in provisioned ? JSON.stringify({ code: provisioned.code,
                 handlerInvocation: provisioned.actionHandlerInvocation, vendorRequests: requests.length, acquisitions, optionFailures }) : undefined).toBe('executed');
             if (provisioned.status !== 'executed') throw new Error('Expected the actual Railway workflow receipt');
-            expect(provisioned.value).toEqual({ status: 'adoption_required', workflowId: 'workflow-one', workspaceId, projectId, railwayEnvironmentId });
-            expect(requests).toHaveLength(6);
+            expect(provisioned.value).toEqual({ status: 'adoption_required', workflowId: 'workflow-one', workspaceId, providerAccountId: projectId, railwayEnvironmentId });
+            expect(requests).toHaveLength(5);
             const mutations = requests.filter(({ query }) => query.includes('mutation'));
             expect(mutations).toHaveLength(1);
             expect(mutations[0]?.variables).toEqual({ input: { templateId: template.id, serializedConfig: template.serializedConfig,
@@ -1863,24 +1872,24 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(await invoke(list, {})).toMatchObject({
                 status: 'executed', value: { databases: [{ id: otherServiceId, name: 'Database' }, { id: serviceId, name: 'Database' }] },
             });
-            expect(requests).toHaveLength(11);
+            expect(requests).toHaveLength(9);
             const adopted = await invoke(link, { serviceId });
             expect(adopted).toMatchObject({ status: 'executed', value: {
-                engine: 'postgresql',
+                engine: 'postgres',
                 providerIdentity: { providerAccountId: projectId, providerResourceId: serviceId, providerEnvironment: railwayEnvironmentId },
                 providerEnvironment: { kind: 'native', selection: { projectId, environmentId: railwayEnvironmentId, serviceId } },
             } });
-            expect(requests).toHaveLength(17);
+            expect(requests).toHaveLength(14);
             expect(requests.at(-1)?.variables).toMatchObject({ serviceId, environmentId: railwayEnvironmentId });
             const acquiredBeforeForeign = acquisitions;
             expect(await invoke(link, { serviceId }, 'foreign-owner'))
                 .toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
-            expect(requests).toHaveLength(17);
+            expect(requests).toHaveLength(14);
             expect(acquisitions).toBe(acquiredBeforeForeign);
             inspectedEnvironment = 'other-environment';
             const adjacent = await invoke(link, { serviceId });
             expect(adjacent).toMatchObject({ status: 'failed', code: 'target_mismatch' });
-            expect(requests).toHaveLength(23);
+            expect(requests).toHaveLength(19);
             expect(JSON.stringify([provisioned, adopted, adjacent]).includes(token)).toBe(false);
             expect(JSON.stringify([provisioned, adopted, adjacent]).includes(vendorPrivateValue)).toBe(false);
 
@@ -1929,7 +1938,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                 throw new Error('Expected the Link carrier to retain provider facts');
             }
             expect(JSON.parse(storedContent.body)).toEqual(provider);
-            expect(requests).toHaveLength(23);
+            expect(requests).toHaveLength(19);
             expect(approvedIntentCount).toBe(1);
             expect(JSON.stringify(logs).includes(token)).toBe(false);
             expect(JSON.stringify(logs).includes(vendorPrivateValue)).toBe(false);
@@ -3613,6 +3622,9 @@ describe('buildTargetActionInvocationRegistry', () => {
             const context = { surface: 'cli' as const, authority: 'account_automation' as const };
             await expect(target.invoke({
                 pluginId: 'acme.alpha', localId: 'run', input: approved.input, surface: 'cli', requireCurrentIntent: true,
+                // The replay holds the saved approval, which counts for exactly the operands it was given for.
+                requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint: approved.subjectFingerprint === fingerprint
+                    ? fingerprint : 'another subject', artifactId: 'approval-external-cli-operands' }),
                 approvalContext: { ...context, hostReviewedChild: createHostReviewedChildPortV1({
                     actionId: 'action.invoke', input: { action: { pluginId: 'acme.alpha', localId: 'run' }, input: approved.input },
                     context, reviewAdmitted: true,
