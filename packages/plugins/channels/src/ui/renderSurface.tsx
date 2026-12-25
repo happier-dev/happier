@@ -3151,10 +3151,10 @@ function ConversationDetail(props: Readonly<{
 
       {/* A router's routes and threads already say where its mail goes. */}
       {isRouter ? null : (
-        <Row gap="small" align="center">
+        <ContentInset><Row gap="small" align="center">
           <Icon name="conversations" size="small" tone="muted" />
           <Text testID="channels-page-note" tone="secondary" value={conversationNote(binding, t)} />
-        </Row>
+        </Row></ContentInset>
       )}
 
       <ItemGroup
