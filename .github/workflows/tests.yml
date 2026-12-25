@@ -2541,6 +2541,8 @@ jobs:
 
       - name: Run unit tests
         # Some parts lost their hosted machine without a reason in the log, so it says what used the memory.
+        # A healthy part needs about an hour. One test process once hung for five and took the integration tests with it.
+        timeout-minutes: 120
         run: |
           (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB free, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,args= --sort=-rss | head -3 | cut -c1-160; done) &
           trap "kill $!" EXIT
@@ -2550,8 +2552,19 @@ jobs:
             pnpm --filter @happier-dev/cli run test:unit:vitest
           fi
 
+      - name: Install what the integration tests start
+        if: ${{ !cancelled() }}
+        working-directory: apps/cli
+        env:
+          HAPPIER_HOME_DIR: ${{ runner.temp }}/browser-home
+        run: |
+          sudo apt-get install -y acl
+          node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs -e "const { installChromiumForTesting } = await import('./src/packagedRuntime/installables/sourceAdapters/chromiumForTesting.ts'); const r = await installChromiumForTesting(); if (!r.ok) { console.error(JSON.stringify(r)); process.exit(1); } process.exit(0)"
+
       - name: Run integration tests
         if: ${{ !cancelled() }}
+        env:
+          HAPPIER_TEST_BROWSER_RUNTIME_HOME: ${{ runner.temp }}/browser-home
         run: |
           (while sleep 20; do free -m | awk 'NR==2{printf "[memory] %d MB free, ", $7} NR==3{print $3 " MB swapped"}'; ps -eo rss=,etimes=,args= --sort=-rss | head -3 | cut -c1-160; done) &
           trap "kill $!" EXIT
