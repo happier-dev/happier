@@ -2218,6 +2218,7 @@ describe('captured Account Action response decoding', () => {
         } });
         await installOwnCodexAccount(captured);
         await answerChangedReviewer(secret);
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
             randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
