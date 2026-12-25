@@ -23,7 +23,6 @@ import type { SessionTranscriptActionItem } from '@/api/session/sessionTranscrip
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
-import { hasRetainedPlatformDeploymentObservationForInput } from '@/deployments/pendingDeploy';
 import { requesterDeploymentHomeStop, resolveRequesterDeploymentPlacement, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1636,7 +1635,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
         && !context.externalActionExecutionAuthorization
         && (!ownsMachineRuntime
-          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
+          || isDeploymentReceiptObservationActionIdV1(actionId)
+            && !(await import('@/deployments/pendingDeploy')).hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
         && !isPluginActionExecutionDispatchId(actionId)
         && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine';
     const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,

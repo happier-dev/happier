@@ -52,7 +52,7 @@ import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCreden
 import { configuration } from '@/configuration';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
-import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, installedSignInCarriesAccount, readOlderSourceCredentials, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
