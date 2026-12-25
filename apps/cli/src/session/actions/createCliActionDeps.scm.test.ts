@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createScmCapabilities, sealEncryptedDataKeyEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
-import type { JsonValue } from '@happier-dev/protocol';
+import type { ApprovalRequest, JsonValue } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -27,7 +27,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { updateSettings } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createBareGitRemoteFixture, createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -35,7 +35,8 @@ import { ScmHostingRepositoryGetRequestV1Schema } from '@happier-dev/protocol/sc
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import { createTestGitScmBackendRegistry, createTestRpcManager } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createTestGitRpcManager, createTestGitScmBackendRegistry, createTestRpcManager, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { applyScmReviewedMarkIntent, ScmDiffSummaryResultClearResponseSchema, ScmReviewedMarkResponseSchema } from '@happier-dev/protocol';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
@@ -780,6 +781,56 @@ describe('exact-machine SCM Action targeting', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
     expect(invoked).toBe(false);
   });
+
+  it.each([
+    { does: 'commits', actionId: 'scm.commit.create', input: { message: 'Second', scope: { kind: 'all-pending' } }, sessionMachineId: 'machine' },
+    { does: 'pushes', actionId: 'scm.remote.push', input: { remote: 'origin', branch: 'contract/default' }, sessionMachineId: 'machine' },
+    { does: 'discards', actionId: 'scm.change.discard', input: { entries: [{ path: 'tracked.txt', kind: 'modified' }] }, sessionMachineId: 'machine' },
+    { does: 'refuses when the Session moved to another Machine', actionId: 'scm.commit.create',
+      input: { message: 'Second', scope: { kind: 'all-pending' } }, sessionMachineId: 'other-machine' },
+  ] as const)('runs an approved request that names no folder in the folder of its Session: $does', async ({ does, actionId, input, sessionMachineId }) => runWithScmAccountScope('owner', async () => {
+    const { rootPath, trackedPath } = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-approved-session-' });
+    const { remotePath } = createBareGitRemoteFixture('scm-approved-remote-');
+    try {
+      runGit(rootPath, ['remote', 'add', 'origin', remotePath]);
+      await writeFile(join(rootPath, trackedPath), 'after\n');
+      const sessionId = 'c111111111111111111111111';
+      let currentMachineId = 'machine';
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes(`/sessions/${sessionId}`)
+        ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', machineId: currentMachineId,
+          metadata: JSON.stringify({ path: rootPath, machineId: currentMachineId }), share: null }) }
+        : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }));
+      const git = createTestGitRpcManager({ workingDirectory: rootPath, machineId: 'machine' });
+      // A discard goes to the Machine through the Home, which checks the Session.
+      vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(({ method, request: sent, authorization }) => git.call(method, sent, authorization));
+      const token = 'scm-owner-token';
+      let request: ApprovalRequest | null = null;
+      const executor = createActionExecutor({
+        ...createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+          machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, payload) => git.call(method, payload) } }),
+        actionAutomations: createEmptyActionAutomationPort(),
+        // The Home that keeps the request, and what the App knows of the Session when it asks.
+        approvalsCreate: async args => { request = args.request; return { artifactId: 'question' }; },
+        approvalsGet: async () => request,
+        approvalsUpdate: async args => { request = args.request; return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        prepareApprovalExecutionOriginContext: async () => ({ serverIdentityId: 'srv_home', defaultSessionMachineId: 'machine' }),
+      });
+      const asked = await executor.execute(actionId, input, { surface: 'voice', authority: 'account_automation', serverId: configuration.activeServerId,
+        runtimeAccountId: 'owner', voiceActionTransport: 'mounted_client', defaultSessionId: sessionId, actionRequestId: 'spoken' });
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+
+      currentMachineId = sessionMachineId;
+      await executor.execute('approval.request.decide', { artifactId: 'question', decision: 'approve' }, { surface: 'voice', authority: 'present_user',
+        serverId: configuration.activeServerId, serverIdentityId: 'srv_home', runtimeAccountId: 'owner', actionCaller: { kind: 'host' }, actionRequestId: 'yes' });
+      const refused = does.startsWith('refuses');
+      expect(request, JSON.stringify(request)).toMatchObject(refused ? { status: 'failed', execution: { errorCode: 'scm_action_session_not_local' } }
+        : { status: 'executed', execution: { result: { success: true } } });
+      expect(runGit(rootPath, ['log', '-1', '--format=%s'])).toBe(does === 'commits' ? 'Second' : 'initial');
+      expect(runGit(rootPath, ['status', '--porcelain'])).toBe(does === 'commits' || does === 'discards' ? '' : 'M tracked.txt');
+      expect(runGit(remotePath, ['branch', '--format=%(refname:short)'])).toBe(does === 'pushes' ? 'contract/default' : '');
+    } finally { for (const path of [rootPath, remotePath]) await rm(path, { recursive: true, force: true }); }
+  }));
 
   it('capability-negotiates advanced mutation options at the exact selected target before dispatch', async () => {
     const cases = [

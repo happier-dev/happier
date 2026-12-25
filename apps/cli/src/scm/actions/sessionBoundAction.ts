@@ -468,8 +468,11 @@ export function createSessionBoundScmAction(
           ? { prepare: params.machineActionDirectTargetTransport.prepareRequesterCredentials } : {}),
       }, materialize);
     }
-    if (context.externalActionTarget?.kind === 'machine') {
-      return await executeMachineScmAction(normalizeStringValue(context.externalActionTarget.machineId), inputRecord);
+    // An approved request says which Machine its Session is on. Without a folder of its own it still means the Session's.
+    const inSessionFolder = context.defaultSessionId && target?.kind === 'machine' && !machineInventory && !workspace
+      && !target.project && inputRecord.cwd === undefined && actionId !== 'scm.repository.clone';
+    if (target?.kind === 'machine' && !inSessionFolder) {
+      return await executeMachineScmAction(normalizeStringValue(target.machineId), inputRecord);
     }
     if (!params.credentials) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -511,7 +514,7 @@ export function createSessionBoundScmAction(
         }) ?? persistedWorkingDirectory
       : persistedWorkingDirectory;
     const boundMachineId = sessionId === params.sessionId ? normalizeStringValue(params.rawSession?.machineId) : null;
-    const expectedMachineIds = [boundMachineId, normalizeStringValue(context.defaultSessionMachineId),
+    const expectedMachineIds = [boundMachineId, targetMachineId, normalizeStringValue(context.defaultSessionMachineId),
       normalizeStringValue(context.executionRunTargetMachineId)];
     if (expectedMachineIds.some(id => id && sessionMachineId !== id)) {
       return { ok: false, errorCode: 'scm_action_session_not_local', error: 'scm_action_session_not_local' };

@@ -100,7 +100,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         // The Machine took the start and nothing says yet whether the Session is there.
         sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }),
         scmActionExecute: async ({ actionId, input, context }) => {
-            expect(context.defaultSessionId).toBe(SESSION);
+            // All the real Machine gets: its own name and the Session. That it finds the folder with these is shown in the CLI's createCliActionDeps.scm.test.ts.
+            expect(context).toMatchObject({ defaultSessionId: SESSION, externalActionTarget: { kind: 'machine', machineId: MACHINE } });
             return createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
         },
     }));
