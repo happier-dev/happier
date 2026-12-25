@@ -8,6 +8,7 @@ import { SessionTerminalTrustNotice } from '@/components/sessions/terminal/strip
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useTerminalApprovalOpener } from '@/components/terminal/embedded/useTerminalApprovalOpener';
+import { SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -85,15 +86,18 @@ const MachineTerminalModal = React.memo(function MachineTerminalModal(
       {controller.personShell ? <View style={styles.authority}>
         <SessionTerminalTrustNotice testID="machine-terminal-authority" notice={describePersonTerminalAuthority(controller.personShell)} />
       </View> : null}
-      <EmbeddedTerminalPane
-        title={describeMachineTerminalTitle(props.machineName)}
-        controller={{ ...controller, onOpenApproval }}
-        terminalRef={terminalRef}
-        chrome="none"
-        machineName={props.machineName}
-        testIdPrefix="machine-terminal"
-        nativeSurfaceKey={terminalKey}
-      />
+      {/* The terminal fills the card from edge to edge, so its state line keeps its own inset box. */}
+      <SurfaceFreshnessOnSheetProvider onSheet={false}>
+        <EmbeddedTerminalPane
+          title={describeMachineTerminalTitle(props.machineName)}
+          controller={{ ...controller, onOpenApproval }}
+          terminalRef={terminalRef}
+          chrome="none"
+          machineName={props.machineName}
+          testIdPrefix="machine-terminal"
+          nativeSurfaceKey={terminalKey}
+        />
+      </SurfaceFreshnessOnSheetProvider>
     </View>
   );
 });
