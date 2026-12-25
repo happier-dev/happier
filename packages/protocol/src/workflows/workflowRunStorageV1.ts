@@ -1,6 +1,7 @@
 import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import type { WorkflowRunSummariesRequestV1 } from './actionsV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -84,10 +85,14 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
     | 'discussion.canvas.create'
-    | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'summaries' | 'recovery.list'
+    | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
     | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
+}> | Readonly<Record<string, unknown> & {
+  operation: 'summaries';
+  request: WorkflowRunSummariesRequestV1;
+  pageByteLimit: number;
 }> | Readonly<Record<string, unknown> & {
   runId: string;
   parentAttempt: number;

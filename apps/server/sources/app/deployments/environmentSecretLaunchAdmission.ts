@@ -181,7 +181,9 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
             environmentId: loaded.row.id, machineId: input.machineId, installationId: input.installationId,
         });
         if (!admittedManagedBackup) return { ok: true, grants };
-        const captures = readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions);
+        const captures = readDeploymentBindingSavedSecretRevisionsV1(
+            'referencedSavedSecretRevisions' in loaded.row ? loaded.row.referencedSavedSecretRevisions : undefined,
+        );
         const linkCaptures = captures?.filter(capture => capture.requiredBindings?.some(binding =>
             binding.purpose === 'dataRole' && 'targetLinkId' in binding && binding.targetLinkId === input.targetLinkId));
         return { ok: true, grants: grants.filter(grant => grant.kind === 'secret' && linkCaptures?.some(capture =>

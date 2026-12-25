@@ -164,8 +164,8 @@ async function listHomeDiscussions(input: unknown, request: FastifyRequest): Pro
     }) };
 }
 
-function deploymentReadResult(
-    result: { ok: true } | { ok: false; error: string; errorCode?: string },
+function deploymentReadResult<Result extends { ok: true } | { ok: false; error: string; errorCode?: string }>(
+    result: Result,
 ): ActionExecuteResult {
     if (result.ok) return { ok: true, result };
     const errorCode = result.errorCode ?? result.error;

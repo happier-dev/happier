@@ -83,7 +83,7 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
     if (envelope.v === 1) {
         const root = DeploymentPrepareInputV1Schema.safeParse(envelope.input);
         const spawn = SessionSpawnNewActionInputV2Schema.safeParse(sourceExecution.params);
-        if (!root.success || root.data.sessionRef !== undefined || !spawn.success || !spawn.data.executionTarget
+        if (!root.success || root.data.sessionRef !== undefined || !spawn.success || !('executionTarget' in spawn.data) || !spawn.data.executionTarget
             || spawn.data.executionTarget.machineId !== binding.machineId
             || spawn.data.executionTarget.serverId !== root.data.workspace.serverId
             || !sameStrictJsonValue(sourceExecution.params, materializeSessionCreationActionInput('session.spawn_new',
