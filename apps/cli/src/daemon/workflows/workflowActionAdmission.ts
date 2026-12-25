@@ -138,6 +138,7 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   const { source, frozenChildrenSavedBy } = accepted;
   if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
   const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
+    : source.kind === 'automation' ? source.inlineSavedBy
     : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
   const children = sourceKey === '$root' ? [] : frozenChildrenSavedBy === undefined ? [null] : Object.values(frozenChildrenSavedBy);
   return isWorkflowVersionOfOwnerV1([...(savedBy === undefined && !by ? [] : [savedBy]), ...children], ownerAccountId, by);

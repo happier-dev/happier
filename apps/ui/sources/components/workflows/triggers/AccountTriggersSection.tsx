@@ -568,7 +568,7 @@ function AccountTriggerPopover(props: Readonly<{
                     expectedRevision,
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
-                        ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
+                        ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
                             workflowTarget: _workflowTarget, presetTarget: _presetTarget,

@@ -12104,7 +12104,8 @@ plugin wasn't there to say, asks at Run start (`outside_start`). Nobody chose th
 step's or Workflow's own profile counts instead, also one an Agent saved in a Workflow the
 trigger points at by reference. When such a Run starts a Session under a step's or
 Workflow's profile, nothing asks if the Run's owner saved that version themselves; one their
-Agent or another person saved asks first (`approvalProfileChange` in `workflowActionContext.ts`). The choice is for the work its Run starts; a Session that
+Agent or another person saved asks first (`approvalProfileChange` in `workflowActionContext.ts`). Steps written straight
+into a trigger have no saved Workflow, so the trigger notes who wrote them (`inlineSavedBy`); one saved without that note asks. The choice is for the work its Run starts; a Session that
 already existed keeps its own profile. A check the Home runs itself (`isHomeMonitorEventV1`) has only fixed
 values and never asks. Repeating a Run keeps what was chosen for its trigger; for steps
 an Agent brings along, only a choice to ask is kept.

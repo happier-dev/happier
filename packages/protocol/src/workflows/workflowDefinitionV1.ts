@@ -345,6 +345,8 @@ const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObj
   definitionId: zMini.optional(WorkflowDefinitionIdV1Schema),
   revision: z.optional(WorkflowArtifactRevisionV1Schema),
   savedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
+  /** Who wrote the steps straight into the trigger; there is no saved Workflow then. */
+  inlineSavedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema),
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({

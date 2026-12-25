@@ -1282,6 +1282,33 @@ it.each([
   else expect(opened).toHaveProperty('reachesOthers', reachesOthers);
 });
 
+it('notes who wrote the steps straight into a trigger, and keeps it while only something else changes', async () => {
+  const f = fixture();
+  const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner', serverId: 'home' };
+  // The App makes this save for an Agent, so the caller has only its authority.
+  const agent: ActionExecutorContext = { ...person, authority: 'account_automation' };
+  const steps = (text: string) => ({ kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ ...definition,
+    defaults: { ...definition.defaults, approvalProfileId: 'builtin:full-trust' },
+    blocks: [{ kind: 'step', id: 'prompt', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }) });
+  const added = await f.actions.add({ target: steps('Mine'), project, trigger }, person);
+  const wrote = () => f.actions.list({ automationId: added.set.automationId }).then(({ sets }) => sets[0]!.context);
+  const edit = async (patch: WorkflowTriggerUpdateRequestV1['patch'], by: ActionExecutorContext) => {
+    const { sets } = await f.actions.list({ automationId: added.set.automationId });
+    await f.actions.update({ automationId: added.set.automationId, triggerId: added.triggerId, expectedRevision: sets[0]!.revision, patch }, by);
+  };
+  const own = { kind: 'person', accountId: 'owner' };
+  expect(await wrote()).toMatchObject({ inlineSavedBy: own });
+  await edit({ trigger: { kind: 'schedule', schedule: { ...trigger.schedule, everyMs: 7_200_000 } } }, agent);
+  await edit({ target: steps('Mine') }, agent);
+  expect(await wrote()).toMatchObject({ inlineSavedBy: own });
+  await edit({ target: steps('Changed by the Agent') }, agent);
+  expect(await wrote()).toMatchObject({ inlineSavedBy: { kind: 'agent', accountId: 'owner' } });
+  // The person saves what they see, so it is theirs from then on.
+  await edit({ target: steps('Changed by the Agent') }, person);
+  expect(await wrote()).toMatchObject({ inlineSavedBy: own });
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ target: steps('Mine'), project, trigger, inlineSavedBy: own }).success).toBe(false);
+});
+
 function fixture(savedDefinition = definition) {
   // These operations are the persistent/network Automation boundary; all Action semantics and validation run real.
   const rows = new Map<string, AutomationDefinitionDetail>();

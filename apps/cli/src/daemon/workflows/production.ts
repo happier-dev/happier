@@ -2867,7 +2867,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             source: source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
               : { kind: 'automation', automationId: claim.automationId,
                 ...(source.kind === 'saved' ? { definitionId: source.definitionId, revision: source.revision,
-                  savedBy: source.savedBy ?? null } : {}) },
+                  savedBy: source.savedBy ?? null }
+                  : storedDefinition.data.inlineSavedBy ? { inlineSavedBy: storedDefinition.data.inlineSavedBy } : {}) },
             ...(runMetadata ? { metadata: runMetadata } : {}),
             // This Account owns the admitted trigger occurrence. Retain its
             // requester for contained approvals, independently of saved consent

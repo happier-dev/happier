@@ -95,6 +95,12 @@ describe('retained Workflow authority at local Action execution', () => {
       expect(asks({ workflowApprovalProfileSource: 'trigger' })).toBe(true);
       expect(asks({ source: { kind: 'automation', automationId: 'inline' } })).toBe(true);
     });
+    it('is the person’s own choice in steps they wrote straight into the trigger', () => {
+      const wrote = (inlineSavedBy: typeof own | typeof agent) => ({ source: { kind: 'automation' as const, automationId: 'inline', inlineSavedBy } });
+      expect(asks(wrote(own))).toBe(false);
+      expect(asks(wrote(agent))).toBe(true);
+      expect(asks(wrote(other))).toBe(true);
+    });
   });
   it('keeps the original restricted PAT grant effective after accepted-context serialization', async () => {
     const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,

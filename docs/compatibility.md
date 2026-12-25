@@ -20777,6 +20777,11 @@ inside it in the optional `frozenChildrenSavedBy` field. A Run accepted before
 the field keeps the default question for the steps of its nested Workflows.
 Strict readers from earlier development builds reject a snapshot that has it.
 
+A trigger whose steps were written straight into it notes who wrote them in the optional
+`inlineSavedBy` field of its private context, and its Runs keep it in `source`. A trigger
+saved before the field asks about an approval profile in its steps until the person saves
+it again. Strict readers from earlier development builds reject both.
+
 ## Experimental models without a confirmation (unreleased 0.3)
 
 `providers.models.experimental.confirm`, its machine request arm

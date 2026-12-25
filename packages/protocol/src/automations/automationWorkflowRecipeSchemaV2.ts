@@ -10,6 +10,7 @@ import {
   WorkflowResolvedInputsV1Schema,
   WorkflowRunExecutionTargetV1Schema,
   WorkflowMaterializedLeafV1Schema,
+  WorkflowDefinitionSavedByV1Schema,
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
 import { ArmedWorkflowVersionsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
@@ -157,6 +158,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     sessionPlacement: z.optional(z.union([SessionPlacementSelectionV1Schema, WorkflowPoolPlacementV1Schema])),
   })),
   inlineDefinition: zMini.optional(WorkflowDefinitionV1Schema),
+  /** Host-noted: who wrote `inlineDefinition`. A saved Workflow keeps this itself. */
+  inlineSavedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema),
   /** Named target selected when this Trigger was saved. Catalog entries have no Artifact owner. */
   workflowTarget: z.optional(z.strictObject({
     workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,

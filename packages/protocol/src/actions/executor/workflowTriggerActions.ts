@@ -101,6 +101,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionGoalRolePolicyDecisionV1Schema, type SessionExecutionRunRolePolicyRequestV1, type SessionGoalGetRequestV1, type SessionGoalRolePolicyDecisionV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { projectWorkflowActorConsentWorkspace, readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps, readWorkflowTriggerRoleRefusal,
   type WorkflowActorConsentPlacement } from './workflowTriggerConsent.js';
 import { readActionAutomationExecutionMachineV1 } from './actionSettlement.js';
@@ -1056,7 +1057,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return source;
   };
-  const triggerContext = (input: Partial<Omit<WorkflowTriggerContextV1, 'workspace' | 'inlineDefinition'>>, target: TriggerTargetV1,
+  /** The steps of a trigger without a saved Workflow, and who wrote them. An Agent's save that leaves them as they were changes neither. */
+  const inlineSteps = (target: TriggerTargetV1, caller?: Caller, saved?: WorkflowTriggerContextV1): Pick<WorkflowTriggerContextV1, 'inlineDefinition' | 'inlineSavedBy'> => {
+    if (target.kind !== 'inline') return {};
+    const writer = artifactSavedByFromActionContextV1(caller);
+    const inlineSavedBy = writer?.kind !== 'person' && sameStrictJsonValue(saved?.inlineDefinition, target.definition) ? saved?.inlineSavedBy : writer;
+    return { inlineDefinition: target.definition, ...(inlineSavedBy ? { inlineSavedBy } : {}) };
+  };
+  const triggerContext = (input: Partial<Omit<WorkflowTriggerContextV1, 'workspace' | 'inlineDefinition' | 'inlineSavedBy'>>, target: TriggerTargetV1,
     targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller) => {
     const { machineId: _machineId, ...workspace } = targetProject ?? {};
     const approvalProfileId = input.approvalProfileId === undefined && caller?.approvalProfileId === undefined
@@ -1070,7 +1078,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
       ...(input.onComplete === undefined ? {} : { onComplete: input.onComplete }),
       ...(input.deploymentPreview === undefined ? {} : { deploymentPreview: input.deploymentPreview }),
-      ...(target.kind === 'inline' ? { inlineDefinition: target.definition } : {}) });
+      ...inlineSteps(target, caller) });
   };
   const withoutTriggerApprovals = (context: WorkflowTriggerContextV1) => {
     delete context.actionApprovals;
@@ -2443,11 +2451,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? undefined : project(row, current.context));
       const targetProject = scope || !selectedProject ? selectedProject : resolveWorkflowProjectTargetMachineV1(selectedProject);
       const { machineId: _machineId, ...workspace } = targetProject ?? {};
-      const { inlineDefinition: _inlineDefinition, ...previous } = current.context;
+      const { inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, ...previous } = current.context;
       const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...previous, ...contextPatch, ...(targetProject && { workspace }),
         ...(approvalProfileChoice === undefined ? {} : { approvalProfileId: approvalProfileChoice, approvalProfileChosen: true }),
         ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }),
-        ...(target.kind === 'inline' ? { inlineDefinition: target.definition } : {}) });
+        ...inlineSteps(target, nextTarget ? caller : undefined, current.context) });
       const projectChanged = nextProject !== undefined && (reviewedProject === undefined
         || createCanonicalJsonSigningInput(reviewedProject) !== createCanonicalJsonSigningInput(targetProject));
       if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || projectChanged || deployment !== undefined) withoutTriggerApprovals(context);
