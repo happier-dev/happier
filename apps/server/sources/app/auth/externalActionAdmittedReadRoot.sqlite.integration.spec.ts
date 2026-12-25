@@ -267,7 +267,8 @@ describe('admitted read-root requester reads', () => {
 
             // An Agent reads a Review with the same declared request as the App, its sealed record or header included.
             const reviewId = 'review-1';
-            for (const include of [{}, { includeContentArtifact: true }, { includeHeaderArtifact: true }] as const) {
+            const includes: readonly Readonly<Record<string, true>>[] = [{}, { includeContentArtifact: true }, { includeHeaderArtifact: true }];
+            for (const include of includes) {
                 const input = { reviewId, ...include };
                 const request = bindHomeDomainActionHttpRequestV1('review.get', input);
                 const query = Object.fromEntries(new URL(request.path, 'http://home').searchParams);

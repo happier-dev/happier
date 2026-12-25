@@ -51,7 +51,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
             const input = { actorAccountId: actor.id, teamId: team.id };
             if (operation === 'archive') return archiveTeamInTx(tx, input);
             if (operation === 'restore') return restoreTeamInTx(tx, input);
-            return setTeamPolicyInTx(tx, { ...input, previousAuthenticationPolicy: { status: 'repair_required' }, authenticationPolicy: null });
+            return setTeamPolicyInTx(tx, { ...input, previousAuthenticationPolicy: { v: 1, status: 'repair_required' }, authenticationPolicy: null });
         }, { isolationLevel: 'ReadCommitted' });
         let mutationOutcome: Promise<PromiseSettledResult<Awaited<ReturnType<typeof mutate>>>[]> | undefined;
         const holderOutcome = Promise.allSettled([inTx(async tx => {

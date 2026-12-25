@@ -142,6 +142,7 @@ describe("server peer mediation observability", () => {
 
     it("records a stream whose id is longer than a log entry may carry", async () => {
         const events = await loadEventsModule();
+        if (!events) throw new Error("Expected the events module");
         const record = (streamId: string) => events.createPeerMediationFlowEvent({
             accountId: "account_1", machineId: "machine_1", flowKind: "live_stream", flowId: streamId, kind: "stream.frame", nowMs: 1000,
         }).flow.streamId;

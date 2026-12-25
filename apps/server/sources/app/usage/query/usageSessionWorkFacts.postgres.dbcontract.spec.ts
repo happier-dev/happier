@@ -47,7 +47,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('s
             await db.sessionMessage.createMany({ data: sessions.map(session => ({ sessionId: session.id,
                 seq: 1, messageRole: 'user', content: { t: 'encrypted', c: ciphertext('message') } })) });
             const requested = sessions;
-            const requestedIds = new Set(requested.map(session => session.id));
+            const requestedIds = new Set<string>(requested.map(session => session.id));
             // A read names its Sessions in a model filter or in the parameters of one raw statement.
             const readRequestedIds = (value: unknown): string[] => typeof value === 'string'
                 ? (requestedIds.has(value) ? [value] : value.match(/[0-9a-f]{8}-[0-9a-f-]{27}/gu)?.filter(id => requestedIds.has(id)) ?? [])

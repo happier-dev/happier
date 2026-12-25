@@ -245,12 +245,12 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             expect((await db.automation.findUniqueOrThrow({ where: { id: automationId } })).templateVersion).toBe(1);
             expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope).toBe(sourceDefinition);
         }
-        const result = await inTx(tx => writer === "migration"
-            ? migrateAutomationAccountEncryptionInTx({ tx, accountId: account.id, toMode: "e2ee", directive: {
+        const result = await inTx(async tx => writer === "migration"
+            ? await migrateAutomationAccountEncryptionInTx({ tx, accountId: account.id, toMode: "e2ee", directive: {
                 action: "migrate", runs: [], templates: [{ automationId, expectedTemplateVersion: 1,
                     templateCiphertext: targetRecipe.serialized, triggerDefinitionEnvelopes: targetDefinitions }],
             } })
-            : applyAutomationAccountEncryptionTransitionStageInTx({ tx, accountId: account.id, fromMode: "plain", toMode: "e2ee", items: [stageItem] }));
+            : await applyAutomationAccountEncryptionTransitionStageInTx({ tx, accountId: account.id, fromMode: "plain", toMode: "e2ee", items: [stageItem] }));
         expect(result).toEqual({ status: "applied" });
         expect(await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: {
             templateVersion: true, templateCiphertext: true,

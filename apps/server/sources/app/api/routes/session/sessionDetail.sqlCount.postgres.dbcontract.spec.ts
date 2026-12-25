@@ -215,13 +215,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
     function afterCapture(capture: 'statement' | 'transaction', change: () => Promise<void>): void {
         const { $transaction, $queryRawUnsafe } = db;
         let captured = false;
-        const observe = { async apply(target: (...args: never[]) => unknown, receiver: unknown, args: unknown[]) {
+        const observed = <T extends (...args: never[]) => unknown>(call: T): T => new Proxy(call, { async apply(target, receiver, args) {
             const result: unknown = await Reflect.apply(target, receiver, args);
             if (!captured) { captured = true; await change(); }
             return result;
-        } };
-        if (capture === 'transaction') db.$transaction = new Proxy($transaction, observe);
-        else db.$queryRawUnsafe = new Proxy($queryRawUnsafe, observe);
+        } });
+        if (capture === 'transaction') db.$transaction = observed($transaction);
+        else db.$queryRawUnsafe = observed($queryRawUnsafe);
         restoreCapture = () => {
             db.$transaction = $transaction;
             db.$queryRawUnsafe = $queryRawUnsafe;

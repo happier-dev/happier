@@ -162,11 +162,11 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Session child p
         const { v: _ownerVersion, ...held } = await sealSessionGrantEnvelopeFixture(owner.id, tweetnacl.randomBytes(32));
         await db.sessionDataKeyEnvelope.create({ data: {
             sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey: Buffer.from(held.encryptedDataKey, "base64"),
-            recipientContentPublicKeyFingerprint: held.recipientContentPublicKeyFingerprint ?? null,
+            recipientContentPublicKeyFingerprint: "recipientContentPublicKeyFingerprint" in held ? held.recipientContentPublicKeyFingerprint : null,
         } });
         await db.sessionDataKeyEnvelope.create({ data: {
             sessionId: session.id, recipientAccountId: recipient.id, encryptedDataKey: Buffer.from(previous.encryptedDataKey, "base64"),
-            recipientContentPublicKeyFingerprint: previous.recipientContentPublicKeyFingerprint ?? null,
+            recipientContentPublicKeyFingerprint: "recipientContentPublicKeyFingerprint" in previous ? previous.recipientContentPublicKeyFingerprint : null,
         } });
         try {
             const result = await whileSessionParentIsHeld({

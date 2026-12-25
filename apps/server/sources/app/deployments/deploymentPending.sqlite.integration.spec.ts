@@ -733,6 +733,7 @@ describe('protected deployment pending storage', () => {
         const environment = createDeploymentEnvironmentV1();
         const receipt = createDeploymentV1();
         if (environment.content.t !== 'plain' || receipt.content.t !== 'plain') throw new Error('Expected public plain fixtures');
+        const receiptContent = receipt.content.v;
         const definition = await content(owner!.id, 'deployment-environment.v1', environment.content.v);
         const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner!.id, { ...definition, serverId,
             projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction', purpose: 'standard',
@@ -785,8 +786,8 @@ describe('protected deployment pending storage', () => {
             const actionOperationId = repeated?.actionOperationId ?? crypto.randomUUID();
             const input: DeploymentDeployAdmissionInputV1 = { serverId, environmentId, expectedRevision: await revision(),
                 targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey, actionOperationId,
-                ...await content(accountId, 'deployment-receipt.v1', receipt.content.v),
-                ...(wait ? { whenBusy: 'supersede', pendingDeploy: { t: 'plain', v: { sourceIntent: receipt.content.v.sourceIntent,
+                ...await content(accountId, 'deployment-receipt.v1', receiptContent),
+                ...(wait ? { whenBusy: 'supersede', pendingDeploy: { t: 'plain', v: { sourceIntent: receiptContent.sourceIntent,
                     requestKey, targetLinkId: link.id, actionOperationId } } } : {}) };
             const result = await inTx(tx => createDeploymentInTx(tx, accountId, input, 'deploy', {}, binding(accountId, 'deployments.deploy', push?.runId)));
             return { result, actionOperationId, requestKey, push };

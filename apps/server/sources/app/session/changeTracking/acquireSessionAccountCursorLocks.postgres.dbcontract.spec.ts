@@ -466,9 +466,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             } });
             await db.automationTrigger.create({ data: {
                 automationId: automation.id, kind: "sessionLifecycle", definitionEnvelope: "{}",
-                subjectKind: "session", subjectKey: automationSubjectKeyV1({ kind: "session",
-                    serverId: await getOrCreateServerIdentityId(), sessionId: source.id }),
                 ...encodeAutomationSessionLifecycleConfiguration({
+                    subjectKind: "session", subjectKey: automationSubjectKeyV1({ kind: "session",
+                        serverId: await getOrCreateServerIdentityId(), sessionId: source.id }),
                     kind: "sessionLifecycle", sourceSessionId: source.id,
                     events: ["sessionArchived"], policy: { kind: "everyMatch" },
                 }),

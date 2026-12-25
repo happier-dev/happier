@@ -16,6 +16,7 @@ import {
     resolveProviderManagedRuntimeDeclarationV1,
     type PluginEnginesV2,
 } from '@happier-dev/protocol';
+import { ProviderManagedRuntimeSnapshotV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import type {
     ManagedServiceHandle,
     ManagedServiceSpec,
@@ -261,12 +262,12 @@ async function prepareProviderSupervisionFixture(input: Readonly<{
             pluginId: manifest.id,
             localId: provider.id,
         },
-        managedRuntime: {
+        managedRuntime: ProviderManagedRuntimeSnapshotV1Schema.parse({
             ...ProviderManagedRuntimeDeclarationV1Schema.parse(provider.managedRuntime),
             // The runtime's snapshot carries the Provider's own account purposes.
             connectedAccounts: provider.connectedAccounts,
             requestAuthUses: provider.requestAuthUses,
-        },
+        }),
     });
     const executable = {
         kind: 'packaged-runtime-binary' as const,
@@ -418,12 +419,12 @@ async function prepareOllamaProviderSupervisionFixture() {
             pluginId: OLLAMA_PLUGIN_MANIFEST.id,
             localId: provider.id,
         },
-        managedRuntime: {
+        managedRuntime: ProviderManagedRuntimeSnapshotV1Schema.parse({
             ...ProviderManagedRuntimeDeclarationV1Schema.parse(provider.managedRuntime),
             // The runtime's snapshot carries the Provider's own account purposes.
             connectedAccounts: provider.connectedAccounts,
             requestAuthUses: provider.requestAuthUses,
-        },
+        }),
     });
     let managedSpec: ManagedServiceSpec | null = null;
     const service: ManagedServiceHandle = {

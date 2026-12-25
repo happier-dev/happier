@@ -303,11 +303,11 @@ describe('hosted web plugin host API adapter', () => {
             }));
             async function execute(action: 'artifact.get', input: ArtifactActionInputV1<'artifact.get'>): Promise<unknown>;
             async function execute(action: 'artifact.update', input: ArtifactActionInputV1<'artifact.update'>): Promise<unknown>;
-            async function execute(action: string, input: PluginUiJsonValueV1) {
+            async function execute(action: string, input: unknown) {
                 await negotiated;
                 const message = await send({ ...createEnvelope('hostApi', {
                     wireVersion: 1, kind: 'request', identity: canonicalIdentity, requestId: `action-${sequence}`,
-                    method: 'executeAction', payload: { action, input },
+                    method: 'executeAction', payload: { action, input: projectNativeJsonValueForTransport(input) },
                 }), sequence: ++sequence });
                 const outcome = PluginUiHostApiWireEnvelopeV1Schema.parse(message.payload);
                 if (outcome.kind === 'error') {
@@ -1669,7 +1669,7 @@ describe('hosted web plugin host API adapter', () => {
                 if (request.method === 'selectActionInput') return selectedResult;
                 if (request.method === 'watchResource') {
                     sourceWatches.push(options);
-                    return request.payload;
+                    return request.payload ?? null;
                 }
                 if (request.method !== 'openNewSession') throw new Error('unexpected_request');
                 openDispatches += 1;
