@@ -2008,6 +2008,7 @@ const enApprovals = {
   cancelRequest: "Cancel request",
   deliveryAskingSessionUnavailable: "Couldn’t reach the Session that asked. It may be archived or deleted.",
   approvedNotStarted: "It was approved but hasn’t started yet.",
+  executorComputerDeleted: 'The computer for this request was deleted, so it can’t run.',
   answerUnsure: "Not sure the agent got the answer",
   answerUnsureHint: "It may have arrived. Check the conversation before you send again.",
   runsInApprovingApp: "This runs in the app that approved it. If that app was closed, no result will show here, but the action may have taken effect.",

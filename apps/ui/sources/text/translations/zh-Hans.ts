@@ -3140,6 +3140,7 @@ export const zhHans: TranslationStructure = {
     cancelRequest: "取消请求",
     deliveryAskingSessionUnavailable: "无法连接到发起请求的会话。它可能已归档或删除。",
     approvedNotStarted: "已批准，但尚未开始。",
+    executorComputerDeleted: '用于此请求的电脑已删除，因此无法执行。',
     answerUnsure: "不确定代理是否收到了答复",
     answerUnsureHint: "可能已送达。再次发送前，请先查看对话。",
     runsInApprovingApp: "它在批准它的应用中运行。如果该应用已关闭，这里不会显示结果，但操作可能已经生效。",

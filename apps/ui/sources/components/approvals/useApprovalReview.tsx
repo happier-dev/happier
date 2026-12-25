@@ -15,7 +15,7 @@ import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictRes
 
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
-import { canStartApprovedRequest, runsInApprovingApp } from './approvalLeftBehind';
+import { canStartApprovedRequest, runsInApprovingApp, useApprovalExecutorComputer } from './approvalLeftBehind';
 import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
@@ -348,7 +348,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       )
     : approvalServerId;
   const decidingHere = useApprovalsDecidingHere().has(artifact?.id ?? props.artifactId);
-  const approvedRun = (parsed?.kind === 'built_in' || parsed?.kind === 'target') && canStartApprovedRequest(parsed.request);
+  const executorRequest = parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null;
+  const computerNotice = useApprovalExecutorComputer(executorRequest, artifact?.id ?? props.artifactId);
+  const computerDeleted = computerNotice?.kind === 'deleted';
+  const approvedRun = executorRequest !== null && canStartApprovedRequest(executorRequest, computerNotice);
   const approvalRouteUnavailable = Boolean(parsed && (approvedRun || parsed.request.status === 'open') && (homeUnavailable
     || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request))));
   const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);
@@ -518,7 +521,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
-      if (decision === 'approve' && !triggerConsent && (approvalWithheld || secretPrompt || proposal?.approveWithheld)) return;
+      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || secretPrompt || proposal?.approveWithheld))) return;
 
       // Only an answer the Home accepted is recorded. A decision that ends without one (its public link was not
       // confirmed) leaves the request open to answer again.
@@ -603,7 +606,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -718,7 +721,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
   const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
   const requestNotice = Boolean(settledStatement || runningStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
-    || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
+    || computerNotice || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
   const previewShown = parsed.kind === 'built_in' && Boolean(previewSummary) && !deploymentDecision && !computerAction;
   // A request with nothing else to say reads its status as one header fact, not a section of one row, while it waits and
   // after it settles, so Executed or Declined replaces Pending in place (DESIGN-ACCEPT-7 NF-24). A settled request whose
@@ -759,7 +762,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         // One failure statement: why it failed (or, for an unknown outcome, what to do) is the Status row's own line,
         // before where its result went. A before check's refusal says its reason in the checks block, once
         // (lab wait-v-arefused); the page title already names what failed, so no "Couldn't finish" row repeats it.
-        subtitle={failureStatement ?? settingsRestoreConflict ?? settledStatement ?? runningStatement}
+        subtitle={computerNotice?.text ?? failureStatement ?? settingsRestoreConflict ?? settledStatement ?? runningStatement}
         subtitleLines={0}
         // A failed request reads in the failure role; every other status stays quiet.
         detailStyle={displayStatus === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}
@@ -794,7 +797,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           lines={failureTechnicalDetails}
         />
       ) : null}
-      {cannotRun && parsed.request.status === 'open' ? (
+      {cannotRun && !computerDeleted && parsed.request.status === 'open' ? (
         <Item
           testID="approvals.cannot-run"
           title={t('approvals.cannotRunTitle')}
@@ -847,7 +850,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       note={!consent && !checking && approveDisabled && !subjectResolving ? approveWithheldReason : null}
       noteTestID="approvals.approve-disabled-note"
       layout={compactViewport || handoffTargetPresentation ? 'stacked' : 'inline'}
-      approve={invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
+      approve={computerDeleted || invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
         testID: 'approvals.approve', label: t('workflows.triggers.checks.allow'),
         disabled: isDeciding || approvalRouteUnavailable,
         onPress: () => { void checks.answerConsent('allow'); },
@@ -920,7 +923,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           </SectionContentRow></ItemGroup> : null}
           resourceProposal={proposal && proposalLabels ? <ItemGroup title={proposalLabels.title} clipContent>
             <ResourceProposalBody controller={proposal} decisionsAvailable={!approvalRouteUnavailable}
-              arrive={false} onApproveKeepingUndo={() => { void decide('approve', { keepUndo: true }); }} testID="approvals.resource-proposal" />
+              arrive={false} onApproveKeepingUndo={computerDeleted ? undefined : () => { void decide('approve', { keepUndo: true }); }}
+              testID="approvals.resource-proposal" />
           </ItemGroup> : null}
           fields={shownActionFields && !statedByPrivateEntry ? { presentation: shownActionFields, request: parsed.request,
             homeAccountSubject: requestTitle.homeAccountSubject,
@@ -1031,7 +1035,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     displayStatus, executionFailure,
     pendingOverrideStatus: override ? pendingDecisionStatus : undefined,
     /** The host can offer ordinary one-press approval without answering a check. */
-    approvable: !approvedRun && Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
+    approvable: !computerDeleted && !approvedRun && Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
     /** Why the host leaves ordinary approval for Review, if there is a reason to show. */
     approveWithheldReason: approveWithheldReason ?? (override
       ? t('workflows.triggers.checks.overrideTitle', { workflow: t('workflows.triggers.checks.aCheckLead') }) : null),

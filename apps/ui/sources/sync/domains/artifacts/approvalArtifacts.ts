@@ -235,7 +235,7 @@ export function listComposerApprovalArtifactsForSession(
         knownSessionAddresses?: readonly SessionAddress[];
         settledPresentations?: readonly ApprovalSettledPresentation[];
         /** Requests this App is still answering. */
-        decidingHere?: ReadonlySet<string>;
+        decidingHere?: Pick<ReadonlySet<string>, 'has'>;
     }>,
 ): OpenApprovalAttentionArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];
@@ -282,7 +282,7 @@ export function listTranscriptApprovalArtifactsForSession(
         knownSessionAddresses?: readonly SessionAddress[];
         settledPresentations?: readonly ApprovalSettledPresentation[];
         /** Requests this App is still answering. */
-        decidingHere?: ReadonlySet<string>;
+        decidingHere?: Pick<ReadonlySet<string>, 'has'>;
     }>,
 ): OpenApprovalArtifactForSession[] {
     const presentations = options?.settledPresentations ?? [];

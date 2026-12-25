@@ -3152,6 +3152,7 @@ export const fr: TranslationStructure = {
     cancelRequest: "Annuler la demande",
     deliveryAskingSessionUnavailable: "Impossible de joindre la session qui l’a demandé. Elle est peut-être archivée ou supprimée.",
     approvedNotStarted: "Approuvée, mais pas encore démarrée.",
+    executorComputerDeleted: 'L’ordinateur prévu pour cette demande a été supprimé, elle ne peut donc pas être exécutée.',
     answerUnsure: "L’agent n’a peut-être pas reçu la réponse",
     answerUnsureHint: "Elle est peut-être arrivée. Vérifiez la conversation avant de la renvoyer.",
     runsInApprovingApp: "L’action s’exécute dans l’application qui l’a approuvée. Si cette application a été fermée, aucun résultat ne s’affichera ici, mais l’action a pu prendre effet.",

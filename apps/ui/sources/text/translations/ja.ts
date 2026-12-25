@@ -3306,6 +3306,7 @@ export const ja: TranslationStructure = {
     cancelRequest: "リクエストを取り消す",
     deliveryAskingSessionUnavailable: "依頼したセッションに接続できませんでした。アーカイブまたは削除された可能性があります。",
     approvedNotStarted: "承認されましたが、まだ開始していません。",
+    executorComputerDeleted: 'このリクエストを実行するコンピューターが削除されたため、実行できません。',
     answerUnsure: "エージェントに回答が届いたか不明",
     answerUnsureHint: "届いている可能性があります。もう一度送る前に、会話を確認してください。",
     runsInApprovingApp: "承認したアプリで実行されます。そのアプリが閉じられた場合、ここに結果は表示されませんが、アクションは反映されている可能性があります。",

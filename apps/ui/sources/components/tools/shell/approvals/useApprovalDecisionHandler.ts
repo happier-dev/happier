@@ -283,7 +283,7 @@ export function useApprovalDecisionHandler(
             };
             const execute = () => executor.execute('approval.request.decide' as ActionId, decisionInput, decisionContext);
             // Repeating an earlier decision keeps its own button and progress in view.
-            let result = await (approval.status === 'open' ? decideApprovalHere(artifact.id, execute) : execute());
+            let result = await (approval.status === 'open' ? decideApprovalHere(artifact.id, options?.triggerConsent ? 'check_consent' : decision, execute) : execute());
             if (!result.ok && result.errorCode === 'approval_context_unavailable'
                 && decision === 'approve' && builtInApproval?.v === 2 && narrowedInput === undefined
                 && mounted.current && !preparation?.signal.aborted) {

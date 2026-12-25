@@ -2,13 +2,14 @@ import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -39,7 +40,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -49,6 +50,9 @@ export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
   metadata: createMachineMetadataFixture({ displayName: 'Studio runner' }) });
+
+const RUN_COMPUTER = createMachineFixture({ id: 'dev-approval-run-computer', active: false,
+  metadata: createMachineMetadataFixture({ displayName: 'Cloud runner' }) });
 
 const PAGE = 'https://en.wikipedia.org/wiki/Price_point';
 
@@ -131,6 +135,17 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     requestedSurface: 'agent' as const,
     createdBy: { surface: 'agent' as const, sessionId: SESSION_ID },
   };
+  if (scene === 'deletedComputer' || scene === 'startingComputer') {
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    return ApprovalRequestV2Schema.parse({ ...base, actionId, summary: 'Start a Run', actionArgs: {
+      runId: '4a63b731-971a-48ba-8e42-4c33bb120a66',
+      source: { kind: 'saved', definitionId: '7d07d743-e38f-4e8d-9b41-38ea846f02f1', revision: { headerVersion: 1, bodyVersion: 1 } },
+    }, executionOriginV1: { ...origin(actionId), machineId: RUN_COMPUTER.id,
+      target: { kind: 'machine', machineId: RUN_COMPUTER.id },
+      serverIdentityId: getServerProfileById(scope.serverId)?.serverIdentityId },
+    ...(scene === 'deletedComputer' ? { status: 'open' } : { status: 'approved', updatedAtMs: 2,
+      decision: { kind: 'approve', decidedAtMs: 2 } }) });
+  }
   // An Agent asks to clear its Project's approval profile (VC p73), waiting and then approved and done.
   // The same defaults replaced whole: all cleared (`projectDefaultsCleared`), or one checkout choice that leaves the profile out.
   const projectDefaults = PROJECT_DEFAULTS_SCENES[scene];
@@ -416,6 +431,7 @@ function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTran
  * real approval card. `scene=open` a waiting Browser open, `facts` a request with a longer list of facts, `failed` an
  * approved Browser open whose effect was refused, `earlierFailures` two settled failures folded above a waiting request, `several` four waiting requests,
  * `leftBehind…` answered requests whose App was closed right after the press: at their call, in the tray, and beside a waiting one,
+ * `deletedComputer` an open Run request with a deleted computer, `startingComputer` an approved Run while its computer starts,
  * `workflowReason…` a Workflow's request and where its approval profile came from (`Viewer` is not the Run's owner). `room` is the height the composer leaves the tray.
  */
 export function ApprovalCardSpecimen(
@@ -429,6 +445,18 @@ export function ApprovalCardSpecimen(
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);
+  // The Home's own list replaces this one when it arrives; the scene's computer then comes back.
+  const hasRunComputer = storage(state => {
+    const computer = state.machines[RUN_COMPUTER.id];
+    return computer !== undefined && (computer.revokedAt === 2) === (props.scene === 'deletedComputer');
+  });
+  React.useEffect(() => {
+    if (!scope || hasRunComputer || props.scene !== 'deletedComputer' && props.scene !== 'startingComputer') return;
+    const machines = Object.values(storage.getState().machines).filter(machine => machine.id !== RUN_COMPUTER.id);
+    const computer = props.scene === 'deletedComputer' ? { ...RUN_COMPUTER, revokedAt: 2 }
+      : { ...RUN_COMPUTER, managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: 'starting' } } as const;
+    void publishMachineInventoryForTest(scope, [...machines, computer]);
+  }, [props.scene, scope, hasRunComputer]);
   React.useEffect(() => {
     // The Project reads by the label the person gave it, beside the Account's own Projects.
     if (!props.scene.startsWith('project') || props.scene === 'projectCommand' || !scope) return;
@@ -466,7 +494,7 @@ export function ApprovalCardSpecimen(
       <View style={styles.tray}>
         <SharePrincipalNamesContext.Provider value={principalNames}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' || props.scene === 'leftBehind' || props.scene === 'inAppNotRun' || props.scene.endsWith('Settled') ? (
+          {props.scene === 'delivery' || props.scene === 'leftBehind' || props.scene === 'startingComputer' || props.scene === 'inAppNotRun' || props.scene.endsWith('Settled') ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (

@@ -3361,6 +3361,7 @@ export const pt: TranslationStructure = {
     cancelRequest: "Cancelar pedido",
     deliveryAskingSessionUnavailable: "Não foi possível aceder à sessão que o pediu. Pode estar arquivada ou eliminada.",
     approvedNotStarted: "Foi aprovada, mas ainda não começou.",
+    executorComputerDeleted: 'O computador deste pedido foi eliminado, por isso não pode ser executado.',
     answerUnsure: "Não se sabe se o agente recebeu a resposta",
     answerUnsureHint: "Pode ter chegado. Verifique a conversa antes de enviar de novo.",
     runsInApprovingApp: "É executada na aplicação que a aprovou. Se essa aplicação foi fechada, não aparecerá aqui nenhum resultado, mas a ação pode ter tido efeito.",

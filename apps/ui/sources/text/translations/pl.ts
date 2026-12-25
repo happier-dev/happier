@@ -3160,6 +3160,7 @@ export const pl: TranslationStructure = {
     cancelRequest: "Anuluj prośbę",
     deliveryAskingSessionUnavailable: "Nie udało się połączyć z sesją, która o to prosiła. Mogła zostać zarchiwizowana lub usunięta.",
     approvedNotStarted: "Zatwierdzono, ale jeszcze nie rozpoczęto.",
+    executorComputerDeleted: 'Komputer dla tej prośby został usunięty, więc nie można jej wykonać.',
     answerUnsure: "Nie wiadomo, czy agent dostał odpowiedź",
     answerUnsureHint: "Mogła dotrzeć. Sprawdź rozmowę, zanim wyślesz ją ponownie.",
     runsInApprovingApp: "Działa w aplikacji, w której to zatwierdzono. Jeśli tę aplikację zamknięto, wynik się tu nie pojawi, ale akcja mogła odnieść skutek.",

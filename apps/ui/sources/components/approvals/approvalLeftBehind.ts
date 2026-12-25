@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requiresConfidentialActionChoice } from '@happier-dev/protocol/actions/executor/confidentialInputs';
@@ -6,6 +8,15 @@ import { isApprovalRequestV2TerminalStatus, type ApprovalRequest } from '@happie
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveApprovalReplayRoute } from '@/sync/ops/actions/approvalReplayRoute';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { t } from '@/text';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 import { readApprovalResultDelivery } from './approvalResultDelivery';
 
@@ -17,9 +28,46 @@ export function isApprovalAnswerUnrecorded(request: ApprovalRequest | TargetActi
     && (isTargetApproval(request) ? hasDeferredTargetApprovalSessionResult(request) : hasDeferredApprovalSessionResult(request));
 }
 
+type ExecutorComputerNotice = Readonly<{ kind: 'deleted' | 'starting'; text: string }>;
+
+/** Read the executor in the approval's Home. Missing inventory carries no deletion or wake information. */
+export function useApprovalExecutorComputer(
+  request: ApprovalRequest | TargetActionApprovalRequestV1 | null | undefined,
+  artifactId: string,
+): ExecutorComputerNotice | null {
+  const inFlight = useApprovalAnswerInFlight(artifactId);
+  const serverProfilesGeneration = useServerProfilesGeneration();
+  const target = React.useMemo(() => {
+    if (!request || isApprovalRequestV2TerminalStatus(request.status)) return [];
+    const executor = resolveApprovalExecutor(request);
+    if (executor.kind !== 'daemon') return [];
+    const origin = isTargetApproval(request) || request.v === 2 ? request.executionOriginV1 : undefined;
+    const serverId = origin?.serverIdentityId?.trim()
+      ? resolveApprovalReplayRoute(request)?.serverId
+      : origin?.serverId.trim() || (isTargetApproval(request) ? request.replayPlacement?.serverId.trim() : null);
+    return serverId ? [{ serverId, machineId: executor.machineId }] : [];
+  }, [request, serverProfilesGeneration]);
+  // The wake can begin before the daemon can record the first answer.
+  const afterYes = inFlight === 'approve' || request?.status === 'approved' || request?.status === 'executing';
+  const [deleted, startingMachine] = useServerScopedMachineRecordSelection(target, state => {
+    const [address] = target;
+    if (!address) return [false, null] as const;
+    const machine = resolveServerScopedMachine(state, address.serverId, address.machineId);
+    if (isMachineRevoked(machine) && !isMachineReplaced(machine)) return [true, null] as const;
+    return [false, afterYes && machine?.managedInputRuntime?.state === 'starting'
+      ? getMachineSentenceName(machine) : null] as const;
+  });
+  if (deleted) return { kind: 'deleted', text: t('approvals.executorComputerDeleted') };
+  if (startingMachine !== null) return { kind: 'starting', text: t('managedWake.starting', { machine: startingMachine }) };
+  return null;
+}
+
 /** Approved and never started: the same approval can still start it, once. */
-export function canStartApprovedRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): boolean {
-  if (!isApprovedTargetActionUnclaimed(request)) return false;
+export function canStartApprovedRequest(
+  request: ApprovalRequest | TargetActionApprovalRequestV1,
+  computerNotice?: ExecutorComputerNotice | null,
+): boolean {
+  if (computerNotice || !isApprovedTargetActionUnclaimed(request)) return false;
   // A private value is entered for one run and never stored, so there is nothing to start this one with.
   if (!isTargetApproval(request) && (request.actionId === SECRET_REQUEST_ACTION_ID_V1
     || requiresConfidentialActionChoice(request.actionId, request.preview))) return false;

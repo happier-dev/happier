@@ -87,7 +87,7 @@ import { useApprovalReview } from '@/components/approvals/useApprovalReview';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
-import { canStartApprovedRequest, isLeftBehindWithoutCall, runsInApprovingApp } from '@/components/approvals/approvalLeftBehind';
+import { canStartApprovedRequest, isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
 import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 
 
@@ -246,6 +246,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const transcriptSource = useSessionTranscriptSource();
     const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
     const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
+    const computerNotice = useApprovalExecutorComputer(props.approval, props.artifact.id);
+    const computerDeleted = computerNotice?.kind === 'deleted';
     const [isDeciding, setIsDeciding] = React.useState(false);
     const [recordedQuestion, setRecordedQuestion] = React.useState<string | null>(null);
     const sourceInteraction = transcriptSource.useInteraction();
@@ -283,7 +285,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const onOpenReason = React.useMemo(() => openChecksRoute
         ? (href: WorkflowApprovalReasonHref) => openChecksRoute(resolveHref(href)) : undefined, [openChecksRoute]);
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel') => {
-        if (decisionDisabled || isDeciding || decision === 'approve' && cannotRun) return;
+        if (decisionDisabled || isDeciding || decision === 'approve' && (computerDeleted || cannotRun)) return;
         let settledOnCard = false;
         try {
             setIsDeciding(true);
@@ -299,7 +301,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         } finally {
             setIsDeciding(false);
         }
-    }, [decisionDisabled, decide, isDeciding, question, cannotRun]);
+    }, [decisionDisabled, decide, isDeciding, question, cannotRun, computerDeleted]);
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={title} serverId={approvalHome.serverId}
@@ -318,12 +320,12 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     } : null;
     const decisionFooter = (
         <ApprovalDecisionFooter
-            approveHidden={cannotRun !== null}
             {...(checks.decision?.kind === 'consent' ? { testIDPrefix: 'approval-prompt-consent',
-                approveLabel: t('workflows.triggers.checks.allow'), rejectLabel: t('workflows.triggers.checks.skip'),
-                approveHidden: !automaticChecksPresentation.canAllow }
+                approveLabel: t('workflows.triggers.checks.allow'), rejectLabel: t('workflows.triggers.checks.skip') }
                 : { rejectLabel: viewerDecision.label,
                     ...(checks.decision?.kind === 'override' ? { approveLabel: t('workflows.triggers.checks.approveAnyway') } : {}) })}
+            approveHidden={computerDeleted || (checks.decision?.kind === 'consent'
+                ? !automaticChecksPresentation.canAllow : cannotRun !== null)}
             disabled={accessDisabled}
             decisionDisabled={approvalRouteUnavailable}
             disabledReason={approvalDisabledReason}
@@ -373,7 +375,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                         collapsed={(props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
                 ) : null}
             </ItemGroupRowPositionBoundary>
-            {cannotRun ? <Text style={styles.previewText}>{cannotRun}</Text> : approvalRouteUnavailable ? (
+            {computerNotice || cannotRun ? <Text style={styles.previewText}>{computerNotice?.text ?? cannotRun}</Text> : approvalRouteUnavailable ? (
                 <Text style={styles.previewText}>{t('actionConfirmations.homeUnavailable')}</Text>
             ) : null}
         </ApprovalPromptChrome>
@@ -384,6 +386,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const transcriptSource = useSessionTranscriptSource();
     const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId);
     const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId);
+    const computerNotice = useApprovalExecutorComputer(props.approval, props.artifact.id);
+    const computerDeleted = computerNotice?.kind === 'deleted';
     const [isDeciding, setIsDeciding] = React.useState(false);
     const [recordedQuestion, setRecordedQuestion] = React.useState<string | null>(null);
     const chrome = props.chrome ?? 'card';
@@ -472,7 +476,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
     const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
     const decidingHere = useApprovalsDecidingHere().has(props.artifact.id);
-    const approvedNotStarted = !decidingHere && canStartApprovedRequest(props.approval);
+    const approvedNotStarted = !decidingHere && canStartApprovedRequest(props.approval, computerNotice);
     const approvalRouteUnavailable = (props.approval.status === 'open' || approvedNotStarted) && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
@@ -487,7 +491,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // The saved approval starts its Action: the choices made with it are recorded, so nothing is asked again.
     const starting = React.useRef(false);
     const startApproved = React.useCallback(async () => {
-        if (starting.current) return;
+        if (!approvedNotStarted || starting.current) return;
         starting.current = true;
         setIsDeciding(true);
         try {
@@ -498,7 +502,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             starting.current = false;
             setIsDeciding(false);
         }
-    }, [decide]);
+    }, [approvedNotStarted, decide]);
     const canOpenToolRoute = transcriptSource.navigate !== null && canOpenPermissionToolCallRoute(props.location ?? null);
     // Before checks hold this Action (05 S6/S8/S9): the footer answers a shared check's consent, cancels a running
     // check, or approves anyway after a failed one; the body says which check and why.
@@ -541,7 +545,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
 
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
         computer?: ComputerApprovalDecisionOptions }>) => {
-        if (decisionDisabled || isDeciding || (decision === 'approve' && approvalWithheld)) return;
+        if (decisionDisabled || isDeciding || (decision === 'approve' && (computerDeleted || approvalWithheld))) return;
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
             const home = resolveApprovalHomeServerId({
@@ -585,7 +589,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
+    }, [approvalHome.serverId, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -713,7 +717,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                         testIDPrefix="approval-prompt-consent"
                         approveLabel={t('workflows.triggers.checks.allow')}
                         rejectLabel={t('workflows.triggers.checks.skip')}
-                        approveHidden={!automaticChecksPresentation.canAllow}
+                        approveHidden={computerDeleted || !automaticChecksPresentation.canAllow}
                         disabled={accessDisabled}
                         decisionDisabled={approvalRouteUnavailable}
                         disabledReason={approvalDisabledReason}
@@ -731,6 +735,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     rejectLabel={ownDecision?.label ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraft?.declineLabel ?? viewerDecision.label}
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable}
+                    approveHidden={computerDeleted}
                     approveDisabled={approvalWithheld}
                     approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission) : undefined}
                     disabledReason={approvalDisabledReason}
@@ -810,7 +815,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {proposal ? (
                 <ResourceProposalBody controller={proposal} decisionsAvailable={!decisionDisabled}
                     arrive={Date.now() - props.approval.createdAtMs < 15_000}
-                    onApproveKeepingUndo={() => { void onDecision('approve', { keepUndo: true }); }} />
+                    onApproveKeepingUndo={computerDeleted ? undefined : () => { void onDecision('approve', { keepUndo: true }); }} />
             ) : petImport ? (
                 <PetImportConfirmationCard confirmation={petImport} serverId={approvalHome.serverId}
                     testID="approval-prompt-pet-import" />
@@ -836,8 +841,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {failureOutcome?.code && (proposal || projectCommand || promptDocUpdate || docEditProposal || petImport) ? (
                 <ApprovalTechnicalDetails lines={failureOutcome.technicalDetails} />
             ) : null}
-            {cannotRun ? (
-                <Text testID="approval-prompt-cannot-run" style={styles.previewText}>{cannotRun}</Text>
+            {computerNotice || cannotRun ? (
+                <Text testID="approval-prompt-cannot-run" style={styles.previewText}>{computerNotice?.text ?? cannotRun}</Text>
             ) : null}
             {approvalRouteUnavailable ? (
                 <Text style={styles.previewText}>{t('actionConfirmations.homeUnavailable')}</Text>

@@ -3162,6 +3162,7 @@ export const ca: TranslationStructure = {
         cancelRequest: "Cancel·la la sol·licitud",
         deliveryAskingSessionUnavailable: "No s’ha pogut accedir a la sessió que ho va demanar. Pot estar arxivada o suprimida.",
         approvedNotStarted: "S’ha aprovat, però encara no ha començat.",
+        executorComputerDeleted: 'L’ordinador d’aquesta sol·licitud s’ha suprimit, així que no es pot executar.',
         answerUnsure: "No se sap si l’agent ha rebut la resposta",
         answerUnsureHint: "Pot ser que hagi arribat. Comprova la conversa abans de tornar-la a enviar.",
         runsInApprovingApp: "S’executa a l’aplicació que ho ha aprovat. Si aquella aplicació s’ha tancat, aquí no apareixerà cap resultat, però l’acció pot haver tingut efecte.",

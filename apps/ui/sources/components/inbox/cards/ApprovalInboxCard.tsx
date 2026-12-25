@@ -8,6 +8,7 @@ import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArt
 import { useOpenApprovalArtifactBodyDemand, useServerScopedMachineLabel, useSessionSelector } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { readResourceProposalApproval } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
@@ -62,6 +63,7 @@ function ApprovalInboxDecision(
     artifact: DecryptedArtifact;
     approval: ApprovalRequest;
     viewerDecision: ReturnType<typeof readApprovalRequestViewerDecision>;
+    computerDeleted: boolean;
     /** The verb and irreversibility the approval page and the transcript card read from the same owner. */
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
     /** A reply waiting for Post is decided in the words its card uses. */
@@ -101,7 +103,7 @@ function ApprovalInboxDecision(
   };
   return (
     <ApprovalDecisionBar size="small" quiet hitReach={ROW_BUTTON_REACH} disabled={deciding !== null} irreversible={irreversible} hideIrreversibleNote
-      approve={{ testID: `inbox.approval.${props.artifact.id}.allow_once`,
+      approve={props.computerDeleted ? undefined : { testID: `inbox.approval.${props.artifact.id}.allow_once`,
         label: props.draft?.postLabel ?? approveVerb ?? undefined, busy: deciding === 'approve',
         onPress: () => run('approve') }}
       dismiss={viewerDecision.decision === 'cancel'
@@ -179,6 +181,9 @@ export const ApprovalInboxCard = React.memo(
         ),
       [props.artifact],
     );
+    const executorRequest = parsedApproval?.family === 'built_in' || parsedApproval?.family === 'target_action'
+      ? parsedApproval.request : null;
+    const computerNotice = useApprovalExecutorComputer(executorRequest, props.artifact.id);
     // The shared review owner, read once per approval version: list re-renders never re-derive it.
     const review = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readActionApprovalReview(parsedApproval.request) : null,
@@ -256,6 +261,7 @@ export const ApprovalInboxCard = React.memo(
     const asksToRemember = projectCommand?.kind === 'setup' && projectCommand.remembersConsent
       ? t('projects.scripts.setup.agentAsksRememberedRow') : null;
     const distinguishingFacts = [
+      computerNotice?.text,
       // The row has no room under its buttons: it says once, calmly, what its destructive verb means.
       // It leads the line so a narrow row truncates where the request comes from, never the consequence.
       review?.irreversible
@@ -289,6 +295,7 @@ export const ApprovalInboxCard = React.memo(
           artifact={props.artifact}
           approval={quickApproval}
           viewerDecision={viewerDecision}
+          computerDeleted={computerNotice?.kind === 'deleted'}
           review={review}
           draft={draft}
           sessionId={sessionId}

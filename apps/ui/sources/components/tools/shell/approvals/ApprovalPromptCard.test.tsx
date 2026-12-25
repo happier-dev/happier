@@ -36,7 +36,7 @@ import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures
 import { buildSettledSignedSessionApprovalOrigin } from '@/dev/testkit/fixtures/signedSessionApprovalOrigin';
 import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
@@ -97,6 +97,9 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key, params) => {
         if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
             return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
+        }
+        if (key === 'managedWake.starting') {
+            return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
         }
         if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
         if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
@@ -869,6 +872,96 @@ describe('ApprovalPromptCard', () => {
                     .toEqual([expect.objectContaining({ input: expect.objectContaining({ artifactId: 'approval-1', decision: 'approve' }) })]));
                 await screen.unmount();
             });
+
+        it.each([
+            ['offline', {}, false],
+            ['asleep', { managedInputRuntime: { state: 'asleep', nativeReady: false, wakeState: 'asleep' } }, false],
+            ['deleted', { revokedAt: 2 }, true],
+            ['replaced', { revokedAt: 2, replacedByMachineId: 'machine-next', replacedAt: 2 }, false],
+            ['another Home', { revokedAt: 2 }, false],
+            ['without a computer', { revokedAt: 2 }, false],
+        ] as const)('shows which approved requests can still run when the placed computer is %s', async (state, change, deleted) => {
+            const approval = await leftBehind('approved', { inApp: state === 'without a computer' });
+            storage.getState().applyMachines([createMachineFixture({ id: 'machine-exact', active: false, ...change })],
+                true, { sourceServerId: state === 'another Home' ? 'another-home' : homeId });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-retry') === null).toBe(deleted);
+            expect(screen.getTextContent().includes(t('approvals.executorComputerDeleted'))).toBe(deleted);
+            await screen.unmount();
+        });
+
+        it('lets the person decline when the Run’s own computer was deleted', async () => {
+            const waiting = await leftBehind('approved');
+            const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+            const approval = ApprovalRequestV2Schema.parse({ ...waiting, status: 'open', decision: undefined, actionId,
+                actionArgs: { runId: '4a63b731-971a-48ba-8e42-4c33bb120a66', source: { kind: 'saved',
+                    definitionId: '7d07d743-e38f-4e8d-9b41-38ea846f02f1', revision: { headerVersion: 1, bodyVersion: 1 } } },
+                executionOriginV1: { ...waiting.executionOriginV1, actionId, machineId: 'run-computer',
+                    target: { kind: 'machine', machineId: 'run-computer' } } });
+            storage.getState().applyMachines([
+                createMachineFixture({ id: 'machine-exact' }),
+                createMachineFixture({ id: 'run-computer', revokedAt: 2 }),
+            ], true, { sourceServerId: homeId });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
+            expect(screen.findByTestId('approval-prompt-reject')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('approvals.executorComputerDeleted'));
+            await screen.unmount();
+        });
+
+        it('shows when the placed computer is starting and follows the Home updates', async () => {
+            const approval = await leftBehind('approved');
+            const publish = (starting: boolean) => storage.getState().applyMachines([
+                createMachineFixture({ id: 'machine-exact', active: false, metadata: { ...createMachineFixture().metadata!, displayName: 'Cloud runner' },
+                    managedInputRuntime: starting ? { state: 'starting', nativeReady: false, wakeState: 'starting' }
+                        : { state: 'asleep', nativeReady: false, wakeState: 'asleep' } }),
+            ], true, { sourceServerId: homeId });
+            publish(false);
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const starting = t('managedWake.starting', { machine: 'Cloud runner' });
+            expect(screen.getTextContent()).not.toContain(starting);
+            await act(async () => { publish(true); });
+            expect(screen.getTextContent()).toContain(starting);
+            expect(screen.findByTestId('approval-prompt-retry')).toBeNull();
+            await act(async () => { publish(false); });
+            expect(screen.getTextContent()).not.toContain(starting);
+            expect(screen.findByTestId('approval-prompt-retry')).not.toBeNull();
+            await screen.unmount();
+        });
+
+        it('shows a real wake during the first yes before the Home records it', async () => {
+            const waiting = await leftBehind('approved');
+            const approval = ApprovalRequestV2Schema.parse({ ...waiting, status: 'open', decision: undefined });
+            const answer = createDeferred<void>();
+            home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => ({
+                respondAfter: answer.promise,
+                body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                    requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                    execution: { ok: true, result: { status: 'approved' } } }),
+            }) });
+            const publish = (state: 'starting' | 'asleep') => storage.getState().applyMachines([
+                createMachineFixture({ id: 'machine-exact', active: false,
+                    metadata: { ...createMachineFixture().metadata!, displayName: 'Cloud runner' },
+                    managedInputRuntime: { state, nativeReady: false, wakeState: state } }),
+            ], true, { sourceServerId: homeId });
+            publish('starting');
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            const starting = t('managedWake.starting', { machine: 'Cloud runner' });
+            expect(screen.getTextContent()).not.toContain(starting);
+            await act(async () => { publish('asleep'); });
+            const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
+            try {
+                await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+                expect(screen.getTextContent()).not.toContain(starting);
+                await act(async () => { publish('starting'); });
+                expect(readApproval().status).toBe('open');
+                expect(screen.getTextContent()).toContain(starting);
+            } finally {
+                answer.resolve();
+                await pressed;
+                await screen.unmount();
+            }
+        });
 
         it('starts an approved public link without asking its network question again', async () => {
             const { Modal } = await import('@/modal');

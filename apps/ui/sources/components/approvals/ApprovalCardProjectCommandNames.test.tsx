@@ -8,12 +8,24 @@ installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
-await import('@/components/dev/approvals/ApprovalCardSpecimen');
+const { ApprovalCardSpecimen } = await import('@/components/dev/approvals/ApprovalCardSpecimen');
+const { t } = await import('@/text');
 const { describeApprovalActionFields } = await import('./approvalFieldValues');
 const { readProjectCommandApproval } = await import('./ProjectCommandApprovalFacts');
 const { storage } = await import('@/sync/domains/state/storage');
 beforeEach(async () => { standardCleanup(); await harness.reset(); });
 afterEach(async () => { standardCleanup(); await harness.reset(); });
+it.each(['deletedComputer', 'startingComputer'] as const)('shows the executor state in the %s specimen', async scene => {
+    const serverId = await harness.addHome({ name: 'Specimen Home', serverUrl: 'https://specimen-home.test',
+        accountId: 'runner', currentAccount: true });
+    storage.setState({ profileScope: { serverId, accountId: 'runner' } });
+    const screen = await renderScreen(<ApprovalCardSpecimen scene={scene} roomPx={220} />);
+    const expected = scene === 'deletedComputer' ? t('approvals.executorComputerDeleted')
+        : t('managedWake.starting', { machine: 'Cloud runner' });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected));
+    await screen.unmount();
+});
+
 it.each([true, false])('shares Project command reference names and disclosure (readable: %s)', async readable => {
     const home = await harness.addHome({ name: 'Script Home', serverUrl: 'https://script-review.test', accountId: 'runner' });
     const machineId = '67cffe92-bd4e-4b28-8512-706b1cc4ab77';

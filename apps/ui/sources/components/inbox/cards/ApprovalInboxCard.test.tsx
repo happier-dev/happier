@@ -543,6 +543,32 @@ describe('ApprovalInboxCard', () => {
     }
   });
 
+  it('keeps Decline available when the placed computer was deleted', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'session.stop',
+      actionArgs: { sessionId: 'session-1' }, summary: 'Stop the Session',
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        serverId: serverIdB, serverIdentityId: 'srv_approval_home_b', machineId: 'machine-exact',
+        actionId: 'session.stop', requestId: 'request-a' } });
+    const artifact = { ...createApprovalArtifact(), header: buildApprovalRequestArtifactHeaderV1(request),
+      body: JSON.stringify(request) } satisfies DecryptedArtifact;
+    const publish = (revokedAt?: number) => {
+      const machine = createMachineFixture({ id: 'machine-exact', active: false, revokedAt });
+      storage.setState({ machineListByServerId: { [serverIdB]: [machine] },
+        machineRecordsByServerId: { [serverIdB]: { [machine.id]: machine } } });
+    };
+    publish();
+    const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow narrow onPress={() => {}} />);
+    const rowId = `inbox.approval.${artifact.id}`;
+    expect(screen.findHostByTestId(`${rowId}.allow_once`)).not.toBeNull();
+    await act(async () => { publish(2); });
+    expect(Boolean(screen.findHostByTestId(`${rowId}.allow_once`))).toBe(false);
+    expect(screen.findHostByTestId(`${rowId}.deny`)).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('approvals.executorComputerDeleted'));
+    await screen.unmount();
+  });
+
   it('sets a simple request\'s decisions beneath the row on a phone, outside the row button', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,

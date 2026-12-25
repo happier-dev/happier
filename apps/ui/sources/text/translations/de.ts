@@ -2927,6 +2927,7 @@ export const de: TranslationStructure = {
         cancelRequest: "Anfrage abbrechen",
         deliveryAskingSessionUnavailable: "Die anfragende Session war nicht erreichbar. Sie ist möglicherweise archiviert oder gelöscht.",
         approvedNotStarted: "Genehmigt, aber noch nicht gestartet.",
+        executorComputerDeleted: 'Der Computer für diese Anfrage wurde gelöscht, daher kann sie nicht ausgeführt werden.',
         answerUnsure: "Unklar, ob der Agent die Antwort hat",
         answerUnsureHint: "Sie ist vielleicht angekommen. Sieh in der Unterhaltung nach, bevor du sie erneut sendest.",
         runsInApprovingApp: "Das läuft in der App, die es genehmigt hat. Wurde diese App geschlossen, erscheint hier kein Ergebnis, die Aktion kann aber trotzdem gewirkt haben.",

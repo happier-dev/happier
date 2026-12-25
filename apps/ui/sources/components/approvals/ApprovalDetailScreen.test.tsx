@@ -2473,6 +2473,18 @@ describe('ApprovalDetailScreen', () => {
     await running.unmount();
   });
 
+  it('lets the person decline when the placed computer was deleted', async () => {
+    currentArtifact = await createDaemonRoutedApprovalArtifact('session.stop');
+    await prepareApprovalFixture();
+    await account.publishMachines(account.serverId, [{ ...exactApprovalMachine(), revokedAt: 2 }]);
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} />);
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findByTestId('approvals.reject')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('approvals.executorComputerDeleted'));
+    await screen.unmount();
+  });
+
   it.each([
     ['removed', { revokedAt: 2 }, 'machine.removedMachine'],
     ['replaced', { replacedByMachineId: 'machine-next', replacedAt: 2 }, 'machine.replacedMachine'],
