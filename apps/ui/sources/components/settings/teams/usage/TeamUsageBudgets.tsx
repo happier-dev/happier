@@ -135,17 +135,18 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
     const id = teamUsageBudgetSubjectId(subject);
     const use = useOf(budget);
     if (subject.kind === 'project') {
-      const gone = use?.kind === 'not_shared';
-      return (
-        <View key={id} style={styles.cell}>
-          <TeamUsageBudgetMeter id={id} monthlyUsd={monthlyUsd} month={month} use={use}
-            label={gone ? t('teams.usage.budget.projectGone') : projectLabel(lineOf(budget)?.name, subject.keys.map((key) => key.accountId))} />
-          {gone && onSave ? (
+      if (use?.kind === 'not_shared') return (
+        <View key={id} testID={`team-usage-budget-${id}`} style={styles.gone}>
+          <Text variant="label" style={styles.goneText}>{t('teams.usage.budget.projectGone')}</Text>
+          <Text variant="meta" style={styles.quiet}>{teamUsageBudgetMoney(monthlyUsd)}</Text>
+          {onSave ? (
             <RoundButton testID={`team-usage-budget-${id}-remove`} size="small" display="inverted" title={t('common.remove')} disabled={saving}
               onPress={() => void save([{ subject, monthlyUsd: null }])} />
           ) : null}
         </View>
       );
+      return <TeamUsageBudgetMeter key={id} id={id} monthlyUsd={monthlyUsd} month={month} use={use}
+        label={projectLabel(lineOf(budget)?.name, subject.keys.map((key) => key.accountId))} />;
     }
     return <TeamUsageBudgetMeter key={id} id={id} monthlyUsd={monthlyUsd} month={month} use={use}
       label={subject.kind === 'team' ? t('teams.usage.budget.wholeTeam') : people.name(subject.accountId)} />;
@@ -252,6 +253,7 @@ function budgetFields(input: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
   quiet: { color: theme.colors.text.secondary },
-  cell: { gap: theme.space.s8, alignItems: 'stretch' },
+  gone: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  goneText: { flex: 1, minWidth: 0 },
   field: { width: FIELD_WIDTH },
 }));

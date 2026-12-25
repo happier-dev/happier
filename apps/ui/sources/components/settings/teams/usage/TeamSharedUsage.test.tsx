@@ -487,6 +487,19 @@ describe('Budget this month', () => {
     await screen.unmount();
   });
 
+  it('offers to remove the amount of a Project that nobody shares anymore', async () => {
+    const subject = { kind: 'project', keys: [{ accountId: 'account-gone', key: 'project-gone' }] };
+    const serverId = await budgetHome([{ subject, monthlyUsd: 25 }]);
+    harness.answer(serverId, POLICY_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ ...ADMIN, managePolicy: true }), counts: null }) });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(text(screen)).toContain('teams.usage.budget.projectGone'));
+    expect(text(screen)).toContain('$25');
+    await act(async () => { screen.pressByTestId('team-usage-budget-project:account-gone:project-gone-remove'); });
+    await vi.waitFor(() => expect(harness.requestsFor(POLICY_PATH).map((request) => request.input))
+      .toEqual([{ v: 1, teamId: 'team-1', usageBudgets: [{ subject, monthlyUsd: null }] }]));
+    await screen.unmount();
+  });
+
   it('offers no budget on a Home that doesn’t keep any, and no change to who can’t make one', async () => {
     const older = await usagePage(await budgetHome(undefined));
     await vi.waitFor(() => expect(text(older)).toContain('$26.00'));
