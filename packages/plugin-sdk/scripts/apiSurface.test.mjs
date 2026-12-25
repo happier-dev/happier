@@ -633,7 +633,7 @@ test('one generation plan publishes only author package seams', () => {
   );
   assert.match(
     generated.authorApiMarkdown,
-    /`capability-matrix\.json` records realm-specific public-family availability separately from optional consumer and loaded proof\./u,
+    /`capability-matrix\.json` records public-family availability and supported realms\. Preview is a descriptive status, not an admission or activation requirement\./u,
   );
   assert.match(generated.authorApiMarkdown, /ActionsService/u);
   assert.doesNotMatch(generated.authorApiMarkdown, /createPluginRegistrationScope/u);

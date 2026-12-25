@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 
+import { validatePublicPluginManifestPolicy } from '@happier-dev/protocol/plugins/manifest/ingest';
+
 import { CAPABILITY_MATRIX_DECLARATIONS_V1 } from './capabilityMatrixMetadata.mjs';
 
 test('publishes manifest-family availability from the canonical metadata owner', async () => {
@@ -74,20 +76,11 @@ test('the cited invocation-service owner really binds every published service id
   assert.equal(descriptors.includes('createAvailable('), true);
 });
 
-test('defers exactly the HostAccess capabilities the host resolver refuses to serve', async () => {
-  // The resolver is the cited HostAccess binder. Its own refusal arms are the
-  // evidence for deferral, so a capability it starts serving cannot stay
-  // deferred and one it stops serving cannot stay available.
-  const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
-  const resolver = await readFile(
-    resolve(repoRoot, 'apps/cli/src/plugins/runtime/hostAccess/resolve.ts'),
-    'utf8',
-  );
-  const refusalArm = resolver.match(
-    /((?:\s*case '[a-zA-Z.]+':)+)\s*return 'unavailable';\s*\}\s*\}/u,
-  );
-  assert.notEqual(refusalArm, null);
-  const refused = [...refusalArm[1].matchAll(/case '([a-zA-Z.]+)':/gu)].map(([, capability]) => capability).sort();
+test('defers exactly the HostAccess capabilities a public plugin may not require', () => {
+  // The public manifest policy refuses a required capability that nothing serves.
+  // Asking it keeps one that starts being served from staying deferred, and the reverse.
+  const refused = Object.keys(CAPABILITY_MATRIX_DECLARATIONS_V1.hostAccess).filter(capability =>
+    validatePublicPluginManifestPolicy({ hostAccess: { required: [{ capability }] } }).length > 0).sort();
 
   assert.deepEqual(refused, ['browser', 'clipboard', 'externalLinks']);
   for (const [capability, declaration] of Object.entries(CAPABILITY_MATRIX_DECLARATIONS_V1.hostAccess)) {
