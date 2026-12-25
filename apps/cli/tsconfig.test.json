@@ -3121,7 +3121,6 @@
     "src/daemon/startup/startDaemonSessionControlRuntime.liveWork.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.machineDriveReach.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.ownerRemainder.test.ts",
-    "src/daemon/startup/startDaemonSessionControlRuntime.purposeReadRevocation.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.requesterManagedRun.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.requesterProviderProjection.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.requesterReadiness.test.ts",

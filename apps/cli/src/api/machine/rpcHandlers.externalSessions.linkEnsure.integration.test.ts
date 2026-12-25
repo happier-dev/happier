@@ -594,6 +594,8 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
         authorization: sealed, purpose, machineId: 'machine_1', installationId: 'installation',
         installationPrivateKey: installation.secretKey,
         serverId: 'fixture-home', serverIdentityId: 'fixture-home', serverHttpBaseUrl: configuration.serverUrl,
+        // The requester's own computer: their request carries no key, this installation holds it.
+        ownCredentials: credentials,
         isCurrent: async () => true, createExecutor: () => registration.hostExternalSessionActionExecutor,
       }).finally(() => admissionLog.mockRestore());
       if (!admitted) throw new Error(`The Home-admitted requester could not open its local custody (${phases.join(', ')})`);

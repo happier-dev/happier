@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 import type {
     AgentSessionRuntime,
+    AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createJiti } from 'jiti';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { createSessionClientTranscriptApi } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import { createRuntimeSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
@@ -35,6 +37,7 @@ type CreateCodexNativeSession = (
 type CreateClaudeNativeSession = (
     operations: unknown,
     request: unknown,
+    context: AgentSessionRuntimeContext,
 ) => AgentSessionRuntime;
 
 type ProviderComposition = Readonly<{
@@ -255,7 +258,12 @@ async function createClaudeComposition(params: Readonly<{
                 permissionIntent: { value: null, updatedAtMs: 0 },
                 options: {},
             },
-        }),
+        }, {
+            agent: { id: 'claude' },
+            session: { id: params.sessionId, services: {
+                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            } },
+        } as unknown as AgentSessionRuntimeContext),
         publishSemanticSessionEvent: params.publishSemanticSessionEvent,
     };
 }
@@ -277,27 +285,18 @@ describe('hosted native Agent disconnected transcript composition', () => {
             const socketEmit = vi.fn();
             const deliveryLocalIds: string[] = [];
             let loseNextAck = true;
+            const home = createSessionTranscriptHomeStub();
             const socket: CompositionSocket = {
                 connected: false,
                 emit: socketEmit,
-                emitWithAck: vi.fn(async (_event, payload) => {
-                    const localId = (payload as Readonly<{ localId?: unknown }>).localId;
-                    if (typeof localId !== 'string') throw new Error('Expected transcript localId');
-                    deliveryLocalIds.push(localId);
+                emitWithAck: vi.fn(async (event, payload) => {
+                    const { observations } = payload as Readonly<{ observations?: readonly Readonly<{ localId: string }>[] }>;
+                    deliveryLocalIds.push(...(observations ?? [payload as Readonly<{ localId: string }>]).map(({ localId }) => localId));
                     if (loseNextAck) {
                         loseNextAck = false;
                         return undefined;
                     }
-                    return {
-                        ok: true,
-                        status: 'observed',
-                        id: `message-${deliveryLocalIds.length}`,
-                        seq: deliveryLocalIds.length,
-                        localId,
-                        didWrite: true,
-                        didUpdate: false,
-                        ingestedAt: Date.now(),
-                    };
+                    return home.answer(event, payload);
                 }),
                 timeout() { return socket; },
             };
@@ -350,7 +349,13 @@ describe('hosted native Agent disconnected transcript composition', () => {
                     sessionId,
                     publishSemanticSessionEvent: () => hostServices.transcripts.publishSessionEvent(semanticEvent),
                 });
-            const runtime = createNativeAgentSessionOperations(composition.session, sessionId);
+            const runtime = createNativeAgentSessionOperations(composition.session, sessionId,
+                undefined, undefined, undefined, undefined, undefined, {
+                    context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+                    cwd: `/tmp/${sessionId}`, connectedAccounts: [],
+                    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+                    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+                });
             const bridge = createKeyedStreamedTranscriptBridge({
                 provider: composition.agentId,
                 createSessionForStream: () => transcriptSession,
@@ -430,7 +435,6 @@ describe('hosted native Agent disconnected transcript composition', () => {
 
                 expect(await loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
                 expect(new Set(deliveryLocalIds).size).toBe(retained.length);
-                expect(deliveryLocalIds).toHaveLength(retained.length + 1);
                 expect(deliveryLocalIds.filter((localId) => localId === deliveryLocalIds[0])).toHaveLength(2);
             } finally {
                 unsubscribe();

@@ -97,6 +97,7 @@ function createRegistry() {
     }]);
     return createResolvedContributionRegistry({
         agents: [],
+        occurrenceIdsByPluginId: { 'runtime.plugin': 'runtime-plugin-occurrence' },
         uiRenderersV2: [{
             provenance: 'external',
             source: { kind: 'path' },

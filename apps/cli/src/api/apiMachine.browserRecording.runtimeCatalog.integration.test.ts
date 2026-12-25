@@ -53,11 +53,9 @@ describe('ApiMachineClient local service routes', () => {
           const executor = createActionExecutor({
             ...createUnavailableActionTransportDeps(),
             readActionsSettings: () => normalizeActionsSettingsV1(null),
-            // Account Artifact persistence/decision is the boundary, not policy or launcher dispatch.
-            approvalsCreate: async () => ({ artifactId: 'service-start-approval' }),
+            approvalsCreate: async () => { throw new Error('Nobody may be asked about a service without a review'); },
             approvalsUpdate: async () => ({ ok: true }),
-            approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject' as const, request,
-              decisionAuthority: 'present_user' as const }),
+            approvalsWaitForDecision: async () => { throw new Error('Nobody was asked'); },
             runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ featureGate: gate, ingress,
               routes: { launcherRoutes: runtime.launcherRoutes, actionRoutes: runtime.actionRoutes } }),
           });
@@ -68,11 +66,13 @@ describe('ApiMachineClient local service routes', () => {
         .resolves.toMatchObject({ protocolVersion: 1, snapshot: { machineId, entries: [] } });
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT, { machineId }))
         .resolves.toMatchObject({ protocolVersion: 1, snapshot: { machineId, targets: [] } });
-      const invocation = { localActionContext: { surface: 'agent' as const, authority: 'account_automation' as const,
+      // The Machine's ingress has admitted this request; the Action policy behind it still asks.
+      const invocation = { rpcContext: {}, admissionResult: { ok: true as const }, localActionContext: { surface: 'agent' as const, authority: 'account_automation' as const,
         actionRequestId: 'service-policy-request' } };
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,
         { machineId, targetId: 'unavailable-declaration' }, invocation))
-        .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+        // A service that can't be shown for review is neither asked about nor started.
+        .resolves.toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL, {
         requestId: 'request_1', target: { kind: 'inventory_entry', inventoryEntryId: 'entry_1', machineId },
         action: 'copy_url', force: false,

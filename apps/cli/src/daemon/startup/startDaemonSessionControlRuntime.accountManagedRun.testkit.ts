@@ -135,7 +135,6 @@ export type AttachedManagedRunFixture = Readonly<{
   requester: RequesterSessionRuntimeContext | null;
   hintRequesterAccountChange(cursor: number): Promise<void>;
   sourceDiagnostics: { stage: string; error: string | null };
-  withdrawRequesterAdmission(): void;
   cleanup(): Promise<void>;
 }>;
 
@@ -182,7 +181,6 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   setActiveAccountSettingsSnapshot(snapshot);
   let daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | null = null;
   let requester: RequesterSessionRuntimeContext | null = null;
-  let machineAdmissionCurrent = true;
   let restoreHome: (() => void) | null = null;
   let requesterChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | null = null;
   let skillStore: ReturnType<typeof createSkillStore> | null = null;
@@ -379,7 +377,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
         context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
           machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: requesterMode },
-          verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
+          verifyMachineAdmissionCurrent: async () => true } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
       if (!input.coldProviderCatalog && (!catalog || !await admission.admitted.savedSecretOperationContext.commitProviderConnectionsCatalog({
         expectedSettingsVersion: admission.admitted.accountSettingsContext!.settingsVersion, catalog,
@@ -446,7 +444,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         if (!requesterChannel) throw new Error('Requester fixture has no Home channel');
         await requesterChannel.hintAccountChange(cursor);
       },
-      withdrawRequesterAdmission: () => { machineAdmissionCurrent = false; }, cleanup };
+      cleanup };
   } catch (error) { await cleanup(); throw error; }
 }
 

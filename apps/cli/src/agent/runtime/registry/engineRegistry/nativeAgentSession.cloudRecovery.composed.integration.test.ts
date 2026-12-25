@@ -100,7 +100,9 @@ it.each(cases)('recovers the exact accepted $agentId reply after the publishing 
                         richDefinition: { provenance: 'first_party', definition } },
                     backend: { ...backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
                     lease: { ...createLease(agentId), pluginId, pluginVersion }, runtime, createSessionHostServiceOwners,
-                    createInvocationServices: async () => ({ ...services, http, exec }),
+                    // Signed in with the Agent's own program: no Connected Account is bound.
+                    createInvocationServices: async () => ({ ...services, http, exec,
+                        connectedAccounts: { ...services.connectedAccounts, resolveSelection: async () => ({ credentialSource: 'machineLogin' as const }) } }),
                     sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1 } },
                 });
                 return await plan.config.createSessionRuntime({

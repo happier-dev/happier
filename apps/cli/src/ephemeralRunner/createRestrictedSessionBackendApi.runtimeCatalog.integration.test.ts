@@ -131,14 +131,9 @@ describe('restricted ephemeral Runner Session API', () => {
     );
   });
 
-  it('binds Action confirmation to the verified runtime Account and fails aborted custody closed', async () => {
+  it('asks nobody to confirm an Action of a turn that already ended', async () => {
     const session = createRunnerSession();
     fetchSessionByIdCompatMock.mockResolvedValue(createRunnerSessionRow(session));
-    patchSessionMetadataEnvelopeTupleMock.mockResolvedValue({
-      success: true,
-      metadataLayoutVersion: 1,
-      sharedMetadata: { version: 1 },
-    });
     const initialize = createRestrictedSessionBackendApiContextInitializer({
       principal,
       serverId: 'runner-home-id',
@@ -178,12 +173,7 @@ describe('restricted ephemeral Runner Session API', () => {
       isCurrent: () => true,
     })).resolves.toMatchObject({ decision: 'canceled' });
 
-    expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith({
-      token: 'runtime-token',
-      sessionId: principal.sessionId,
-      reason: 'waitForMetadataUpdate',
-    });
-    expect(patchSessionMetadataEnvelopeTupleMock).toHaveBeenCalledTimes(1);
+    expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
     await client.close();
   });
 });

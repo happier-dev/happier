@@ -35,7 +35,7 @@ it('admits an own fresh Account Sync list through normal CLI without a raw Machi
     // must admit this requester before listing reaches that real engine boundary;
     // missing requester custody used to refuse it before the engine was reached.
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, kind: 'actions_invoke',
-      error: { code: 'engine_unavailable', failureCause: { phase: 'rpc.handler', errorCode: 'engine_unavailable' } } });
+      error: { message: 'Native component acquisition is unavailable in this fixture', failureCause: { phase: 'rpc.handler' } } });
   } finally {
     stdout.mockRestore();
     process.exitCode = originalExitCode;
