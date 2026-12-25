@@ -6,6 +6,7 @@ import { isWorkspacePathWithinRootV1 } from '@happier-dev/protocol/workspaces/wo
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { isActionOperationTerminal, type ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
 import { canRequestActionOperationStop, describeActionOperationStatusLabel, readProjectCommandStepExitCode } from './actionOperationPresentation';
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -246,9 +247,13 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const observedStepExit = readProjectCommandStepExitCode(snapshot);
     const pluginId = parseQualifiedPluginActionId(snapshot.actionId)?.pluginId;
     const own = pluginId ? resolvePluginOwnFailureText({ code: errorCode, message: error }, pluginId) : null;
+    // A Run's operation carries only its code and the producer's text; the sentence is the one its own row shows.
+    const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error });
+    const runFailure = systemSentence === error && observedStepExit === null && snapshot.actionId === 'execution.run.start'
+        ? presentExecutionRunFailure({ code: errorCode }) : null;
     const sentence = own ? own.reason : observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
-        : scope ? genericReason : resolveSystemTaskFailureMessage({ code: errorCode, message: error }) ?? error;
+        : scope ? genericReason : runFailure?.message ?? systemSentence ?? error;
     const presented = presentActionFailureOutcome({ ...failure, requestId: failure.requestId ?? snapshot.requestId,
         ...(own ? { error: own.reason } : {}) }, scope, sentence);
     const reason = presented.reason || genericReason;
@@ -270,7 +275,9 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
             : launchCode ? [...presented.technicalDetails, { key: 'launch-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: launchCode }]
-            : presented.technicalDetails,
+            : runFailure && error !== errorCode
+                ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: error }, ...presented.technicalDetails]
+                : presented.technicalDetails,
         ...(recoveryAction ? { recoveryAction } : {}),
     };
 }
@@ -399,6 +406,10 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
     'session.handoff': projectHandoff,
     'sessions.external.materialize.start': projectExternal,
     'sessions.external.takeover.start': projectExternal,
+    'execution.run.start': snapshot => ({
+        ...projectPlugin(snapshot),
+        nextAction: snapshot.scope.sessionId ? { kind: 'open_session', sessionId: snapshot.scope.sessionId } : null,
+    }),
     [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: projectDeploymentBackupRun,
     [MANAGED_DELETE_ACTION_ID_V1]: snapshot => ({
         ...projectPlugin(snapshot),

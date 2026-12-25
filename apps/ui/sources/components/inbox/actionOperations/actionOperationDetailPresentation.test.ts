@@ -8,6 +8,7 @@ import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/o
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { presentFailure, projectActionOperationDetail, projectAgentIsolationRecovery, projectMachineSetupStepChecklist, readMachineSetupRunFailure } from './actionOperationDetailPresentation';
 
 type ActionOperationSnapshot = ActionOperationProjection['snapshot'];
@@ -103,6 +104,19 @@ describe('action operation detail presentation', () => {
         }), 'available');
         expect(detail.failure?.reason).toBe(t('workflows.readState.storageBody'));
         expect(detail.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'ECONNREFUSED' }));
+    });
+
+    it('says a failed Run in the words its own row uses, with the producer text under Technical details and the way to its Session', () => {
+        const run = (errorCode: string, sessionId?: string) => projectActionOperationDetail(operation({ actionId: 'execution.run.start',
+            state: 'failed', settledAt: 2_000, scope: { accountId: 'account-1', machineId: 'machine-1', ...(sessionId ? { sessionId } : {}) },
+            error: { errorCode, error: 'Provider session failed' } }), 'available');
+        const unknown = run('agent_session_error', 'session-1');
+        expect(unknown.failure?.reason).toBe(presentExecutionRunFailure({ code: 'agent_session_error' })?.message);
+        expect(unknown.failure?.reason).not.toContain('Provider session failed');
+        expect(unknown.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'Provider session failed' }));
+        expect(unknown.nextAction).toEqual({ kind: 'open_session', sessionId: 'session-1' });
+        expect(run('SOURCE_RUNTIME_RELOAD_REQUIRED').failure?.reason).toContain(t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'));
+        expect(run('agent_session_error').nextAction).toBeNull();
     });
 
     it('shows retained Setup command failure evidence through the shared failure presenter', () => {
