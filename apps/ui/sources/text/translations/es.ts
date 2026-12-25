@@ -10985,7 +10985,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       uses50: "50 usos",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} usos`,
-      usageCountUnlimited: ({ used }: { used: number }) => `${used} usos`,
+      usageCountUnlimited: ({ used }: { used: number }) => used === 1 ? "1 uso" : `${used} usos`,
 
       requireConsent: "Requerir consentimiento",
       requireConsentDescription:

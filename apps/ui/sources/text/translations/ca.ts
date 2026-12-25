@@ -10356,7 +10356,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             uses10: '10 usos',
             uses50: '50 usos',
             usageCountWithMax: ({ used, max }: { used: number; max: number }) => `${used}/${max} usos`,
-            usageCountUnlimited: ({ used }: { used: number }) => `${used} usos`,
+            usageCountUnlimited: ({ used }: { used: number }) => used === 1 ? "1 ús" : `${used} usos`,
 
             requireConsent: 'Requereix consentiment',
             requireConsentDescription: "Demana consentiment abans de registrar l'accés.",

@@ -10829,7 +10829,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       uses50: "50 utilisations",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} utilisations`,
-      usageCountUnlimited: ({ used }: { used: number }) => `${used} utilisations`,
+      usageCountUnlimited: ({ used }: { used: number }) => `${used} ${used < 2 ? "utilisation" : "utilisations"}`,
 
       requireConsent: "Demander le consentement",
       requireConsentDescription:

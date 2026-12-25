@@ -70,7 +70,7 @@ function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, net
     };
 }
 
-/** What the link grants, in plain words, then its limits: "Expires Oct 6 · 3 of 10 uses · asks for consent". */
+/** What the link grants, in plain words, then its limits: "Expires Oct 6 · 3 of 10 uses · guests must agree first". */
 export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' | 'expiresAt' | 'maxUses' | 'useCount' | 'isConsentRequired'>
     & Readonly<{ token?: string | null; publicUrl?: string | null; networkOff?: boolean }>;
 

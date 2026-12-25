@@ -11773,7 +11773,7 @@ const enSession = {
     uses50: '50 uses',
     usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
       `${used}/${max} uses`,
-    usageCountUnlimited: ({ used }: { used: number }) => `${used} uses`,
+    usageCountUnlimited: ({ used }: { used: number }) => used === 1 ? "1 use" : `${used} uses`,
 
     requireConsent: 'Require consent',
     requireConsentDescription:

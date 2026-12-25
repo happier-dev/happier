@@ -11021,7 +11021,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             uses10: '10 Nutzungen',
             uses50: '50 Nutzungen',
             usageCountWithMax: ({ used, max }: { used: number; max: number }) => `${used}/${max} Nutzungen`,
-            usageCountUnlimited: ({ used }: { used: number }) => `${used} Nutzungen`,
+            usageCountUnlimited: ({ used }: { used: number }) => used === 1 ? "1 Nutzung" : `${used} Nutzungen`,
 
             requireConsent: 'Einwilligung verlangen',
             requireConsentDescription: 'Mitlesende um Einwilligung bitten, bevor ihr Zugriff protokolliert wird.',

@@ -10823,7 +10823,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       uses50: "50 użyć",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} użyć`,
-      usageCountUnlimited: ({ used }: { used: number }) => `${used} użyć`,
+      usageCountUnlimited: ({ used }: { used: number }) => `${used} ${plural({ count: used, one: "użycie", few: "użycia", many: "użyć" })}`,
 
       requireConsent: "Wymagaj zgody",
       requireConsentDescription: "Poproś o zgodę przed rejestrowaniem dostępu.",

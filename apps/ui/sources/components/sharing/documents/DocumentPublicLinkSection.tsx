@@ -23,7 +23,7 @@ import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/su
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
-import { type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -67,6 +67,12 @@ export function DocumentPublicLinkSection(props: Readonly<{
     const frozen = link.publication ? link.frozen : undefined;
     const frozenWhen = frozen ? formatWithCachedDateTimeFormatter(frozen.at, undefined, FROZEN_TIME_OPTIONS) : '';
     const newerVersions = frozen?.version !== undefined && props.workVersion !== undefined ? props.workVersion - frozen.version : 0;
+    // The link is named for what it opens.
+    const words = props.kind === 'workflow-definition.v1'
+        ? { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.workflowDescription'), grants: t('shareSheet.publicLink.workflowGrants') }
+        : props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1
+            ? { label: t('shareSheet.publicLink.designLinkLabel'), description: t('shareSheet.publicLink.designDescription'), grants: t('shareSheet.publicLink.designGrants') }
+            : { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.description'), grants: t('shareSheet.publicLink.grants') };
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
     const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
     const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
@@ -165,7 +171,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
     return <View testID={`${idPrefix}document-share-public-link-controls`}>
         {props.destination ? <SegmentedChoiceItem<LinkDestination>
             testID={`${idPrefix}document-share-link-destination`} testIDPrefix={`${idPrefix}document-share-link-destination`}
-            presentation="flow" title={t('shareSheet.publicLink.linkLabel')}
+            presentation="flow" title={words.label}
             options={[
                 { id: 'home', label: t('settingsAccount.thisHomeTitle') },
                 { id: 'cloud', label: t('setupOnboarding.relayCloudTitle') },
@@ -176,9 +182,9 @@ export function DocumentPublicLinkSection(props: Readonly<{
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
             presentation="inline"
             configurationScope={link.configurationScope}
-            publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={t('shareSheet.publicLink.linkLabel')}
-            description={t(props.kind === 'workflow-definition.v1' ? 'shareSheet.publicLink.workflowDescription' : 'shareSheet.publicLink.description')}
-            grantsLabel={t(props.kind === 'workflow-definition.v1' ? 'shareSheet.publicLink.workflowGrants' : 'shareSheet.publicLink.grants')}
+            publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={words.label}
+            description={words.description}
+            grantsLabel={words.grants}
             loading={link.loading} loaded={link.loaded} failed={link.error} readFailure={link.issue}
             presentFailure={link.presentFailure} readOnly={link.readOnly}
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}

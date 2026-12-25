@@ -11217,7 +11217,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       uses50: "50 utilizzi",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} utilizzi`,
-      usageCountUnlimited: ({ used }: { used: number }) => `${used} utilizzi`,
+      usageCountUnlimited: ({ used }: { used: number }) => used === 1 ? "1 utilizzo" : `${used} utilizzi`,
 
       requireConsent: "Richiedi consenso",
       requireConsentDescription:

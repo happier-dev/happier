@@ -2375,11 +2375,17 @@ describe('DocumentShareSheet', () => {
     it('offers a signed-in link for a design preview and says joined people keep access after it is turned off', async () => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
         const guestLink = { id: 'guest-share', subject: { kind: 'artifact' as const, id: 'wf-1' },
-            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            expiresAt: null, maxUses: null, useCount: 1, isConsentRequired: false, networkOff: false,
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' as const };
         host.publicShare = guestLink;
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
         await settle();
+        if (!screen.findByTestId('document-share-pane:link')) await screen.pressByTestIdAsync('document-share-public-link');
+        // The link is named for what it opens, and one use is one use.
+        const linkText = screen.getTextContent();
+        expect(linkText).toContain('Read-only design.');
+        expect(linkText).toContain('1 use ·');
+        expect(linkText).not.toContain('Read-only document');
         const toggle = () => screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { await toggle().props.onValueChange(true); });
         await settle();

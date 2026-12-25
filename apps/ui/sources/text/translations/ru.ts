@@ -11520,7 +11520,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} использований`,
       usageCountUnlimited: ({ used }: { used: number }) =>
-        `${used} использований`,
+        `${used} ${plural({ count: used, one: "использование", few: "использования", many: "использований" })}`,
 
       requireConsent: "Требовать согласие",
       requireConsentDescription:
