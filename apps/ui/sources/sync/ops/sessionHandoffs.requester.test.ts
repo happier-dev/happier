@@ -24,8 +24,11 @@ const { startSessionHandoff } = await import('./sessionHandoffs');
 
 describe('human requester handoff transport', () => {
     // An encrypted Account's keys never go to another person's computer, so its direct move stops here; the App moves such a Session by recap.
-    it.each([['plain', 'moves'], ['plain', 'refuses'], ['e2ee', 'moves']] as const)('carries the own Session tuple through Home admission on a shared source for %s when the computer %s', async (mode, computer) => {
-        const homeId = `srv_fx14-${mode}-${computer}`;
+    // The receiving computer admits only what Home signed, so a move from the person's own computer to a shared one takes the same road.
+    it.each([['plain', 'moves', 'shared source'], ['plain', 'refuses', 'shared source'], ['e2ee', 'moves', 'shared source'], ['plain', 'moves', 'shared target']] as const)('carries the own Session tuple through Home admission for %s when the computer %s on a %s', async (mode, computer, shared) => {
+        const homeId = `srv_fx14-${mode}-${computer}-${shared.replace(' ', '-')}`;
+        const ownSource = shared === 'shared target';
+        const alice = { accountId: 'alice', displayName: 'Alice' };
         const serverUrl = `https://${homeId}.example.test`;
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -48,15 +51,16 @@ describe('human requester handoff transport', () => {
                 ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7), homeId, accountId: 'bob' }) : createPlainAccountEncryptionCurrentnessFixture());
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
-                id === 'source' ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), accessClass: 'full' as const, installationId: 'source-install', installationPublicKey,
-                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : null));
+                id === 'source' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'bob' }), accessClass: 'full' as const, installationId: 'source-install', installationPublicKey }
+                    : id === 'source' || id === 'target' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), accessClass: 'full' as const, installationId: `${id}-install`, installationPublicKey,
+                        access: { custodian: alice, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } : null));
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             if (path.includes('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 admissions.push(request.envelope);
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
                     serverIdentityId: homeId, accountId: 'bob', accountEncryptionMode: mode,
-                    authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', custodianAccountId: 'alice',
+                    authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', custodianAccountId: ownSource ? 'bob' : 'alice',
                     installationId: 'source-install', actionId: 'session.handoff', requestId: request.envelope.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
                     ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}),
@@ -87,7 +91,7 @@ describe('human requester handoff transport', () => {
         }
         expect(actions, JSON.stringify(result)).toHaveLength(1);
         expect(actions[0]).toMatchObject({ executionAuthorization: { token: 'home-signed', binding: {
-            accountId: 'bob', custodianAccountId: 'alice', installationId: 'source-install' } } });
+            accountId: 'bob', custodianAccountId: ownSource ? 'bob' : 'alice', installationId: 'source-install' } } });
         expect(result).toMatchObject(computer === 'moves' ? { ok: true, result: { handoffId: 'moved' } }
             : { ok: false, errorCode: 'target_unavailable', failureCause, requestId: 'human-handoff', effectAttempted: false });
     });

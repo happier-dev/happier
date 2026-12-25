@@ -2037,7 +2037,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refuseActionOnSessionWithoutRequesterSignInV1();
     }
     const restrictedSpawn = custody?.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
-    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || restrictedSpawn || finite
+    // Another person's Machine receives a Session only through the handoff Home signed, also from one of this person's own.
+    const handoffTargetId = foreignCustody ? undefined : params.handoffAdmission?.targetMachineId;
+    const handoffTargetOwnerId = handoffTargetId && !readCurrentOwnActionMachine(account, handoffTargetId)
+        ? (await readActionMachineAtHome(account, handoffTargetId, params.signal)).row?.access?.custodian.accountId : undefined;
+    const foreignHandoffTarget = handoffTargetOwnerId !== undefined && handoffTargetOwnerId !== account.accountId;
+    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget || restrictedSpawn || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource || params.sessionTarget !== undefined;
     // Ordinary own targets retain their incumbent transport. Managed runtime

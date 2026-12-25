@@ -1598,6 +1598,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
             || actionId.data === 'machines.managed.acquire'
             || actionId.data === 'action.operations.cancel' || isProjectWorkspaceSyncPreparationActionV1(actionId.data)
+            // It names the folder to a TARGET that belongs to another person.
+            || actionId.data === 'session.handoff'
             || isWorkspaceSyncRelationshipWriteActionId(actionId.data) || isWorkspaceSyncConflictInspectActionIdV1(actionId.data)
             || isWorkspaceSyncConflictResolveActionIdV1(actionId.data)
             || isProjectWorkerCopyInspectActionIdV1(actionId.data) || isProjectWorkerCopyRetireActionIdV1(actionId.data)
