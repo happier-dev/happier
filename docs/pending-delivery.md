@@ -240,7 +240,9 @@ close repeats neither the fence nor the settlement. Native input still waiting
 for host admission uses the same exact-input settlement when disposed.
 A Session host that hands over to a newer one does the same for each of its
 Sessions. A message that only waits for its next preparation doesn't keep the
-old host: the new host gets it, and the rows behind it, from the Home. A message
+old host: the new host gets it, and the rows behind it, from the Home. That
+includes a message whose Session opened the Account with a key that another
+Session of the host has since replaced. A message
 the Agent got, or may have got, keeps the old host until its work ends.
 
 A successor publisher returns only that proven pre-dispatch disposition to the

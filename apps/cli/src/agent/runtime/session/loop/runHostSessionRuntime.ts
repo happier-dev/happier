@@ -2128,6 +2128,8 @@ async function runHostedSessionRuntime(
       // back to ambient state and capture the replacement lifetime as its own.
       if (capturedOpenAccountOperation) throw Object.assign(new Error('context_source_unavailable'), {
         code: 'context_source_unavailable', reason: 'scope-retired',
+        // Another Session of this host opened the same Account with a newer key: the message waits for the next host.
+        ...(snapshot?.scopeKey === sessionOpenContext.scopeKey ? { status: 'preparation_pending' } : {}),
       });
       return undefined;
     }

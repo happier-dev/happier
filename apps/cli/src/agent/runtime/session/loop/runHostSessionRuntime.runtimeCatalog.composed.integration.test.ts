@@ -2299,7 +2299,11 @@ describe('runHostSessionRuntime', () => {
     },
   );
 
-  it.each([false, true])('prepares two daemon-spawned Bot turns through the real server beside unknown catalog keys (required context: %s)', async requiredContext => {
+  it.each([{ requiredContext: false }, { requiredContext: true }, { requiredContext: false, newKey: true }])('prepares two daemon-spawned Bot turns through the real server beside unknown catalog keys, and keeps the second for the next host when another Session of this host brought a new key ($requiredContext, $newKey)', async ({ requiredContext, newKey }) => {
+    const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const hosted = { environment: { ...process.env }, workingDirectory: tmpdir(), end: () => undefined };
+    const stop = new AbortController();
+    const waiting = createDeferred<Readonly<{ handover: unknown; work: unknown }>>();
     const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
     const { db } = await import('../../../../../../server/sources/storage/db');
     const { createAuthenticatedTestApp } = await import('../../../../../../server/sources/app/api/testkit/sqliteFastify');
@@ -2326,7 +2330,13 @@ describe('runHostSessionRuntime', () => {
     harness.runtime.sendTurnPrompt = async (prompt: string) => { sentPrompts.push(prompt); };
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       params.messageQueue.push({ text: 'BOT_FIRST_TURN', localId: null }, { permissionMode: 'default' });
-      await runPermissionModePromptLoop({ ...params, shouldExit: () => settledTurns === 2,
+      if (newKey) vi.spyOn(logger, 'infoFile').mockImplementation(message => {
+        if (!String(message).includes('Prompt preparation waiting for recovery')) return;
+        setTimeout(() => void Promise.all([params.inputConsumer!.readLiveWork({ forHandover: true }), params.inputConsumer!.readLiveWork()])
+          .then(([handover, work]) => { waiting.resolve({ handover, work }); stop.abort(); }, waiting.reject), 50);
+      });
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => settledTurns === 2 || stop.signal.aborted,
+        ...(newKey ? { getAbortSignal: () => stop.signal } : {}),
         formatPromptErrorMessage: error => {
           preparationFailures.push(error);
           return params.formatPromptErrorMessage(error);
@@ -2338,9 +2348,13 @@ describe('runHostSessionRuntime', () => {
           if (settledTurns === 1) {
             const current = getActiveAccountSettingsSnapshot();
             if (!current?.scopeKey) throw new Error('Missing Bot Account');
-            beginActivePromptLibraryCatalogRefresh({ scopeKey: current.scopeKey,
+            if (newKey) {
+              // A Session started later opens the same Account with the key that has arrived since.
+              runAddedHostedSession(hosted, () => setActiveAccountSettingsSnapshot({ ...current,
+                settingsVersion: current.settingsVersion + 1, settingsSecretsReadKeys: [new Uint8Array(32).fill(7)] }));
+            } else beginActivePromptLibraryCatalogRefresh({ scopeKey: current.scopeKey,
               lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() });
-            params.messageQueue.push({ text: 'BOT_SECOND_TURN', localId: null }, { permissionMode: 'default' });
+            params.messageQueue.push({ text: 'BOT_SECOND_TURN', localId: newKey ? 'second' : null }, { permissionMode: 'default' });
           }
         } });
     };
@@ -2377,7 +2391,7 @@ describe('runHostSessionRuntime', () => {
       const scopeKey = resolveAccountSettingsScopeKey(harness.opts.credentials);
       harness.opts.accountSettingsContext = { source: 'network', settings, scopeKey, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], whenRefreshed: null };
-      setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey, settingsVersion: 1,
+      const openAccount = () => setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active',
           revision: 1, diagnostics: [], catalog: emptyMcpServerCatalogV1() } });
       // HTTP and Agent execution are genuine external boundaries. Route, SQLite,
@@ -2416,7 +2430,19 @@ describe('runHostSessionRuntime', () => {
         opened = true;
         return createRuntime(params);
       });
-      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      const runSession = async () => { openAccount(); await runHostSessionRuntime(harness.opts, harness.config, harness.deps); };
+      if (newKey) {
+        harness.session.observeProviderInputSettlement = vi.fn(async (outcome: { kind: string }) => { if (outcome.kind === 'rejected_before_effect') stop.abort(); });
+        harness.session.holdsOnlyUndispatchedProviderInput = (localIds: readonly string[]) => localIds.join() === 'second';
+        await runAddedHostedSession(hosted, runSession);
+        expect(harness.session.observeProviderInputSettlement).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'rejected_before_effect' }));
+        expect(preparationFailures).toEqual([]);
+        // A hand-over gives back what the Agent never got; to everybody else the message is still work.
+        await expect(waiting.promise).resolves.toMatchObject({ handover: { input: 'settled' }, work: { input: 'active' } });
+        expect(sentPrompts).toEqual([expect.stringContaining('BOT_FIRST_TURN')]);
+        return;
+      }
+      await runSession();
       expect(opened).toBe(true);
       expect(preparationFailures).toEqual([]);
       expect(sentPrompts).toEqual([expect.stringContaining('BOT_FIRST_TURN'), expect.stringContaining('BOT_SECOND_TURN')]);
