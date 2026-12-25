@@ -118,12 +118,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         let disposal: Promise<void> | null = null;
 
         /** The page an ended engine leaves behind, offered again until something opens in its Session. */
-        function reopenableView(command: OpenViewCommand): BrowserDaemonViewV1 {
+        function reopenableView(command: OpenViewCommand, occurredAt = Date.now()): BrowserDaemonViewV1 {
             return { browserSessionId: command.browserSessionId, viewId: command.viewId,
                 sourceId: `restarted:${command.viewId}`, target: command.target, platform: command.platform,
                 adapterKind: 'chromiumSidecar', closedAfterRestart: command,
                 events: [{ kind: 'viewClosed', browserSessionId: command.browserSessionId, viewId: command.viewId,
-                    eventId: `restarted:${command.viewId}`, occurredAt: Date.now(), reasonCode: 'daemon_restarted' }] };
+                    eventId: `restarted:${command.viewId}`, occurredAt, reasonCode: 'daemon_restarted' }] };
         }
         /** The Session's recoverable page at the address it shows now: the preferred view while it is open, else the last one. */
         function readOpenPage(sessionId: string, commandId: string, preferredViewId?: string): OpenViewCommand | null {
@@ -219,7 +219,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (!session) return [];
             const adapter = session.result?.adapter;
             if (!adapter) return session.terminalViews;
-            const terminalViews = adapter.listTerminalViews?.(sessionId) ?? [];
+            const terminalViews = (adapter.listTerminalViews?.(sessionId) ?? []).map(view => {
+                // An engine that died by itself leaves its page to be opened again, as an engine that was stopped does.
+                const lost = view.viewId === session.retainedPage?.viewId
+                    ? view.events.find(event => event.kind === 'adapterUnavailable') : undefined;
+                return lost && session.retainedPage ? reopenableView(session.retainedPage, lost.occurredAt) : view;
+            });
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
@@ -348,6 +353,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                         if (event.kind === 'viewClosed' && event.viewId === replacement?.view.viewId) {
                             replacement.closedEvent = event;
                             return;
+                        }
+                        // A link moves the page without a command; an engine that dies can no longer say where it was.
+                        if (event.kind === 'navigationStateChanged' && session.retainedPage?.viewId === event.viewId) {
+                            session.retainedPage = readOpenPage(sessionId, session.retainedPage.commandId, event.viewId) ?? session.retainedPage;
                         }
                         emit(browserEventListeners, event);
                     });

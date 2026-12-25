@@ -7,11 +7,13 @@ import { installLocalServiceCensusFixture } from '../../local/services/inventory
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createBrowserDiagnosticsRoutes } from '../diagnostics/routes';
+import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
 import type { BrowserSidecarCdpEventSubscriber } from './controlAdapter';
+import { BrowserSidecarCdpTransportError } from './cdpTransport';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
@@ -213,6 +215,66 @@ describe('browser sidecar product source owner', () => {
             unsubscribe?.();
             service.dispose();
             diagnostics.dispose();
+            await runtime.dispose?.();
+        }
+    });
+
+    it('offers the page again as soon as its engine dies, at the address it showed', async () => {
+        const engines: Array<Readonly<{ die: () => void; emit: BrowserSidecarCdpEventSubscriber }>> = [];
+        const profileStore = createBrowserProfileStore({
+            storageRootDirectory: profileRoot,
+            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
+            removeDirectory: async () => undefined,
+        });
+        const runtime = await productSource.createProductBrowserSidecarControlAdapterFactory({
+            platform: 'linux', profileStore,
+            resolveManagedCandidate: async () => managedCandidate(),
+            createLaunchOwnerFactory: input => {
+                const stderr = new PassThrough();
+                // Only the OS process and the CDP network are substituted.
+                const child = Object.assign(new EventEmitter(), { pid: 42, stderr,
+                    stdio: [null, null, stderr, new PassThrough(), new PassThrough()], kill: () => true });
+                return createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                    ...input,
+                    spawnProcess: () => child,
+                    connectTransport: async () => {
+                        const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+                        const closed = Promise.withResolvers<BrowserSidecarCdpTransportError>();
+                        engines.push({ emit: event => { for (const listener of [...listeners]) listener(event); },
+                            die: () => { child.emit('exit', null, 'SIGKILL'); closed.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed')); } });
+                        return { transport: {
+                            closed: closed.promise,
+                            openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
+                            dispatchPageCommand: async () => ({}),
+                            dispatchBrowserCommand: async () => ({ success: true }),
+                            subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+                        } };
+                    },
+                });
+            },
+        })({ machineId: 'machine' });
+        if (!runtime.ok) throw new Error(runtime.errorCode);
+        const broker = createBrowserDaemonControlBroker();
+        broker.registerAdapter(runtime.adapter);
+        try {
+            expect(await broker.dispatchCommand({ kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view',
+                platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' },
+            })).toMatchObject({ status: 'dispatched' });
+            engines[0]!.emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
+                params: { frame: { id: 'main', loaderId: 'document-2', url: 'https://example.test/followed' } } });
+            const watched = broker.watchViews({ browserSessionId: 'session', knownViewIds: ['view'] });
+            engines[0]!.die();
+            await watched;
+            const left = broker.listViews('session');
+            expect(left).toMatchObject([{ viewId: 'view', events: [{ kind: 'viewClosed' }], closedAfterRestart: {
+                kind: 'openView', viewId: 'view', target: { kind: 'externalUrl', url: 'https://example.test/followed' } } }]);
+            // What the App sends back starts a new engine for the same view.
+            expect(await broker.dispatchCommand({ ...left[0]!.closedAfterRestart!, commandId: 'reopen' })).toMatchObject({ status: 'dispatched' });
+            expect(engines).toHaveLength(2);
+            expect(broker.listViews('session')).toMatchObject([{ viewId: 'view', events: expect.arrayContaining([
+                expect.objectContaining({ kind: 'viewOpened' })]) }]);
+        } finally {
+            for (const engine of engines) engine.die();
             await runtime.dispose?.();
         }
     });

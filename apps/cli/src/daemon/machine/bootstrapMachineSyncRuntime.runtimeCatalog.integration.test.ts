@@ -2558,9 +2558,16 @@ describe('bootstrapMachineSyncRuntime', () => {
         let liveStreamRelayRoutes: {
             start: (startRequest: unknown) => Promise<{ ok: true; streamId: string } | { ok: false; reasonCode: string }>;
         } | null = null;
+        let connectionStateListener: ((state: ManagedConnectionState) => void) | null = null;
+        const stopCapture = vi.fn();
         const sentLiveStreamEnvelopes: MachineLiveStreamRelayEnvelopeV1[] = [];
         const fakeConnectedApiMachine = {
             ...createApiMachineTransportFixture(),
+            onConnectionStateChange: vi.fn((listener: (state: ManagedConnectionState) => void) => {
+                const previous = connectionStateListener;
+                connectionStateListener = state => { previous?.(state); listener(state); };
+                return () => {};
+            }),
             registerLiveStreamRelayRoutes: vi.fn((routes: NonNullable<typeof liveStreamRelayRoutes>) => {
                 liveStreamRelayRoutes = routes;
             }),
@@ -2665,7 +2672,7 @@ describe('bootstrapMachineSyncRuntime', () => {
 	                            return {
 	                                ok: true,
 	                                session: {
-	                                    stop: () => undefined,
+	                                    stop: stopCapture,
 	                                    applySidebandControl: (control) => {
 	                                        appliedSidebandControls.push(control);
 	                                        return { ok: true };
@@ -2745,6 +2752,12 @@ describe('bootstrapMachineSyncRuntime', () => {
 	            expect.objectContaining({ kind: 'tap', eventId: 'tap_1' }),
         ]);
 
+        // The Home forgets every stream of a computer whose connection ended: its viewers open new ones.
+        const publishConnection = connectionStateListener as ((state: ManagedConnectionState) => void) | null;
+        expect(stopCapture).not.toHaveBeenCalled();
+        publishConnection?.({ phase: 'offline', reason: 'server_unreachable', attempt: 1, nextRetryAt: null,
+            lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null });
+        await vi.waitFor(() => expect(stopCapture).toHaveBeenCalledOnce());
     });
 
     it('binds server-relayed TCP tunnel envelopes to the daemon relay terminator', async () => {

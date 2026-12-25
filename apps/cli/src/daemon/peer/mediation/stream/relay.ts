@@ -30,6 +30,7 @@ export type MachineLiveStreamRelayTerminator = Readonly<{
     >;
     applyControl: (envelope: MachineLiveStreamRelayEnvelopeV1) => Readonly<{ ok: true } | { ok: false; reasonCode: string }>;
     stop: (streamId: string) => Promise<void>;
+    connectionLost: () => Promise<void>;
     dispose: () => Promise<void>;
     getContentCodec: (streamId: string) => MachineContentCodec | undefined;
 }>;
@@ -235,6 +236,11 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
             bytesOut: active.bytesOut,
             producerEgress: active,
         });
+    };
+
+    const closeAllStreams = async (reasonCode: string): Promise<void> => {
+        await Promise.all([...activeStreams.values()].map(active =>
+            closeActiveStream({ active, observabilityKind: 'flow.closed', reasonCode })));
     };
 
     function expireStream(active: ActiveRelayStream): boolean {
@@ -559,16 +565,15 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                 observabilityKind: 'flow.closed',
             });
         },
+        /**
+         * The Home forgets every stream of a computer whose connection ended, and its viewers open new ones. A
+         * stream kept here would hold control of its page for a viewer that is gone.
+         */
+        connectionLost: () => closeAllStreams('socket_disconnected'),
         dispose: async () => {
             if (!disposePromise) {
                 disposed = true;
-                disposePromise = Promise.all([...activeStreams.values()].map(async (active) => {
-                    await closeActiveStream({
-                        active,
-                        observabilityKind: 'flow.closed',
-                        reasonCode: 'relay_disposed',
-                    });
-                })).then(() => undefined);
+                disposePromise = closeAllStreams('relay_disposed');
             }
             await disposePromise;
         },

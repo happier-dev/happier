@@ -1820,11 +1820,15 @@ export async function bootstrapMachineSyncRuntime(
           streamId: payload.message.kind === 'renew' ? payload.message.startRequest.streamId : payload.message.control.streamId,
         });
       });
+      const cleanupLiveStreamConnection = connectedApiMachine.onConnectionStateChange((state) => {
+        if (state.phase !== 'online') void liveStreamRelayTerminator.connectionLost();
+      });
       let didCleanupMachineLiveStreamRelay = false;
       cleanupMachineLiveStreamRelay = () => {
         if (didCleanupMachineLiveStreamRelay) return;
         didCleanupMachineLiveStreamRelay = true;
         cleanupMachineLiveStreamRelaySubscription();
+        cleanupLiveStreamConnection();
         void liveStreamRelayTerminator.dispose().catch((error) => {
           logger.warn('[DAEMON RUN] Failed to dispose live-stream relay captures', error);
         });
