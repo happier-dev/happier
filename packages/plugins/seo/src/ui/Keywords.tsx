@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   Action,
+  ContentInset,
   Item,
   ItemGroup,
   PageHeader,
@@ -244,30 +245,32 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
   ).length;
   return (
     <Stack gap="large" testID="seo-site-keywords">
-      <Row gap="small" align="center" wrap>
-        <Text
-          variant="meta"
-          tone="secondary"
-          value={
-            props.lists.length
-              ? text('plugins.seo.ui.attached', 'Attached: {lists}', { lists: props.lists.join(', ') })
-              : text('plugins.seo.ui.noListAttachedToThis', 'No list attached to this site yet.')
-          }
-        />
-        <Stack grow />
-        <Button
-          title={text('plugins.seo.ui.openInLibrary', 'Open in library')}
-          variant="plain"
-          size="small"
-          onPress={props.onOpenLibrary}
-        />
-        <Button
-          title={text('plugins.seo.ui.attachList', 'Attach list')}
-          variant="secondary"
-          size="small"
-          onPress={props.onAttach}
-        />
-      </Row>
+      <ContentInset>
+        <Row gap="small" align="center" wrap>
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={
+              props.lists.length
+                ? text('plugins.seo.ui.attached', 'Attached: {lists}', { lists: props.lists.join(', ') })
+                : text('plugins.seo.ui.noListAttachedToThis', 'No list attached to this site yet.')
+            }
+          />
+          <Stack grow />
+          <Button
+            title={text('plugins.seo.ui.openInLibrary', 'Open in library')}
+            variant="plain"
+            size="small"
+            onPress={props.onOpenLibrary}
+          />
+          <Button
+            title={text('plugins.seo.ui.attachList', 'Attach list')}
+            variant="secondary"
+            size="small"
+            onPress={props.onAttach}
+          />
+        </Row>
+      </ContentInset>
       <ItemGroup
         title={text('plugins.seo.ui.targetPages', 'Target pages')}
         description={[text('plugins.seo.ui.assignOnePrimaryPagePer', "Assign one primary page per keyword cluster so your pages don't compete."),
