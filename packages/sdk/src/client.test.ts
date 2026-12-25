@@ -17,7 +17,6 @@ import {
   createActionExecutor,
   type ActionExecutorDeps,
   PublicActionIdSchema,
-  SignedRootActionIdSchema,
   getActionSpec,
   openExternalActionRequestV2,
   prepareExternalActionResponseV2,
@@ -234,6 +233,7 @@ describe('Happier SDK client', () => {
     const workspace = { ...target, workspaceId: 'accepted', rootPath: '/repo' };
     const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
       'machines.terminal.open': ['api' as const], 'machines.terminal.restart': ['api' as const],
+      'machines.terminal.write': ['api' as const], 'machines.terminal.close': ['api' as const],
       'projects.script.run': ['api' as const],
     } };
     const physicalEffects: Array<Readonly<{ actionId: string; input: unknown }>> = [];
@@ -267,13 +267,13 @@ describe('Happier SDK client', () => {
     try {
       await expect(client.actions.machines.terminal.open(open)).resolves.toEqual(results['machines.terminal.open']);
       await expect(client.actions.machines.terminal.restart(open)).resolves.toEqual(results['machines.terminal.restart']);
-      // These ids remain person Actions; a token cannot acquire interactive PTY
-      // custody, even when ordinary Action approval has been waived.
-      for (const verb of ['list', 'read', 'write', 'close']) {
-        const actionId = `machines.terminal.${verb}`;
-        expect(SignedRootActionIdSchema.parse(actionId)).toBe(actionId);
-        expect(PublicActionIdSchema.safeParse(actionId).success).toBe(false);
-        expect(Reflect.has(client.actions.machines.terminal, verb)).toBe(false);
+      const terminal = { ...target, terminalId: 'pty' };
+      const read = { ...terminal, byteOffset: 0 };
+      const write = { ...terminal, event: { t: 'text' as const, text: 'ls' } };
+      // The whole catalog is published; an interactive terminal still needs the person, also when approvals are waived.
+      for (const call of [client.actions.machines.terminal.list(target), client.actions.machines.terminal.read(read),
+        client.actions.machines.terminal.write(write), client.actions.machines.terminal.close(terminal)]) {
+        await expect(call).rejects.toMatchObject({ name: 'HappierActionError', code: 'present_user_required' });
       }
       await expect(client.actions.machines.terminal.open({ ...open,
         // @ts-expect-error A business Action cannot mint requester custody.
@@ -2066,9 +2066,6 @@ describe('Happier SDK client', () => {
     const directorySource = { v: 1 as const, teamId: 'team-1', sourceId: 'source-1' };
     await callsTransport(client.actions.teams.directory.sources.remove.preview(directorySource));
     await callsTransport(client.actions.teams.directory.sources.remove.execute(directorySource));
-    for (const sibling of ['create', 'sync', 'pause', 'resume']) {
-      expect(client.actions.teams.directory.sources).not.toHaveProperty(sibling);
-    }
 
     expect(calls).toEqual([
       { actionId: 'identity.providers.remove.preview', input: {
