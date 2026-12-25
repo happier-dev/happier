@@ -33,7 +33,7 @@ vi.mock('@/log', () => ({
     log: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeUTF8 } from '@/encryption/text';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -142,5 +142,41 @@ describe('Sync local hydration (cache before transport)', () => {
         expect(state.sessionListIndexByServerId[serverId]?.some((item) => (
             item.type === 'session' && item.sessionId === 's1'
         ))).toBe(true);
+    });
+
+    it('shows the next person no names of the one who signed out before the Home could be reached', async () => {
+        await upsertAndActivateServer({ serverUrl: 'http://localhost:53293', scope: 'tab' });
+        const target = getActiveServerSnapshot();
+        const { serverId, serverUrl } = target;
+        const signIn = (accountId: string, fill: number): AuthCredentials => ({
+            token: buildTokenWithSub(accountId), secret: encodeBase64(new Uint8Array(32).fill(fill), 'base64url'),
+        });
+        saveSessionListWarmCacheEntries(serverId, 'account-first', { s1: cacheEntry('s1', 'first-persons-session') });
+        saveMachineDisplayWarmCacheEntries(serverId, 'account-first', {
+            m1: { machineId: 'm1', metadataVersion: 1, updatedAt: 20,
+                active: false, activeAt: 10, revokedAt: null, displayName: 'First laptop' },
+        });
+        storage.getState().replaceMachineDisplays([]);
+        const first = signIn('account-first', 7);
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, first);
+        const { syncHydrateLocalState } = await import('./syncEngine');
+        syncHydrateLocalState(first, target);
+        expect(Object.keys(storage.getState().sessionListRowsByServerId[serverId] ?? {})).toEqual(['s1']);
+        expect(Object.keys(storage.getState().machineDisplayById)).toEqual(['m1']);
+
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+        const second = signIn('account-second', 8);
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, second);
+        syncHydrateLocalState(second, getActiveServerSnapshot());
+
+        const state = storage.getState();
+        expect(Object.keys(state.sessionListRowsByServerId[serverId] ?? {})).toEqual([]);
+        expect(state.sessionListIndexByServerId[serverId] ?? []).toEqual([]);
+        expect(Object.keys(state.machineDisplayById)).toEqual([]);
+
+        // The first person's own saved list is still there for their next sign-in.
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, first);
+        syncHydrateLocalState(first, getActiveServerSnapshot());
+        expect(Object.keys(storage.getState().sessionListRowsByServerId[serverId] ?? {})).toEqual(['s1']);
     });
 });

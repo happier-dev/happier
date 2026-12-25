@@ -1499,6 +1499,8 @@ class Sync {
         anonID!: string;
         private credentials: AuthCredentials | null = null;
         private appliedServerTarget: SyncServerTarget | null = null;
+        /** The Home whose saved rows were shown before any connection existed. */
+        private locallyHydratedTarget: SyncServerTarget | null = null;
         private embedSessionScope: (SyncEmbedSessionOptions & {
             /** The last control change this frame made. The Session's own options arrive with its owner metadata. */
             composerOptionsInput?: ComposerOptionsInputV1 | null;
@@ -1857,6 +1859,13 @@ class Sync {
             const serverId = resolveServerProfileScopeIdForIdentifier(event.serverId);
             retireAccountPlan(serverId);
             retireLeavingSessions(serverId);
+            // Without a connection no disconnect withdraws the saved rows shown at the start.
+            const shown = this.locallyHydratedTarget;
+            if (shown && !this.getAppliedTransportTarget() && areServerProfileIdentifiersEquivalent(shown.serverId, serverId)) {
+                this.locallyHydratedTarget = null;
+                this.resetServerScopedRuntimeState(shown);
+                clearWarmCacheAccountScope();
+            }
             const state = storage.getState();
             state.clearSessionOrganizationForServer(serverId);
             for (const key of Object.keys(state.sessionOrganizationSnapshotVersionByServerId)) {
@@ -3413,6 +3422,7 @@ class Sync {
      * `preserveFetchedState` guard keeps either call from overwriting fetched rows.
      */
     public hydrateLocalState(credentials: AuthCredentials, target?: SyncServerTarget): void {
+        this.locallyHydratedTarget = target ?? getActiveServerSnapshot();
         hydrateLocalSyncState(credentials, target, {
             onAccountScopeSelected: (settingsScope) => {
                 if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
