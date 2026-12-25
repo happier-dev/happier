@@ -781,11 +781,12 @@ async function resolveAccountContextEncryption(account: LazyActionAccountContext
 
 async function openCommentedArtifact(account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal) {
     const [read] = await fetchArtifactReadBatch(account.credentials, [artifactId], { request: account.request, signal, projection: 'headers' });
-    const envelope = read?.ok && !('availability' in read.artifact) ? read.artifact.dataEncryptionKey : undefined;
-    if (!read?.ok || !envelope || isPlainArtifactDataKeyMarker(envelope)) return null;
+    const artifact = read?.ok && !('availability' in read.artifact) ? read.artifact : null;
+    const envelope = artifact?.dataEncryptionKey;
+    if (!artifact || !envelope || isPlainArtifactDataKeyMarker(envelope)) return null;
     const dataKey = await (await resolveAccountContextEncryption(account))?.decryptEncryptionKey(envelope,
         { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', dataKeyPurpose: 'artifact' });
-    const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...read.artifact, id: artifactId });
+    const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...artifact, id: artifactId });
     return dataKey && opened ? { dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }
 
