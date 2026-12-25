@@ -48,6 +48,9 @@ export type HappierInstallerRunAction =
     | 'daemon-install'
     | 'providers-setup';
 
+/** How the started command signs in: here in the browser, or with the App on a phone. */
+export type HappierInstallerSignInMethod = 'web' | 'mobile';
+
 function buildPowershellInstallerInvocation(input: Readonly<{
     channel: PublicReleaseRingLabel;
 }>): string {
@@ -67,6 +70,7 @@ export function buildHappierCliInstallAndRunCommand(
     run: Readonly<{
         action: HappierInstallerRunAction;
         args?: readonly string[];
+        signInMethod?: HappierInstallerSignInMethod;
     }>,
 ): string {
     const channel = resolveInstallChannel(input);
@@ -79,7 +83,8 @@ export function buildHappierCliInstallAndRunCommand(
     if (run.args?.length) args.push(`-- ${run.args.join(' ')}`);
     // The installer owns the installed binary path; its child cannot update this shell's PATH.
     const installerUrl = channel === 'alpha' ? ALPHA_INSTALLER_URL : 'https://happier.dev/install';
-    return `curl -fsSL ${installerUrl} | bash -s -- ${args.join(' ')}`;
+    const environment = run.signInMethod ? `HAPPIER_AUTH_METHOD=${run.signInMethod} ` : '';
+    return `curl -fsSL ${installerUrl} | ${environment}bash -s -- ${args.join(' ')}`;
 }
 
 export function buildHappierCliInstallPowershellCommand(input: Readonly<{
@@ -100,9 +105,11 @@ export function buildHappierCliInstallAndRunPowershellCommand(
     run: Readonly<{
         action: HappierInstallerRunAction;
         args?: readonly string[];
+        signInMethod?: HappierInstallerSignInMethod;
     }>,
 ): string {
     const channel = resolveInstallChannel(input);
+    const environment = run.signInMethod ? `$env:HAPPIER_AUTH_METHOD='${run.signInMethod}'; ` : '';
     const args = run.args?.length ? ` ${run.args.join(' ')}` : '';
-    return `${buildPowershellInstallerInvocation({ channel })} -Run ${run.action}${args}`;
+    return `${environment}${buildPowershellInstallerInvocation({ channel })} -Run ${run.action}${args}`;
 }

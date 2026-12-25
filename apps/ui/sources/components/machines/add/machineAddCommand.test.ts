@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
+const host = vi.hoisted(() => ({ os: 'web' }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative'))
+    .createReactNativeWebMock({ Platform: { get OS() { return host.os; } } }));
 // App configuration is the environment adapter; retain the real command and release-ring owners.
 vi.mock('@/config', () => ({ config: { variant: 'production', identityVariant: 'stable' } }));
 import { buildMachineAddCommand, detectClientCommandOs, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget } from './machineAddCommand';
@@ -56,7 +59,7 @@ describe('machine add commands', () => {
         const cli = join(fixture.payloadRoot, 'happier');
         const original = readFileSync(cli, 'utf8');
         // The executable is the process boundary; self-install runs the real promotion owner.
-        writeFileSync(cli, original.replace('#!/bin/sh\n', `#!/bin/sh\nif [ "$1" = setup ] || [ "$1" = machine ] || [ "$1" = machine-enroll ]; then printf '%s\\n' "$@" > '${calls}'; exit 0; fi\n`));
+        writeFileSync(cli, original.replace('#!/bin/sh\n', `#!/bin/sh\nif [ "$1" = setup ] || [ "$1" = machine ] || [ "$1" = machine-enroll ]; then printf '%s\\n' "\${HAPPIER_AUTH_METHOD:-ask}" "$@" > '${calls}'; exit 0; fi\n`));
         const archivePath = join(root, 'payload.tar.gz');
         execFileSync('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
         let archive = readFileSync(archivePath);
@@ -87,9 +90,16 @@ describe('machine add commands', () => {
             });
             // The archive is large and the download itself is silent: the person must see that something runs.
             expect((await run(join(root, 'first-home'))).stderr).toMatch(/Happier/);
-            expect(readFileSync(calls, 'utf8')).toBe(`setup\n--home-url\n${homeUrl}\n`);
+            // The person who copied this is in the App already, so the sign-in opens there without a choice.
+            expect(readFileSync(calls, 'utf8')).toBe(`web\nsetup\n--home-url\n${homeUrl}\n`);
             expect(existsSync(extracted)).toBe(true);
             rmSync(calls); rmSync(extracted);
+            // Pasted again on the same computer: this version is installed, so nothing is downloaded.
+            expect((await run(join(root, 'first-home'))).stderr).not.toMatch(/Installing/);
+            expect(readFileSync(calls, 'utf8')).toBe(`web\nsetup\n--home-url\n${homeUrl}\n`);
+            expect(requests).toHaveLength(1);
+            expect(existsSync(extracted)).toBe(false);
+            rmSync(calls);
             const sshCommand = buildMachineAddCommand({
                 descriptor: null, fallbackHomeUrl: homeUrl, guestCli, os: 'linux', kind: 'sshMachine',
                 sshDraft: { ...createDefaultSshCredentialsDraft(), host: 'build-box', username: 'operator' },
@@ -97,7 +107,7 @@ describe('machine add commands', () => {
             if (!sshCommand) throw new Error('Expected copied Home-payload Over SSH command');
             await run(join(root, 'ssh-home'), sshCommand);
             expect(readFileSync(calls, 'utf8').split('\n').filter(Boolean)).toEqual([
-                'machine', 'enroll', '--home-url', homeUrl, '--ssh-host', 'build-box',
+                'ask', 'machine', 'enroll', '--home-url', homeUrl, '--ssh-host', 'build-box',
                 '--ssh-user', 'operator', '--ssh-auth', createDefaultSshCredentialsDraft().authMode, '--yes',
             ]);
             rmSync(calls); rmSync(extracted);
@@ -281,6 +291,17 @@ INSTALLER
         const command = buildMachineAddCommand({ ...home, kind: 'joinHome', os: 'linux', skipProviders: true });
         expect(command).toContain('--skip-providers');
         expect(command).not.toContain('--yes');
+    });
+    it.each(MACHINE_ADD_COMMAND_OS)('opens the approval in the browser instead of asking for a way to sign in (%s)', os => {
+        const joining = buildMachineAddCommand({ ...home, kind: 'joinHome', os });
+        expect(joining).toContain(os === 'windows' ? "$env:HAPPIER_AUTH_METHOD='web'; & (" : '| HAPPIER_AUTH_METHOD=web bash -s -- ');
+        // On a phone the person approves with the App they are holding.
+        host.os = 'ios';
+        try { expect(buildMachineAddCommand({ ...home, kind: 'joinHome', os })).toContain('mobile'); } finally { host.os = 'web'; }
+        // A certificate Home may sign this computer in by itself, and the SSH command has no terminal sign-in.
+        expect(buildMachineAddCommand({ ...home, certificateSignIn: true, kind: 'joinHome', os })).not.toContain('HAPPIER_AUTH_METHOD');
+        expect(buildMachineAddCommand({ ...home, kind: 'sshMachine', os, sshDraft: { ...createDefaultSshCredentialsDraft(), host: 'box' } }))
+            .not.toContain('HAPPIER_AUTH_METHOD');
     });
     it('uses the account-service journey only when no Home target was supplied', () => {
         const command = buildMachineAddCommand({ ...home, fallbackHomeUrl: null, kind: 'joinHome', os: 'linux' });

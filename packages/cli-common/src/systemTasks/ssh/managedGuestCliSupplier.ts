@@ -255,19 +255,23 @@ export function prepareManagedGuestCliPayloadInstallAndRunCommand(input: Readonl
   homeUrl: string;
   guestCli: GuestCliIdentityV1;
   os: 'linux' | 'darwin';
-}>): ((runCommand: string) => string) | null {
+}>): ((runCommand: string, environment?: string) => string) | null {
   const payloads = input.guestCli.payloads?.filter(payload => payload.target.os === input.os) ?? [];
   if (!payloads.length) return null;
   const branches = payloads.map(payload => {
     const selected = selectManagedGuestCliPayload({ guestCli: input.guestCli, homeUrl: input.homeUrl, target: payload.target });
     const plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload: selected, channel: input.guestCli.channel, managedGuest: false });
+    const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel: input.guestCli.channel, versionId: plan.versionId });
+    const binary = quoteRemotePathWithHomeExpansion(plan.binaryPath);
+    // Promotion selects a version only once it is complete, so the selected one needs no second download.
+    const installed = `[ ${quoteRemotePathWithHomeExpansion(layout.versionDir)} -ef ${quoteRemotePathWithHomeExpansion(layout.currentPath)} ] && [ -x ${binary} ]`;
     const architecture = REMOTE_RELEASE_ARCHITECTURES.find(target => target.arch === payload.target.arch)!;
     const pattern = architecture.aliases.map(alias => `*${input.os}*/${alias}`).join('|');
     // The download itself is silent and large, so the person who pasted this is told first.
     // The install subshell settles its staging cleanup before invoking personal setup.
-    return `${pattern}) printf '%s\\n' 'Installing Happier. The download can take a few minutes.' >&2; (${plan.command}) && exec ${quoteRemotePathWithHomeExpansion(plan.binaryPath)}`;
+    return { binary, install: `${pattern}) { { ${installed}; } || { printf '%s\\n' 'Installing Happier. The download can take a few minutes.' >&2; (${plan.command}); }; } && exec` };
   });
-  return runCommand => `(case "$(uname -s | tr '[:upper:]' '[:lower:]')/$(uname -m | tr '[:upper:]' '[:lower:]')" in ${branches.map(branch => `${branch} ${runCommand} ;;`).join(' ')} *) printf '%s\\n' guest_payload_missing >&2; exit 1 ;; esac)`;
+  return (runCommand, environment) => `(case "$(uname -s | tr '[:upper:]' '[:lower:]')/$(uname -m | tr '[:upper:]' '[:lower:]')" in ${branches.map(branch => `${branch.install} ${environment ? `env ${environment} ` : ''}${branch.binary} ${runCommand} ;;`).join(' ')} *) printf '%s\\n' guest_payload_missing >&2; exit 1 ;; esac)`;
 }
 
 /** Transfer the admitted Home archive, then verify it inside the guest before promotion. */

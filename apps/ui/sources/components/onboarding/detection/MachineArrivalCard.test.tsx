@@ -160,10 +160,12 @@ describe('MachineArrivalCard', () => {
         expect(radios.filter((radio) => radio.props.accessibilityState?.checked)).toHaveLength(1);
 
         await screen.pressByTestIdAsync('machine-arrival-card-command-setup.os:windows');
-        expect(normalizeRenderedCodeText(screen.getTextContent())).toContain(buildMachineAddCommand({
+        // Highlighting splits the command into words, so only its characters can be compared here.
+        const characters = (value: string | null) => String(value).replace(/\s+/gu, '');
+        expect(characters(screen.getTextContent())).toContain(characters(buildMachineAddCommand({
             kind: 'joinHome', os: 'windows', descriptor: null, guestCli: publicGuestCli,
             fallbackHomeUrl: 'https://relay.example.test',
-        }));
+        })));
         expect(screen.findByTestId('machine-arrival-card-command-setup.os:windows')?.props.accessibilityState.checked).toBe(true);
 
         await screen.pressByTestIdAsync('machine-arrival-card-command-setup.os:linux');

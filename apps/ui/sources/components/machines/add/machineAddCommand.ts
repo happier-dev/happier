@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveRemoteHomeApplicationCarrier } from '@happier-dev/cli-common/homeEnrollment';
@@ -18,7 +19,7 @@ import {
 export const MACHINE_ADD_COMMAND_OS = ['macos', 'linux', 'windows'] as const;
 export type MachineAddCommandOs = typeof MACHINE_ADD_COMMAND_OS[number];
 type AvailableSetupHandoffTarget =
-    | Readonly<{ kind: 'https'; homeUrl: string; renderPayloadCommand?: (runCommand: string) => string }>
+    | Readonly<{ kind: 'https'; homeUrl: string; renderPayloadCommand?: (runCommand: string, environment?: string) => string }>
     | Readonly<{ kind: 'account_service' }>
     | Readonly<{ kind: 'descriptor_file_required' }>;
 /**
@@ -141,18 +142,21 @@ export function buildMachineAddCommand(input: MachineAddCommandInput, target = r
     }
     const descriptorJson = target.kind === 'descriptor_file_required' && input.descriptor ? JSON.stringify(input.descriptor) : null;
     const descriptorPath = input.os === 'windows' ? '$happierHomeDescriptor' : '"$happier_home_descriptor"';
+    // Whoever copies this is in the App already, so the approval opens there. A certificate Home may sign the
+    // computer in by itself, which only happens while no way is named.
+    const signInMethod = input.kind !== 'joinHome' || input.certificateSignIn ? undefined : Platform.OS === 'web' ? 'web' : 'mobile';
     const action = input.kind === 'joinHome' ? 'setup' : 'machine-enroll';
     const quotedArgs = args.map((arg, index) => descriptorJson && index === 1 ? descriptorPath : quoteShellValue(arg, input.os));
     if (target.kind === 'https' && target.renderPayloadCommand) {
         // A Home payload invokes the binary directly, without the installer's action mapping.
         const cliCommand = input.kind === 'joinHome' ? 'setup' : 'machine enroll';
-        return target.renderPayloadCommand([cliCommand, ...quotedArgs].join(' '));
+        return target.renderPayloadCommand([cliCommand, ...quotedArgs].join(' '), signInMethod && `HAPPIER_AUTH_METHOD=${signInMethod}`);
     }
     const command = (input.os === 'windows' ? buildHappierCliInstallAndRunPowershellCommand : buildHappierCliInstallAndRunCommand)({
         appVariant: resolveAppVariant({ appVariant: config.variant, envAppEnv: process.env.APP_ENV, envExpoPublicAppEnv: process.env.EXPO_PUBLIC_APP_ENV }) ?? 'production',
         distTagOverride: config.cliNpmDistTag,
         publicReleaseRingOverride: resolvePreferredPublicReleaseRingIdForCurrentApp(),
-    }, { action, args: quotedArgs });
+    }, { action, args: quotedArgs, signInMethod });
     if (!descriptorJson) return command;
     // The installer consumes stdin; provision the public descriptor before invoking
     // the existing --home-descriptor-file grammar on either supported shell.
