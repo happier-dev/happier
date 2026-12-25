@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -11,6 +11,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowRunCancelResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
@@ -22,9 +23,12 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import type { ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
@@ -116,22 +120,50 @@ it('cancels the signed requester’s own Workflow Run and preserves cross-person
 
 it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval owner for a named remote MCP Cancel', async (encryptionMode) => {
     const actionId = WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
-    const toolName = getActionSpec(actionId).bindings.mcpToolName;
+    const toolName = getActionSpec(actionId).bindings?.mcpToolName;
     if (!toolName) throw new Error('Cancel is missing its named MCP binding');
     const settings = JSON.stringify({ t: 'plain', v: { actionsSettingsV1: {
         v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['mcp'] },
     } } });
     const [account, otherAccount] = await Promise.all([
-        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } }),
+        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : createSignedAccountContentBinding()) } }),
         db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } }),
     ]);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
-    const createRun = () => db.automationRun.create({ data: {
-        id: randomUUID(), accountId: account.id, originKind: 'direct', causeKind: null, state: 'queued',
-        scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending', revision: 0,
-        workflowAcceptedSnapshotEnvelope: '{}', assignments: { create: { machineId: machine.id } },
-    } });
-    const [run, heldRun] = await Promise.all([createRun(), createRun()]);
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'answer',
+            document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: machine.id, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    const createRun = async () => {
+        const runId = randomUUID();
+        const storageMode = encryptionMode === 'e2ee'
+            ? { mode: 'e2ee' as const, runDataKey: randomBytes(32), randomBytes }
+            : { mode: 'plain' as const };
+        const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
+            ...storageMode, accountId: account.id, runId, acceptedSnapshot,
+        });
+        const run = await db.automationRun.create({ data: {
+            id: runId, accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null, state: 'queued',
+            scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+            workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope,
+            workflowHasCleanup: hasCleanup, assignments: { create: { machineId: machine.id } },
+        } });
+        if (storageMode.mode === 'e2ee') {
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+            if (readiness.status !== 'available') throw new Error('The fixture Account has no signed content key binding');
+            await db.workflowRunDataKeyEnvelope.create({ data: {
+                runId, recipientAccountId: account.id,
+                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy',
+                    dataKey: storageMode.runDataKey, recipientPublicKey: readiness.binding.contentPublicKey, randomBytes })),
+            } });
+        }
+        return run;
+    };
+    const run = await createRun();
     const signIn = (accountId: string) => auth.createToken(accountId, undefined, {
         signIn: 'new', kind: 'account', authority: 'present_user',
     });
@@ -157,13 +189,6 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
     const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, revision: true } });
     try {
         const input = { runId: run.id, expectedRevision: 0 };
-        if (encryptionMode === 'e2ee') {
-            // The MCP default is Ask. Home cannot open this Account’s settings or create a Plain approval for it.
-            expect(await call(token, input)).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
-            await expect(runState(run.id)).resolves.toEqual({ state: 'queued', revision: 0 });
-            expect(dispatch).not.toHaveBeenCalled();
-            return;
-        }
         expect(await call(foreignToken, input)).toMatchObject({ isError: true, payload: { errorCode: 'run_not_found' } });
         await expect(runState(run.id)).resolves.toEqual({ state: 'queued', revision: 0 });
 
@@ -173,7 +198,10 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
             intent: 'cancelled', run: { id: run.id, ownerAccountId: account.id, machineId: machine.id, revision: 1 },
         });
         await expect(runState(run.id)).resolves.toEqual({ state: 'cancelled', revision: 1 });
+        expect(dispatch).not.toHaveBeenCalled();
+        if (encryptionMode === 'e2ee') return;
 
+        const heldRun = await createRun();
         await db.account.update({ where: { id: account.id }, data: { settings: JSON.stringify({
             t: 'plain', v: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } },
         }) } });
