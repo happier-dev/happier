@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 describe('Deployment Insights inventory', () => {
-    it('shows measured counts, admitted zero and unavailable on the signed inventory page', async () => {
+    it('shows measured counts and admitted zero, and no line for what Home does not know, on the signed inventory page', async () => {
         const homeId = `srv_${'b'.repeat(32)}`;
         const serverId = await homes.addHome({
             serverIdentityId: homeId,
@@ -72,9 +72,10 @@ describe('Deployment Insights inventory', () => {
             await waitForHomeGovernance(() => expect(open).toHaveBeenCalledWith('environment/site/measured/product'));
             const row = (id: string) => screen.findByTestId(`telemetry-insights.environment.${id}`);
             await waitForHomeGovernance(() => expect(row('measured')).not.toBeNull());
-            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*12 events.*4 pageviews.*Errors unavailable.*No regression comparison/));
+            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*12 events.*4 pageviews/));
             expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*0 events.*0 pageviews/));
-            expect(row('unavailable')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Collector.*Product analytics unavailable/));
+            // Home knows nothing about what a computer keeps; the row must not call it unavailable.
+            for (const id of ['measured', 'zero', 'unavailable']) expect(row(id)?.props.accessibilityLabel).not.toMatch(/unavailable|No regression/);
             await screen.pressByTestIdAsync('telemetry-insights.environment.zero');
             expect(open).toHaveBeenLastCalledWith('environment/site/zero/product');
             expect(homes.requests.filter(request => request.path.split('?')[0] === inventoryPath)).toHaveLength(1);

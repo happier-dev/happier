@@ -102,19 +102,16 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     );
     const surface = column ? 'plane' : 'page';
     const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => {
-        const facts = item.insights;
-        const lines = facts === undefined ? undefined : [
-            { key: 'product', start: facts.product.status === 'available'
-                ? text('plugins.telemetry.insights.productCounts', '{events} events · {pageviews} pageviews',
-                    { events: facts.product.events, pageviews: facts.product.pageviews })
-                : text('plugins.telemetry.insights.productUnavailable', 'Product analytics unavailable') },
-            { key: 'errors', start: text('plugins.telemetry.insights.errorsUnavailable', 'Errors unavailable') },
-            { key: 'regression', start: text('plugins.telemetry.insights.noRegressionComparison', 'No regression comparison') },
+        const product = item.insights?.product;
+        // Home counts only the Product events it keeps itself; what a Machine keeps is read when the page opens.
+        const lines = product?.status !== 'available' ? undefined : [
+            { key: 'product', start: text('plugins.telemetry.insights.productCounts', '{events} events · {pageviews} pageviews',
+                { events: product.events, pageviews: product.pageviews }) },
         ];
         return <>
             <CollectionNavigationRow testID={`telemetry-insights.environment.${item.environment.id}`} title={item.title}
                 subtitle={item.projectSourceName ?? undefined} lines={lines}
-                accessibilityLabel={lines && [item.title, ...lines.map(line => line.start)].join('. ')}
+                accessibilityLabel={[item.title, ...(lines ?? []).map(line => line.start)].join('. ')}
                 surface={surface} selected={selected === item}
                 onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : 'product'))} />
             {selected === item && labels && location.kind === 'environment' ? DEPLOYMENT_INSIGHTS_LENSES.map(lens => (

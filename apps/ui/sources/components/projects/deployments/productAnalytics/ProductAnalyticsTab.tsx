@@ -285,7 +285,7 @@ export function ProductAnalyticsTab(
   // Active-user counts can change within a UTC day. Follow the selected source's existing push while receiving.
   const sourceObserved = overviewResult?.kind === 'ready' && overviewResult.selection.source === reads
     && overviewResult.value.data.readiness === 'receiving';
-  const receiving = collectorReadiness !== 'redeploy_required' && (typeof refreshKey === 'number' || sourceObserved);
+  const receiving = sourceObserved || (collectorReadiness !== 'redeploy_required' && typeof refreshKey === 'number');
   useProductAnalyticsRead(receiving ? presentedRefreshKey : undefined, props.refreshRevision,
     React.useCallback(async (_lastEventAt, signal) => {
       try {

@@ -103,10 +103,8 @@ function readiness(
   lastEventAt: number | null,
   collector: ProductReadiness | null,
 ): ProductReadiness {
-  if (collector === 'redeploy_required') return 'redeploy_required';
-  return trend.totalEvents > 0 || lastEventAt !== null
-    ? 'receiving'
-    : 'waiting_for_first_data';
+  if (trend.totalEvents > 0 || lastEventAt !== null) return 'receiving';
+  return collector === 'redeploy_required' ? collector : 'waiting_for_first_data';
 }
 
 function funnelOf(

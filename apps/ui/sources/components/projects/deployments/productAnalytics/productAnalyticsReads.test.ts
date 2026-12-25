@@ -88,6 +88,9 @@ describe('readProductAnalytics', () => {
         ...query, lastEventAt: at, collectorReadiness: null,
       });
       expect(visitors).toBe(1);
+      // A telemetry choice that waits for the next deploy doesn't hide the visits already kept.
+      expect((await readProductAnalytics(reads, { ...query, lastEventAt: at, collectorReadiness: 'redeploy_required' })).data.readiness)
+        .toBe('receiving');
       const signal = new AbortController().signal;
       const pages = await readProductBreakdown(reads, query, 'top', visitors, signal, initialBreakdowns);
       const sources = await readProductBreakdown(reads, query, 'referrers', visitors, signal, initialBreakdowns);
