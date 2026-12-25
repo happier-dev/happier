@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, type Plugin } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -13,6 +13,14 @@ const packageRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 const sourcePath = fileURLToPath(new URL('./workspaceSource.ts', import.meta.url));
+
+/**
+ * The question is only the order in which the modules of the static graph run. Behind their deferred
+ * imports lies the whole CLI: 13,400 files, more than 8 GB and minutes to link.
+ */
+const leaveDeferredImportsOut: Plugin = { name: 'leave-deferred-imports-out', setup(builder) {
+  builder.onResolve({ filter: /.*/ }, ({ kind, path }) => kind === 'dynamic-import' ? { path, external: true } : undefined);
+} };
 
 /**
  * Bundle with chunk splitting like the shipped CLI, enter the graph from every
@@ -43,7 +51,7 @@ console.log(String(currentWorkspaceSource()?.kind));
   const repoRoot = join(packageRoot, '..', '..');
   await build({ absWorkingDir: repoRoot, entryPoints: entries, outdir, bundle: true, splitting: true, platform: 'node', format: 'esm',
     target: 'node20', ...SOURCE_RUNTIME_OUTPUT_OPTIONS, conditions: [SOURCE_CONDITION], banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER }, define: SOURCE_RUNTIME_COMMONJS_DEFINE, logLevel: 'silent',
-    plugins: [createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoRoot),
+    plugins: [leaveDeferredImportsOut, createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoRoot),
       requireFromProject: createRequire(join(packageRoot, 'package.json')), externalPackages: [...CLI_RUNTIME_EXTERNAL_PACKAGES] })] });
   return entries.map((_entry, index) => {
     const result = spawnSync(process.execPath, [join(outdir, `entry-${index}.js`)], { cwd: dir, encoding: 'utf8' });
