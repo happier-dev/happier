@@ -4063,6 +4063,11 @@ unknown support or unavailable installation authority makes native unavailable;
 an allowed lower mode may be offered by this same owner, never silently selected
 during an admitted launch.
 
+A computer made from a Preset qualifies by the same rules as a one-off computer
+when the Home can read the Preset's content, which is the case for an Account
+without end-to-end encryption. A sealed Preset hides from the Home which provider
+the computer runs at, so native delivery isn't offered there.
+
 Installation is the ordinary `machines.managed.credentials.install` Action on the
 exact controller. The host recomputes the complete policy from current active
 bindings, keyed per binding, and the provisioner applies one logical replacement.

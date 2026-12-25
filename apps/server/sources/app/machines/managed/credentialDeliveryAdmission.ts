@@ -1,4 +1,3 @@
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -22,7 +21,7 @@ import type { Fastify } from '@/app/api/types';
 import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
-import { ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchSnapshot,
+import { hasBoundManagedLifecycle, ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchReadableByHome,
     readManagedProjectionFactsInTx, requireManagedControllerFromFacts,
     type ManagedProjectionController, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
 
@@ -44,6 +43,7 @@ export type ManagedNativeCredentialTargetLookupInput = Readonly<{
 
 export type ResolvedManagedNativeCredentialTarget = Readonly<{
     machine: StoredManagedMachine;
+    launch: NonNullable<ReturnType<typeof readManagedLaunchReadableByHome>>;
     controller: NonNullable<ReturnType<typeof readManagedController>>;
     declaration: NonNullable<ReturnType<ManagedProjectionFacts['declarationFor']>>;
     guest: Readonly<{ machineId: string; installationId: string }>;
@@ -122,6 +122,7 @@ export async function readManagedNativeCredentialTargetsInTx(
     type HomeCandidate = Readonly<{
         index: number;
         machine: StoredManagedMachine;
+        launch: ResolvedManagedNativeCredentialTarget['launch'];
         controller: NonNullable<ReturnType<typeof readManagedController>>;
         guest: Readonly<{ machineId: string; installationId: string }>;
     }>;
@@ -142,13 +143,12 @@ export async function readManagedNativeCredentialTargetsInTx(
             || machine.archivedAt !== null
             || machine.allocation !== 'bound'
             || machine.creationState !== 'active'
-            || !machine.resource
+            || !hasBoundManagedLifecycle(machine)
             || machine.desired === 'delete') {
             continue;
         }
-        // A preset's credential declaration is private content. This server-side
-        // native-delivery owner cannot qualify it without opening that envelope.
-        if (isStoredOpaquePresetMachine(machine)) continue;
+        const launch = readManagedLaunchReadableByHome(machine);
+        if (!launch) continue;
         // Native credential apply is a controller daemon effect; an Account-controlled
         // row has no controller and therefore no native delivery target.
         const controller = readManagedController(machine);
@@ -162,6 +162,7 @@ export async function readManagedNativeCredentialTargetsInTx(
         homeCandidates.push({
             index: entry.index,
             machine,
+            launch,
             controller,
             guest: entry.guest,
         });
@@ -183,18 +184,14 @@ export async function readManagedNativeCredentialTargetsInTx(
         for (const row of rows) controllersById.set(row.id, row);
     }
 
-    type ProjectionCandidate = HomeCandidate & Readonly<{
-        provider: ReturnType<typeof readManagedLaunchSnapshot>['provider'];
-    }>;
-    const projectionCandidates: ProjectionCandidate[] = [];
+    const projectionCandidates: HomeCandidate[] = [];
     for (const candidate of sameHomeCandidates) {
         try {
             requireManagedControllerFromFacts(
                 { custodianAccountId: candidate.machine.custodianAccountId, controller: candidate.controller },
                 controllersById.get(candidate.controller.machineId),
             );
-            const provider = readManagedLaunchSnapshot(candidate.machine.launch).provider;
-            projectionCandidates.push({ ...candidate, provider });
+            projectionCandidates.push(candidate);
         } catch (error) {
             if (error instanceof ManagedMachineError) continue;
             throw error;
@@ -208,7 +205,7 @@ export async function readManagedNativeCredentialTargetsInTx(
             homeId: candidate.machine.homeId,
             custodianAccountId: candidate.machine.custodianAccountId,
             controller: candidate.controller,
-            provider: candidate.provider,
+            provider: candidate.launch.provider,
         })),
     );
     for (const candidate of projectionCandidates) {
@@ -216,11 +213,12 @@ export async function readManagedNativeCredentialTargetsInTx(
             homeId: candidate.machine.homeId,
             custodianAccountId: candidate.machine.custodianAccountId,
             controller: candidate.controller,
-            provider: candidate.provider,
+            provider: candidate.launch.provider,
         });
         if (declaration?.nativeCredentialDelivery) {
             resolved.set(candidate.index, {
                 machine: candidate.machine,
+                launch: candidate.launch,
                 controller: candidate.controller,
                 declaration,
                 guest: candidate.guest,
@@ -247,8 +245,7 @@ type ManagedNativeCredentialQualification = 'supported' | 'unsupported' | 'unava
  * A declaration or missing/newer check fact never implies tenant support. */
 export async function readManagedNativeCredentialQualification(app: Pick<Fastify, 'forwardRpcForUser'>,
     target: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>): Promise<ManagedNativeCredentialQualification> {
-    const { machine, controller } = target;
-    const launch = readManagedLaunchSnapshot(machine.launch);
+    const { machine, controller, launch } = target;
     const input = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse({
         homeId: machine.homeId, controller,
         contribution: launch.provider,

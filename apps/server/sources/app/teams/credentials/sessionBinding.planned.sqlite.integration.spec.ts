@@ -6,7 +6,7 @@ import { SessionTeamCredentialBindingMetadataPatchV1Schema } from "@happier-dev/
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
 
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -53,6 +53,8 @@ import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/pro
 import tweetnacl from 'tweetnacl';
 import type { FastifyRequest } from 'fastify';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { deleteSessionTree } from '@/app/session/delete/deleteSessionTree';
 
@@ -390,6 +392,48 @@ describe("planned Session Team credential selection (SQLite)", () => {
             expect(checkCount).toBe(3);
             expect(sourceCount).toBe(2);
         } finally { await app.close(); }
+    });
+
+    /** What the picker offers for one computer; only the controller's own answers are substituted. */
+    async function readNativeOffer(f: Awaited<ReturnType<typeof createNativeSessionTeamCredentialFixture>>, actorAccountId: string) {
+        const app = createAuthenticatedTestApp();
+        app.forwardRpcForUser = async (request: Parameters<Fastify['forwardRpcForUser']>[0]) => {
+            expect(request.userId).toBe(f.custodian.id);
+            if (!request.method.endsWith('machines.provisioners.check')) return { ok: true, result: f.sourceResponse };
+            expect(request.params).toMatchObject({ contribution: f.launch.provider });
+            return { ok: true, result: { available: true, nativeCredentialDelivery: { status: 'supported' } } };
+        };
+        try {
+            const result = await inTx(tx => readTeamCredentialCatalogInTx(tx, { teamId: f.team.id, actorAccountId,
+                application: f.application, executionMachineId: f.guest.id,
+                authentication: { authenticationAuthority: 'present_user' } }));
+            if (!result.ok) return [];
+            const page = await projectTeamCredentialCatalogModels(app, await projectTeamCredentialCatalogBrokerReadiness(app, result), f.application);
+            return page.resources.flatMap(resource => resource.providerModels.map(model => model.selection.deliveryMode));
+        } finally { await app.close(); }
+    }
+
+    it('offers the key held by the vendor on a computer made from a readable preset, only to the person it was made for', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        await db.managedMachine.update({ where: { id: f.row.id }, data: { presetId: crypto.randomUUID(), presetRevision: 1,
+            launch: f.presetLaunch, resource: getActivePrismaRuntime().DbNull } });
+        expect(await readNativeOffer(f, f.creator.id)).toEqual(['vendor-native']);
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
+            accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION }))).resolves.toEqual({ ok: true });
+        const outsider = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: f.stranger.id, role: 'member' } });
+        await db.teamCredentialMemberGrant.create({ data: { resourceId: f.credential.id, teamMembershipId: outsider.id,
+            deliveryMode: '["vendor-native"]' } });
+        expect(await readNativeOffer(f, f.stranger.id)).toEqual([]);
+        await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: f.credential.id, teamMembershipId: f.membership.id } });
+        expect(await readNativeOffer(f, f.creator.id)).toEqual([]);
+    });
+
+    it('offers nothing where the Home cannot read the preset', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        await db.managedMachine.update({ where: { id: f.row.id }, data: { presetId: crypto.randomUUID(), presetRevision: 1,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64), 'base64') }, recipients: [] }),
+            resource: getActivePrismaRuntime().DbNull } });
+        expect(await readNativeOffer(f, f.creator.id)).toEqual([]);
     });
 
     it("retains the accepted native model and source on the exact managed guest without granting controller access", async () => {

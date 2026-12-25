@@ -255,11 +255,22 @@ export function readManagedOpaquePresetContent(row: Pick<StoredManagedMachine, '
     return ManagedAdmissionPresetContentV1Schema.parse({ content, recipients });
 }
 
-/** How a computer made from a readable preset was set up; Home can't read a sealed one, whose keyholder decides instead. */
-export function readPlainPresetEnrollmentIdentity(row: Pick<StoredManagedMachine, 'presetId' | 'launch'>) {
-    if (!isStoredOpaquePresetMachine(row)) return undefined;
+/** Home can't read a sealed preset; its keyholder decides instead. */
+function readPlainPresetContent(row: Pick<StoredManagedMachine, 'presetId' | 'launch'>) {
     const content = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(row).content);
-    return content.data?.t === 'plain' ? content.data.v.enrollmentIdentity : undefined;
+    return content.data?.t === 'plain' ? content.data.v : undefined;
+}
+
+/** How a computer made from a readable preset was set up. */
+export function readPlainPresetEnrollmentIdentity(row: Pick<StoredManagedMachine, 'presetId' | 'launch'>) {
+    return isStoredOpaquePresetMachine(row) ? readPlainPresetContent(row)?.enrollmentIdentity : undefined;
+}
+
+/** What a computer was made with, or undefined where only the preset's keyholder can read it. */
+export function readManagedLaunchReadableByHome(row: Pick<StoredManagedMachine, 'presetId' | 'launch'>): RetainedManagedLaunchSnapshotV1 | undefined {
+    if (!isStoredOpaquePresetMachine(row)) return readManagedLaunchSnapshot(row.launch);
+    const launch = readPlainPresetContent(row)?.launch;
+    return launch && readManagedLaunchSnapshot(launch);
 }
 
 /** The row's active admitted action owns any private content override and its settlement. */

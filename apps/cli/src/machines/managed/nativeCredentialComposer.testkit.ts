@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineFullV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedNativeCredentialBindingV1Schema, type ManagedNativeCredentialBindingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { MachineProvisionerNativeCredentialApplyInputV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -30,6 +30,8 @@ type FixtureExecutionOptions = Pick<ManagedMachineExecutionOptions, 'requestId'>
 
 export type NativeCredentialComposerFixture = {
   source: Awaited<ReturnType<typeof createTeamCredentialNativeProviderSourceFixture>>;
+  /** The row as Home reports it. */
+  readonly retained: ManagedMachineV1;
   input: ComposeManagedNativeCredentialsInput;
   binding: ManagedNativeCredentialBindingV1;
   calls: Parameters<ComposeManagedNativeCredentialsInput['invoke']>[];
@@ -47,6 +49,8 @@ export type NativeCredentialComposerFixture = {
 
 export async function createNativeCredentialComposerFixture(fixtureOptions: Readonly<{
   machine?: Partial<Pick<ManagedMachineV1, 'launch' | 'resource'>>;
+  /** Home keeps launch and resource inside the preset's content and hands the content out only through context. */
+  preset?: boolean;
   nativeOptions?: Parameters<typeof nativeFixture>[0];
   purposeBindingOwner?: Parameters<typeof createManagedProviderOperationAuthority>[0]['purposeBindingOwner'];
 }> = {}): Promise<NativeCredentialComposerFixture> {
@@ -82,30 +86,42 @@ export async function createNativeCredentialComposerFixture(fixtureOptions: Read
   // registry activation, source materialization and managed dispatch remain real.
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(source.credentials);
   vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: [source.sharedRow] } });
+  // A preset names its accounts without the revision a launch was reviewed at.
+  const presetContent = { t: 'plain', v: { v: 1, name: machine.launch.name, launch: { ...machine.launch,
+    ...(machine.launch.credentials ? { credentials: machine.launch.credentials.map(({ configurationRevision: _revision, ...credential }) => credential) } : {}) },
+    nativeResult: { kind: 'bound', resource: machine.resource } } };
+  const readCarrier = (): Readonly<{ machine: ManagedMachineV1; presetContent?: unknown }> => {
+    if (!fixtureOptions.preset) return { machine };
+    const { launch: _launch, resource: _resource, ...structural } = machine;
+    return { machine: ManagedOpaquePresetMachineV1Schema.parse({ ...structural,
+      preset: { id: '7d1c9b52-6f0e-4d25-9b57-3a0c1f6f2f10', revision: 1, contentEncryptionMode: 'plain' } }),
+      presetContent: { content: presetContent, recipients: [] } };
+  };
   let reportUnavailable = false;
   let nativeBindings = [binding];
   let nativeDesiredBindingKeys: readonly string[] | undefined;
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-    if (String(url).endsWith('/policies')) return { status: 200, data: { machines: [machine], targets: [],
+    if (String(url).endsWith('/policies')) return { status: 200, data: { machines: [readCarrier().machine], targets: [],
       nativeCredentialPolicies: [{ managedId: machine.id, bindings: nativeBindings,
         desiredBindingKeys: nativeDesiredBindingKeys ?? nativeBindings.map(row => row.safeFacet.bindingKey) }] } };
-    if (String(url).endsWith('/get')) return { status: 200, data: machine };
-    if (String(url).endsWith('/context')) return { status: 200, data: { machine, requestId: 'native-policy',
-      nativeCredentialBindings: [binding], nativeCredentialDesiredBindingKeys: [binding.safeFacet.bindingKey] } };
+    if (String(url).endsWith('/get')) return { status: 200, data: fixtureOptions.preset ? { machine: readCarrier().machine, presetContent: { content: presetContent, recipientEnvelope: null } } : machine };
+    if (String(url).endsWith('/context')) return { status: 200, data: { ...readCarrier(), requestId: 'native-policy',
+      ...(body as { includeNativeCredentialBindings?: boolean }).includeNativeCredentialBindings
+        ? { nativeCredentialBindings: [binding], nativeCredentialDesiredBindingKeys: [binding.safeFacet.bindingKey] } : {} } };
     if (String(url).endsWith('/report')) {
       const envelope = ManagedControllerCredentialDeliveryReportV1Schema.parse(body);
       const report = envelope.credentialDelivery;
       if ('phase' in report) {
         binding.submission = { requestId: envelope.requestId, operation: report.request.operation ?? 'install' };
-        return { status: 200, data: { machine, submitted: true } };
+        return { status: 200, data: { machine: readCarrier().machine, submitted: true } };
       }
       if (reportUnavailable) throw new Error('Home transport unavailable');
       delete binding.submission;
       if (report.result.kind === 'confirmed' && report.request.operation !== 'release') binding.installation = 'confirmed';
       if (report.result.kind === 'unknown') binding.installation = 'unknown';
-      return { status: 200, data: { machine, credentialDeliveryResult: report.result } };
+      return { status: 200, data: { machine: readCarrier().machine, credentialDeliveryResult: report.result } };
     }
-    return { status: 200, data: { machine } };
+    return { status: 200, data: { machine: readCarrier().machine } };
   });
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
     features: { teams: { enabled: true } }, capabilities: {},
@@ -152,7 +168,7 @@ export async function createNativeCredentialComposerFixture(fixtureOptions: Read
       materialKeys = MachineProvisionerNativeCredentialApplyInputV1Schema.parse(args[1]).bindings.map(binding => binding.bindingKey);
       return await invocation.invoke(...args);
     } };
-  return { source, input, binding, calls, handles, material, native, driverInput, options,
+  return { source, input, binding, calls, get retained() { return readCarrier().machine; }, handles, material, native, driverInput, options,
     setVendorEffect(effect: typeof vendorEffect) { vendorEffect = effect; },
     setReportUnavailable(value: boolean) { reportUnavailable = value; },
     setNativeBindings(value: typeof nativeBindings) { nativeBindings = value; },

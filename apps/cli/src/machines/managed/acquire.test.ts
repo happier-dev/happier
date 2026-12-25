@@ -3356,6 +3356,78 @@ describe('managed acquisition durable custody', () => {
         expect(native.effects()).toBe(1);
         expect(post).toHaveBeenCalledTimes(1);
     });
+    it('opens each readable preset once per change for its vendor-held keys and is not held up by a sealed one it cannot open', async () => {
+        const fixture = plainOpaqueSetupReplayFixture();
+        if (!('presetContent' in fixture.admission)) throw new Error('Expected an opaque retained preset');
+        const { machine: opaque, presetContent } = fixture.admission;
+        const homeId = 'srv_native_presets';
+        const retention = { kind: 'deadline', at: 3_600_000, effect: 'stop' } as const;
+        const row = (id: string, contentEncryptionMode: 'plain' | 'e2ee') => ManagedOpaquePresetMachineV1Schema.parse({ ...opaque,
+            id, homeId, enrolledMachineId: `guest-${id}`, retention, preset: { ...opaque.preset, contentEncryptionMode } });
+        const rows = [row('sealed', 'e2ee'), row('first', 'plain'), row('second', 'plain')];
+        const contentReads: string[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/policies')) {
+                const { managedId, managedIds, includeNativeCredentialBindings } = ManagedPolicyCensusInputV1Schema.parse(body);
+                const machines = rows.filter(item => managedId ? item.id === managedId : !managedIds || managedIds.includes(item.id));
+                return { status: 200, data: { machines, targets: [], ...(includeNativeCredentialBindings
+                    ? { nativeCredentialPolicies: machines.map(item => ({ managedId: item.id, bindings: [], desiredBindingKeys: [] })) } : {}) } };
+            }
+            if (path.endsWith('/context')) {
+                const { managedId } = body as { managedId: string };
+                contentReads.push(managedId);
+                return { status: 200, data: { machine: rows.find(item => item.id === managedId), requestId: 'retained-request',
+                    presetContent: managedId === 'sealed'
+                        ? { content: { t: 'encrypted', c: Buffer.alloc(64).toString('base64') }, recipients: [] } : presetContent } };
+            }
+            return { status: 403, data: { code: 'permission_denied' } };
+        });
+        const native = nativeFixture({ nativeCredentialDelivery: true, privateNative: true, credentialPurposes: [] });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: opaque.custodianAccountId })).toString('base64url')}.signature`;
+        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, token, credentials: { token, encryption: null },
+            serverUrl: 'https://home.example', homeId, controller, runtimeRegistry: native.runtimeRegistry,
+            externalActionMachineRequestPrivateKey: privateKey,
+            prepareTeamCredentialNativeSource: async () => { throw new Error('An empty policy has no source to open'); },
+            homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+                canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' }) });
+        type PolicyApi = NonNullable<Parameters<typeof createDaemonManagedMachinePolicyRuntime>[0]['apiMachine']>;
+        const listeners: { invalidated?: Parameters<PolicyApi['onManagedMachinePolicyInvalidated']>[0] } = {};
+        const retained: string[] = [];
+        const unavailable = vi.fn();
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            apiMachine: { onUpdate: () => () => {}, onConnectionStateChange: () => () => {},
+                onManagedMachinePolicyInvalidated: listener => { listeners.invalidated = listener; return () => {}; } },
+            readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({ homeId, controller,
+                custodianAccountId: opaque.custodianAccountId, privateKey, token, serverUrl: 'https://home.example', signal, managedIds }),
+            reconcileNativeCredentials: (item, signal) => driver.reconcileNativeCredentials(item, { requestId: `${item.id}-${contentReads.length}`, signal }),
+            executePolicy: async ({ machine: item, signal }) => {
+                retained.push(item.id);
+                await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            },
+            onUnavailable: unavailable,
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(native.effects()).toBe(2);
+            expect([...retained].sort()).toEqual(['first', 'sealed', 'second']);
+            expect(unavailable).toHaveBeenCalledTimes(1);
+            expect(contentReads.filter(id => id !== 'sealed').sort()).toEqual(['first', 'second']);
+
+            // Two passes that name no change to a computer's keys: a controller recheck and a guest's own news.
+            const atRest = contentReads.length;
+            await listeners.invalidated!({ kind: 'currentness' });
+            await listeners.invalidated!({ kind: 'machines', machineIds: ['guest-sealed', 'guest-first', 'guest-second'] });
+            await runtime.notifyChanged(true);
+            expect(contentReads.slice(atRest)).toEqual([]);
+
+            await listeners.invalidated!({ kind: 'managed', managedIds: ['second'] });
+            await runtime.notifyChanged(true);
+            expect(contentReads.slice(atRest)).toEqual(['second']);
+        } finally { await runtime.stop(); }
+    });
     it.each(['quota', 'uniqueness', 'invalid-fields'] as const)('carries a native acquire refusal through real Action execution to operation Details without retrying (%s)', async outcome => {
         const homeId = 'srv_native_cause';
         const provider = { pluginId: 'happier.machine.hetzner', localId: 'hetzner' };

@@ -1192,8 +1192,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         },
         async reconcileNativeCredentials(machine: ManagedMachineV1, options: ManagedMachineExecutionOptions): Promise<void> {
             if (!machine.controller) return;
-            const contribution = machine.resource && resolveRetainedMachineProvisioner(
-                input.runtimeRegistry.contributes.machineProvisioners, machine.resource);
+            const hydrator = createManagedPresetHydrator(input);
+            const { resource } = await openPolicyMachine(machine, { ...options, policyPurpose: { kind: 'retention' }, policyMachine: machine },
+                machine.desired === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set', hydrator);
+            const contribution = resource && resolveRetainedMachineProvisioner(
+                input.runtimeRegistry.contributes.machineProvisioners, resource);
             if (!contribution?.definition.nativeCredentialDelivery) return;
             if (!input.externalActionMachineRequestPrivateKey || !input.prepareTeamCredentialNativeSource) {
                 throw new ManagedMachineControllerError('credential_unavailable');
@@ -1206,9 +1209,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const policy = census.nativeCredentialPolicies?.find(row => row.managedId === machine.id);
             if (!admitted || !policy) throw new ManagedMachineControllerError('admission_unavailable');
             const action = 'machines.managed.credentials.install' as const;
-            const hydrator = createManagedPresetHydrator(input);
             const client = createManagedMachineControllerClient(input, options, action, hydrator);
-            const { machine: retained } = await normalizeManagedPresetCarrier({ machine: admitted }, hydrator, options.signal);
+            const retained = hydrator.normalize(admitted);
             const invocation = createManagedNativeInvocation({ input, options, client, machine: retained, action,
                 nativePolicyAdmission: true }, () => retained);
             const result = await applyManagedNativeCredentialPolicy({ machine: retained, bindings: policy.bindings,

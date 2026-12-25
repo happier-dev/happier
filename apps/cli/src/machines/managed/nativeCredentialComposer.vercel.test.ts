@@ -32,7 +32,7 @@ const redacted = (policy: Policy) => policy.mode === 'allow-all' ? { mode: 'allo
       headerNames: Object.keys(rule.transform[0]!.headers) }))),
 };
 
-async function fixture() {
+async function fixture(options: Readonly<{ preset?: boolean }> = {}) {
   const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
   const authored = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: PLUGIN });
   const handlerEvents: unknown[] = [];
@@ -97,7 +97,7 @@ async function fixture() {
       : { kind: 'httpHeaders', headers: { authorization: 'Bearer composed-cloud-token' } },
     projectTargetAccounts: unavailable, assertTargetAccountMaterializable: async () => {},
   });
-  const f = await createNativeCredentialComposerFixture({
+  const f = await createNativeCredentialComposerFixture({ ...options,
     machine: { resource: reference(resource), launch: { provider: reference(resource).contributionRef, schemaVersion: 1,
       name: resource.name, choices: {}, credentials: [{ purpose: { consumer: reference(resource).contributionRef,
         purpose: 'cloud-api' }, account, configurationRevision: null }] } },
@@ -112,6 +112,8 @@ async function fixture() {
     holdRelease() { holdRelease = true; }, releaseReached, finishRelease,
     async cleanup() { finishRelease(); await f.cleanup(); await authored.dispose(); } };
 }
+
+const ACCOUNT_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'controller-account' })).toString('base64url')}.signature`;
 
 describe('source-composed authored Vercel native credential delivery', () => {
   it.each([false, true])('skips all credential HTTP for non-delivery rows (credential material available: %s)', async available => {
@@ -204,15 +206,16 @@ describe('source-composed authored Vercel native credential delivery', () => {
     } finally { await runtime.stop(); await f.cleanup(); }
   });
 
-  it('removes an offline-deleted Session policy once on reconnect and leaves a second reconnect unchanged', async () => {
-    const f = await fixture();
+  it.each(['one-off', 'preset'] as const)('removes an offline-deleted Session policy once on reconnect and leaves a second reconnect unchanged: %s', async madeFrom => {
+    const f = await fixture({ preset: madeFrom === 'preset' });
     const driver = createManagedMachineAcquisitionDriver({ ...f.driverInput,
+      credentials: { ...f.driverInput.credentials, token: ACCOUNT_TOKEN },
       prepareTeamCredentialNativeSource: f.input.prepareSource });
     let online = false;
     const failures: unknown[] = [];
     const runtime = createDaemonManagedMachinePolicyRuntime({
       isAvailable: () => online,
-      readCensus: async () => ({ machines: [f.input.machine], targets: [] }),
+      readCensus: async () => ({ machines: [f.retained], targets: [] }),
       executePolicy: async () => { throw new Error('No compute policy is requested'); },
       reconcileNativeCredentials: (machine, signal) => driver.reconcileNativeCredentials(machine, { ...f.options, signal }),
       onUnavailable: error => { failures.push(error); },

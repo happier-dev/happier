@@ -856,7 +856,9 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     const submitted = await submitSessionTeamCredentialNativeDeliveryInTx(tx, authority, { correlation, custodianAccountId });
                     if (!submitted.ok) throw new ManagedMachineError(submitted.code === 'credential_unavailable' ? submitted.code : 'request_conflict');
                     const machine = projectManagedMachine(submitted.machine);
-                    const qualifiedContext = submitted.submitted && request.headers[MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1] === '1'
+                    // A preset's content leaves only through the context read, which the controller asks next.
+                    const qualifiedContext = submitted.submitted && !isManagedOpaquePresetMachineV1(machine)
+                        && request.headers[MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1] === '1'
                         ? { machine, requestId: correlation.requestId, nativeCredentialBindings: submitted.census.ownedBindings,
                             nativeCredentialDesiredBindingKeys: submitted.census.desiredBindings.map(binding => binding.safeFacet.bindingKey) }
                         : undefined;

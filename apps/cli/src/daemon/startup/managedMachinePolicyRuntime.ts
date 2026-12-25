@@ -176,7 +176,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 lifetime.signal.throwIfAborted();
             }
             const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
-            if (scheduleNew && machine.creationState === 'active' && machine.resource
+            if (scheduleNew && machine.creationState === 'active' && bound
                 && (nativeManagedIds === null || nativeManagedIds.has(machine.id))) {
                 try {
                     await params.reconcileNativeCredentials?.(machine, lifetime.signal);
