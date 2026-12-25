@@ -72,6 +72,7 @@ export type TeamInvitationServiceError = TeamInvitationTargetError | "invitation
 export type TeamInvitationAnyError =
     | TeamInvitationServiceError
     | "request_conflict"
+    | "link_delivery_unavailable"
     | "email_delivery_unavailable"
     | TeamGrowthRefusal["error"];
 

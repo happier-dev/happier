@@ -67,23 +67,24 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     }
     const { freezeHostedDataViewReport } = digest ? await import('./hostedDataViewReport') : {};
-    const report = (projection: typeof result.projection) => {
+    const report = <P extends typeof result.projection>(projection: P) => {
         const frozen = freezeHostedDataViewReport?.(view, claim.causeScheduledFor, { sourceKind: result.kind, projection }, display);
         return frozen ? { projection, ciphertext: frozen.ciphertext, snapshot: frozen.snapshot } : null;
     };
-    const raw = (projection: typeof result.projection) => {
+    const raw = <P extends typeof result.projection>(projection: P) => {
         const ciphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: result.kind, projection });
         return ciphertext.byteLength <= view.outputBytesLimit ? { projection, ciphertext, snapshot: undefined } : null;
     };
-    const kept = result.kind === 'database_query' && isTable
+    const table = result.kind === 'database_query' && isTable
         ? (digest ? fitHostedTable(result.projection, report) : null) ?? fitHostedTable(result.projection, raw)
-        : report(result.projection) ?? raw(result.projection);
+        : undefined;
+    const kept = table === undefined ? report(result.projection) ?? raw(result.projection) : table;
     if (!kept) return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     return {
         ok: true as const,
         projectionCiphertext: kept.ciphertext,
         reportSnapshot: kept.snapshot,
-        rowCount: 'columns' in kept.projection ? kept.projection.rows.length : result.rowCount,
+        rowCount: table?.projection.rows.length ?? result.rowCount,
         metricSeries: result.metricSeries,
         display,
         cleanupCode: result.cleanupCode,
