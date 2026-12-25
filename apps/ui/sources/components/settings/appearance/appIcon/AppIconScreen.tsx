@@ -72,12 +72,12 @@ export function AppIconScreen({ host }: Readonly<{ host: AppIconHost }>) {
 
     const note = host.kind === 'desktop' ? 'settingsAppearance.appIcon.noteDesktop'
         : Platform.OS === 'android' ? 'settingsAppearance.appIcon.noteAndroid' : 'settingsAppearance.appIcon.noteIos';
-    const footer = failed ? t('settingsAppearance.appIcon.failed')
+    const description = failed ? t('settingsAppearance.appIcon.failed')
         : list?.supported === false ? t('settingsAppearance.appIcon.unsupported') : t(note);
     return (
         <ItemList>
             <SettingsPageHeader />
-            <ItemGroup title={t('settingsAppearance.appIcon.chooseTitle')} footer={footer}>
+            <ItemGroup title={t('settingsAppearance.appIcon.chooseTitle')} description={description}>
                 {list?.supported && (
                     <View style={styles.tiles}>
                         <SelectionTiles

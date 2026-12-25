@@ -6,17 +6,19 @@ import { expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { t } from '@/text';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 const readNativeIconName = vi.hoisted(() => vi.fn(() => null));
+const setNativeIcon = vi.hoisted(() => vi.fn(async (): Promise<string | null> => null));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 vi.mock('expo-modules-core', async importOriginal => ({
     ...await importOriginal<typeof import('expo-modules-core')>(),
     requireOptionalNativeModule: (name: string) => name === 'ExpoAlternateAppIcons' ? {
         supportsAlternateIcons: true,
         getAppIconName: readNativeIconName,
-        setAlternateAppIcon: async () => null,
+        setAlternateAppIcon: setNativeIcon,
     } : null,
 }));
 
@@ -55,6 +57,10 @@ it('keeps the free icons without rereading the device when unavailable plan feat
         await act(async () => reply.resolve());
         expect(screen.findByTestId('settings-app-icon:default')).not.toBeNull();
         expect(screen.findByTestId('settings-app-icon:gold')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('settingsAppearance.appIcon.noteIos'));
+        setNativeIcon.mockRejectedValueOnce(new Error('refused'));
+        await screen.pressByTestIdAsync('settings-app-icon:night');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsAppearance.appIcon.failed')));
         expect(readNativeIconName).toHaveBeenCalledTimes(1);
         await act(async () => primeServerFeaturesSnapshot({ serverId, snapshot: {
             status: 'ready', features: createRootLayoutFeaturesResponse({ features: { supporter: { enabled: true } } }),
