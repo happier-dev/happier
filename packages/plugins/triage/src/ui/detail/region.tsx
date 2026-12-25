@@ -419,6 +419,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   /** Publishes the row's agent Start/Send for the story's agent chapter (one start controller, two places). */
   onAgentEntry?: (entry: TriageAgentEntryV1 | null) => void;
   onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
+  /** A press here linked a Session the page has not read yet. */
+  onSessionLinked: () => void;
   /** Opens the page's actions editor on one action (the start chevron's "Edit action…"). */
   onEditAction?: (actionId: string) => void;
   /** Place the controls without moving the selected entry's pending action owner. */
@@ -663,6 +665,17 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const retireReviewChooser = React.useCallback(() => {
     controller.reset();
   }, [controller]);
+  const startedSessionId = controller.phase.kind === 'settled'
+    && (controller.phase.result.type === 'linked' || controller.phase.result.type === 'opened')
+    ? controller.phase.result.sessionId : null;
+  const reportSessionLinked = React.useRef(() => {});
+  React.useLayoutEffect(() => {
+    reportSessionLinked.current = () => {
+      if (startedSessionId !== null && !props.linkedSessionIds.includes(startedSessionId)) props.onSessionLinked();
+    };
+  });
+  // Asked once per started Session: a link beyond the first page of Sessions must not be read for again and again.
+  React.useEffect(() => { reportSessionLinked.current(); }, [startedSessionId]);
   // A send names the Session it went to (N13), read through the host's one Session state owner.
   const noticeSessionId = readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
   const noticeSessionIds = React.useMemo(() => noticeSessionId === undefined ? [] : [noticeSessionId], [noticeSessionId]);
@@ -1177,7 +1190,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
 
   const completePostMutation = props.completePostMutation;
   const refreshLinkedSessions = detail?.kind === 'ready' ? detail.refreshLinkedSessions : undefined;
-  const completeUnlink = React.useCallback(() => { refreshLinkedSessions?.(); }, [refreshLinkedSessions]);
+  const rereadLinkedSessions = React.useCallback(() => { refreshLinkedSessions?.(); }, [refreshLinkedSessions]);
 
   /**
    * The header's action controls, and the one press path they lead to.
@@ -1560,7 +1573,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                 </>
               )}
               {...(header.linkedSessions.length === 0 ? {} : {
-                session: <TriageSessionPanel sessions={header.linkedSessions} entryRef={row.entryRef} onUnlinked={completeUnlink}
+                session: <TriageSessionPanel sessions={header.linkedSessions} entryRef={row.entryRef} onUnlinked={rereadLinkedSessions}
                   sourceInstanceId={selected?.sourceInstanceId}
                   selectedSessionId={selectedSessionId} onSelectSession={selectPanelSession} />,
               })}
@@ -1583,7 +1596,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           sessions={header.linkedSessions}
           entryRef={row.entryRef}
           companionInput={companionInput}
-          onUnlinked={completeUnlink}
+          onUnlinked={rereadLinkedSessions}
           tabSelection={tabSelection}
           selectedSessionId={selectedSessionId}
           onSelectSession={selectPanelSession}
@@ -1745,6 +1758,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           display={display}
           presentation={actionPresentation}
           linkedSessionIds={linkedSessionIds}
+          onSessionLinked={rereadLinkedSessions}
           linkedSessions={header.linkedSessions}
           {...(snapshot?.pullRequestAutomation === undefined ? {} : { pullRequestAutomation: snapshot.pullRequestAutomation })}
           {...(selectedSessionId === null ? {} : { taskSessionId: selectedSessionId })}

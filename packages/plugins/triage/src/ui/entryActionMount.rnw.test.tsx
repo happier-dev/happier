@@ -2098,6 +2098,43 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(harness.startRequests).toHaveLength(1);
     }, 60_000);
 
+    it('shows the Session a Review was given on the page, without the page being opened again', async () => {
+        const linkedSessions: { sessionId: string; displayTitle: string; updatedAtMs: number }[] = [];
+        const harness = createHarness({ formalReviewReady: true, linkedSessions });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness, '/workspaces/example');
+        harness.setStartResults([(input: TriageStartEntrySessionInputV1) => {
+            if (input.destination.kind !== 'new'
+                || input.destination.materialization.kind !== 'reviewWorkspace'
+                || input.destination.materialization.request.workspace === null) {
+                throw new Error('expected a selected review workspace request');
+            }
+            const request = input.destination.materialization.request;
+            linkedSessions.push({ sessionId: 'session-review', displayTitle: 'Review of the change', updatedAtMs: 2_000 });
+            return {
+                v: 1, type: 'linked', sessionId: 'session-review', disposition: 'created', delivery: 'notRequested', finalOpen: 'deferred',
+                review: {
+                    instance: request.instance, entryRef: request.entryRef, lastKnownLocator: request.lastKnownLocator,
+                    observed: request.observed, workspace: request.workspace,
+                    repositoryPath: '/workspaces/example-review', pullRequest: { number: 17 },
+                },
+            };
+        }]);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        expect(document.body.textContent).not.toContain('Untitled session');
+
+        await pressAction(shell, 'Formal review');
+        await expect.poll(() => reviewForms).toHaveLength(1);
+
+        // A Session's own title comes from its live state, which this fixture leaves out.
+        await expect.poll(() => document.body.textContent).toContain('Untitled session');
+    });
+
     it('says what a Review waits for while its code and Session are being made', async () => {
         const harness = createHarness({ formalReviewReady: true });
         harness.setActions([{
