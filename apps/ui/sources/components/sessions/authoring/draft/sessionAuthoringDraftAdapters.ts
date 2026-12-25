@@ -1449,15 +1449,19 @@ export function selectsHomeCloudPlacement(params: HomeCloudPlacementInput & Read
         && params.agentTarget?.kind === 'agent' && resolveHomeCloudBundledAgentId(params.agentTarget.identity) !== null;
 }
 
-/** Placement selected by ordinary, managed-directory Cloud authoring on the addressed Home. */
+/** Placement selected by ordinary, managed-directory Cloud authoring on the addressed Home, before its environment is chosen. */
+export function selectsHomeCloudStart(params: HomeCloudPlacementInput
+    & Partial<Pick<SessionAuthoringDraft, 'agentTarget' | 'directoryKind' | 'executionTarget' | 'sessionPlacement'>>): boolean {
+    return selectsHomeCloudPlacement(params) && params.directoryKind === 'managed'
+        && !params.executionTarget && !params.sessionPlacement;
+}
+
 export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readonly<{
     draft?: SessionAuthoringDraft | null;
 }>): boolean {
-    const { draft } = params;
-    return selectsHomeCloudPlacement({ ...params, agentTarget: draft?.agentTarget })
-        && draft?.directoryKind === 'managed'
-        && !draft.executionTarget && !draft.sessionPlacement
-        && Boolean(readAgentSessionCloudLaunchV1(draft));
+    const { draft, selectedMachineId, managedMachineSelection, hostBoundMachineId } = params;
+    return Boolean(draft && selectsHomeCloudStart({ ...draft, selectedMachineId, managedMachineSelection, hostBoundMachineId })
+        && readAgentSessionCloudLaunchV1(draft));
 }
 
 export function buildHomeCloudSessionSpawnFromAuthoringDraft(

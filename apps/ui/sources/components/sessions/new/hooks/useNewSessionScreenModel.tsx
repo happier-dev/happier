@@ -164,6 +164,7 @@ import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
     selectsHomeCloudPlacement,
+    selectsHomeCloudStart,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
@@ -3512,9 +3513,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => withNewBotDraftFaceSeed(hydratedInitialSessionFacts, draftId),
         [hydratedInitialSessionFacts, draftId],
     );
+    // The Home starts the cloud as soon as no computer does; the environment is a later step with its own requirement.
+    const cloudHomeSelected = cloudSelected && selectsHomeCloudStart({ agentTarget: canonicalAgentTarget, selectedMachineId,
+        managedMachineSelection, hostBoundMachineId, directoryKind: launchDirectoryKind, executionTarget, sessionPlacement });
     // A permission, mode or effort chosen here belongs to the Agent on screen, so the draft names that Agent with it.
     // A computer still to be made is set up for the Agent on screen, so a reload must not guess another one.
-    const draftAgentTarget = authoredBackendTarget || permissionModeExplicit || Object.keys(authoredEngineOptions).length > 0
+    // The Home starts exactly the Agent on screen, so its start names it too.
+    const draftAgentTarget = authoredBackendTarget || cloudHomeSelected || permissionModeExplicit || Object.keys(authoredEngineOptions).length > 0
         || (managedMachineSelection && agentIsDeviceDefault && !poolMaySupplyLaunchRoute)
         ? canonicalAgentTarget : null;
     const {
@@ -3790,9 +3795,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onChangeBranch: projectFilesPlacement.selectCloudBranch,
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
-    // The Home starts the cloud as soon as no computer does; the environment is a later step with its own requirement.
-    const cloudHomeSelected = homeCloudPlacementEligible && !selectedMachineId && cloudUsesManagedDirectory
-        && !executionTarget && !effectiveCurrentAuthoringDraft.sessionPlacement;
     const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
     const cloudAccountMissing = cloudUsesHome && connectedAccountDefaultsStatus === 'ready'
         && (cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile');

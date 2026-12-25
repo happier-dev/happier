@@ -347,7 +347,7 @@ describe('New Session selected credential launch gate', () => {
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
-                ownOnlineComputer?: Machine; environmentOpen?: boolean } = {},
+                ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -460,12 +460,13 @@ describe('New Session selected credential launch gate', () => {
             const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
             authoringRoute.machineId = undefined;
             authoringRoute.directory = undefined;
-            authoringRoute.agentType = agent.agentId;
+            authoringRoute.agentType = choices.agentUsedLast ? undefined : agent.agentId;
+            if (choices.agentUsedLast) rememberLastUsedBackendSelection(scope, { lastUsedAgent: agent.agentId, lastUsedBackendTarget: agentTarget });
             const draftId = randomUUID();
             writeNewSessionDraftToRepository({ scope, draftId, draft: {
                 input: 'hello', selectedMachineId: null, selectedPath: null, targetServerId: scope.serverId,
-                agentType: agent.agentId, selectedProfileId: null, selectedSecretId: null,
-                agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
+                selectedProfileId: null, selectedSecretId: null,
+                ...(choices.agentUsedLast ? {} : { agentType: agent.agentId, agentTarget }), permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
                 backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
                     cloudSelected: true,
                     ...(choices.environmentOpen ? {} : { providerEnvironment: { selection: { savedEnvironmentId: agent.savedEnvironmentId } } }),
@@ -480,7 +481,7 @@ describe('New Session selected credential launch gate', () => {
                 if (model.variant !== 'simple') throw new Error('Expected the simple composer');
                 return model.simpleProps;
             };
-            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites, scope, agentTargetKey, credentialReads };
+            return { hook, composer, starts, serviceKey, agentTarget, cloudService, consentReads, consentWrites, scope, agentTargetKey, credentialReads };
         }
 
         it('offers the own online computer before Home and keeps it selected until the person chooses Home', async () => {
@@ -548,11 +549,13 @@ describe('New Session selected credential launch gate', () => {
         });
 
         it.each([
-            ...CLOUD_AGENTS.map(agent => ({ agent, picked: 'work', expected: 'work' })),
-            { agent: CLOUD_AGENTS[0], picked: undefined, expected: 'personal' },
-        ])('starts $agent.agentId on $expected with pick $picked and saved default personal', async ({ agent, picked, expected }) => {
-            const { hook, composer, starts, serviceKey } = await mountHomeCloudComposer(agent, ['work', 'personal'], {
-                picked, savedDefault: 'personal',
+            ...CLOUD_AGENTS.map(agent => ({ agent, picked: 'work', expected: 'work', agentUsedLast: false })),
+            { agent: CLOUD_AGENTS[0], picked: undefined, expected: 'personal', agentUsedLast: false },
+            // Nobody picked the Agent in this form: it is on screen because it was used last.
+            ...CLOUD_AGENTS.map(agent => ({ agent, picked: 'work', expected: 'work', agentUsedLast: true })),
+        ])('starts $agent.agentId (used last: $agentUsedLast) on $expected with pick $picked and saved default personal', async ({ agent, picked, expected, agentUsedLast }) => {
+            const { hook, composer, starts, serviceKey, agentTarget } = await mountHomeCloudComposer(agent, ['work', 'personal'], {
+                picked, savedDefault: 'personal', agentUsedLast,
             });
             try {
                 await vi.waitFor(async () => {
@@ -563,7 +566,7 @@ describe('New Session selected credential launch gate', () => {
                 await act(async () => { composer().handleCreateSession(); });
                 await vi.waitFor(async () => {
                     await flushHookEffects();
-                    expect(starts).toMatchObject([{ sessionPlacement: { kind: 'home' }, connectedServices: { v: 2, bindingsByServiceId: {
+                    expect(starts).toMatchObject([{ sessionPlacement: { kind: 'home' }, agentTarget, connectedServices: { v: 2, bindingsByServiceId: {
                         [serviceKey]: { source: 'connected', selection: 'profile', profileId: expected },
                     } } }]);
                 });
