@@ -61,6 +61,13 @@ import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { completeExecutionRunServiceActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { createWorkflowDetachedExecutionRunStepExecutor } from '@/daemon/workflows/executionRunStepExecutor';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { createWorkflowProducerBinding } from '@/daemon/workflows/workflowScopeBinding';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
 /** A Run for another person starts in that person's own Agent home, which the daemon prepares. */
@@ -102,7 +109,8 @@ async function startRunAdmissionServer() {
 it.each([
   { runs: 'the bundled Auggie ACP host', guest: false },
   { runs: 'the Agent a guest set up themselves', guest: true },
-])('completes one read-only detached bounded Run through $runs', async ({ guest }) => {
+  { runs: 'the Agent a guest set up themselves, named by a step of their Workflow', guest: true, step: true },
+])('completes one read-only detached bounded Run through $runs', async ({ guest, step = false }) => {
   onTestFinished(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   const agentIsolation: HostAgentIsolationLaunchContext = {
@@ -196,6 +204,32 @@ it.each([
     machineAdmission: { actorAccountId: 'requester', custodianAccountId, machineId: 'machine',
       installationId: f.installation.installationId, role, encryptionMode: 'plain' as const },
     verifyMachineAdmissionCurrent: f.bootstrap.isCurrent } };
+  if (step) {
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ workDepth: 0,
+      actionExecutor: { execute: async (actionId, input, localActionContext) => {
+        const method = getActionSpec(actionId).bindings?.rpcMethod;
+        if (!method) throw new Error(`No computer call for ${actionId}`);
+        return completeExecutionRunServiceActionResult(actionId, await rpc.invokeLocal(method, input, { signal: f.signal,
+          rpcContext: { ...context.rpcContext, callerAuthority: 'account_automation' }, ...(localActionContext ? { localActionContext } : {}) }));
+      } },
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'session-home', runtimeAccountId: 'requester' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const result = await executeStep({ runId: 'workflow-1', executionTarget: { kind: 'detached_run' },
+      step: { kind: 'step', id: 'plan', document: { text: 'Draft a read-only plan.', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      invocation: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'plan', scope: [] }, blockKind: 'step', attempt: '0',
+        logicalInvocationRecordId: 'invocation-1' },
+      input: { text: 'Draft a read-only plan.', references: [], attachments: [], values: [] },
+      execution: { agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'my-agent' },
+        permissionMode: 'read-only', conversation: { kind: 'fresh' } },
+      workspace: { machineId: 'machine', directory, checkoutRootPath: directory },
+      authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } }, signal: f.signal,
+      beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+      producerBinding: createWorkflowProducerBinding({ runId: 'workflow-1', store: createInMemoryWorkflowCoordinatorStore(), frame: { blocks: [], scope: [] } }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
+    const seen: unknown[] = (await readFile(observed, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(seen[0]).toEqual({ kind: 'open', args: ['guest'] });
+    return;
+  }
   const started = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
     sessionId: null, cwd: directory, intent: 'plan', instructions: 'Draft a read-only plan.',
     backendTarget: guest ? { kind: 'configuredAcpBackend', backendId: 'my-agent' }
