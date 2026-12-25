@@ -255,21 +255,16 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         destinationPublic: false,
         audienceMayReadSource: discussionAudience.every(accountId => readableAccountIds.has(accountId)),
     });
-    const sessionDisclosures = new Map<string, ResourceContextInjectionDecision>();
-    for (const [sessionId, entry] of sessionAudiences) {
-        sessionDisclosures.set(sessionId, evaluatePreviewDisclosure({
-            runtimeMayReadSource: readableAccountIds.has(entry.runtimeAccountId),
-            destinationPublic: entry.destinationPublic,
-            audienceMayReadSource: entry.rawRecipients.every(accountId => readableAccountIds.has(accountId)),
-        }));
-    }
-
     let publisher: DiscussionSecondOpinionPreviewV1['publisher'];
     if (request.publisherSessionId !== undefined) {
         const audience = sessionAudiences.get(request.publisherSessionId)!;
         publisher = { sessionId: request.publisherSessionId, answerPolicy: 'when_addressed',
             audienceAccountIds: audience.audienceAccountIds,
-            disclosure: sessionDisclosures.get(request.publisherSessionId)! };
+            disclosure: evaluatePreviewDisclosure({
+                runtimeMayReadSource: readableAccountIds.has(audience.runtimeAccountId),
+                destinationPublic: audience.destinationPublic,
+                audienceMayReadSource: audience.rawRecipients.every(accountId => readableAccountIds.has(accountId)),
+            }) };
     }
 
     const preparedReviewers = request.reviewers.map(reviewer => {
@@ -281,12 +276,10 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             const session = sessionAudiences.get(sessionId)!;
             runtimeAccountId = session.runtimeAccountId;
             audience = [...new Set([...discussionAudience, ...session.audienceAccountIds])].sort();
-            const pair = sessionDisclosures.get(sessionId)!;
-            // A repairable Discussion audience gap must not hide a reviewer refusal that grants cannot repair.
-            if (disclosure.ok || (!pair.ok && pair.reason !== 'destination_audience_broader')) disclosure = pair;
-            // The Ask then invites this Session, which only works once everybody who reads it reads the new Discussion.
-            if ((disclosure.ok || disclosure.reason === 'destination_audience_broader')
-                && !session.audienceAccountIds.every(accountId => discussionAudience.includes(accountId))) {
+            // The Ask invites this Session, which only works once everybody who reads it reads the new Discussion.
+            // Whoever of them, its owner included, can't read the source yet is then the Discussion's own gap.
+            if (session.destinationPublic) disclosure = { ok: false, reason: 'destination_public' };
+            else if (!session.audienceAccountIds.every(accountId => discussionAudience.includes(accountId))) {
                 disclosure = { ok: false, reason: 'destination_runtime_not_allowed' };
             }
         }

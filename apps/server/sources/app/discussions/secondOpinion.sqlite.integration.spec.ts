@@ -280,22 +280,26 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id, accountId: person.id } })).toBe(0);
     });
 
-    it.each([[true, true], [true, false], [false, true]])('asks a colleague beside somebody else\'s Session once the source is shared with them (its owner reads the source: %s, is asked too: %s)', async (readsSource, chosen) => {
+    it.each([[true, true], [true, false], [false, true], [false, false]])('asks a colleague beside somebody else\'s Session once the source is shared with them (its owner reads the source: %s, is asked too: %s)', async (readsSource, chosen) => {
         const { owner, reader, source, answer } = await fixture();
         const helper = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, helper.id);
         if (readsSource) await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id, accountId: helper.id, accessLevel: 'view' } });
         const reviewer = await db.session.create({ data: { accountId: helper.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: helper.id, accountId: owner.id, accessLevel: 'edit' } });
-        const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request: {
-            source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
+        const request = {
+            source: { kind: 'session' as const, message: { kind: 'session' as const, session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
             participants: [reader.id, ...(chosen ? [helper.id] : [])].map(accountId => ({ kind: 'account' as const, accountId })),
-            reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } } }],
-        } });
+            reviewers: [{ selection: { kind: 'session' as const, session: { serverId: 'home', sessionId: reviewer.id } } }],
+        };
+        const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request });
         if (!preview.ok) throw new Error(preview.error);
         const grants = resolveDiscussionSecondOpinionSourceGrantsV1(preview.value);
-        // Only the colleague is a gap sharing can close; a Session whose owner can't read the source is still not asked.
-        expect(grants).toEqual(readsSource && chosen ? { ok: true, accountIds: [reader.id] } : { ok: false, errorCode: 'discussion_access_forbidden' });
+        // Sharing closes the gap of everybody in the Discussion; its owner has to be in it before that Session is asked.
+        expect(grants).toEqual(chosen ? { ok: true, accountIds: [reader.id, ...(readsSource ? [] : [helper.id])].sort() }
+            : { ok: false, errorCode: 'discussion_access_forbidden' });
+        if (!chosen) expect(preview.value.reviewers[0]).toMatchObject({ canGrantSource: true,
+            disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } });
         if (readsSource) {
             // The invitation that follows decides the same.
             const discussion = await createDiscussion({ authentication, actorAccountId: owner.id, request: buildDiscussionMutationRequestBodyV1({ kind: 'create',
@@ -307,7 +311,14 @@ describe('Second opinion source admission (SQLite)', () => {
                 request: { participant: { kind: 'session', sessionId: reviewer.id } } })).ok).toBe(grants.ok);
         }
         // Asking what would be shared shares nothing.
-        expect(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: reader.id } })).toBe(0);
+        expect(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: { in: readsSource ? [reader.id] : [reader.id, helper.id] } } })).toBe(0);
+        if (!grants.ok) return;
+        for (const accountId of grants.accountIds) {
+            expect(await inTx(tx => putSessionAccessGrantInTx(tx, { actorAccountId: owner.id, authentication, sessionId: source.id,
+                subject: { kind: 'account', accountId }, grant: { accessLevel: 'view', canApprovePermissions: false } }))).toMatchObject({ ok: true });
+        }
+        expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request })).toMatchObject({ ok: true, value: {
+            missingDiscussionSourceAccountIds: [], reviewers: [{ missingSourceAccountIds: [], disclosure: { ok: true } }] } });
     });
 
     it('does not promise a repairable source grant when the reviewer has a public audience', async () => {

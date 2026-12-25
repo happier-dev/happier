@@ -293,6 +293,47 @@ it('says whom to choose when a reviewer Session is read by somebody who is not a
   } finally { await screen.unmount(); }
 });
 
+it.each(['may share', 'may not share'])('says who runs a colleague\'s Session and asks it after sharing with them (%s)', async (right) => {
+  const mayShare = right === 'may share';
+  const { screen, serverId, previewPath } = await mount({ pane: true });
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: unknown }>; participants?: Array<{ accountId: string }> };
+    const audience = [viewer, ...(request.participants ?? []).map(person => person.accountId)];
+    const added = audience.includes('session-owner');
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: audience, missingDiscussionSourceAccountIds: added ? ['session-owner'] : [],
+      discussionDisclosure: added ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
+      canGrantSource: mayShare, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'session-owner',
+        audienceAccountIds: [viewer, 'session-owner'], missingSourceAccountIds: ['session-owner'], canGrantSource: mayShare,
+        disclosure: { ok: false, reason: added ? 'destination_audience_broader' : 'destination_runtime_not_allowed' } })) }) } };
+  } });
+  boundary.http.answer(serverId, '/v2/sessions/access-grants/set', { status: 503, body: { error: 'unavailable' } });
+  const text = 'session.collaboration.discussion.secondOpinion';
+  const person = t('accountDisplay.unnamed');
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    if (!mayShare) {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.grantUnavailable`, { name: person })));
+      expect(screen.findByTestId('second-opinion.add-people')).toBeNull();
+      expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+      return;
+    }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`${text}.disclosure.sharePeople`, { people: person })));
+    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await screen.pressByTestIdAsync('second-opinion.add-people');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    expect(screen.getTextContent()).toContain(t(`${text}.shareAndAsk`));
+    // Adding somebody to the form shares nothing; only the press that says so does.
+    expect(boundary.http.requestsFor('/v2/sessions/access-grants/set')).toHaveLength(0);
+    await screen.pressByTestIdAsync('second-opinion.ask');
+    await vi.waitFor(() => expect(boundary.http.requestsFor('/v2/sessions/access-grants/set').at(-1)?.input)
+      .toMatchObject({ subject: { kind: 'account', accountId: 'session-owner' }, accessLevel: 'view' }));
+  } finally { await screen.unmount(); }
+});
+
 it('says in Discuss, too, what a chosen reviewer can read', async () => {
   const { screen } = await mount({ intent: 'discuss' });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
