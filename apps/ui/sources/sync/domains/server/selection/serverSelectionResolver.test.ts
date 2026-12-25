@@ -202,6 +202,18 @@ describe('serverSelectionResolver', () => {
             expect(group.activeTarget).toMatchObject({ kind: 'group', groupId: 'grp-dev' });
         });
 
+        it('shows the Home in use when the chosen one is signed out', () => {
+            const chosen = (activeServerId: string, usableServerIds: string[]) => getEffectiveServerSelection({
+                activeServerId, availableServerIds: ['server-a', 'server-b'], usableServerIds,
+                settings: { serverSelectionActiveTargetKind: 'server', serverSelectionActiveTargetId: 'server-b' },
+            }).serverIds;
+            // Signed out of B, then connected to A from the welcome page: A's machines and Sessions show.
+            expect(chosen('server-a', ['server-a'])).toEqual(['server-a']);
+            // Still on the signed-out Home, its own lists say so.
+            expect(chosen('server-b', ['server-a'])).toEqual(['server-b']);
+            expect(chosen('server-a', [])).toEqual(['server-b']);
+        });
+
         it('offers All Homes in the list only over Homes this device can use', () => {
             const targets = listServerSelectionTargets({
                 serverProfiles: serverProfiles.slice(0, 2),

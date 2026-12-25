@@ -212,6 +212,9 @@ export function resolveActiveServerSelection(params: Readonly<{
         explicitKind === 'server'
         && explicitId
         && availableSet.has(explicitId)
+        // A chosen Home this device is signed out of doesn't hide the Home it uses now.
+        && (!params.usableServerIds || params.usableServerIds.includes(explicitId)
+            || !params.usableServerIds.includes(normalizedActiveServerId))
     ) {
         return {
             activeTarget: toServerTarget(explicitId),
