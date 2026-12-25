@@ -269,10 +269,9 @@ it('returns an observable preparation failure while Account availability has not
     expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: { artifact: { value: { image: 'original-image' } } } } });
 });
 
-it.each([{ refuseFirst: false, accountNative: false }, { refuseFirst: true, accountNative: false },
-    { refuseFirst: false, accountNative: true }])('cleans the original image and restores cold (%j)', async ({ refuseFirst, accountNative }) => {
-    const fixture = await archiveFixture(accountNative ? 'unrelated-original-host' : 'original-host', accountNative);
-    if (accountNative) homes.answer(fixture.serverId, '/v1/machines/read-batch', { select: async body => ({
+it.each([{ refuseFirst: false }, { refuseFirst: true }])('cleans the original image through its Account and restores cold (%j)', async ({ refuseFirst }) => {
+    const fixture = await archiveFixture('unrelated-original-host', true);
+    homes.answer(fixture.serverId, '/v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, () => ({
             ...createPlainMachineRowFixture({ id: 'unrelated-original-host', accountId: 'owner' }), revokedAt: 1,
         })).json(),
@@ -291,7 +290,7 @@ it.each([{ refuseFirst: false, accountNative: false }, { refuseFirst: true, acco
                 .toMatchObject({ actionId: 'machines.presets.archive', input: { homeId: input.homeId, id: input.id } });
             expect(context.invocationServices).not.toHaveProperty('managedMachine');
             expect(context.invocationServices).not.toHaveProperty('managedBootstrapCredential');
-            if (accountNative) expect(context.invocationServices?.connectedAccountPurposeBinding).toMatchObject({
+            expect(context.invocationServices?.connectedAccountPurposeBinding).toMatchObject({
                 managedOperation: { credentialConfigurations: [{ revision: 'original-account-revision' }] },
             });
             native.push(childInput);
@@ -303,7 +302,7 @@ it.each([{ refuseFirst: false, accountNative: false }, { refuseFirst: true, acco
         const currentInput = { ...input, expectedRevision: fixture.row().revision };
         const context = {
             serverId: fixture.serverId, serverIdentityId: fixture.homeId, surface: 'ui', authority: 'present_user',
-            actionCaller: { kind: 'host' }, runtimeAccountId: account.accountId, ...(accountNative ? {} : { runtimeActionMachineId: 'original-host' }),
+            actionCaller: { kind: 'host' }, runtimeAccountId: account.accountId,
             actionRequestId: 'archive-original', signal: fixture.signal,
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.presets.archive': ['ui'] } }),
         } satisfies ActionExecutorContext;

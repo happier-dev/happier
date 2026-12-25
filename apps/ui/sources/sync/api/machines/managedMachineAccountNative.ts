@@ -135,7 +135,7 @@ function createUiManagedAccountNativeInvocation(params: Readonly<{
             : params.context.hostReviewedChild;
         if (!port) throw new ManagedMachineControllerError('admission_unavailable');
         if (original && action.execution?.target !== 'account') {
-            const machineId = params.context.runtimeActionMachineId ?? params.context.externalActionExecutionAuthorization?.binding.machineId;
+            const machineId = params.context.externalActionExecutionAuthorization?.binding.machineId;
             if (original.machineId !== machineId) throw new ManagedMachineControllerError('controller_unavailable');
         }
         const requests = resolvePluginContributionHostAccessRequestsV2({ manifest: selected.manifest,
