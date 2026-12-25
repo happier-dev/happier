@@ -130,7 +130,7 @@ it.each([
   const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareExecuteSpawnSessionRequest({
     request: { credentials,
       options: { directory: configuration.happyHomeDir, agentTarget, ...place,
-        scopedSessionReopen: { sessionId: 'guest-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
+        scopedSessionReopen: { sessionId: 'guest-session', waitingMessageId: 'waiting', requestedAt: 1, requester: { homeServerIdentityId: 'home',
           attribution: { serverId: 'home', accountId: 'guest-account', machineId: 'machine-connected', installationId: 'install' } } } },
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
         configuredSandboxes: { container: { provisioner: { pluginId: 'happier.docker', localId: 'docker' }, presetId: 'default' } },

@@ -97,6 +97,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 if (!validation.valid) fail('outside_root');
             }
             let leavesSetupOut = false;
+            let setupLeftOut = false;
             const read = (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => prepareProjectAgentLaunch({
                 onPhase: phase => { pendingPhase = phase; },
                 cwd: input.cwd, machineId: runtime.machineId, serverId: runtime.serverId,
@@ -177,6 +178,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             // An answer from this Session still counts here. Without one, setup and the Project's tools stay out.
             if (needsSetup(prepared) && input.nobodyToAsk?.()) {
                 leavesSetupOut = true;
+                setupLeftOut = prepared.outcome.plan.commands.length > 0;
                 decision = undefined;
                 const withoutSetup = await read();
                 await assertCurrent(signal);
@@ -300,7 +302,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     ? { ...admission.toolchain, configurationContent: plan.toolchainReviewInputs[0]?.content }
                     : admission.toolchain,
             } satisfies HostProjectNativeLaunchAdmission;
-            return { projectLaunch, ...(projectLaunch.nativeAdapter
+            return { projectLaunch, ...(setupLeftOut ? { setupLeftOut: true as const } : {}), ...(projectLaunch.nativeAdapter
                 ? { nativeExecutableOwner: projectLaunch.nativeAdapter.lease.exec } : {}) };
         },
         async dispose() { try { await custody.release(); } finally { custody.dispose(); } },

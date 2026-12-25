@@ -36,8 +36,8 @@ it.each(['beside opening', 'first message'] as const)('runs steps the person agr
   await openSession({ starts, answer: 'agreed earlier', reopens: false });
 }, 120_000);
 
-it('opens a Session that starts again by itself without a question and without its setup steps', async () => {
-  await openSession({ starts: 'first message', answer: 'nobody', reopens: true });
+it.each(['while opening', 'first message'] as const)('opens a Session that starts again by itself without its setup steps, and says so, when the Agent starts its process %s', async starts => {
+  await openSession({ starts, answer: 'nobody', reopens: true });
 }, 120_000);
 
 async function openSession({ starts, answer, reopens }: Readonly<{ starts: 'while opening' | 'beside opening' | 'first message';
@@ -108,6 +108,8 @@ async function openSession({ starts, answer, reopens }: Readonly<{ starts: 'whil
   const createRuntime = plan.config.createSessionRuntime;
   if (!createRuntime) throw new Error('Expected the native runtime factory');
   const session = createNativeSessionClientTestPort(sessionId);
+  const written = vi.fn(async () => ({ persisted: true }) as never);
+  session.enqueueSessionEventCommitted = written;
   const opened = await createRuntime({
     directory: cwd, metadata: {}, machineId: 'machine', session,
     transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
@@ -124,4 +126,7 @@ async function openSession({ starts, answer, reopens }: Readonly<{ starts: 'whil
   // Skip leaves out the steps, not the Project's own tools. Without any answer both stay out.
   expect(existsSync(setupRan)).toBe(runs);
   expect(h.nativeEffects() > 0).toBe(answer !== 'nobody');
+  // Only when nobody could be asked does the Session say that its steps were left out.
+  expect(written.mock.calls).toEqual(answer === 'nobody'
+    ? [[expect.objectContaining({ type: 'message', message: expect.stringContaining('setup steps') }), undefined, { awaitDelivery: false }]] : []);
 }

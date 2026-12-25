@@ -194,6 +194,7 @@ type Invocation = {
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
     readonly readAgentProjectToPrepare?: () => HostAgentNativeLaunchPreparation | undefined;
+    readonly isSetupLeftOut?: () => boolean;
     /** Whether this Run's launch waits for a person's answer about the Project's setup steps. */
     readonly watchProjectSetupQuestion?: (listener: (open: boolean) => void) => Readonly<{ dispose(): void }>;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
@@ -549,8 +550,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         services: PluginServices;
         bindDiscussionHostEvents?: Invocation['bindDiscussionHostEvents'];
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
-        /** While a person waits for this start and its Project hasn't been prepared: the preparation, which can ask them. */
+        /** While this start's Project hasn't been prepared: the preparation, which can ask the person who waits. */
         readAgentProjectToPrepare?: Invocation['readAgentProjectToPrepare'];
+        /** Whether this start left the Project's setup steps out because nobody could be asked. */
+        isSetupLeftOut?: Invocation['isSetupLeftOut'];
         watchProjectSetupQuestion?: Invocation['watchProjectSetupQuestion'];
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
@@ -1143,6 +1146,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
                 ...(created.readAgentProjectToPrepare ? { readAgentProjectToPrepare: created.readAgentProjectToPrepare } : {}),
+                ...(created.isSetupLeftOut ? { isSetupLeftOut: created.isSetupLeftOut } : {}),
                 ...(created.watchProjectSetupQuestion ? { watchProjectSetupQuestion: created.watchProjectSetupQuestion } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
@@ -3028,7 +3032,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         sessionMcpContext: operation.sessionMcpContext, mcpLaunchMaterial: operation.mcpLaunchMaterial,
                         signal: signal ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal,
                         assertCurrent() { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); } });
-                    return result(operation, null);
+                    return result(operation, invocation.isSetupLeftOut?.() ? { setupLeftOut: true } : null);
                 }
                 const nativeLaunch = operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
                     ? !operation.mcpLaunchMaterial || operation.sessionMcpContext !== undefined

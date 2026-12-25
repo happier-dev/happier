@@ -1233,7 +1233,7 @@ export async function startDaemon(
     let cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop = async (
       _input: Readonly<{ sessionId: string }>,
     ): Promise<unknown> => null;
-    let recoverWaitingSessionStart = async (_sessionId: string): Promise<void> => {};
+    let recoverWaitingSessionStart: NonNullable<Parameters<typeof StartDaemonSessionControlRuntime>[0]['recoverWaitingSessionStart']> = async () => {};
     let machineConnectionStateCleanup: (() => void) | null = null;
     let stopPeerMediationLoopbackServer: () => Promise<void> = async () => {};
     let daemonConnectivityCoordinator: ReturnType<typeof createDaemonConnectivityCoordinator> | null = null;
@@ -3088,7 +3088,7 @@ export async function startDaemon(
       daemonSessionMutationCustody,
       cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async (input) =>
         await cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input),
-      recoverWaitingSessionStart: async sessionId => await recoverWaitingSessionStart(sessionId),
+      recoverWaitingSessionStart: async (sessionId, startedFor) => await recoverWaitingSessionStart(sessionId, startedFor),
       deviceLocalSecretStorage,
       api,
       ...(openTeamCredentialProviderBinding ? { openTeamCredentialProviderBinding } : {}),

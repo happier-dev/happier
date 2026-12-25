@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -36,6 +37,7 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFa
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
@@ -119,14 +121,14 @@ async function filesContaining(directory: string, values: readonly string[]) {
   return found.filter(path => path !== null);
 }
 
-/** The process that runs this Session, once that computer has recorded which answer it is working on. */
-async function readWorkingRunnerPid(homeDir: string, sessionId: string): Promise<number | null> {
+/** The process that runs this Session, and whether that computer has recorded an answer it is working on. */
+async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: number; working: boolean } | null> {
   const directory = join(homeDir, 'tmp');
   for (const name of await readdir(directory, { recursive: true })) {
     if (!/daemon-sessions[^/\\]*[/\\][^/\\]+\.json$/u.test(name)) continue;
     const marker = JSON.parse(await readFile(join(directory, name), 'utf8').catch(() => 'null')) as
       { happySessionId?: unknown; pid?: unknown; activeTurnId?: unknown } | null;
-    if (marker?.happySessionId === sessionId && typeof marker.pid === 'number' && marker.pid > 1 && marker.activeTurnId) return marker.pid;
+    if (marker?.happySessionId === sessionId && typeof marker.pid === 'number' && marker.pid > 1) return { pid: marker.pid, working: Boolean(marker.activeTurnId) };
   }
   return null;
 }
@@ -285,16 +287,126 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
     await act('session.message.send', { sessionId, message: `${cutOff} lsl 400 20 100`, reply: 'none' });
     await answered(cutOff);
     await answerIs('in_progress');
-    let runnerPid: number | null = null;
-    await waitFor(async () => (runnerPid = await readWorkingRunnerPid(machine.homeDir, sessionId)) !== null,
+    let runner: Awaited<ReturnType<typeof readRunner>> = null;
+    await waitFor(async () => (runner = await readRunner(machine.homeDir, sessionId))?.working === true,
       { timeoutMs: 60_000, context: 'the Agent is answering' });
-    process.kill(runnerPid!, 'SIGKILL');
+    process.kill(runner!.pid, 'SIGKILL');
     await answerIs('failed');
   });
 
   // Access withdrawn: nothing more starts there, on nobody's sign-in.
   await accept(owner, 'machines.access.grant.remove', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) } });
   await expect(guestCalls(guest.executeAsPerson, shared).start()).rejects.toThrow('Session start');
+}, 900_000);
+
+it("answers an encrypted guest after their Session's process ended on somebody else's computer, without the setup steps they skipped", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const { fixture, guest, agent, machine } = shared;
+  const shop = join(machine.workspaceDir, 'with-setup');
+  await mkdir(join(shop, '.happier'), { recursive: true });
+  const setUp = (command: string) => writeFile(join(shop, '.happier/project.json'), JSON.stringify({ version: 1,
+    workspace: { setup: [{ kind: 'command', command }] } }));
+  await setUp('printf first > setup-ran.txt');
+  await giveProject(fixture.server.baseUrl, guest, machine.target, shop, { SHOP_TOKEN: `guest-shop-${randomUUID()}` });
+
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { act, start } = guestCalls(execute, shared);
+    const starting = start({ directory: { kind: 'path', path: shop } });
+    starting.catch(() => undefined);
+    // The page asks about the setup steps, and the guest presses Skip.
+    let asked: ActionOperationSnapshotV1 | undefined;
+    await waitFor(async () => {
+      const { items } = ActionOperationListV1ResponseSchema.parse(await act('action.operations.list', machine.target));
+      asked = items.find(item => item.setupReview);
+      return asked !== undefined;
+    }, { timeoutMs: 90_000, intervalMs: 1_000, failFast: true, context: 'the question about the setup steps' });
+    if (asked?.domainRef?.kind !== 'projectCommand' || !asked.setupReview) throw new Error(`Setup question: ${JSON.stringify(asked)}`);
+    await act('projects.prepare', { workspace: asked.domainRef.sourceWorkspace, phase: 'setup', heldOperationId: asked.operationId,
+      expectedEffectDigest: asked.setupReview.reviewedEffectDigest, skipForInvocation: true });
+    const sessionId = await starting;
+
+    const send = async (text: string) => { await act('session.message.send', { sessionId, message: text, reply: 'none' }); };
+    const answeredOnce = async (text: string) => {
+      const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+      await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
+        { timeoutMs: 90_000, intervalMs: 1_000, context: `the answer to ${text}` });
+      const received = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(text));
+      expect(received).toHaveLength(1);
+      expect((await readdir(shop)).filter(name => name.startsWith('setup-ran'))).toEqual([]);
+    };
+    const runnerPid = async () => {
+      const runner = await readRunner(machine.homeDir, sessionId);
+      if (!runner) throw new Error('The Session has no process');
+      return runner.pid;
+    };
+    const say = async (text: string) => { await send(text); await answeredOnce(text); };
+    const timesHeard = async (text: string) => (await readFakeClaudeLogEvents(agent.logPath))
+      .filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(text)).length;
+    const isActive = async () => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active;
+    await say(`guest-first-${randomUUID()}`);
+
+    // Its process ends and nobody waits: it stays ended, and the next message opens it.
+    process.kill(await runnerPid(), 'SIGKILL');
+    await waitFor(async () => !(await isActive()), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session ended' });
+    await say(`guest-next-${randomUUID()}`);
+
+    // Its process ends before it takes a message: the message opens it by itself.
+    const stuck = await runnerPid();
+    process.kill(stuck, 'SIGSTOP');
+    const waiting = `guest-waiting-${randomUUID()}`;
+    await send(waiting);
+    process.kill(stuck, 'SIGKILL');
+    await answeredOnce(waiting);
+
+    // Its process ends in the middle of an answer. As the computer can't read whether the guest stopped the Session, it starts
+    // nothing by itself: the guest reads that the answer was cut off, and goes on with a message.
+    const cutOff = `guest-cut-off-${randomUUID()}`;
+    await send(`${cutOff} lsl 400 20 100`);
+    await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(cutOff));
+    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).latestTurnStatus === 'in_progress',
+      { timeoutMs: 60_000, intervalMs: 1_000, context: 'the Home knows that the Agent is answering' });
+    process.kill(await runnerPid(), 'SIGKILL');
+    const page = await openSession(sessionId);
+    await waitFor(async () => (await page.status()).latestTurnStatus === 'failed', { timeoutMs: 90_000, intervalMs: 1_000, context: 'the page shows the cut-off answer' });
+    expect(await page.status()).toMatchObject({ stop: false });
+    page.close();
+    expect((await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).lastRuntimeIssue).toMatchObject({ code: 'session_host_lost' });
+    await say(`guest-after-cut-off-${randomUUID()}`);
+    expect(await timesHeard(cutOff)).toBe(1);
+
+    // Its process ends right after it took a message, before the Home knows that the Agent has it: only the guest can say
+    // whether to ask again, and what they wrote after it waits for that choice.
+    const taken = `guest-taken-${randomUUID()}`;
+    await send(`${taken} lsl 400 20 100`);
+    await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(taken));
+    process.kill(await runnerPid(), 'SIGKILL');
+    const afterTaken = `guest-after-taken-${randomUUID()}`;
+    await send(afterTaken);
+    let uncertain: string | undefined;
+    await waitFor(async () => {
+      const { data } = await listPendingQueueV2({ baseUrl: fixture.server.baseUrl, token: guest.auth.token, sessionId });
+      uncertain = data.pending?.find(row => JSON.stringify(row).includes('delivery_outcome_uncertain'))?.localId ?? undefined;
+      return uncertain !== undefined;
+    }, { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest is asked about the message its Agent may have' });
+    expect([await timesHeard(taken), await timesHeard(afterTaken)]).toEqual([1, 0]);
+    await act('session.pending.sendAsNew', { sessionId, localId: uncertain });
+    await answeredOnce(afterTaken);
+    expect(await timesHeard(taken)).toBe(2);
+
+    // The computer goes down with it, the guest writes meanwhile, and the setup steps are others now.
+    const away = `guest-away-${randomUUID()}`;
+    await machine.restart(async () => {
+      process.kill(await runnerPid(), 'SIGKILL');
+      await setUp('printf second > setup-ran-2.txt');
+      await send(away);
+    });
+    await answeredOnce(away);
+    // The steps are others now, and nobody could be asked: the Session says that they were left out.
+    const later = await openSession(sessionId);
+    await waitFor(async () => later.text().includes('You can run them in Scripts.'), { timeoutMs: 60_000, intervalMs: 1_000, context: 'the line about the setup steps left out' });
+    later.close();
+    await say(`guest-last-${randomUUID()}`);
+  });
 }, 900_000);
 
 it("copies an encrypted guest's Session on somebody else's computer, and the new Agent knows what was said", async () => {

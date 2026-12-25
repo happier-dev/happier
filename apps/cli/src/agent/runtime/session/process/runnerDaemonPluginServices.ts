@@ -84,6 +84,7 @@ import {
     authorizeResolvedAgentNativeExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
     type ResolvedPluginExecutable,
+    type AgentProjectPreparation,
 } from '@/plugins/runtime/invocation/services/exec';
 import {
     RunnerDaemonAgentCliReadinessResultV1Schema,
@@ -3054,7 +3055,7 @@ export async function prepareRunnerDaemonPluginServices(
         },
         async prepareAgentProject(project, options) {
             assertAvailable('exec');
-            await dispatch<null>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(), phase: 'project', agentLaunchKind: 'exec',
+            return await dispatch<AgentProjectPreparation>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(), phase: 'project', agentLaunchKind: 'exec',
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),

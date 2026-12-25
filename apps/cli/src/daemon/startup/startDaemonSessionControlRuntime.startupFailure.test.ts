@@ -39,7 +39,7 @@ afterEach(() => {
     launches.mockClear();
 });
 
-it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
+it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-message-waits'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-startup-failure-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -56,8 +56,8 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
     };
     const waitingMessage = { requestId: 'waiting-message', requestedAt: 1050 };
     const { installationId } = readOrCreateInstallationIdentitySync();
-    const messageAccountId = account === 'guest-gives-up' ? 'guest-account' : 'custodian-account';
-    if (account === 'guest-gives-up') {
+    const messageAccountId = account === 'guest-message-waits' ? 'guest-account' : 'custodian-account';
+    if (account === 'guest-message-waits') {
         // Another person's Session without their sign-in here: this Machine holds only the start their Home signed.
         const target = { serverIdentityId: 'home-startup-failure', accountId: messageAccountId, machineId: 'machine-startup-failure', installationId };
         tracked.scopedSessionRequester = { homeServerIdentityId: target.serverIdentityId, sessionKeyDigest: 'c'.repeat(64),
@@ -78,10 +78,10 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
             failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'EACCES',
                 providerErrorMessage: 'PRIVATE_RETAINED_STARTUP_RESPONSE' },
         },
-        ...(account.endsWith('gives-up') ? { pendingCount: 1, pendingVersion: 1, pendingActivationAuthorization: { ...waitingMessage, status: 'waiting',
+        ...(account === 'gives-up' || account === 'guest-message-waits' ? { pendingCount: 1, pendingVersion: 1, pendingActivationAuthorization: { ...waitingMessage, status: 'waiting',
             admittedTarget: { homeId: 'home-startup-failure', accountId: messageAccountId, sessionId,
                 machineId: 'machine-startup-failure', installationId } } } : {}),
-    }, ...(account === 'guest-gives-up' ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) });
+    }, ...(account === 'guest-message-waits' ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) });
     let exited = false;
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         if (String(url).endsWith('/v1/account/encryption/currentness')) {
@@ -94,7 +94,7 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
         }
         // The Home shows another person's Session only beside the start it signed.
         const signed = EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER in (options?.headers ?? {});
-        if (account === 'guest-gives-up' && !signed) return { status: 404, data: { error: 'Session not found' } };
+        if (account === 'guest-message-waits' && !signed) return { status: 404, data: { error: 'Session not found' } };
         if (String(url).endsWith('/v2/sessions/' + sessionId)) return { status: 200, data: sessionResponse };
         throw new Error('Unexpected Home read: ' + String(url));
     });
@@ -107,6 +107,7 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
     const startupDiagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
     const credentials = { token: 'fixture-custodian', encryption: null } satisfies StoredCredentials;
     const mutationCustody = createDaemonSessionMutationCustody({ credentials });
+    const recoverWaitingSessionStart = vi.fn(async () => {});
     const runtime = await startDaemonSessionControlRuntime({
         machineId: 'machine-startup-failure', serverId: configuration.activeServerId,
         serverBaseUrl: configuration.apiServerUrl, externalActionAccountId: 'custodian-account',
@@ -120,9 +121,12 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
         spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
         connectedServicesRestartRequestedSessions: new Set(),
         startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+        recoverWaitingSessionStart,
         beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {},
         processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '50', HAPPIER_DAEMON_SESSION_RESPAWN_MAX_DELAY_MS: '50',
-            HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0', HAPPIER_DAEMON_SESSION_RESPAWN_MAX_ATTEMPTS: '1' },
+            HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
+            // This Machine can't start a guest's Session again by itself, so it doesn't use up tries first: 0 has no limit.
+            HAPPIER_DAEMON_SESSION_RESPAWN_MAX_ATTEMPTS: account === 'guest-message-waits' ? '0' : '1' },
     });
     try {
         launches.mockClear();
@@ -140,7 +144,14 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
                 String(url).endsWith('/v2/sessions/' + sessionId)
                 && options?.headers?.Authorization === 'Bearer fixture-custodian'
             ))).toBe(true);
-        } else if (account.endsWith('gives-up')) {
+        } else if (account === 'guest-message-waits') {
+            // The message is left to the one start that can answer it: nothing tells the person that it was given up.
+            await vi.waitFor(() => expect(recoverWaitingSessionStart.mock.calls).toEqual([[sessionId, undefined]]));
+            await vi.waitFor(() => expect(warnings.mock.calls.concat(diagnostics.mock.calls).some(([message]) => (
+                String(message).includes(`Session ${sessionId} starts again with its person's message`)
+            ))).toBe(true));
+            expect(reports).not.toHaveBeenCalled();
+        } else if (account === 'gives-up') {
             // The message nobody took reads why, and can be sent again.
             await vi.waitFor(() => expect(reports.mock.calls.filter(([url]) => String(url).endsWith('/v2/sessions/' + sessionId + '/pending/activation/fail'))
                 .map(([, body]) => body)).toEqual([{ ...waitingMessage, failureCode: 'runtime_start_failed' }]));

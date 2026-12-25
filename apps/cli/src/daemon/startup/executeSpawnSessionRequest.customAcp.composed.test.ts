@@ -5458,7 +5458,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { reopened: 'by a Resume without their signed start', selection: { existingSessionId: 'canotherpersonreopen00001' },
       refusal: { errorDetail: { code: 'restricted_machine_session_requires_trusted_fork' } } },
     { reopened: 'by their message, without the key it started with', selection: { scopedSessionReopen: {
-      sessionId: 'canotherpersonreopen00001', waitingMessageId: 'their-next-message', requester: { homeServerIdentityId: 'srv_df38_owner',
+      sessionId: 'canotherpersonreopen00001', waitingMessageId: 'their-next-message', requestedAt: 1, requester: { homeServerIdentityId: 'srv_df38_owner',
         attribution: { serverId: 'srv_df38_owner', accountId: 'another-person', machineId: 'df38-machine', installationId: 'df38-installation' } } } },
       refusal: { errorCode: 'agent_signed_out' } },
   ])("starts nothing when another person's Session on a Restricted installation is reopened $reopened", async ({ selection, refusal }) => {

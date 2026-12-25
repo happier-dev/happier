@@ -1313,7 +1313,7 @@ export async function startDaemonSessionControlRuntime(
     > &
       Partial<Pick<DaemonSessionMutationCustody, 'stage'>>;
     /** Starts this Session if a message waits for it. */
-    recoverWaitingSessionStart?: (sessionId: string) => Promise<void>;
+    recoverWaitingSessionStart?: (sessionId: string, startedFor?: Readonly<{ requestId: string; requestedAt: number }>) => Promise<void>;
     /** The Account key arrived while the previous daemon ran: every runner it left behind started without the key. */
     accountKeyReceived?: boolean;
     cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?: (
@@ -6024,10 +6024,10 @@ export async function startDaemonSessionControlRuntime(
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
   const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined,
-    onlyRequest?: SpawnSessionOptions['executionAuthorization']): Promise<void> => await (async () => {
+    onlyRequest?: Readonly<{ requestId: string; requestedAt: number }>): Promise<void> => await (async () => {
     // Without the person's sign-in only the start their Home signed can read and answer the message.
     if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
-      machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId);
+      machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId, onlyRequest);
     const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
     await withSessionProcessContext(sessionId, async context => {
       const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
@@ -8870,11 +8870,12 @@ export async function startDaemonSessionControlRuntime(
             // The message this runner was started for and never took would only end the next one the same way.
             // While the daemon goes down, the runner may end for that alone; the next daemon asks again.
             const { happySessionId: ended, spawnOptions } = trackedBeforeExit;
-            const ownRequest = spawnOptions?.executionAuthorization;
+            const reopened = spawnOptions?.scopedSessionReopen;
+            const ownRequest = reopened ? { requestId: reopened.waitingMessageId, requestedAt: reopened.requestedAt } : spawnOptions?.executionAuthorization;
             void (async () => {
               if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
               else if (!isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
-              await params.recoverWaitingSessionStart?.(ended);
+              await params.recoverWaitingSessionStart?.(ended, reopened && ownRequest);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));

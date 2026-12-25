@@ -5,6 +5,7 @@ import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/se
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
+import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
@@ -31,7 +32,7 @@ type ScopedReopenHost = ScopedSessionHost & Readonly<{
 }>;
 
 /** What the Home asked for: it checked the person's access when it accepted their request. */
-type ScopedReopenRequest = Readonly<{ requestId: string; requestedAt: number }>;
+export type ScopedReopenRequest = Readonly<{ requestId: string; requestedAt: number }>;
 
 type DetailProof = () => Promise<Readonly<Record<string, string>> | null>;
 
@@ -56,17 +57,27 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
   return true;
 }
 
-/** After this Machine was away, reads which of its stopped scoped Sessions, or whether this one, still have a request waiting at the Home. */
-export async function reopenWaitingScopedSessions(host: ScopedReopenHost, onlySessionId?: string): Promise<void> {
+/** After this Machine was away, reads which of its stopped scoped Sessions still have a request waiting at the Home. */
+export async function reopenWaitingScopedSessions(host: ScopedReopenHost): Promise<void> {
   for (const stopped of await listStoppedScopedSessions()) {
-    if (onlySessionId !== undefined && stopped.sessionId !== onlySessionId) continue;
     if (stopped.scopedSessionRequester.attribution.machineId !== host.machineId) continue;
     await reopenOnce(host, stopped, detailProof => readWaitingRequest(host, stopped, detailProof));
   }
 }
 
-/** This Machine starts the Session no more: a message that still waits for its start says so, and can be sent again. */
-export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessionId: string): Promise<void> {
+/**
+ * This Session's process ended here by itself. A message sent while it still ran asked for no start, so a message that
+ * still waits counts as well. One the process was already started for does not: it would only end the next one the same way.
+ */
+export async function reopenEndedScopedSession(host: ScopedReopenHost, sessionId: string, startedFor?: ScopedReopenRequest): Promise<void> {
+  const stopped = (await listStoppedScopedSessions()).find(session => session.sessionId === sessionId);
+  if (stopped?.scopedSessionRequester.attribution.machineId !== host.machineId) return;
+  await reopenOnce(host, stopped, async (detailProof, authority) => await readWaitingRequest(host, stopped, detailProof)
+    ?? await readUntakenMessage(host, authority, sessionId, startedFor));
+}
+
+/** This Machine starts the Session no more, or not for `onlyRequest`: a message that still waits for its start says so, and can be sent again. */
+export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessionId: string, onlyRequest?: ScopedReopenRequest): Promise<void> {
   const stopped = await readKeptScopedSession(sessionId);
   if (stopped?.scopedSessionRequester.attribution.machineId !== host.machineId) return;
   await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
@@ -74,7 +85,9 @@ export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessio
     if (!signed) return;
     const { authority } = signed;
     const request = await readWaitingRequest(host, stopped, () => readDetailProof(authority, sessionId));
-    if (request) await reportFailedStart(host, authority, sessionId, request, { reason: 'ineligible' });
+    if (request && (!onlyRequest || request.requestId === onlyRequest.requestId && request.requestedAt === onlyRequest.requestedAt)) {
+      await reportFailedStart(host, authority, sessionId, request, { reason: 'ineligible' });
+    }
   });
 }
 
@@ -122,8 +135,22 @@ async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScope
     && waiting.admittedTarget.installationId === installationId ? waiting : null;
 }
 
+/** The oldest message no runner took, sent after the one the ended runner was started for. One held for the usage reset or meant for a Run waits on. */
+async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string,
+  startedFor?: ScopedReopenRequest): Promise<ScopedReopenRequest | null> {
+  const proof = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
+  if (!proof) return null;
+  const messages = await listPendingQueueV2DeliveryStatusesFromServer({ token: host.token, sessionId,
+    resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${host.token}` }) });
+  for (const { localId, status, requestedAction, createdAt } of messages) {
+    if (!requestedAction || requestedAction.kind === 'reset_start' || requestedAction.kind === 'recover_execution_run') continue;
+    if (status === 'queued' && createdAt !== undefined && (!startedFor || createdAt > startedFor.requestedAt)) return { requestId: localId, requestedAt: createdAt };
+  }
+  return null;
+}
+
 async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
-  readRequest: (detailProof: DetailProof) => Promise<ScopedReopenRequest | null>): Promise<void> {
+  readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority) => Promise<ScopedReopenRequest | null>): Promise<void> {
   const { sessionId } = stopped;
   const running = reopening.get(sessionId);
   // The runner reads every waiting message itself once it is up.
@@ -144,7 +171,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   if (!signed) return;
   const { authorization, authority } = signed;
   const detailProof = () => readDetailProof(authority, sessionId);
-  const request = await readRequest(detailProof);
+  const request = await readRequest(detailProof, authority);
   if (!request) return;
 
   // Stopped here before the Agent answered, a Session that began from a recap starts from it again.
@@ -163,7 +190,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     ...(resume ? { resume } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
-    scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requester },
+    scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt, requester },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.
       ...(keptPresetId && keptPresetId !== restored.profileId

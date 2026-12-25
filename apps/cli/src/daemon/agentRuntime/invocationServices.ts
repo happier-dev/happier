@@ -1549,6 +1549,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const nativeLaunchOperation = runSnapshot ? undefined : tracked.projectSetupOperation;
           let projectLaunchInvocation: ReturnType<typeof createRunnerAgentProjectLaunchInvocation> | undefined;
           let projectPrepared = false;
+          let setupLeftOut = false;
           const setupQuestion = runSnapshot ? createRunSetupQuestion() : undefined;
           const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
             if (!projectLaunchInvocation) {
@@ -1672,6 +1673,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             }
             const prepared = await projectLaunchInvocation.prepareAgentNativeLaunch(...args);
             projectPrepared = true;
+            if (prepared?.setupLeftOut) setupLeftOut = true;
             return prepared;
           };
           // Account/Session custody is independent of whether this Machine has
@@ -1774,7 +1776,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               }),
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
-            ...(nativeLaunchOperation ? { readAgentProjectToPrepare: () => projectPrepared ? undefined : prepareAgentNativeLaunch } : {}),
+            ...(nativeLaunchOperation || !runSnapshot && tracked.reopensSession ? {
+              readAgentProjectToPrepare: () => projectPrepared ? undefined : prepareAgentNativeLaunch, isSetupLeftOut: () => setupLeftOut } : {}),
             ...(setupQuestion ? { watchProjectSetupQuestion: setupQuestion.watch } : {}),
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),

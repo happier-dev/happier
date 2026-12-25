@@ -128,7 +128,7 @@ it('continues a stopped Session at the address its connection has now, with the 
 
     // Another person's stopped Session names itself only in its reopening.
     expect(await continueStopped(after, { options: { ...options,
-      scopedSessionReopen: { sessionId: 'stopped-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
+      scopedSessionReopen: { sessionId: 'stopped-session', waitingMessageId: 'waiting', requestedAt: 1, requester: { homeServerIdentityId: 'home',
         attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } } } } }))
       .toMatchObject({ ok: true, providerSessionId: 'stopped-session' });
 

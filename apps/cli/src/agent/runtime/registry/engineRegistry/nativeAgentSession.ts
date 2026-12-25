@@ -3230,6 +3230,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 () => hostRuntimeParams.sessionMcpContext, () => hostRuntimeParams.mcpLaunchMaterial, undefined, 'primary',
                 undefined, placedProviderEnvironmentKeys);
             let beforeToolExecution: ((toolName: string) => Promise<void>) | null = null;
+            // Read before the Session's first Agent launch consumes the hand-off.
+            const adoptsHeldAgent = hasSessionHolderAdoptToken();
             const nativeHostSessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
                     owners: sessionHostServices,
                     auth: currentSessionHandle.auth,
@@ -3294,8 +3296,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     toolsDelivery: resolveAgentToolsDelivery(identity.agentId, params.agent.catalogEntry ?? null),
                     subagents: readAgentSessionSubagentObservationPublisher(services),
                 }), nativeLaunch,
-                // Read before the Session's first Agent launch consumes the hand-off.
-                ...(hasSessionHolderAdoptToken() ? { adoptsHeldAgent: true as const }
+                ...(adoptsHeldAgent ? { adoptsHeldAgent: true as const }
                     // A new Session started under remote control gets its first prompt through
                     // this host (the same starting-mode rule as its startup presentation).
                     : openIntent.kind === 'create' && startingMode === 'remote'
@@ -3700,11 +3701,16 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 : undefined;
             const commitOpen = async () => {
                 assertGenerationCurrent();
-                await prepareAgentProjectForHost(services.exec, { cwd, env: openInputs.launchEnvironment.values }, signal, nativeLaunch);
+                // An Agent that lived on after its host process ended starts nothing here.
+                const project = adoptsHeldAgent ? null
+                    : await prepareAgentProjectForHost(services.exec, { cwd, env: openInputs.launchEnvironment.values }, signal, nativeLaunch);
                 recordOpenPhase('project_preparation');
                 assertGenerationCurrent();
                 await attestOpenOutcome('commit', openedRuntimeDescriptor ? { openedRuntimeDescriptor } : undefined);
                 recordOpenPhase('open_attestation');
+                if (project?.setupLeftOut) void hostRuntimeParams.session.enqueueSessionEventCommitted?.({ type: 'message',
+                    message: "This Session started without the project's setup steps. You can run them in Scripts." }, undefined, { awaitDelivery: false })
+                    .catch(() => logger.warn('[NativeAgentSession] The line about the setup steps left out could not be written', { sessionId }));
             };
             if (daemonOpenIdentityPublication === 'create') {
                 const observeExternalIdentity = observeProviderSessionId;

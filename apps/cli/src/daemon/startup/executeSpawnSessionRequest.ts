@@ -2398,7 +2398,7 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
-                    if (normalizedExistingSessionId && !options.freshSessionCreation) trackedSession.reopensSession = true;
+                    if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) trackedSession.reopensSession = true;
                     if (scopedSessionRequester) {
                         trackedSession.scopedSessionRequester = scopedSessionRequester;
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;

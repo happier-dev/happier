@@ -163,6 +163,8 @@ export type HostAgentNativeLaunchPreparation = (
     projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
     gitIdentity?: AgentLaunchGitIdentity;
+    /** The Project has setup steps that this start left out because nobody could be asked. */
+    setupLeftOut?: true;
 }> | undefined>;
 
 /** Placement selected by native admission; callers cannot manufacture an identity. */
@@ -197,7 +199,7 @@ const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, Read
     signal: AbortSignal;
     nativeMcpPlacement?: true;
     admit(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<HostAgentNativeMcpPlacement | null | undefined>;
-    prepareProject?(project: AgentProjectLaunch, signal?: AbortSignal, nativeLaunch?: AgentNativeLaunchQualifier): Promise<void>;
+    prepareProject?(project: AgentProjectLaunch, signal?: AbortSignal, nativeLaunch?: AgentNativeLaunchQualifier): Promise<AgentProjectPreparation>;
     authorize: HostResolvedAgentLaunchAuthorizer;
 }>>();
 
@@ -313,15 +315,17 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
 
 /** The folder and environment an Agent's own process will start with. */
 export type AgentProjectLaunch = Readonly<{ cwd: string; env: Readonly<Record<string, string>> }>;
+/** Says so when this start left the Project's setup steps out. */
+export type AgentProjectPreparation = Readonly<{ setupLeftOut: true }> | null;
 
 /**
  * Prepares the Session's Project before its Agent counts as opened, and asks the person who waits for the start
  * about its setup steps. An Agent may start its own process only with the first message, when that start is over.
  */
 export async function prepareAgentProjectForHost(service: ExecService, project: AgentProjectLaunch,
-    signal: AbortSignal, nativeLaunch: AgentNativeLaunchQualifier): Promise<void> {
-    await INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service)?.prepareProject?.(
-        { ...project, cwd: resolveSessionHostCwd(project.cwd) }, signal, nativeLaunch);
+    signal: AbortSignal, nativeLaunch: AgentNativeLaunchQualifier): Promise<AgentProjectPreparation> {
+    return await INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service)?.prepareProject?.(
+        { ...project, cwd: resolveSessionHostCwd(project.cwd) }, signal, nativeLaunch) ?? null;
 }
 
 /** Resolved native transports still consume this exact service's preparation and finalizer. */
@@ -818,7 +822,7 @@ export function createStableRunnerPluginExecService(
         ): Promise<HostAuthorizedPluginExecLaunch>;
         admitAgentNativeLaunch?(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<void>;
         prepareAgentProject?(project: AgentProjectLaunch, options?: Readonly<{ signal?: AbortSignal; sessionMcpContext?: SessionMcpLocalContext;
-            mcpLaunchMaterial?: McpLaunchMaterial }>): Promise<void>;
+            mcpLaunchMaterial?: McpLaunchMaterial }>): Promise<AgentProjectPreparation>;
         transformAgentChildLaunchEnvironment?(
             environment: Readonly<Record<string, string>>,
         ): Readonly<Record<string, string>>;
@@ -908,9 +912,9 @@ export function createStableRunnerPluginExecService(
         return null;
     }, async prepareProject(project, signal, nativeLaunch) {
         assertNativeLaunchQualifier(INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(service)!, nativeLaunch);
-        await params.prepareAgentProject?.(project, { signal, ...(nativeLaunch ? {
+        return await params.prepareAgentProject?.(project, { signal, ...(nativeLaunch ? {
             sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
-            mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : {}) });
+            mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : {}) }) ?? null;
     }, authorize: async (launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial) => {
         const assertCurrent = () => {
             if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -55,32 +57,45 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
  * starts and its decision about each of them are real, wired as the daemon wires them.
  */
 async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult,
-    endedIsGuests = false, oldPid = 2147482911) {
+    endedIsGuests = false, oldPid = 2147482911, endedIsSealed = false) {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
     const { installationId } = readOrCreateInstallationIdentitySync();
     const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
+    // An encrypted guest's Session: this computer keeps only the start their Home signed, and can't read the Session.
+    const messageAccountId = endedIsSealed ? 'guest-account' : accountId;
+    const attribution = { serverId: 'home', accountId: messageAccountId, machineId, installationId };
+    const scopedSessionRequester = { homeServerIdentityId: 'home', sessionKeyDigest: 'c'.repeat(64), attribution,
+        start: { v: 1, token: 'signed-start', binding: { serverIdentityId: 'home', accountId: messageAccountId, machineId, installationId,
+            actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', custodianAccountId: accountId,
+            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } } satisfies TrackedSession['scopedSessionRequester'];
     const host = (pid: number): TrackedSession => ({
+        ...(endedIsSealed ? { scopedSessionRequester } : {}),
         trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId, ...(pid === process.pid ? {} : { processStartTimeMs: 1000 }),
         spawnOptions: { directory: home, existingSessionId: sessionId }, happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: pid },
     });
     const oldHost = host(oldPid);
     const tracked = new Map([[oldHost.trackingKey, oldHost]]);
+    if (endedIsSealed) await writeSessionMarker({ trackingKey: oldHost.trackingKey, pid: oldPid, processStartTimeMs: 1000, happySessionId: sessionId,
+        respawn: { version: 1, directory: home }, scopedSessionRequester });
     let status: 'waiting' | 'failed' | null = 'waiting';
     let request = waiting;
     const session = () => createSessionRecordFixture({
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
         encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
         pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...request, status, ...(status === 'failed' ? { failureCode: 'runtime_start_failed' } : {}),
-            admittedTarget: { homeId: 'home', accountId, sessionId, machineId, installationId } } } : {}),
+            admittedTarget: { homeId: 'home', accountId: messageAccountId, sessionId, machineId, installationId } } } : {}),
     });
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         const { pathname } = new URL(String(url));
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-        if (pathname === '/v2/sessions') return { status: 200, data: { sessions: status === 'waiting' ? [createCompactSessionListRowFixture(session())] : [], nextCursor: null, hasNext: false } };
-        if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session() }) };
+        if (pathname === '/v2/sessions') return { status: 200, data: { sessions: status === 'waiting' && !endedIsSealed ? [createCompactSessionListRowFixture(session())] : [], nextCursor: null, hasNext: false } };
+        // The Home shows another person's Session only beside the start it signed.
+        if (endedIsSealed && pathname === `/v2/sessions/${sessionId}` && !(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER in (options?.headers ?? {}))) return { status: 404, data: { error: 'Session not found' } };
+        if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session(),
+            ...(endedIsSealed ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) }) };
         if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 1, pending: status ? [{
             localId: request.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId,
             startAskedByOwner: true, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1050, updatedAt: 1050,
@@ -136,7 +151,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     });
     const plannedRestarts = new Set<string>();
     let shuttingDown = false;
-    const checks = vi.fn((id: string) => machine.recoverWaitingSessionStart(id));
+    const checks = vi.fn((...ended: Parameters<typeof machine.recoverWaitingSessionStart>) => machine.recoverWaitingSessionStart(...ended));
     const custody = createDaemonSessionMutationCustody({ credentials });
     let connected = false;
     const runtime = await startDaemonSessionControlRuntime({
@@ -211,6 +226,28 @@ it('checks a guest\'s ended Session only with their own sign-in', async () => {
         await settle();
         expect(daemon.guestReads).toEqual([sessionId]);
         expect(daemon.starts).toEqual([]);
+    } finally { await daemon.close(); }
+});
+
+// The computer can't start this Session by itself; a message does, as in a Session of its owner.
+it.each(['still waits', 'was followed by a newer one', 'was taken'])("opens an encrypted guest's ended Session for the waiting message, and after a message that %s its next end does as for the owner", async (kind) => {
+    let next: TrackedSession | undefined;
+    const daemon = await daemonWithWorkingHost((_options, host) => {
+        next = host(next ? next.pid + 1 : 2147482940);
+        return { type: 'success', sessionId };
+    }, false, 2147482911, true);
+    try {
+        await daemon.end(daemon.oldHost);
+        const opened = (message: typeof waiting) => ({ scopedSessionReopen: { sessionId, waitingMessageId: message.requestId } });
+        await vi.waitFor(() => expect(daemon.starts).toMatchObject([opened(waiting)]), { timeout: 10_000 });
+        expect(daemon.refusals).toEqual([]);
+        const newer = { requestId: 'newer-message', requestedAt: 2050 };
+        if (kind === 'was taken') daemon.messageTaken();
+        else if (kind !== 'still waits') daemon.messageSent(newer);
+        await daemon.end(next!);
+        await settle();
+        expect(daemon.starts).toMatchObject(kind === 'was followed by a newer one' ? [opened(waiting), opened(newer)] : [opened(waiting)]);
+        expect(daemon.refusals).toMatchObject(kind === 'still waits' ? [{ ...waiting, failureCode: 'runtime_start_failed' }] : []);
     } finally { await daemon.close(); }
 });
 

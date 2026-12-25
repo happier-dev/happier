@@ -4559,12 +4559,15 @@ describe('executeSpawnSessionRequest', () => {
 
   it.each([
     { start: 'a Session that starts again', options: {}, reopens: true },
+    { start: "another person's Session that their message opens again", options: { existingSessionId: undefined, scopedSessionReopen: {
+      sessionId: 'existing-session-1', waitingMessageId: 'waiting', requestedAt: 1, requester: { homeServerIdentityId: 'home',
+        attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine-1', installationId: 'installation' } } } }, reopens: true },
     { start: 'the first start of a Session created just before', options: { freshSessionCreation: true }, reopens: undefined },
   ])('tells the running Session whether it came back: $start', async ({ options, reopens }) => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
       ok: true,
-      normalizedExistingSessionId: 'existing-session-1',
+      normalizedExistingSessionId: 'scopedSessionReopen' in options ? '' : 'existing-session-1',
       effectiveResume: '',
       effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
       sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
@@ -4587,6 +4590,7 @@ describe('executeSpawnSessionRequest', () => {
     });
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
       options: { ...createParams().options, resume: undefined, existingSessionId: 'existing-session-1', ...options },
     });
     expect(result).toEqual({ type: 'success', sessionId: 'existing-session-1' });

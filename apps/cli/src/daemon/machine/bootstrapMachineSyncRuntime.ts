@@ -71,7 +71,7 @@ import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { readKeptScopedSession } from '../sessionRegistry';
-import { reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
+import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -527,8 +527,9 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
   }>): Promise<unknown>;
-  /** Whether a message waits for a start of this Session. Reads only this one; a reconnect checks all. */
-  recoverWaitingSessionStart(sessionId: string): Promise<void>;
+  /** Whether a message waits for a start of this Session, whose process ended. `startedFor` is the message that process was started for.
+   * Reads only this one; a reconnect checks all. */
+  recoverWaitingSessionStart(sessionId: string, startedFor?: ScopedReopenRequest): Promise<void>;
   /**
    * Retires this attempt's inactive usage-limit recovery scheduler. Its armed timers outlive the
    * attempt otherwise and would keep waking probes that stage durable session work long after a
@@ -1097,7 +1098,7 @@ export async function bootstrapMachineSyncRuntime(
   disposeInactiveSessionUsageLimitRecovery = disposeUsageLimitRecovery;
   inactiveUsageLimitRecoveryScheduler.hydratePassive();
 
-  let recoverWaitingSessionStart = async (_sessionId: string): Promise<void> => {};
+  let recoverWaitingSessionStart: BootstrapMachineSyncRuntimeResult['recoverWaitingSessionStart'] = async () => {};
   let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
   if (connectedApiMachine) {
     if (storedCredentials) {
@@ -2397,8 +2398,8 @@ export async function bootstrapMachineSyncRuntime(
       };
       recoverPendingSessionActivationsAfterConnect =
         pendingSessionActivationRecovery.recoverAfterConnect;
-      recoverWaitingSessionStart = async sessionId => {
-        if (await readKeptScopedSession(sessionId)) return await reopenWaitingScopedSessions(scopedReopenHost(), sessionId);
+      recoverWaitingSessionStart = async (sessionId, startedFor) => {
+        if (await readKeptScopedSession(sessionId)) return await reopenEndedScopedSession(scopedReopenHost(), sessionId, startedFor);
         const [discovery, descriptors] = await Promise.all([
           params.readRequesterSessionCredentialBindings?.(), readPendingRequesterBootstraps(sessionId),
         ]);
@@ -2918,7 +2919,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionId,
         scheduler: inactiveUsageLimitRecoveryScheduler,
       }),
-    recoverWaitingSessionStart: sessionId => recoverWaitingSessionStart(sessionId),
+    recoverWaitingSessionStart: (sessionId, startedFor) => recoverWaitingSessionStart(sessionId, startedFor),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,
   };

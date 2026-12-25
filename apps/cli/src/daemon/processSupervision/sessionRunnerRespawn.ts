@@ -17,6 +17,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
+import { startsOnlyByItsPerson } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '@/daemon/types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE } from '@/mcp/pluginToolCatalogError';
@@ -763,6 +764,14 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         endRespawnCycle(sessionId);
         params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);
         beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'startup_operation_failed' });
+        return 'terminal';
+      }
+
+      // Every try would be refused: this Machine can't read the Session. Their message starts it, also one that waits already (recoverWaitingSessionStart).
+      if (startsOnlyByItsPerson(trackedSession) && !forceRestart) {
+        endRespawnCycle(sessionId);
+        params.logDebug(`[DAEMON RUN] Session ${sessionId} starts again with its person's message`);
+        beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
         return 'terminal';
       }
 

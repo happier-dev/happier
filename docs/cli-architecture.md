@@ -4114,9 +4114,14 @@ uses the approving Account's existing Trust writer and remeasures that same
 producer. Cancellation cannot revive the original startup through a late decision.
 A Session that comes back with nobody to ask (its own restart after a crash or a
 daemon restart, or a wake) starts without setup that would still need an answer
-or a run, and without the Project's toolchain; nothing unapproved runs. A resume
+or a run, and without the Project's toolchain; nothing unapproved runs. When steps
+were left out, one line in the Session says so. A resume
 that carries a person's operation asks as a start does. A Run in another person's
-Session can't ask them and starts the same way. If the startup occurrence
+Session can't ask them and starts the same way. A Session whose content this Machine
+can't read isn't restarted by it: its person's message opens it, also one that already
+waits when the process or the daemon ends, and without the unanswered setup. A message
+sent while the process still ran asked for no start. When that process ends by itself, the
+Machine starts the Session for it too, once per message. If the startup occurrence
 of a new Session has already settled or retires during Setup review,
 native launch returns the current typed Setup consent refusal. The review owner
 releases the worker reservation when it can no longer publish and receive a decision.

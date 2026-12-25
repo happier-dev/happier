@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { AiLaunchProfileV1Schema } from '@happier-dev/protocol/profiles/read';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +26,8 @@ describe('reopening a stopped Session of another person', () => {
   let answer: () => Readonly<{ status: number; body: unknown }>;
   /** The newest message of the Agent, which only the Session's own signed read gets. */
   let agentAnsweredAt: number | undefined;
+  /** What waits in the Session, which only its own signed read gets as well. */
+  let pending: readonly unknown[];
   let asked: string[];
   let started: SpawnSessionOptions[];
 
@@ -32,6 +35,7 @@ describe('reopening a stopped Session of another person', () => {
     asked = [];
     started = [];
     agentAnsweredAt = undefined;
+    pending = [];
     homeDir = await mkdtemp(join(tmpdir(), 'happier-scoped-reopen-'));
     process.env.HAPPIER_HOME_DIR = homeDir;
     home = createServer((request, response) => {
@@ -43,7 +47,7 @@ describe('reopening a stopped Session of another person', () => {
         // The Home shows this Session only beside the start it signed.
         const signed = chunks.length > 0 && decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const messages = signed && agentAnsweredAt !== undefined && pathname === `/v1/sessions/${sessionId}/messages`;
-        const { status, body } = messages ? { status: 200, body: createReplayMessagesPage({ hasMore: true, messages: [{ seq: agentAnsweredAt, localId: null,
+        const { status, body } = signed && pathname === `/v2/sessions/${sessionId}/pending` ? { status: 200, body: { pending } } : messages ? { status: 200, body: createReplayMessagesPage({ hasMore: true, messages: [{ seq: agentAnsweredAt, localId: null,
           sidechainId: null, messageRole: 'agent', createdAt: 1, updatedAt: 1, content: { t: 'encrypted', c: 'sealed' } }] }) } : signed ? answer() : { status: 404, body: { error: 'Session not found' } };
         response.writeHead(status, { 'content-type': 'application/json' });
         response.end(JSON.stringify(body));
@@ -97,9 +101,13 @@ describe('reopening a stopped Session of another person', () => {
       serverHttpBaseUrl: `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
       spawnSession: async (options: SpawnSessionOptions) => { started.push(options); return result; } };
     return { reconnect: () => reopening.reopenWaitingScopedSessions(host),
+      ended: (startedFor?: Parameters<typeof reopening.reopenEndedScopedSession>[2]) => reopening.reopenEndedScopedSession(host, sessionId, startedFor),
       hint: (target: Parameters<typeof reopening.reopenScopedSessionAtHomeRequest>[1]['target']) =>
         reopening.reopenScopedSessionAtHomeRequest(host, { target, request: { requestId: 'waiting-message', requestedAt: 5 } }) };
   }
+
+  const waitingRow = (localId: string, createdAt: number, { status = 'queued', requestedAction = { v: 1, kind: 'enqueue' } }: { status?: string; requestedAction?: unknown } = {}) =>
+    ({ localId, createdAt, status, deliveryStatus: { status }, requestedAction });
 
   const detail = (session: Partial<Parameters<typeof createSessionRecordFixture>[0]>) => ({ status: 200, body: {
     session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
@@ -167,6 +175,42 @@ describe('reopening a stopped Session of another person', () => {
     const text = await readKeptText();
     expect(text.includes(typedPresetValue)).toBe(kept);
     expect(text.includes('signed-start')).toBe(kept);
+  });
+
+  it.each([
+    ['starts it for a message that waited when its process ended', undefined, 'waited'],
+    ['starts it for the next message, not for the one its process was already started for', { requestId: 'waited', requestedAt: 20 }, 'next'],
+    ['starts nothing when only that message is left', { requestId: 'next', requestedAt: 30 }, undefined],
+  ] as const)('%s', async (_name, startedFor, expected) => {
+    await stopGuestSession();
+    // The person's App saw a running Session, so none of these messages asked for a start.
+    pending = [waitingRow('held', 10, { status: 'delivering' }), waitingRow('waited', 20), waitingRow('next', 30)];
+    answer = () => detail({});
+    const { ended, reconnect } = await machine();
+    // Coming back alone starts nothing: only a process that ended here by itself does.
+    await reconnect();
+    expect(started).toEqual([]);
+    await ended(startedFor);
+    expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(expected ? [expected] : []);
+  });
+
+  it.each([
+    ['held until the usage limit resets', { v: 1, kind: 'reset_start', reset: { recordId: 'paug_v1_guest-usage', meterId: 'window',
+      source: { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' },
+      witness: { id: 'history', observedAtMs: 1 }, resetAtMs: 999 } }],
+    ['that only resumes a Run', { v: 2, kind: 'recover_execution_run' }],
+  ])('starts nothing for a message %s, and starts for the ordinary one behind it', async (_name, requestedAction) => {
+    // The list drops an action it can't read, so the row must be a real one.
+    expect(PendingRequestedActionV1Schema.safeParse(requestedAction).success).toBe(true);
+    await stopGuestSession();
+    answer = () => detail({});
+    const { ended } = await machine();
+    pending = [waitingRow('not-now', 20, { requestedAction })];
+    await ended();
+    expect(started).toEqual([]);
+    pending = [...pending, waitingRow('ordinary', 30)];
+    await ended();
+    expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(['ordinary']);
   });
 
   it('hands a message that arrives while its runner is still there to the start owner, which knows that process', async () => {
