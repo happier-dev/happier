@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
+import { readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { WorkspaceExecutionConfigReadResponseV1Schema, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -18,6 +19,7 @@ import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalA
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 
@@ -39,7 +41,7 @@ const signedRoot = (actionId: DefinitionActionId) => `guest-definition-root:${ac
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot | undefined) {
+async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot | undefined, encrypted = false) {
   let finite: ReturnType<typeof createInstalledProjectFiniteRuntime> | undefined;
   const agentIsolation = { read: () => policy } as unknown as NonNullable<Parameters<typeof createInstalledFilesystemMachineFixture>[0]>['agentIsolation'];
   const f = await createInstalledFilesystemMachineFixture({ agentIsolation,
@@ -57,7 +59,8 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
   const guestRef = accepted(roots.own, 'guest-accepted');
   const ownerRef = accepted(roots.owner, 'owner-accepted');
   // Each Account sees only its own accepted WorkspaceRef.
-  const rowsByAccount: Record<string, unknown[]> = { guest: [createPlainProjectAccountRefRow(guestRef)],
+  const guestRow = createPlainProjectAccountRefRow(guestRef);
+  const rowsByAccount: Record<string, unknown[]> = { guest: [encrypted ? { ...guestRow, content: { t: 'encrypted', c: 'c2VhbGVk' } } : guestRow],
     requester: [createPlainProjectAccountRefRow(ownerRef)] };
   const rowReaders: string[] = [];
   const originalGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -65,6 +68,9 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
     if (String(url).endsWith('/v1/account/profile')) {
       const authorization = options?.headers?.Authorization;
       return { status: 200, data: { id: typeof authorization === 'string' ? readAccountIdFromToken(authorization.slice(7)) : 'requester' } };
+    }
+    if (encrypted && String(url).endsWith('/v1/account/encryption/currentness') && options?.headers?.Authorization === `Bearer ${token('guest')}`) {
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
     }
     return originalGet(url, options);
   });
@@ -101,11 +107,14 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
   const signedIngress = async (actionId: DefinitionActionId): Promise<RpcHandlerContext> => {
     const wire = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: signedRoot(actionId), binding: {
       accountId: 'guest', custodianAccountId: 'requester', serverIdentityId: f.homeServerIdentityId, machineId: f.machineId,
-      installationId: f.installation.installationId, actionId, accountEncryptionMode: 'plain',
+      installationId: f.installation.installationId, actionId, accountEncryptionMode: encrypted ? 'e2ee' : 'plain',
       authentication: { kind: 'account', tokenEpoch: 0 }, requestId: `guest-definition-${actionId}`,
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: f.machineId } } });
     const account = await admitRequesterAccountActionContext({ authorization: wire,
-      invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+      invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
+        // This computer has no key for an encrypted guest's rows: their own device sends what the Action reads.
+        ...(encrypted ? { requesterPolicy: { actionId, requestId: `guest-definition-${actionId}`, approvalRequired: false,
+          ...(readsProjectRequestRowsV1(actionId) ? { projectRows: selectProjectRequestRowsV1({ workspaceRefs: [guestRef], organizations: [] }, f.machineId) } : {}) } } : {}) },
       credentials: { token: token('guest'), encryption: null },
       serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
       isCurrent: async () => f.isHomeCurrent() });
@@ -153,6 +162,14 @@ describe("a Use guest's signed Project definition Action on an installed Machine
     expect(await g.manifest('owner')).toBe('{"version":1}');
     // Every Account row the runtime read was the guest's, through the guest's own custody.
     expect(new Set(g.rowReaders)).toEqual(new Set(['guest']));
+  }, 60_000);
+
+  it("reads and saves an encrypted guest's own Project there from the folders their device sends", async () => {
+    const g = await guestOnInstalledMachine(off, true);
+    expect(await g.call('projects.inspect', 'own')).toMatchObject({ definition: { document: { bytes: '{"version":1}' } } });
+    expect(await g.call('projects.manifest.update', 'own', 'present')).toMatchObject({ status: 'saved' });
+    expect(await g.call('projects.worktree.ports.reassign', 'own')).toMatchObject({ kind: expect.any(String) });
+    expect(refusalCode(await g.call('projects.inspect', 'owner'))).toBe('project_workspace_unavailable');
   }, 60_000);
 
   it.each([
