@@ -5,6 +5,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
@@ -78,7 +79,7 @@ type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
 type RunComputer = Readonly<{ kind: 'new-own' }> | Readonly<{ kind: 'machine'; machineId: string }>;
 
 /** The Provider connections the steps name, with their keys as this computer reads them for the one that runs them. */
-async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<string>, computer: RunComputer): Promise<Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>> {
+async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<ProviderConnectionId>, computer: RunComputer): Promise<Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>> {
   if (connectionIds.size === 0) return {};
   const { credentials, serverHttpBaseUrl, signal } = lender;
   const accountId = readAccountIdFromToken(credentials.token) ?? undefined;

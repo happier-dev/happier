@@ -23,6 +23,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import type { WatchedDeploymentChange } from '../automation/requesterHealthChecks';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -236,7 +237,7 @@ async function readBinding(input: ScopeBinding, automationId?: string) {
 }
 
 /** The key an encrypted guest's Run already has here, with their public key. */
-export async function readHeldWorkflowRun(input: ScopeBinding) {
+export async function readHeldWorkflowRun(input: ScopeBinding): Promise<Readonly<{ birth: WorkflowRunBirthV1; accountXWingPublicKey: Uint8Array }> | undefined> {
   const stored = (await readBinding(input))?.stored;
   return stored?.workflowRunBirth && stored.credentials.accountXWingPublicKey !== undefined
     ? { birth: stored.workflowRunBirth, accountXWingPublicKey: decodeBase64(stored.credentials.accountXWingPublicKey) } : undefined;
