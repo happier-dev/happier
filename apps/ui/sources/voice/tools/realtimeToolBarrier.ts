@@ -5,7 +5,7 @@ import { executeVoiceToolSequence } from './executeVoiceToolSequence';
 import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
-import { isMessageNotDelivered, readGitReport } from '@/voice/context/spokenActionOutcome';
+import { isMessageNotDelivered, readGitReport, resolveSpokenActionOutcome } from '@/voice/context/spokenActionOutcome';
 
 export class RealtimeToolBarrierError extends Error {
   readonly code: 'duplicate_call_id' | 'response_conflict' | 'disposed';
@@ -122,6 +122,13 @@ function readHostText(results: readonly RetainedToolResult[]): string | undefine
   return results.find(({ result, awaitingApproval }) => result.summary && (awaitingApproval
     || result.status === 'success' && (isMessageNotDelivered(result.output) || readGitReport(result.output)?.worked)
     || result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode)))?.result.summary;
+}
+
+/** The Brief brings its own answer, so a reply to its result would only guess at it. */
+function isAnsweredByItsOwner({ result }: RetainedToolResult, call: VoiceRealtimeToolCallV1): boolean {
+  if (result.status !== 'success') return false;
+  const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: result.output });
+  return outcome !== null && typeof outcome !== 'string' && outcome.kind === 'delegated_reply';
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
@@ -264,7 +271,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         signal,
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-      if (!record.stopSignal?.aborted) {
+      const answered = redactedResults.length > 0
+        && redactedResults.every((retained, index) => isAnsweredByItsOwner(retained, record.calls[index]!));
+      if (!record.stopSignal?.aborted && !answered) {
         await raceWithAbort(
           () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq, readHostText(redactedResults)),
           signal,

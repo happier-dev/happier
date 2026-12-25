@@ -25,8 +25,8 @@ import { useVoiceBriefRequest } from './useVoiceBriefRequest';
  * by the person's Voice service while the screen keeps the list. Every row leads to its exact
  * destination; a waiting request is the real request card, decided by a tap, never by voice.
  *
- * Opening it mounts the Inbox model (the open-surface owner) and, if Voice is idle, starts the
- * ordinary global conversation; the brief is sent once that conversation is actually connected,
+ * It mounts the Inbox model (the open-surface owner). A brief that was asked for starts the ordinary
+ * global conversation if Voice is idle; the list alone starts nothing. The brief is sent once that conversation is actually connected,
  * through m-core's `voiceHooks.onBriefRequested`. Stop cancels the reply without ending the call.
  */
 export const VoiceBriefBlock = React.memo(function VoiceBriefBlock(props: Readonly<{ onClose: () => void }>) {

@@ -358,6 +358,10 @@ function BriefHome(props: Readonly<{ available: boolean; mountBrief?: boolean }>
 const renderHome = (available = true, mountBrief = true) => <React.StrictMode><AuthProvider initialCredentials={account!.credentials}>
     <BriefHome available={available} mountBrief={mountBrief} />
 </AuthProvider></React.StrictMode>;
+async function openBrief() {
+    screen = await renderScreen(renderHome());
+    await act(async () => { executeVoiceBriefOperation('request'); });
+}
 function Presentation() {
     const voice = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
     return <VoiceTopBarPresence voice={voice} />;
@@ -856,14 +860,37 @@ describe('mounted Voice Brief request', () => {
         expect(screen.findByTestId('voice-brief')).toBeNull();
     });
 
-    it('admits the initial request and Retry through the real UI Action policy before starting audio', async () => {
+    it('asks for nothing by itself when Home mounts the open list again after the call', async () => {
+        const speech = await installTransport();
+        await selectService();
+        screen = await renderScreen(renderHome());
+        await pressBriefControl('home-brief-me');
+        await speech.waitForStarts(1);
+        await act(async () => speech.connect());
+        expect(speech.spoken).toHaveLength(1);
+        await act(async () => lifecycle?.stop(VOICE_AGENT_GLOBAL_SESSION_ID));
+        await screen.update(renderHome(true, false));
+        expect(screen.findByTestId('voice-brief')).toBeNull();
+        await screen.update(renderHome());
+        // The request passes through the Action owner, so give it the time it takes to start a call.
+        await pressBriefControl('voice-brief.close');
+        await waitForTestEvent(screen!.subscribe, () => expect(screen?.findByTestId('voice-brief')).toBeNull());
+        expect(speech.starts).toHaveLength(1);
+        expect(speech.spoken).toHaveLength(1);
+        await pressBriefControl('home-brief-me');
+        await speech.waitForStarts(2);
+        await act(async () => speech.connect());
+        expect(speech.spoken).toHaveLength(2);
+    });
+
+    it('admits Retry through the real UI Action policy before starting audio', async () => {
         const speech = await installTransport();
         await selectService();
         setActionPolicy({ v: 1, actions: {
-            'ui.voice_global.brief.request': { disabledSurfaces: ['ui'] },
+            'ui.voice_global.start': { disabledSurfaces: ['ui'] },
             'ui.voice_global.brief.retry': { disabledSurfaces: ['ui'] },
         } });
-        screen = await renderScreen(render());
+        await openBrief();
         await waitForTestEvent(screen!.subscribe, () => expect(screen?.findByTestId('voice-brief.retry')).toBeTruthy());
         expect(speech.starts).toHaveLength(0);
         await pressBriefControl('voice-brief.retry');
@@ -1224,7 +1251,7 @@ describe('mounted Voice Brief request', () => {
         await selectService();
         void lifecycle?.toggle(null);
         await speech.connect();
-        screen = await renderScreen(render());
+        await openBrief();
         const attemptId = getVoiceSessionAttemptId();
         await speech.waitForSpoken();
         let outcome;
@@ -1254,7 +1281,7 @@ describe('mounted Voice Brief request', () => {
     it('rejects stale Actions and refuses a pending Brief when a different attempt connects', async () => {
         const speech = await installTransport();
         await selectService();
-        screen = await renderScreen(render());
+        await openBrief();
         await speech.waitForStart();
         const attemptId = getVoiceSessionAttemptId();
         expect(attemptId).not.toBeNull();
@@ -1340,7 +1367,7 @@ describe('mounted Voice Brief request', () => {
     it.each([true, false])('keeps Retry after a pending start ends without an error and delivers the retried Brief once (Voice approvals=%s)', async (canApproveRequests) => {
         const speech = await installTransport();
         await selectService(canApproveRequests);
-        screen = await renderScreen(render());
+        await openBrief();
         await speech.waitForStarts(1);
         await act(async () => lifecycle?.stop(VOICE_AGENT_GLOBAL_SESSION_ID));
         expect(lifecycle?.getSnapshot().status).toBe('disconnected');
@@ -1405,7 +1432,7 @@ describe('mounted Voice Brief request', () => {
         await selectService();
         void lifecycle?.toggle(null);
         await speech.connect();
-        screen = await renderScreen(render());
+        await openBrief();
         await speech.waitForSpoken();
         await act(async () => lifecycle?.stop(VOICE_AGENT_GLOBAL_SESSION_ID));
         expect(speech.starts).toHaveLength(1);

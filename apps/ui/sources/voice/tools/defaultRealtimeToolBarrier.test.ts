@@ -79,6 +79,35 @@ describe('default realtime tool barrier integration', () => {
     },
   );
 
+  it.each([
+    { told: 'waits for its list', status: 'waiting', replies: 0 },
+    { told: 'was sent', status: 'sent', replies: 0 },
+    { told: 'was sent, asked for by name', status: 'sent', byName: true, replies: 0 },
+    { told: 'was refused', status: 'refused', replies: 1 },
+    { told: 'waits beside another answer', status: 'waiting', beside: true, replies: 1 },
+  ])('leaves the answer to the Brief itself: it $told', async ({ status, byName, beside, replies }) => {
+    const continueResponse = vi.fn(async () => {});
+    const submitted: unknown[] = [];
+    const brief = { status, attemptId: '1' };
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: { requestVoiceBrief: async () => JSON.stringify({ ok: true, ...brief }),
+        action_execute: async () => JSON.stringify({ ok: true, result: brief }),
+        listMachines: async () => JSON.stringify({ ok: true, machines: [] }) },
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async (_id, results) => { submitted.push(...results); }, continueResponse,
+    });
+    try {
+      await barrier.run({ responseId: 'response-1', calls: [
+        byName ? call({ toolName: 'action_execute', arguments: { actionId: 'ui.voice_global.brief.request', input: {} } })
+          : call({ toolName: 'requestVoiceBrief', arguments: {} }),
+        ...(beside ? [call({ callId: 'call-2', order: 1 })] : []),
+      ] });
+      expect(submitted).toHaveLength(beside ? 2 : 1);
+      expect(submitted[0]).toMatchObject({ status: 'success' });
+      expect(continueResponse).toHaveBeenCalledTimes(replies);
+    } finally { barrier.dispose(); }
+  });
+
   const fact = { localId: 'message-1', code: 'session_input_target_unavailable' };
   it.each([
     { told: 'a message that waits', result: { ok: true, status: 'held', ...fact }, says: 'Message queued' },

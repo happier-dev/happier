@@ -163,10 +163,10 @@ export function useVoiceBriefRequest(onClose?: () => void): {
     }, [deliverWhenConnected, isActionCurrent]);
 
     React.useLayoutEffect(() => registerVoiceBriefOperations(execute), [execute]);
-    const dispatch = React.useCallback(async (operation: VoiceBriefOperation) => {
+    const dispatch = React.useCallback(async (operation: Exclude<VoiceBriefOperation, 'request'>) => {
         const expectedAttemptId = getVoiceSessionPresentedAttemptId();
         const result = await executeAction(`ui.voice_global.brief.${operation}`, expectedAttemptId ? { expectedAttemptId } : {});
-        if (!result.ok && (operation === 'request' || operation === 'retry') && isActionCurrent() && !pending.current) {
+        if (!result.ok && operation === 'retry' && isActionCurrent() && !pending.current) {
             setRetryRequired(true);
             setDelivery('refused');
         }
@@ -179,15 +179,15 @@ export function useVoiceBriefRequest(onClose?: () => void): {
         void Promise.resolve().then(() => {
             if (!active || initialized.current) return;
             initialized.current = true;
+            // Home may mount its open list again at any time; only a brief that was asked for is spoken.
             const resumed = resumeVoiceBriefHomeRequest();
-            if (!resumed) return dispatch('request');
-            if (!resumed.ok) {
+            if (resumed && !resumed.ok) {
                 setRetryRequired(true);
                 setDelivery('refused');
             }
         });
         return () => { active = false; };
-    }, [actionReady, dispatch]);
+    }, [actionReady]);
 
     const waitingUnavailable = briefNeedsRecovery(delivery, voice, snapshot.status, retryRequired, started.current);
     return {
