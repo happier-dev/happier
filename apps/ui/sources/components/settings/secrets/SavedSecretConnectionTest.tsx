@@ -50,17 +50,15 @@ type ConnectionTestRowProps = Readonly<{
 export function SavedSecretConnectionTest(props: ConnectionTestRowProps & Readonly<{
     subject: Subject | null;
     source: SavedSecretSourceOption | undefined;
-    /** When the surrounding vault fields already own Machine selection, use their current selection. */
-    machineId?: string | null;
 }>) {
     const { scope, source, subject, testID } = props;
-    const { machineId, machineChoice } = useSavedSecretVaultMachineChoice(scope, source?.machineIds, props.machineId);
+    const { machineId, machineChoice } = useSavedSecretVaultMachineChoice(scope, source?.machineIds);
     const presence = useMachinePresenceSummary(scope.serverId, machineId);
     const offline = presence.reachability === 'unreachable';
     return (
         <>
             {machineChoice ? <SavedSecretVaultMachineSelector choice={machineChoice} testID={`${testID}:machine`} disabled={props.disabled} /> : null}
-            {props.machineId === undefined && !machineChoice && presence.name ? <Item mode="info" title={t('secretsSettings.vaultReadOn')}
+            {!machineChoice && presence.name ? <Item mode="info" title={t('secretsSettings.vaultReadOn')}
                 detail={presence.name} showChevron={false} /> : null}
             {machineId && source && subject && !offline ? <MachineConnectionTest
                 key={JSON.stringify([scope.serverId, scope.accountId, machineId, subject])}

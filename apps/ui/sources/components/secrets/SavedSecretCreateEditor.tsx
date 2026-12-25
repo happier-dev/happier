@@ -296,15 +296,13 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         .map(line => `${line.label}: ${line.value}`).join('\n') : undefined;
 
     const busy = submitting || props.approvalPending;
-    const connectionAccount = (vaultMode ? vaultChoice.account : linkAccount).trim();
-    const connectionVaultId = vaultMode ? vaultChoice.target?.vaultId : undefined;
+    // A vault that lists its items has answered already; only a typed account needs a check of its own.
+    const connectionAccount = linkAccount.trim();
     const sourceConnectionTest = props.enableSourceConnectionTest && props.scope && linkedSource?.capabilities?.verify ? (
         <SavedSecretConnectionTest
             scope={props.scope}
-            subject={connectionAccount ? { kind: 'source', contribution: linkedSource.contribution, account: connectionAccount,
-                ...(connectionVaultId ? { vaultId: connectionVaultId } : {}) } : null}
+            subject={connectionAccount ? { kind: 'source', contribution: linkedSource.contribution, account: connectionAccount } : null}
             source={linkedSource}
-            machineId={vaultMode ? vaultChoice.machineId ?? null : undefined}
             disabled={busy}
             testID="saved-secret-create-test-connection"
         />
@@ -429,7 +427,6 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                         ) : null}
                         <SavedSecretVaultFields choice={vaultChoice} provider={linkedSource.title} disabled={busy}
                             testID="saved-secret-create-vault" />
-                        {sourceConnectionTest}
                         {vaultMode === 'existing' && vault ? (
                             <SavedSecretVaultItemsField
                                 vault={vault}
