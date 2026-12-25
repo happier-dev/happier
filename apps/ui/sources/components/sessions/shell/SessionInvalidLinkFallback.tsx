@@ -88,11 +88,18 @@ function UnknownSessionHomeChooser(props: Readonly<{ sessionId: string }>) {
     return <SessionHomeChooser sessionId={props.sessionId} candidateServerIds={savedServerIds} descriptionKey="session.whichHomeUnknownDescription" />;
 }
 
-/** A link that names no Session is a page-sized error state through the one state owner. */
-function SessionInvalidLinkMessage() {
+/**
+ * A page-sized error state with a way back. A link that names no Session is a broken link; a Session its Home no
+ * longer shows this person (deleted, or access taken away while the page was open) says so, like the Session itself.
+ */
+function SessionInvalidLinkMessage(props: Readonly<{ sessionGone?: boolean }>) {
+    const router = useRouter();
     return (
         <View testID="session-invalid-link" style={{ flex: 1 }}>
-            <SurfaceStateCard kind="error" size="page" title={t('session.invalidLinkTitle')} reason={t('session.invalidLinkDescription')} />
+            <SurfaceStateCard kind="error" size="page"
+                title={t(props.sessionGone ? 'errors.sessionDeleted' : 'session.invalidLinkTitle')}
+                reason={t(props.sessionGone ? 'errors.sessionDeletedDescription' : 'session.invalidLinkDescription')}
+                action={{ label: t('common.back'), onPress: () => router.replace('/'), testID: 'session-invalid-link.back' }} />
         </View>
     );
 }
@@ -130,5 +137,6 @@ export function SessionInvalidLinkFallback(props: Readonly<{
     if (props.sessionId && props.homeChoice === 'unknown') {
         return <UnknownSessionHomeChooser sessionId={props.sessionId} />;
     }
-    return <SessionInvalidLinkMessage />;
+    return <SessionInvalidLinkMessage sessionGone={props.hydration?.kind === 'missing'
+        && (props.hydration.cause === 'not_found' || props.hydration.cause === 'forbidden')} />;
 }

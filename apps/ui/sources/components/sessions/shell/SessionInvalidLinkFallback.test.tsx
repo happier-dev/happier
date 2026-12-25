@@ -60,4 +60,17 @@ describe('A Session page this sign-in cannot open', () => {
         expect(target.pathname).toBe('/teams/team-acme/sign-in');
         expect(target.searchParams.get('serverId')).toBe(serverId);
     });
+
+    it('says a Session was deleted or closed to this person, not that the link is wrong, and leads back', async () => {
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={null}>
+                <SessionInvalidLinkFallback hydration={{ kind: 'missing', sessionId: 's1', cause: 'not_found' }} />
+            </InjectedAuthProvider>,
+        );
+        expect(screen.getTextContent()).toContain(t('errors.sessionDeleted'));
+        expect(screen.getTextContent()).not.toContain(t('session.invalidLinkTitle'));
+        await screen.pressByTestIdAsync('session-invalid-link.back');
+        const { router } = await import('expo-router');
+        expect(router.replace).toHaveBeenCalledExactlyOnceWith('/');
+    });
 });
