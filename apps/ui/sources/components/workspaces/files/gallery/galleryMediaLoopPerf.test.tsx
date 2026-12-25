@@ -8,6 +8,8 @@ import { classifyGalleryFile, groupGalleryMedia } from '@/hooks/workspaces/files
 const mockState = vi.hoisted(() => ({
     videoFrameCalls: 0,
     galleryPreviewInputCalls: 0,
+    /** The pictures drawn since the last reset. */
+    drawnItems: new Set<string>(),
     previewMode: 'real' as 'real' | 'loaded-video',
     listRenderItem: null as unknown,
     listExtraData: null as unknown,
@@ -62,6 +64,7 @@ vi.mock('@/hooks/workspaces/files/gallery/galleryStage', async (importOriginal) 
         ...actual,
         createGalleryPreviewInput: (...args: Parameters<typeof actual.createGalleryPreviewInput>) => {
             mockState.galleryPreviewInputCalls += 1;
+            mockState.drawnItems.add(args[0].id);
             const result = actual.createGalleryPreviewInput(...args);
             if (mockState.previewMode === 'loaded-video' && args[0].kind === 'video') {
                 return {
@@ -205,25 +208,25 @@ describe('UI attachments, media gallery & preview loop performance cost contract
 
             // Selecting one tile + passing a fresh foot element (as SessionMediaGalleryView does)
             // must NOT invalidate VirtualizedList renderItem / extraData across all rows!
-            mockState.galleryPreviewInputCalls = 0;
+            mockState.drawnItems.clear();
             await screen.update(renderGrid(items[0]!.id, 2));
             expect(mockState.listRenderItem).toBe(initialRenderItem);
             expect(mockState.listExtraData).toBe(initialExtraData);
-            expect(mockState.galleryPreviewInputCalls).toBeLessThanOrEqual(1);
+            expect([...mockState.drawnItems]).toEqual([items[0]!.id]);
 
             // Switching selection from item 0 to item 1 must only re-render those 2 tiles and keep extraData stable.
-            mockState.galleryPreviewInputCalls = 0;
+            mockState.drawnItems.clear();
             await screen.update(renderGrid(items[1]!.id, 3));
             expect(mockState.listRenderItem).toBe(initialRenderItem);
             expect(mockState.listExtraData).toBe(initialExtraData);
-            expect(mockState.galleryPreviewInputCalls).toBeLessThanOrEqual(2);
+            expect([...mockState.drawnItems].sort()).toEqual([items[0]!.id, items[1]!.id].sort());
 
             // Unrelated parent re-render with unchanged selection + fresh foot element: 0 tile renders, stable extraData.
-            mockState.galleryPreviewInputCalls = 0;
+            mockState.drawnItems.clear();
             await screen.update(renderGrid(items[1]!.id, 4));
             expect(mockState.listRenderItem).toBe(initialRenderItem);
             expect(mockState.listExtraData).toBe(initialExtraData);
-            expect(mockState.galleryPreviewInputCalls).toBe(0);
+            expect([...mockState.drawnItems]).toEqual([]);
         } finally {
             await screen.unmount();
         }

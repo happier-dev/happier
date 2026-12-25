@@ -187,14 +187,16 @@ describe('Settings › Roles collection landing', () => {
         expect(screen.findAllByType(Item).some(row => row.props.title === t('roles.rail.empty'))).toBe(false);
         expect(screen.findByType(OptionPickerOverlay).props.emptyText).toBe(t('common.loading'));
         expect(boundary.list).toHaveBeenCalledTimes(1);
-        expect(commits).toHaveBeenCalledTimes(2);
+        // The empty list, its rows' selection, and the Teams and Agents that say where a Role comes from.
+        expect(commits).toHaveBeenCalledTimes(4);
+        commits.mockClear();
         await act(async () => { pending.resolve({ ok: true, result: { items: [] } }); });
         expect(screen.findByType(CollectionList).props.count).toBe(0);
         // The count is said with what it counts ("Roles 0"), as every other settings collection does.
         expect(screen.findByType(CollectionList).props.title).toBe(t('roles.rail.label'));
         expect(screen.findByType(OptionPickerOverlay).props.emptyText).toBe(t('roles.rail.empty'));
-        // The collection's selection owner publishes the first set of eligible rows once.
-        expect(commits).toHaveBeenCalledTimes(4);
+        // The answer draws both once.
+        expect(commits).toHaveBeenCalledTimes(1);
     });
 
     it('says in the open role picker where two roles with one name come from', async () => {

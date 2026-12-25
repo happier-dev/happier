@@ -8,6 +8,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { useSettingsPreviewStore } from '@/sync/store/settingsPreview';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 import { installNavigationShellCommonModuleMocks } from '../navigationShellTestHelpers';
@@ -83,6 +84,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
     const { storage } = await import('@/sync/domains/state/storage');
+    // A chosen material shows at once and is held until its write is answered; it must not open the next case.
+    await vi.waitFor(() => expect(Object.keys(useSettingsPreviewStore.getState().account)).toEqual([]), { timeout: 10_000 });
     standardCleanup();
     await home?.dispose();
     home = undefined;
