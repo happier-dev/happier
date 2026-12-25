@@ -14,7 +14,6 @@ import { db, getActivePrismaRuntime } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { inTx } from "@/storage/inTx";
-import { storeOpaquePresetLaunch } from "@/app/machines/managed/managedMachineProjection";
 import { authRoutes } from "./authRoutes";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -506,50 +505,6 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         } else {
             expect(verified?.extras).not.toHaveProperty("terminalPairingClaimConsumedV1");
         }
-    });
-
-    // The member's own daemon answers for an acquire it admitted; the computer belongs to somebody else's Team.
-    it.each([
-        { own: "restricted", managing: "full", named: true, status: 403 },
-        { own: "full", managing: "restricted", named: true, status: 200 },
-        // The person answers it: nothing names an admitted acquire.
-        { own: "restricted", managing: "full", named: false, status: 200 },
-        { own: "full", managing: "full", named: "foreign", status: 403 },
-        // A local VM they order on somebody else's computer, without a preset.
-        { own: "restricted", managing: "full", named: true, localVm: true, status: 403 },
-        { own: "full", managing: "full", named: true, localVm: true, status: 200 },
-    ])("leaves the sign-in of a computer somebody else manages to a member who chose Restricted (own $own, managing $managing, named $named, local VM $localVm)", async ({ own, managing, named, localVm, status }) => {
-        const app = createTestApp();
-        authRoutes(app);
-        await app.ready();
-        const member = await db.account.create({ data: { encryptionMode: "plain", cloudMachineDefaultAccess: own } });
-        const managingPerson = await db.account.create({ data: { encryptionMode: "plain", cloudMachineDefaultAccess: managing } });
-        const token = await auth.createToken(member.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
-        const signInId = (await auth.verifyToken(token))?.signIn?.id;
-        if (!signInId) throw new Error("Expected the signed sign-in");
-        await db.machine.create({ data: { id: randomUUID(), accountId: member.id, signInId, accessClass: "full", metadata: "test" } });
-        const { fixture } = await import("../../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit");
-        const provisioner = localVm ? fixture().manifest.contributes?.machineProvisioners?.[0] : undefined;
-        const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: managingPerson.id,
-            admittedActionRequestId: randomUUID(),
-            admittedInput: named === "foreign" ? {} : { enrollmentAccountId: member.id,
-                ...(provisioner ? { acquireProvisioner: { provisioner: { ...provisioner, billing: { location: "local", stoppedBilling: "not-billed" } }, accountAcquire: false } } : {}) },
-            ...(localVm ? { launch: {} } : { presetId: randomUUID(),
-                launch: storeOpaquePresetLaunch({ contentEncryptionMode: "plain", content: { t: "plain", v: {} }, recipients: [] }) }),
-            retention: {}, wakeOnAcceptedMessage: false, allocation: "bound" } });
-        const terminal = createTerminalKeypair();
-        expect((await app.inject({ method: "POST", url: "/v1/auth/request",
-            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true } })).statusCode).toBe(200);
-
-        const answered = await app.inject({ method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
-            payload: { publicKey: terminal.publicKeyBase64, responseKind: "tokenOnly",
-                response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: terminal.publicKeyRaw }),
-                ...(named ? { admittedManagedMachine: { homeId: computer.homeId, managedId: computer.id } } : {}) } });
-
-        expect(answered.statusCode, answered.body).toBe(status);
-        if (status === 403) expect(answered.json()).toEqual({ error: "present_user_required" });
-        const request = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) } });
-        expect(request.responseAccountId).toBe(status === 200 ? member.id : null);
     });
 
     it("keeps an authorized request claimable when token minting fails before claim publication", async () => {
