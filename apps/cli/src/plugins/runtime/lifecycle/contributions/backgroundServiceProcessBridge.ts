@@ -17,7 +17,7 @@ export type BackgroundServiceProcessBridgeValue =
     | Readonly<{ t: 'throw'; error: BridgeError }>
     | Readonly<{ t: 'signal'; id: string; aborted: boolean; reason?: BackgroundServiceProcessBridgeValue }>;
 
-type BridgeError = Readonly<{ name: string; message: string; data?: BackgroundServiceProcessBridgeValue }>;
+type BridgeError = Readonly<{ name: string; message: string; rpcErrorCode?: string; data?: BackgroundServiceProcessBridgeValue }>;
 export type BackgroundServiceProcessBridgeMessage =
     | Readonly<{ kind: 'call'; id: string; method: string; args: BackgroundServiceProcessBridgeValue }>
     | Readonly<{ kind: 'return'; id: string; value: BackgroundServiceProcessBridgeValue }>
@@ -32,7 +32,7 @@ type Callable = (...args: unknown[]) => unknown;
 type ExportScope = { ids: string[]; signals: string[]; cleanups: (() => void)[] };
 
 const bridgeErrorSchema: z.ZodMiniType<BridgeError> = z.lazy(() => z.strictObject({
-    name: z.string(), message: z.string(), data: z.optional(bridgeValueSchema),
+    name: z.string(), message: z.string(), rpcErrorCode: z.optional(z.string()), data: z.optional(bridgeValueSchema),
 }));
 const bridgeValueSchema: z.ZodMiniType<BackgroundServiceProcessBridgeValue> = z.lazy(() => z.union([
     z.null(), z.boolean(), z.number(), z.string(),
@@ -83,9 +83,12 @@ function createPeer(send: Send, signal?: AbortSignal) {
         if (!closed && scope.signals.length > 0) send({ kind: 'release', ids: scope.signals });
     };
     function encodeError(error: unknown, scope: ExportScope): BridgeError {
+        const rpcErrorCode: unknown = error instanceof Error ? Reflect.get(error, 'rpcErrorCode') : undefined;
         return {
             name: error instanceof Error ? error.name : 'Error',
             message: error instanceof Error ? error.message : String(error),
+            // Without its code a refusal reads as an unknown failure on the other side.
+            ...(typeof rpcErrorCode === 'string' ? { rpcErrorCode } : {}),
             ...(isPluginError(error) ? { data: encode(error.data, scope) } : {}),
         };
     }
@@ -99,7 +102,7 @@ function createPeer(send: Send, signal?: AbortSignal) {
         }
         const result = new Error(error.message);
         result.name = error.name;
-        return result;
+        return error.rpcErrorCode === undefined ? result : Object.assign(result, { rpcErrorCode: error.rpcErrorCode });
     }
     function encode(value: unknown, scope: ExportScope, property?: string, parent?: object, ancestors = new Set<object>()): BackgroundServiceProcessBridgeValue {
         if (value === undefined) return { t: 'undefined' };

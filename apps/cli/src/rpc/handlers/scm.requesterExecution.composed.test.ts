@@ -418,7 +418,8 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
 async function memberProjectRuntime(f: Awaited<ReturnType<typeof fixture>>, workspace: import('@happier-dev/protocol').WorkspaceRefV1) {
     // Account HTTP is the boundary; accepted association, definition, consent,
     // native preparation, member bridge, SCM and host event owner stay real.
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+      data: String(url).endsWith('/currentness') ? createAccountEncryptionCurrentnessFixture({ updatedAt: 1 }) : { mode: 'plain', updatedAt: 1 } }));
     let trust: ProjectTrustContentV1 | null = null;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/project-trust/read')) return { status: 200,
@@ -1521,7 +1522,8 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     }, 'manager-account', 'manage');
     expect(response).toMatchObject({ success: false, actionErrorCode: 'project_setup_operation_unavailable' });
     expect(await originalFs.readFile(marker, 'utf8')).toBe('preserve this checkout\n');
-    expect(os.daemonTouches).toEqual([]);
+    // Only the folder's own permissions are read, to know that its person may enter it.
+    expect(os.daemonTouches.filter(path => path !== f.memberRoot)).toEqual([]);
     expect(daemonGit()).toEqual([]);
   });
 
@@ -1576,7 +1578,8 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     expect(operationRuntime.store.list({ accountId: 'owner-account', machineId: f.machineId }).items)
       .toMatchObject([{ operationId: 'member-removal', state: 'succeeded' }]);
     expect(os.runAs.some(run => run.args[0] === 'workspace-effect')).toBe(true);
-    expect(os.daemonTouches).toEqual([]);
+    // Only the folder's own permissions are read, to know that its person may enter it.
+    expect(os.daemonTouches.filter(path => path !== f.memberRoot)).toEqual([]);
     expect(daemonGit()).toEqual([]);
   });
 

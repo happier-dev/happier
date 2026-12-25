@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createBackgroundServiceProcessServiceClient, createBackgroundServiceProcessServiceHost, type BackgroundServiceProcessBridgeMessage } from './backgroundServiceProcessBridge';
 
 function connect<T extends Readonly<Record<string, unknown>>>(services: T) {
@@ -33,6 +34,16 @@ describe('background process service bridge', () => {
             expect(await db.transaction(async (tx) => { await tx.execute('INSERT'); return 42; })).toBe(42);
             expect(committed).toBe('INSERT');
             await expect(pair.client.services.actions.execute()).rejects.toMatchObject({ data: { code: 'approval_required', details: { operation: 'write' } } });
+        } finally { await pair.client.dispose(); await pair.host.dispose(); }
+    });
+
+    it('keeps the code of a refusal in both directions', async () => {
+        const pair = connect({ actions: { execute: async (run: () => Promise<unknown>) => run() } });
+        const refused = async () => { throw new RpcError('Storage is unavailable', 'project_trust_storage_unavailable'); };
+        try {
+            const error = await pair.client.services.actions.execute(refused).catch((cause: unknown) => cause);
+            expect(error).toMatchObject({ name: 'RpcError', message: 'Storage is unavailable' });
+            expect(readRpcErrorCode(error)).toBe('project_trust_storage_unavailable');
         } finally { await pair.client.dispose(); await pair.host.dispose(); }
     });
 
