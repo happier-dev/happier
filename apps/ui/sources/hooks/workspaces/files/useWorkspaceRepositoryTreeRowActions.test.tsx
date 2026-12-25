@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { standardCleanup } from '@/dev/testkit';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
 installSessionFilesViewBoundaries();
@@ -9,7 +10,7 @@ beforeAll(prepareSessionFilesViewTestkit);
 afterEach(standardCleanup);
 
 describe('workspace tree mutation callbacks', () => {
-    async function setup(success: boolean) {
+    async function setup(success: boolean, workspace?: WorkspaceScopeBase['workspace']) {
         const fixture = await createSessionFilesViewFixture({ rootPath: '/repo', serverIdentityId: 'srv_tree_row_actions', rpc: () => success
             ? { success: true } : { success: false, error: 'Filesystem access denied' } });
         const { Modal } = await import('@/modal');
@@ -19,8 +20,9 @@ describe('workspace tree mutation callbacks', () => {
         let actions: ReturnType<typeof useWorkspaceRepositoryTreeRowActions> | undefined;
         const changed = vi.fn();
         const refresh = vi.fn();
+        const workspaceScope = workspace ? { ...fixture.scope, workspace } : fixture.scope;
         function Harness() {
-            actions = useWorkspaceRepositoryTreeRowActions({ workspaceScope: fixture.scope, writeActionsEnabled: true,
+            actions = useWorkspaceRepositoryTreeRowActions({ workspaceScope, writeActionsEnabled: true,
                 expandedPaths: ['src', 'src/nested', 'other'], onExpandedPathsChange: changed, onRequestRefresh: refresh });
             return null;
         }
@@ -57,6 +59,18 @@ describe('workspace tree mutation callbacks', () => {
                 payload: { rootPath: '/repo', path: '/repo/src', recursive: true } });
             expect(state.changed).toHaveBeenCalledWith(['other']);
             expect(state.refresh).toHaveBeenCalledOnce();
+        } finally { await state.fixture.dispose(); }
+    });
+
+    it('changes the files of a remote computer there, never the same path on the computer that reaches it', async () => {
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'srv_tree_row_actions', workspaceId: 'remote', managedId: 'managed-1',
+            controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/repo' };
+        const state = await setup(true, workspace);
+        try {
+            await act(async () => state.actions.onSelectRowMenuItem({ path: 'src/a.ts', type: 'file' }, 'repository-tree-menuitem-rename'));
+            await act(async () => state.actions.onSelectRowMenuItem({ path: 'src', type: 'directory' }, 'repository-tree-menuitem-delete'));
+            expect(state.fixture.requests.map(request => request.method)).toEqual(['daemon.filesystem.rename', 'daemon.filesystem.delete']);
+            for (const request of state.fixture.requests) expect(request.payload).toMatchObject({ workspace });
         } finally { await state.fixture.dispose(); }
     });
 });

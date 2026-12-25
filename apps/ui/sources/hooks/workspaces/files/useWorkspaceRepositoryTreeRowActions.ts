@@ -5,6 +5,7 @@ import { t } from '@/text';
 import { resolveKeepBothTargetPath } from '@/sync/domains/files/resolveKeepBothTargetPath';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { workspaceDeletePath, workspaceRenamePath, workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -115,6 +116,7 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
 
         const lifetime = captureActiveServerAccountScopeLifetime();
         const target = workspaceScope;
+        const files = target && workspaceFileSystemTargetFromScope(target);
         const current = () => mounted.current && (!lifetime || lifetime.isCurrent())
             && scopeRef.current?.serverId === target?.serverId
             && scopeRef.current?.machineId === target?.machineId
@@ -125,19 +127,20 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
             let nextPath = await renamePathPrompt({ currentPath: node.path });
             if (!nextPath || !current()) return;
 
-            if (!target) {
+            if (!target || !files) {
                 Modal.alert(t('common.error'), t('files.repositoryTree.rename.failed'));
                 return;
             }
 
             // "Update imports": when a language server would follow the move with edits, the person reviews
             // them first; its apply moves the file. Otherwise, or on "Rename only", the plain move below.
-            if (node.type === 'file') {
+            // A remote computer's language server isn't asked: this query answers for the computer that reaches it.
+            if (node.type === 'file' && !target.workspace) {
                 const accountId = lifetime?.scope.accountId ?? null;
-                const files = await previewFileRenameEdits({ scope: target, accountId, path: node.path, newPath: nextPath });
+                const edits = await previewFileRenameEdits({ scope: target, accountId, path: node.path, newPath: nextPath });
                 if (!current()) return;
-                if (files) {
-                    const outcome = await showFileRenameReview({ scope: target, accountId, path: node.path, newPath: nextPath, files });
+                if (edits) {
+                    const outcome = await showFileRenameReview({ scope: target, accountId, path: node.path, newPath: nextPath, files: edits });
                     if (!current()) return;
                     if (outcome === 'done') {
                         onRequestRefresh?.();
@@ -146,25 +149,25 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
                 }
             }
 
-            let result = await workspaceRenamePath(target, { from: node.path, to: nextPath, overwrite: undefined });
+            let result = await workspaceRenamePath(files, { from: node.path, to: nextPath, overwrite: undefined });
             if (!current()) return;
             if (!result.success && isDestinationAlreadyExistsError(result.error)) {
                 const strategy = await showRenameConflictResolutionDialog({ path: nextPath });
                 if (strategy === 'cancel' || !current()) return;
 
                 if (strategy === 'replace') {
-                    result = await workspaceRenamePath(target, { from: node.path, to: nextPath, overwrite: true });
+                    result = await workspaceRenamePath(files, { from: node.path, to: nextPath, overwrite: true });
                 } else {
                     nextPath = await resolveKeepBothTargetPath({
                         desiredPath: nextPath,
                         maxAttempts: 50,
                         pathExists: async (candidatePath) => {
-                            const stat = await workspaceStatFile(target, candidatePath);
+                            const stat = await workspaceStatFile(files, candidatePath);
                             return !stat.success || stat.exists === true;
                         },
                     });
                     if (!current()) return;
-                    result = await workspaceRenamePath(target, { from: node.path, to: nextPath, overwrite: undefined });
+                    result = await workspaceRenamePath(files, { from: node.path, to: nextPath, overwrite: undefined });
                 }
             }
             if (!current()) return;
@@ -209,12 +212,12 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
             const confirm = await deletePathConfirm({ path: node.path, kind: node.type });
             if (!confirm.confirmed || !current()) return;
 
-            if (!target) {
+            if (!target || !files) {
                 Modal.alert(t('common.error'), t('files.repositoryTree.delete.failed'));
                 return;
             }
 
-            const result = await workspaceDeletePath(target, { path: node.path, recursive: confirm.recursive });
+            const result = await workspaceDeletePath(files, { path: node.path, recursive: confirm.recursive });
             if (!current()) return;
             const complete = () => {
                 if (node.type === 'directory') {
