@@ -546,7 +546,7 @@ export default {
           id: 'previews-rollback',
           flip: false,
           eyebrow: 'Previews and rollback',
-          title: 'Preview every pull request, promote to Production, roll back in one step',
+          title: 'Try PR previews, promote tested releases, and roll back from History',
           text: 'On your own server, a preview template gives every eligible pull request its own URL, health check, and optional isolated database. Happier cleans up on close. Linked Vercel and Cloudflare Pages projects can show their provider preview URLs in the same pull request.',
           points: [
             '<strong>Safe fork defaults</strong>: Fork PR previews stay off by default, need your approval for each new commit, and never get production secrets.',

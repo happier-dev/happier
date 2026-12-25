@@ -1137,7 +1137,7 @@ export default {
         { icon: 'markdown', href: '/features/files', title: 'A gist beside every hunk', text: 'Explain adds one sentence per hunk in Files, with Read in Walkthrough.' },
         { icon: 'chat', href: '/features/discussions', title: 'Talk a change through', text: 'Discuss it with your team and your agents in one room; an agent answers when you address it.' },
         { icon: 'team', href: '/features/teams', title: 'Share Reviews with your Team', text: 'View, Edit or Admin access, or a Team policy that shares Reviews by default.' },
-        { icon: 'check', href: '/features/app-testing', title: 'Have an agent try the change', text: 'Add a tester that uses the running app and puts what it finds, with a recording, next to the code findings.' },
+        { icon: 'check', href: '/features/app-testing', title: 'Have an agent try the change', text: 'Add a tester to the Review and open its app checks and recording beside the code findings for the same commit.' },
         { icon: 'folder', title: 'Personal Review spaces', text: 'Smart or manual spaces to sort reviews your way, private to you.' },
         { icon: 'clock', title: 'Before your change, or in it', text: 'Findings the evidence shows were already there say so; unknown stays unknown.' },
         { icon: 'search', title: 'Start a review from anywhere', text: 'The composer, the session menu, the command palette, <code>/review</code> or the voice panel.' },

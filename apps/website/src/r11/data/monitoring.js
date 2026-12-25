@@ -582,9 +582,9 @@ export default {
   ],
 
   close: {
-    title: 'Catch every outage early, on hardware you control',
+    title: 'Watch your services from the machines you choose',
     text: 'Join the 0.3 alpha for early access to Monitoring, machine-local OTLP telemetry, Investigate, and #0-3-alpha on Discord.',
-    gaTitle: 'Catch every outage early, on hardware you control',
+    gaTitle: 'Watch your services from the machines you choose',
     gaText: 'Install Happier on your machines for Monitoring, machine-local OTLP telemetry, and Investigate.',
   },
 };

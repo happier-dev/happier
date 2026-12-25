@@ -39,7 +39,7 @@ const driversHTML = () => `<div class="sf-drv">
         <div class="sf-drv__ui" aria-hidden="true">${x.ui}</div>
         <p class="sf-drv__to"><span aria-hidden="true">→</span><span><b>${esc(x.who)}</b> ${esc(x.to)}</span></p>
       </li>`).join('')}</ul>
-    <p class="sf-drv__foot" data-quiet>Every route lands in the same pipeline: plan, build, review, pull request, preview and Production, with you deciding what merges and what ships.</p>
+    <p class="sf-drv__foot" data-quiet>Start from an issue, an alert or a scheduled check. Each rule defines what it brings back for review.</p>
   </div>`;
 
 const LAB = [2880, 1880];
@@ -66,7 +66,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Give your agents a goal. Get back work you can accept.',
-    lede: 'Say what done means. One session plans it, tries it with a single worker, then a Crew finishes it and shows you the proof. Queues keep taking issues overnight, and nothing merges or ships until you say so.',
+    lede: 'Say what done means. Start with one worker, bring in a Crew when the work can split, and see the result against your checks. Queues keep taking issues overnight.',
     desk: {
       ...GOAL('run'),
       mcrop: [880, 190, 1400, 760],
@@ -111,7 +111,7 @@ export default {
           station: 'Set the goal',
           icon: 'target',
           title: 'Say what done means',
-          text: 'Type /goal in any session, or start from a Task. The agent answers with a plan: how it will prove the result, what must not break, who does the work, where it runs and which accounts pay for it.',
+          text: 'Describe the goal in a session or start from a Task. The agent answers with a plan: how it will prove the result, what must not break, who does the work, where it runs and which accounts pay for it.',
           pic: { ...GOAL('proposal'), crop: [870, 84, 1690, 1366], mcrop: [880, 190, 1400, 1000], alt: 'The proposal: the goal, the proof, no regressions, start with a pilot of 2 carts, a Crew of 5 in one worktree, and Save tasks or Start pilot.' },
         },
         {
@@ -169,12 +169,13 @@ export default {
           flip: false,
           eyebrow: 'Several attempts',
           title: 'Try three fixes and keep the best one that holds',
-          text: 'When there is more than one way to do it, give each idea its own worker and worktree. They are measured the same way, on the same machine, against the version you have now.',
+          text: 'When there is more than one way to do it, give each idea its own worker and worktree. Measure them the same way, on the same machine, against the version you have now.',
           points: [
             '<span><b>Fast but broken never wins</b>. A version that fails a check can’t be picked, however good its number is.</span>',
             '<span><b>Noise is shown</b>. If the difference is smaller than the normal spread between runs, it says so.</span>',
             '<span><b>The winner is measured again</b>. Another agent repeats the measurement before the change goes to review.</span>',
           ],
+          fact: 'Choose how many attempts to try and stop whenever you like. If none meets the goal, review the best measured improvement or keep the current version.',
           pic: { r11: 'software-factory/attempts', size: [2880, 1800], crop: [650, 84, 1480, 1216], mcrop: [650, 84, 1480, 1216], alt: 'Attempts at a faster cart total: the current version at 270 ms, version A at 221 ms meets the goal, version C is faster but fails a case. Keep A.' },
         },
         {
@@ -182,7 +183,7 @@ export default {
           flip: true,
           eyebrow: 'The Crew',
           title: 'Parallel workers that finish and report back',
-          text: 'Give a lead session a multi-part job and run workers across separate Git worktrees under your approval profile. Routine worker questions go to the lead first, which answers what it can and passes up what belongs to you, with a fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
+          text: 'Give a lead session a multi-part job. Let workers share a folder or give independent changes their own Git worktrees. Routine worker questions go to the lead first, which answers what it can and passes up what belongs to you, with a fallback if the lead stops. Lasting decisions come straight to you, and the lead holds its Finished state while active workers report back.',
           points: [
             '<span><b>One summary, not five pings</b>. Each worker wakes the lead when it finishes; Happier holds your Finished notification until the full job settles.</span>',
             '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',
@@ -210,7 +211,7 @@ export default {
       id: 'loop',
       eyebrow: 'When it runs by itself',
       title: 'From issue to Production, one pipeline you can watch',
-      lede: 'Issue, plan, build, review, pull request, preview, Production. Every step runs on your own machines and accounts, and merging code and shipping to Production stay your decisions.',
+      lede: 'Follow a fix from a linked Task to a checked pull request. The incident workflow hands you the merge, and Production follows the approval rules you set.',
       gateLabel: 'Runs before Production deploy',
       stops: [
         {
@@ -268,7 +269,7 @@ export default {
           icon: 'branch',
           gateDefault: true,
           title: 'A pull request waits for your merge',
-          text: 'The agent pushes the branch, opens the pull request and frees its slot while CI runs. Unattended work never merges: each PR waits in your list as Ready to merge, with a walkthrough to read it in order.<div class="sf-loop-meta"><span class="sf-loop-badge">You merge</span><a class="sf-loop-link" href="/features/reviews#walkthrough-tour">Walkthrough →</a></div>',
+          text: 'The agent pushes the branch, opens the pull request and frees its slot while CI runs. Fix an incident leaves the PR for you to merge, with a walkthrough you can read in order. When GitHub offers Merge when ready, you can choose it for that PR.<div class="sf-loop-meta"><span class="sf-loop-badge">You merge</span><a class="sf-loop-link" href="/features/reviews#walkthrough-tour">Walkthrough →</a></div>',
           pic: { ...TRIAGE, crop: [507, 200, 875, 665], alt: 'PRs & Issues, Needs you: pull requests marked Review requested, Codex needs you and Ready to merge.' },
         },
         {
@@ -276,8 +277,8 @@ export default {
           label: 'Preview',
           icon: 'browser',
           marks: [{ mark: 'vercel', label: 'Vercel' }, { mark: 'docker', label: 'Docker' }],
-          title: 'Every pull request gets a live preview',
-          text: 'The PR deploys to its own preview with a health check, right on the pull request. Every push redeploys it, and it is removed when the PR closes.<div class="sf-loop-meta"><a class="sf-loop-link" href="/features/deployments">Deployments →</a></div>',
+          title: 'Try the fix in a live PR preview',
+          text: 'Set a preview template for your repository and matching PRs get their own preview and health check. The preview follows each commit and goes away when the PR closes.<div class="sf-loop-meta"><a class="sf-loop-link" href="/features/deployments">Deployments →</a></div>',
           pic: { lab: 'deployments/d5d-pr', size: LAB, crop: [1110, 300, 1570, 900], alt: 'Pull request fix(checkout): keep the cart after sign-in, with all 5 checks passed and a Preview at pr-142.preview.happier.dev, health check passing, redeployed on every push and removed when the PR closes.' },
         },
         {
@@ -286,7 +287,7 @@ export default {
           icon: 'rocket',
           gateDefault: true,
           title: 'A check runs, then you ship',
-          text: 'A check Workflow runs before the Production deploy; if it fails, the deploy is refused with the reason or waits for a person. You press Allow once on desktop or phone, and History rolls back in one step.<div class="sf-loop-meta"><span class="sf-loop-badge">You approve Production</span><a class="sf-loop-link" href="/features/workflows#approvals">Approvals →</a></div>',
+          text: 'Production asks by default. You can approve a specific deployment trigger or scoped CI access in advance. A required check can still stop the deploy or ask you to decide.<div class="sf-loop-meta"><span class="sf-loop-badge">You approve Production</span><a class="sf-loop-link" href="/features/workflows#approvals">Approvals →</a></div>',
           pic: {
             lab: 'deployments/agent-deploy-noid',
             size: LAB,
@@ -302,7 +303,7 @@ export default {
       id: 'drivers',
       eyebrow: 'What starts the work',
       title: 'Tags, your own Actions and live signals drive the factory',
-      lede: 'Feed it the way your team already works. Each route is a starter you can open and edit, and each one ends in the same pipeline.',
+      lede: 'Open and edit a starter for the way your team works, from fixing a labelled issue to investigating an alert or checking for regressions overnight.',
       html: driversHTML(),
     },
 
@@ -460,13 +461,13 @@ export default {
         { icon: 'gauge', href: '#overnight', title: 'Priority & concurrency caps', text: 'High-priority incidents jump ahead of the backlog; per-rule limits protect your machines.' },
         { icon: 'pulse', href: '#incident', title: 'Fix an incident end to end', text: 'Sentry or health alerts open a linked Task, investigate, fix, watch CI, and stop at PR opened.' },
         { icon: 'branch', href: '#incident', title: 'Watch CI without holding a slot', text: 'PR watches run once when CI fails, a comment lands, or a deadline hits, with zero sleep loops.' },
-        { icon: 'subagents', href: '#delegate', title: 'Lead & parallel workers', text: 'Approve a plan once; workers build in parallel worktrees and report back with checks and PRs.' },
+        { icon: 'subagents', href: '#delegate', title: 'Lead & parallel workers', text: 'Start parallel workers in a shared folder or separate Git worktrees and get back checks and PRs.' },
         { icon: 'review', href: '#verify', title: 'Independent multi-model review', text: 'A different model checks the diff, and a read-only Double-check verifies every finding.' },
         { icon: 'factory', href: '#fleet', title: 'Runs "Now" & Automation slots', text: 'See what needs you first, what is running on every machine, and which slots are free.' },
         { icon: 'pointer', href: '#fleet', title: 'Pause all with one tap', text: 'Stop new schedules, triggers, and Channel messages across your Bots while active work finishes.' },
         { icon: 'bot', href: '#bots', title: 'Scheduled Bots & upkeep', text: 'Nightly self-repair, repo hygiene Hunts, backup drills, and morning digests on your schedule.' },
         { icon: 'check', href: '#bots', title: 'Before & after Action checks', text: 'Run a Workflow before any Production deploy; failures refuse the deploy or ask a person.' },
-        { icon: 'browser', href: '#loop', title: 'A live preview for every PR', text: 'Each pull request deploys its own preview; every push redeploys it, and it goes away when the PR closes.' },
+        { icon: 'browser', href: '#loop', title: 'Live PR previews', text: 'Try the change at its own URL when the PR matches your repository’s preview rules.' },
         { icon: 'rocket', href: '#ship', title: 'Describe your app → preview → ship', text: 'An agent builds your app, checks its preview health, and waits for you to approve Production.' },
         { icon: 'database', href: '#ship', title: 'One-step rollback', text: 'Return any Environment to an earlier deployment straight from History.' },
         { icon: 'plan', href: '#factory-tools', title: `${WORKFLOW_STARTERS.length} Workflow starters & ${BUILTIN_WORKFLOW_COUNT} built-ins`, text: 'Start from working recipes for overnight queues, incident fixes, self-repair, and PR reviews.' },
@@ -480,7 +481,7 @@ export default {
       type: 'tabs',
       id: 'ship',
       eyebrow: 'From pull request to Production',
-      title: 'Preview every build, approve Production, roll back in one step',
+      title: 'Try a preview, set Production approvals, and roll back from History',
       lede: 'The deploy half of the factory runs on your own servers and cloud accounts, with the same approval gates.',
       railLabel: 'Deploy and ship',
       items: [
@@ -489,7 +490,7 @@ export default {
           label: 'Approve Production deploys',
           icon: 'lock',
           title: 'Approve Production deploys',
-          text: 'Non-Production environments can deploy automatically on push, while Production always waits for your tap on desktop or phone.',
+          text: 'Non-Production environments can deploy automatically on push. Production asks by default, with advance approval available for a specific trigger or scoped CI access.',
           pic: {
             lab: 'deployments/agent-deploy-noid',
             size: LAB,
@@ -610,7 +611,7 @@ export default {
           label: 'Boards, worktrees & artifacts',
           icon: 'plan',
           title: 'Organize parallel work with Work Boards, Git worktrees, and Artifacts.',
-          text: 'Track every active session, Task, and pull request on visual Work Boards and Session Boards. Each worker runs in its own Git worktree with isolated review comments and automatic port allocation so parallel dev servers never collide, and plans, specs, and handoff reports save as shareable Artifacts.',
+          text: 'Track every active session, Task, and pull request on visual Work Boards and Session Boards. Separate Git worktrees can use their own dev-server ports. Save plans, specs and handoff reports as shareable Artifacts.',
           pic: {
             r11: 'agents/work-W2-top',
             size: [2880, 1840],
@@ -767,7 +768,7 @@ export default {
         ],
         [
           'Do overnight runs merge PRs or deploy to Production without asking?',
-          'No. Overnight queues and incident Workflows can open pull requests and deploy to preview environments, but merging pull requests and shipping to Production always wait for your explicit approval.',
+          'Fix an incident and PR Auto-fix leave the merge to you. GitHub can finish a merge you already requested for that PR. Production asks by default, and you can approve a specific trigger or CI grant in advance.',
         ],
         [
           'What happens if an agent\'s machine goes offline mid-task?',
