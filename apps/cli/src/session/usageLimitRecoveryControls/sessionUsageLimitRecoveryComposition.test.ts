@@ -18,6 +18,11 @@ import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/co
 
 import { createSessionUsageLimitRecoveryRuntime } from './createSessionUsageLimitRecoveryRuntime';
 
+const machine = vi.hoisted(() => ({ call: vi.fn() }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(), callExactMachineRpc: machine.call,
+}));
+
 describe('native usage-limit recovery composition', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -69,6 +74,49 @@ describe('native usage-limit recovery composition', () => {
       })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
       expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
     } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['a pool whose accounts are all used up', { ok: true, windows: [
+      { meterId: 'session', label: '5 hours', windowDurationMs: 18_000_000, remainingPct: 0, resetsAt: 60_000 },
+      { meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000, remainingPct: 40, resetsAt: 500_000 },
+    ] }, 60_000],
+    ['a Plain Account, which Home answers', { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' }, 60_000],
+    ['an owner who hides the quota', { ok: false, reasonCode: 'quota_hidden' }, null],
+  ] as const)('waits on a Team credential for the reset its owner shows (%s)', async (_name, quota, resetAtMs) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    machine.call.mockReset().mockResolvedValue(quota);
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, headers: {}, data: { ok: true, routes: [], plainWindows: [
+      { meterId: 'session', label: '5 hours', windowDurationMs: 18_000_000, remainingPct: 0, resetsAt: 60_000, observations: 2 },
+    ] } });
+    const sessionId = 'team-credential-wait';
+    // The shared credential's own answer names no reset.
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'codex', agentTurnId: 'quota-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    let metadata = createTestMetadata({ flavor: 'codex', machineId: 'machine-local', modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: {
+      source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', teamId: 'team-1', resourceId: 'shared-pool',
+      modelId: 'gpt-5', deliveryMode: 'brokered', expectedResourceRevision: 1,
+    } } });
+    const rawSession = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      latestTurnStatus: 'failed', latestTurnId: 'quota-turn', lastRuntimeIssue: issue });
+    // The Agent's own sign-in on this computer says nothing about the shared credential.
+    const readNativeReadiness = vi.fn(async () => ({ ok: false, errorCode: 'codex_usage_limit_probe_failed' }));
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => ({ credentials: { token: 'team-wait-test', encryption: null }, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(), isFeatureEnabled: async () => true, readNativeReadiness,
+      getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait', resumePromptMode: 'off' } }),
+    });
+    try {
+      await recovery.observeFailure(issue);
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', resetAtMs, nextCheckAtMs: resetAtMs });
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: resetAtMs === null ? 'waiting' : 'paused', nextCheckAtMs: null });
+      expect(machine.call).toHaveBeenCalledOnce();
+      expect(readNativeReadiness).not.toHaveBeenCalled();
+    } finally { recovery.dispose(); vi.useRealTimers(); }
   });
 
   it('leaves a wait the daemon took over untouched when its own earlier timer fires', async () => {

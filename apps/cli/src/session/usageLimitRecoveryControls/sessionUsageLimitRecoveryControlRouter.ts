@@ -1,5 +1,6 @@
 import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, readSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -35,6 +36,7 @@ import {
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryIntent';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
+import { readTeamCredentialLimitReadiness } from './readTeamCredentialLimitReadiness';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
 
@@ -535,8 +537,11 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     );
   }
 
+  // The Agent's sign-in on this computer says nothing about a credential the Team shares.
+  const teamModel = operation === 'check_now' ? readSessionModelSelectionV2FromMetadata(params.metadata)?.ref : null;
+  const teamResourceId = teamModel?.source === 'team_resource' ? teamModel.resourceId : null;
   let liveProbeResult: unknown;
-  if (operation === 'check_now' && params.rawSession.active === true) {
+  if (operation === 'check_now' && !teamResourceId && params.rawSession.active === true) {
     const nativeResult = await params.callLiveSessionRpc();
     const liveResult = normalizeUsageLimitRecoveryOperationResult(nativeResult, { sessionId: params.sessionId });
     if (!shouldFallbackFromLiveSessionUsageLimitRpc(liveResult)) {
@@ -586,10 +591,16 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
 
   const adapterAgentId = (operation === 'consume_reset_credit' ? null : resolveAgentIdFromFlavor(params.request?.agentId))
     ?? resolveAgentIdFromSessionMetadata(adapterMetadata);
-  const adapter = liveProbeResult ? null : await (params.resolveAdapter ?? resolveInactiveSessionUsageLimitRecoveryControls)(adapterAgentId);
+  const adapter = liveProbeResult || teamResourceId ? null : await (params.resolveAdapter ?? resolveInactiveSessionUsageLimitRecoveryControls)(adapterAgentId);
+  const { credentials } = params;
   const timedAdapter = operation === 'check_now' && !adapter?.checkNow
     ? createBackoffSessionUsageLimitRecoveryControlAdapter({
       providerId: adapterAgentId ?? currentIssue?.agentId ?? 'unknown',
+      // Only an unknown reset is asked for; a known one ends the wait by itself.
+      ...(teamResourceId && credentials && (existingPromptIntent?.nextCheckAtMs ?? null) === null ? {
+        readinessProbe: () => readTeamCredentialLimitReadiness({ credentials, sessionId: params.sessionId,
+          resourceId: teamResourceId, machineId: context.sessionMachineId }),
+      } : {}),
     }) : null;
   const control = operation === 'consume_reset_credit'
     ? adapter?.consumeResetCredit

@@ -740,6 +740,8 @@ With no Connected Account binding, intake returns `not_applicable` before
 allocating a runtime-auth recovery attempt. Ordinary native-login waits stay
 with the Session controller.
 Ordinary Session waits schedule only a reported reset or retry-after deadline.
+A credential shared by a Team names no reset in its own answer; the wait takes
+the reset from the share's quota, unless its owner hides that quota.
 Unknown timing and unavailable readiness remain held for an actual recovery
 edge or an explicit Check now, without polling feature configuration. Check now
 has no additional host throttle, and cancellation stays attached to the exact
