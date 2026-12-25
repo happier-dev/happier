@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentRuntime, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { prepareAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPluginExecProcessOwnerForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -107,7 +108,7 @@ describe('native Agent selectors inherit the admitted Session baseline', () => {
                         GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(directory, `${id}-settings.json`),
                         GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(directory, `${id}-defaults.json`) };
                     return runAddedHostedSession({ environment: { HOME: directory, PATH: process.env.PATH,
-                        PRIVATE_NATIVE_SECRET: 'must-not-project', ...(mode === 'absent' ? {} : selectors) },
+                        PRIVATE_NATIVE_SECRET: `exported-${id}`, ...(mode === 'absent' ? {} : selectors) },
                         workingDirectory: directory, end() {},
                     }, () => launchNativeSelectorProbe({ agent, directory, id: `${mode}-${id}`,
                         overrides: mode === 'override' ? { USER: `explicit-${id}`, IS_SANDBOX: '0',
@@ -125,9 +126,23 @@ describe('native Agent selectors inherit the admitted Session baseline', () => {
                         : mode === 'override' ? agent === 'claude' ? `explicit-${id}` : join(directory, `explicit-${id}-settings.json`)
                             : undefined);
                     if (agent === 'claude') expect(outputs[index]?.IS_SANDBOX).toBe(mode === 'inherit' ? '1' : mode === 'override' ? '0' : undefined);
-                    expect(outputs[index]).not.toHaveProperty('PRIVATE_NATIVE_SECRET');
+                    // A person's own Session gets what they exported, as when they start the Agent by hand, and never another Session's.
+                    expect(outputs[index]?.PRIVATE_NATIVE_SECRET).toBe(`exported-${id}`);
                 }
             }
+        } finally { await rm(directory, { recursive: true, force: true }); }
+    });
+
+    it.each(['claude', 'gemini'] as const)("keeps the computer owner's exported values from a %s Session launched without the owner's sign-in", async agent => {
+        const directory = await mkdtemp(join(tmpdir(), 'native-selectors-'));
+        try {
+            const environment = { HOME: directory, PATH: process.env.PATH, PRIVATE_NATIVE_SECRET: 'owner-only',
+                GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(directory, 'owner-settings.json') };
+            const { unset } = prepareAgentLaunchEnvironment({ processEnv: environment, environment: {}, hostSignIn: { kind: 'withheld' } });
+            const output = await runAddedHostedSession({ environment, workingDirectory: directory, end() {} },
+                () => launchNativeSelectorProbe({ agent, directory, id: 'another-person', overrides: {}, unset }));
+            expect(output).not.toHaveProperty('PRIVATE_NATIVE_SECRET');
+            expect(output).not.toHaveProperty('GEMINI_CLI_SYSTEM_SETTINGS_PATH');
         } finally { await rm(directory, { recursive: true, force: true }); }
     });
 });
