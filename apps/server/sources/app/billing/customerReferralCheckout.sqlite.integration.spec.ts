@@ -98,6 +98,7 @@ describe('customer referral admission and first-month checkout', () => {
             { teamId: team.id, accountId: owner.id, role: 'owner' },
             { teamId: team.id, accountId: teammate.id, role: 'member' },
         ] });
+        await db.accountEmail.create({ data: { accountId: owner.id, address: 'owner@example.com', normalizedEmail: 'owner@example.com' } });
         const signingKey = Buffer.from('report75-team-referral');
         const teamEnv = {
             ...env,
@@ -143,6 +144,7 @@ describe('customer referral admission and first-month checkout', () => {
                 referrerSubscription = { ...referrerSubscription, ...credit };
                 return Response.json(referrerSubscription);
             }
+            if (path === '/v1/customers/' && init?.method === 'POST') return Response.json({ id: 'team-customer' });
             if (path === '/v1/checkouts/') {
                 checkouts.push(JSON.parse(String(init?.body)));
                 return Response.json({ url: 'https://buy.polar.sh/team-referral' });

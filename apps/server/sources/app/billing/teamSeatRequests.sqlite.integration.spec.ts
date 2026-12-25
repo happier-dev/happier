@@ -29,7 +29,7 @@ describe('Team seat request decisions (SQLite integration)', () => {
             teams: { freeSeats: 3, limitsFromPlanId: 'plus', seatPrices: [] },
         }) };
         const polar = { listSubscriptionsForTeam: vi.fn(async () => []),
-            changeTeamSubscriptionUnits: vi.fn(), createTeamCheckout: vi.fn(), createTeamCustomerSession: vi.fn(),
+            changeTeamSubscriptionUnits: vi.fn(), prepareTeamCustomer: vi.fn(), createTeamCheckout: vi.fn(), createTeamCustomerSession: vi.fn(),
             revokeSubscription: vi.fn(), resumeSubscription: vi.fn(), cancelSubscriptionAtPeriodEnd: vi.fn() };
         registerTeamBillingRoutes(app, { env, polar, canVerifyCheckout: true });
         try {

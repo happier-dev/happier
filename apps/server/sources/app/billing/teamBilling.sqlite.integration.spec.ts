@@ -587,6 +587,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
     ])("publishes and quotes the $name Team-only catalog consistently", async ({ seatPrices, expectedPrice, hasProduct = true, hasVerification = true }) => {
         const team = await db.team.create({ data: { name: "Available Team" } });
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.accountEmail.create({ data: { accountId: owner.id, address: "owner@example.com", normalizedEmail: "owner@example.com" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
@@ -603,8 +604,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
         let subscription = false;
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const app = createAuthenticatedTestApp();
-        billingRoutes(app, { env, fetchImpl: async (url) => {
+        billingRoutes(app, { env, fetchImpl: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if (path.startsWith("/v1/customers/")) return init?.method === "POST" ? Response.json({ id: "team-customer" }) : new Response(null, { status: 404 });
             if (path === "/v1/checkouts/") return Response.json({ url: "https://buy.polar.sh/team-fixture" });
             const items = path === "/v1/subscriptions/" && subscription ? [{
                 id: "team-subscription", product_id: productId, status: "active", units: 3,
@@ -706,6 +708,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             { teamId: team.id, accountId: teammate.id, role: "member" },
             { teamId: applicantTeam.id, accountId: applicant.id, role: "owner" },
         ] });
+        await db.accountEmail.create({ data: { accountId: owner.id, address: "owner@example.com", normalizedEmail: "owner@example.com" } });
 
         const app = createAuthenticatedTestApp();
         const env = {
@@ -746,6 +749,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 checkoutMetadata.push(checkout.metadata);
                 return Response.json({ id: checkoutId, url: "https://buy.polar.sh/team-fixture" });
             }
+            if (url.pathname.startsWith("/v1/customers/")) return init?.method === "POST" ? Response.json({ id: "team-customer" }) : new Response(null, { status: 404 });
             if (url.pathname === `/v1/checkouts/${checkoutId}`) return Response.json({
                 status: "succeeded", product_id: productId, external_customer_id: `team:${team.id}`, customer_id: checkoutCustomerId,
             });

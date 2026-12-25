@@ -505,6 +505,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 polar: {
                     listSubscriptionsForTeam: vi.fn(async () => []),
                     changeTeamSubscriptionUnits: vi.fn(async () => ({ units: 1 })),
+                    prepareTeamCustomer: vi.fn(async () => 'ready' as const),
                     createTeamCheckout: vi.fn(async () => ({ url: 'https://polar.sh/checkout/w17d-pg' })),
                     createTeamCustomerSession: vi.fn(),
                     revokeSubscription: vi.fn(),

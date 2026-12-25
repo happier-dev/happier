@@ -113,7 +113,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (!supportsHostedCheckout()) return refusal(unavailable);
             try {
-                const { url, checkoutId } = await postLink(input.teamId, signal, account.request);
+                const { url, checkoutId } = await postLink(input.teamId, signal, account.request, input.receiptEmail);
                 account.assertCurrent();
                 if (signal?.aborted) return refusal(unavailable);
                 if (!await openExternalUrl(url)) return refusal(openFailed);

@@ -496,6 +496,13 @@ describe('the shared Action approval presentation owner', () => {
         const summary = presentActionApproval({ actionId: 'localServices.launcher.start', actionArgs }).summary;
         expect(summary).toBe('Start httpPort from qaS-studio.');
     });
+    it('shows the address an agent wants the Team\'s receipts and billing links sent to', () => {
+        const actionId = 'teams.billing.checkout.open';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({ v: 1, teamId: 'team-1', receiptEmail: 'someone@else.example' });
+        const rows = describeUiApprovalActionFields({ actionId, actionArgs }).rows.filter(row => row.kind === 'value' && !row.technical)
+            .map(row => toSharedFieldRow(row, null, false, actionId));
+        expect(rows.map(row => 'value' in row ? row.value : null)).toContain('someone@else.example');
+    });
     it('asks to share a service in words: who may open it and for how long', async () => {
         const actionId = 'localServices.publicPreview.create';
         const read = (input: object) => {

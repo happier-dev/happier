@@ -82,6 +82,7 @@ it("recovers first Team payments with lost webhooks and revokes late payments to
         }),
     };
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    await db.accountEmail.create({ data: { accountId: owner.id, address: "owner@example.com", normalizedEmail: "owner@example.com" } });
     const newTeam = async (name: string) => {
         const team = await db.team.create({ data: { name } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
@@ -112,6 +113,7 @@ it("recovers first Team payments with lost webhooks and revokes late payments to
             checkouts.set(teamId, body.units);
             return Response.json({ url: "https://buy.polar.sh/team-first-checkout" });
         }
+        if (url.pathname === "/v1/customers/" && init?.method === "POST") return Response.json({ id: "team-customer" });
         if (url.pathname === "/v1/orders/") return page([]);
         // Checkout first asks whether the Team has a live subscription already.
         if (url.pathname === "/v1/subscriptions/" && !paid) return page([]);

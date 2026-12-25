@@ -1,14 +1,16 @@
+import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail";
 import { PlanCapacityReachedV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import {
     TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH,
     TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1,
-    TeamBillingCancellationV1Schema, TeamBillingCheckoutV1Schema, TeamErrorV1Schema, TeamRefInputV1Schema,
+    TeamBillingCancellationV1Schema, TeamBillingCheckoutRequestV1Schema, TeamBillingCheckoutV1Schema, TeamBillingReceiptEmailErrorV1Schema, TeamErrorV1Schema, TeamRefInputV1Schema,
     TeamSeatPaymentFailedV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema,
     TeamSeatsV1Schema, teamErrorHttpStatusV1,
 } from "@happier-dev/protocol/teams";
 import { z } from "zod/mini";
 
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from "@/app/account/profile/accountDisplayProfile";
+import { readOnlyVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import type { Fastify } from "@/app/api/types";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
@@ -248,6 +250,7 @@ export function registerTeamBillingRoutes(
                 active: billing.active,
                 cancellationPending,
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
+                planEndedAt: billing.active || !hasPaidTeamSeats(qualified.team) ? null : qualified.team.planEndsAt,
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
                 seats: {
@@ -277,7 +280,7 @@ export function registerTeamBillingRoutes(
         }) : undefined;
         // Every paid period runs out before the Team loses its plan.
         const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));
-        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds) : Number.NaN;
+        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds) : result.planEndedAt?.getTime() ?? Number.NaN;
         return reply.send({
             ...result.seats,
             ...(nextSeatDueNowMinor !== undefined && { nextSeatDueNowMinor }),
@@ -297,10 +300,12 @@ export function registerTeamBillingRoutes(
         preHandler: app.authenticate,
         schema: {
             params: z.pick(TeamRefInputV1Schema, { teamId: true }),
+            body: z.nullish(TeamBillingCheckoutRequestV1Schema),
             response: {
                 200: TeamBillingCheckoutV1Schema,
                 ...TEAM_BILLING_FAILURES,
-                409: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("checkout_unavailable") }), PlanCapacityReachedV1Schema]),
+                409: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("checkout_unavailable") }), PlanCapacityReachedV1Schema,
+                    TeamBillingReceiptEmailErrorV1Schema]),
                 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },
@@ -308,6 +313,8 @@ export function registerTeamBillingRoutes(
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
         const { teamId } = request.params;
+        const given = request.body?.receiptEmail === undefined ? null : normalizeVerifiedEmail(request.body.receiptEmail);
+        if (given === null && request.body?.receiptEmail !== undefined) return reply.code(409).send({ error: "receipt_email_refused" });
         const admission = await inReadSnapshot(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
@@ -319,7 +326,8 @@ export function registerTeamBillingRoutes(
             if (await readPendingTeamBillingCancellation(tx, teamId)) return null;
             if (billing.intakeFull) return { error: "plan_capacity_reached" } as const;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
-            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price: billing.price };
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price: billing.price,
+                teamName: qualified.team.name, verifiedEmail: (await readOnlyVerifiedMailboxInTx(tx, request.userId))?.address ?? null };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if (admission.error !== undefined) {
@@ -331,6 +339,9 @@ export function registerTeamBillingRoutes(
             if ((await readLivePolarTeamSubscriptions(input.polar, teamId)).length > 0) {
                 return reply.code(409).send({ error: "checkout_unavailable" });
             }
+            const customer = await input.polar.prepareTeamCustomer({ teamId, teamName: admission.teamName,
+                typedEmail: given?.address ?? null, verifiedEmail: admission.verifiedEmail });
+            if (customer !== "ready") return reply.code(409).send({ error: customer });
             const origin = parsePlanReturnUrl(request.headers.origin ?? "");
             const affonsoReferral = origin && isWebPlanReturnUrl(origin) ? await readAccountReferral(request.userId) : null;
             const { productId, units, price } = admission;

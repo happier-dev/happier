@@ -12,6 +12,8 @@ import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { isPolarOrderOfCustomer, provePolarCustomer } from "./polarCheckoutReceipt";
+import { createPolarClient, teamCustomerId } from "./polarClient";
 import { billingRoutes } from "./registerBillingRoutes";
 
 const productId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -25,6 +27,7 @@ type Subscription = {
     id: string; teamId: string; status: string; units: number; pendingUnits: number | null;
     start: number; end: number; cancelAtPeriodEnd: boolean; payerId: string;
 };
+type Customer = { readonly id: string; readonly externalId: string; email: string; readonly team: boolean; readonly name: string | null };
 type Order = Charge & Readonly<{ id: string; teamId: string; subscriptionId: string; checkoutId: string | null; createdAt: number; payerId: string }>;
 
 /**
@@ -34,12 +37,21 @@ type Order = Charge & Readonly<{ id: string; teamId: string; subscriptionId: str
  */
 function createPolarSimulator() {
     const checkouts = new Map<string, { teamId: string; payerId: string; units: number; paid: boolean }>();
+    /** One individual customer per e-mail; a customer of type team only names its owner's e-mail. */
+    const customers: Customer[] = [];
+    /** Customers with a running plan of their own: the organization allows one running subscription per customer. */
+    const personalPlans = new Set<string>();
+    const personalOrders: { id: string; accountId: string; customerId: string }[] = [];
+    const customerOf = (externalId: string) => customers.find(item => item.externalId === externalId);
+    const teamCustomer = (teamId: string) => customerOf(`team:${teamId}`)?.id ?? null;
     const subscriptions: Subscription[] = [];
     const orders: Order[] = [];
     const nextBill = new Map<string, number>();
-    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false };
+    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, customerRefused: false };
     /** Runs once, after Polar answered the first unit change and before the Home hears it. */
     let duringUnitChange: (() => Promise<void>) | null = null;
+    /** Customer lookups that wait for each other, so two presses see the same moment. */
+    let customerLookups: { expected: number; arrived: number; all: Promise<void>; open: () => void } | null = null;
     let unitChangeAttempts = 0;
     const order = (subscription: Subscription, reason: string, amount: number, paid: boolean, checkoutId: string | null = null) => {
         orders.push({ id: randomUUID(), teamId: subscription.teamId, subscriptionId: subscription.id, checkoutId,
@@ -53,7 +65,7 @@ function createPolarSimulator() {
     const page = (items: readonly object[]) => Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     const projectSubscription = (item: Subscription) => ({
         id: item.id, product_id: productId, status: item.status, units: item.units, recurring_interval: "month",
-        recurring_interval_count: 1, amount: item.units * SEAT_CENTS, currency: "usd", customer_id: `customer-${item.teamId}`,
+        recurring_interval_count: 1, amount: item.units * SEAT_CENTS, currency: "usd", customer_id: teamCustomer(item.teamId),
         current_period_start: new Date(item.start).toISOString(), current_period_end: new Date(item.end).toISOString(),
         cancel_at_period_end: item.cancelAtPeriodEnd, pending_update: item.pendingUnits === null ? null : { units: item.pendingUnits },
         metadata: { team_id: item.teamId, billing_account_id: item.payerId }, product: { metadata: { happier_kind: "team" } },
@@ -86,6 +98,44 @@ function createPolarSimulator() {
         const [, , resource, id] = url.pathname.split("/");
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         const teamId = url.searchParams.get("metadata[team_id]");
+        if (resource === "customers" && init?.method === "POST") {
+            const taken = customerOf(body.external_id) !== undefined
+                || (body.type !== "team" && customers.some(item => !item.team && item.email === body.email));
+            // Polar takes no web address as a customer's name.
+            if (/https?:\/\//i.test(body.name ?? "")) return new Response(null, { status: 422 });
+            if (state.customerRefused || taken || !(body.type === "team" ? body.owner?.email : body.email)) return new Response(null, { status: 422 });
+            const created = { id: randomUUID(), externalId: body.external_id, email: body.owner?.email ?? body.email,
+                team: body.type === "team", name: body.name ?? null };
+            customers.push(created);
+            return Response.json({ id: created.id, external_id: created.externalId }, { status: 201 });
+        }
+        if (resource === "customers" && url.pathname.includes("/members")) {
+            const [, , , , key, , memberId] = url.pathname.split("/");
+            const found = id === "external" ? customerOf(decodeURIComponent(key)) : customers.find(item => item.id === id);
+            if (!found) return new Response(null, { status: 404 });
+            if (init?.method === "PATCH") {
+                if (url.pathname !== `/v1/customers/${found.id}/members/owner-${found.id}` || memberId === "") return new Response(null, { status: 404 });
+                if (state.customerRefused) return new Response(null, { status: 422 });
+                found.email = body.email;
+            }
+            const member = { id: `owner-${found.id}`, customer_id: found.id, email: found.email, role: "owner" };
+            return init?.method === "PATCH" ? Response.json(member) : page([member]);
+        }
+        if (resource === "customers") {
+            const found = customerOf(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+            const together = customerLookups;
+            if (together && together.arrived < together.expected) {
+                together.arrived += 1;
+                if (together.arrived === together.expected) together.open();
+                await together.all;
+            }
+            return found ? Response.json({ id: found.id, external_id: found.externalId }) : new Response(null, { status: 404 });
+        }
+        if (resource === "customer-sessions") {
+            const found = customerOf(body.external_customer_id);
+            return found ? Response.json({ customer_portal_url: `https://polar.sh/portal/${found.id}` })
+                : Response.json({ detail: [{ loc: ["body", "external_customer_id"], msg: "Customer does not exist." }] }, { status: 422 });
+        }
         if (resource === "checkouts" && init?.method === "POST") {
             const checkoutId = randomUUID();
             checkouts.set(checkoutId, { teamId: body.metadata.team_id, payerId: body.metadata.billing_account_id, units: body.units, paid: false });
@@ -95,7 +145,7 @@ function createPolarSimulator() {
             const checkout = checkouts.get(id);
             if (!checkout) return new Response(null, { status: 404 });
             return Response.json({ status: checkout.paid ? "succeeded" : "open", product_id: productId,
-                external_customer_id: `team:${checkout.teamId}`, customer_id: `customer-${checkout.teamId}` });
+                external_customer_id: `team:${checkout.teamId}`, customer_id: teamCustomer(checkout.teamId) });
         }
         if (resource === "subscriptions" && id) {
             const item = subscriptions.find(candidate => candidate.id === id);
@@ -114,10 +164,16 @@ function createPolarSimulator() {
         }
         if (resource === "subscriptions") return page(subscriptions.filter(item => item.teamId === teamId).map(projectSubscription));
         if (resource === "orders" && state.ordersDown) return new Response(null, { status: 503 });
+        const accountId = url.searchParams.get("metadata[reference_id]");
+        if (resource === "orders" && accountId) return page(personalOrders.filter(item => item.accountId === accountId).map(item => ({
+            id: item.id, status: "paid", paid: true, product_id: randomUUID(), net_amount: 900, currency: "usd",
+            created_at: new Date().toISOString(), customer_id: item.customerId, customer: { external_id: accountId },
+            metadata: { reference_id: accountId },
+        })));
         if (resource === "orders") return page(orders.filter(item => item.teamId === teamId).map(item => ({
             id: item.id, status: item.paid ? "paid" : "pending", paid: item.paid, product_id: productId, net_amount: item.amount,
             currency: "usd", created_at: new Date(item.createdAt).toISOString(), checkout_id: item.checkoutId,
-            subscription_id: item.subscriptionId, billing_reason: item.reason, customer_id: `customer-${item.teamId}`,
+            subscription_id: item.subscriptionId, billing_reason: item.reason, customer_id: teamCustomer(item.teamId),
             customer: { external_id: `team:${item.teamId}` }, metadata: { team_id: item.teamId, billing_account_id: item.payerId },
             product: { metadata: { happier_kind: "team" } },
         })));
@@ -126,6 +182,20 @@ function createPolarSimulator() {
     };
     return {
         state, fetchImpl, live,
+        holdCustomerLookupsUntil(expected: number) {
+            const gate = Promise.withResolvers<void>();
+            customerLookups = { expected, arrived: 0, all: gate.promise, open: gate.resolve };
+        },
+        teamCustomers: (teamId: string) => customers.filter(item => item.externalId === `team:${teamId}`),
+        /** The person bought a plan for themselves with this e-mail. */
+        addPersonalCustomer(accountId: string, email: string, running: boolean) {
+            if (customers.some(item => !item.team && item.email === email)) throw new Error("The e-mail has a customer already");
+            const id = randomUUID();
+            customers.push({ id, externalId: accountId, email, team: false, name: null });
+            if (running) personalPlans.add(id);
+            personalOrders.push({ id: randomUUID(), accountId, customerId: id });
+            return id;
+        },
         unitChangeAttempts: () => unitChangeAttempts,
         interleaveNextUnitChange(run: () => Promise<void>) { duringUnitChange = run; },
         /** What this Team's card was charged, in order. */
@@ -135,6 +205,9 @@ function createPolarSimulator() {
         pay(checkoutId: string) {
             const checkout = checkouts.get(checkoutId);
             if (!checkout) throw new Error("Unknown checkout");
+            // Without a customer of its own the checkout falls to whoever already has the payer's e-mail.
+            const customerId = teamCustomer(checkout.teamId) ?? customers.find(item => !item.team)?.id;
+            if (customerId && personalPlans.has(customerId)) throw new Error("You already have an active subscription");
             checkout.paid = true;
             const subscription: Subscription = { id: randomUUID(), teamId: checkout.teamId, status: "active", units: checkout.units,
                 pendingUnits: null, start: Date.now(), end: Date.now() + PERIOD_MS, cancelAtPeriodEnd: false, payerId: checkout.payerId };
@@ -211,8 +284,9 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
 
     const post = (url: string, accountId: string, payload?: object) =>
         app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId }, ...(payload && { payload }) });
-    const createAccount = async (plan: object = {}) =>
-        (await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain", ...plan }, select: { id: true } })).id;
+    const createAccount = async (plan: object = {}, email: string | null = `${randomUUID()}@example.com`) =>
+        (await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain", ...plan,
+            ...(email && { AccountEmail: { create: { address: email, normalizedEmail: email } } }) }, select: { id: true } })).id;
     const createTeam = async (name: string, ownerId: string, memberIds: readonly string[]) => {
         const team = await db.team.create({ data: { name }, select: { id: true } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: ownerId, role: "owner" } });
@@ -240,8 +314,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         expect(response.statusCode, response.body).toBe(200);
         return response.json().plan;
     };
-    const buy = async (teamId: string, ownerId: string) => {
-        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, ownerId);
+    const buy = async (teamId: string, ownerId: string, payload?: object) => {
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, ownerId, payload);
         expect(checkout.statusCode, checkout.body).toBe(200);
         const { checkoutId } = checkout.json();
         polar.pay(checkoutId);
@@ -336,6 +410,9 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         polar.reachPeriodEnd(teamId);
         await deliver(teamId, "subscription.revoked");
         expect(polar.charges(teamId)).toHaveLength(chargesBeforeEnd);
+        // The Seats page still says when the plan ended.
+        const { planEndsAt } = await db.team.findUniqueOrThrow({ where: { id: teamId }, select: { planEndsAt: true } });
+        expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ periodEndsAt: planEndsAt?.toISOString() });
         expect((await readPlan(first))?.graceEndsAt ?? null).not.toBeNull();
         // The other Team still pays for this person.
         expect(await readPlan(second)).toMatchObject({ id: "pro", via: "team", graceEndsAt: null });
@@ -347,6 +424,179 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         const revenue = await db.billingRevenueEntry.findMany({ where: { accountId: owner }, select: { grossCents: true } });
         expect(revenue.reduce((sum, entry) => sum + entry.grossCents, 0))
             .toBe(polar.charges(teamId).reduce((sum, charge) => sum + charge.amount, 0));
+    });
+
+    describe("with the e-mail a person already pays their own plan with", () => {
+        const openCheckout = (teamId: string, ownerId: string, payload?: object) =>
+            post(`/v1/teams/${teamId}/billing/checkout`, ownerId, payload);
+        const answer = (response: Awaited<ReturnType<typeof post>>) => ({ status: response.statusCode, body: response.json() });
+
+        it.each([{ own: "running" }, { own: "ended" }])("sells the Team its seats and opens the Team's own billing page (own plan $own)", async ({ own }) => {
+            const email = `${randomUUID()}@example.com`;
+            const owner = await createAccount({}, email);
+            const personal = polar.addPersonalCustomer(owner, email, own === "running");
+            const teamId = await createTeam("Same Mail Team", owner, [await createAccount()]);
+
+            await buy(teamId, owner);
+
+            expect(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 2 });
+            const [customer] = polar.teamCustomers(teamId);
+            expect(customer).toMatchObject({ team: true, email, name: "Same Mail Team" });
+            const portal = await post(`/v1/teams/${teamId}/billing/portal`, owner);
+            expect(answer(portal)).toEqual({ status: 200, body: { url: `https://polar.sh/portal/${customer.id}` } });
+            expect(customer.id).not.toBe(personal);
+        });
+
+        it("keeps the person's orders and the Team's apart", async () => {
+            const email = `${randomUUID()}@example.com`;
+            const owner = await createAccount({}, email);
+            const personal = polar.addPersonalCustomer(owner, email, false);
+            const teamId = await createTeam("Apart Team", owner, []);
+            await buy(teamId, owner);
+            const client = createPolarClient({ baseUrl: "https://api.polar.sh", accessToken: "t", webhookSecret: null }, polar.fetchImpl);
+            const [own, team] = await Promise.all([client.listOrdersForRef(owner), client.listOrdersForTeam?.(teamId) ?? []]);
+            const subscriptions = await client.listSubscriptionsForTeam(teamId);
+            const ofPerson = provePolarCustomer(owner, { orders: [...own, ...team] });
+            const ofTeam = provePolarCustomer(teamCustomerId(teamId), { subscriptions, orders: [...own, ...team] });
+            expect([...ofPerson.customerIds]).toEqual([personal]);
+            expect([...ofTeam.customerIds]).toEqual([polar.teamCustomers(teamId)[0].id]);
+            expect([...own, ...team].map(order => [isPolarOrderOfCustomer(ofPerson, order), isPolarOrderOfCustomer(ofTeam, order)]))
+                .toEqual([[true, false], [false, true]]);
+        });
+
+        it("makes one customer for two presses at once, a later press and buying again", async () => {
+            const owner = await createAccount();
+            const teamId = await createTeam("Two Press Team", owner, []);
+            polar.holdCustomerLookupsUntil(2);
+            const pressed = await Promise.all([openCheckout(teamId, owner), openCheckout(teamId, owner)]);
+            expect(pressed.map(response => response.statusCode)).toEqual([200, 200]);
+            await buy(teamId, owner);
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            polar.reachPeriodEnd(teamId);
+            await deliver(teamId, "subscription.revoked");
+            await buy(teamId, owner);
+            expect(polar.teamCustomers(teamId)).toHaveLength(1);
+        });
+
+        it("gives each of an owner's two Teams its own customer", async () => {
+            const owner = await createAccount();
+            const teams = [await createTeam("First Team", owner, []), await createTeam("Second Team", owner, [])];
+            for (const teamId of teams) await buy(teamId, owner);
+            const ids = teams.map(teamId => polar.teamCustomers(teamId)[0].id);
+            expect(new Set(ids).size).toBe(2);
+            for (const teamId of teams) expect(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 1 });
+        });
+
+        it("sells the owner a plan of their own after the Team, with the same e-mail", async () => {
+            const email = `${randomUUID()}@example.com`;
+            const owner = await createAccount({}, email);
+            const teamId = await createTeam("Team First", owner, []);
+            await buy(teamId, owner);
+            const [customer] = polar.teamCustomers(teamId);
+
+            const personal = polar.addPersonalCustomer(owner, email, true);
+            await deliver(teamId, "subscription.updated");
+
+            expect(polar.teamCustomers(teamId)).toEqual([customer]);
+            expect(personal).not.toBe(customer.id);
+            expect(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 1 });
+            const client = createPolarClient({ baseUrl: "https://api.polar.sh", accessToken: "t", webhookSecret: null }, polar.fetchImpl);
+            const [own] = await client.listOrdersForRef(owner);
+            const [team] = await client.listOrdersForTeam?.(teamId) ?? [];
+            const ofTeam = provePolarCustomer(teamCustomerId(teamId), { orders: [own, team] });
+            expect([own, team].map(order => isPolarOrderOfCustomer(ofTeam, order))).toEqual([false, true]);
+        });
+
+        it("asks which address to use when the Account has more than one verified e-mail", async () => {
+            const owner = await createAccount({}, "a-first@example.com");
+            await db.accountEmail.create({ data: { accountId: owner, address: "b-second@example.com", normalizedEmail: "b-second@example.com" } });
+            const teamId = await createTeam("Two Mail Team", owner, []);
+            expect(answer(await openCheckout(teamId, owner))).toEqual({ status: 409, body: { error: "receipt_email_required" } });
+            expect((await openCheckout(teamId, owner, { receiptEmail: "b-second@example.com" })).statusCode).toBe(200);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "b-second@example.com" }]);
+        });
+
+        it.each([{ name: "Join https://acme.example" }, { name: "HTTP://ACME" }])("sells seats to a Team named $name", async ({ name }) => {
+            const owner = await createAccount();
+            const teamId = await createTeam(name, owner, []);
+            await buy(teamId, owner);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ name: null }]);
+        });
+
+        it("asks an owner without a verified e-mail where receipts go until the Team has paid", async () => {
+            const owner = await createAccount({}, null);
+            const teamId = await createTeam("No Mail Team", owner, []);
+            expect(answer(await openCheckout(teamId, owner))).toEqual({ status: 409, body: { error: "receipt_email_required" } });
+            expect(polar.teamCustomers(teamId)).toEqual([]);
+            const invalid = await openCheckout(teamId, owner, { receiptEmail: "not an address" });
+            expect(invalid.statusCode).toBe(409);
+            expect(invalid.json()).toEqual({ error: "receipt_email_refused" });
+
+            expect((await openCheckout(teamId, owner, { receiptEmail: "billing@example.com" })).statusCode).toBe(200);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "billing@example.com" }]);
+            expect(await db.accountEmail.count({ where: { accountId: owner } })).toBe(0);
+
+            // Nothing is paid yet, so a wrong address can still be corrected.
+            expect(answer(await openCheckout(teamId, owner))).toEqual({ status: 409, body: { error: "receipt_email_required" } });
+            polar.state.customerRefused = true;
+            expect(answer(await openCheckout(teamId, owner, { receiptEmail: "refused@example.com" })))
+                .toEqual({ status: 409, body: { error: "receipt_email_refused" } });
+            polar.state.customerRefused = false;
+            await buy(teamId, owner, { receiptEmail: "right@example.com" });
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "right@example.com" }]);
+
+            // After the first payment nothing is asked or changed, also when buying again.
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            polar.reachPeriodEnd(teamId);
+            await deliver(teamId, "subscription.revoked");
+            expect((await openCheckout(teamId, owner, { receiptEmail: "other@example.com" })).statusCode).toBe(200);
+            expect((await openCheckout(teamId, owner)).statusCode).toBe(200);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "right@example.com" }]);
+        });
+
+        it("keeps the address one owner typed when another owner with a verified e-mail presses", async () => {
+            const [first, second] = [await createAccount({}, null), await createAccount({}, "second-owner@example.com")];
+            const teamId = await createTeam("Two Owner Team", first, []);
+            await db.teamMembership.create({ data: { teamId, accountId: second, role: "owner" } });
+            expect((await openCheckout(teamId, first, { receiptEmail: "typed@example.com" })).statusCode).toBe(200);
+
+            expect((await openCheckout(teamId, second)).statusCode).toBe(200);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "typed@example.com" }]);
+
+            expect((await openCheckout(teamId, second, { receiptEmail: "chosen@example.com" })).statusCode).toBe(200);
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "chosen@example.com" }]);
+        });
+
+        it("changes nothing and opens no checkout while the Team's orders can't be read", async () => {
+            const owner = await createAccount({}, null);
+            const teamId = await createTeam("Unreadable Orders Team", owner, []);
+            await openCheckout(teamId, owner, { receiptEmail: "typed@example.com" });
+            polar.state.ordersDown = true;
+            expect(answer(await openCheckout(teamId, owner, { receiptEmail: "other@example.com" })))
+                .toEqual({ status: 502, body: { error: "provider_unavailable" } });
+            expect(polar.teamCustomers(teamId)).toMatchObject([{ email: "typed@example.com" }]);
+            polar.state.ordersDown = false;
+        });
+
+        it("opens no checkout when Polar refuses the e-mail", async () => {
+            const owner = await createAccount();
+            const teamId = await createTeam("Refused Mail Team", owner, []);
+            polar.state.customerRefused = true;
+            expect(answer(await openCheckout(teamId, owner))).toEqual({ status: 409, body: { error: "receipt_email_refused" } });
+            expect(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 0, checkoutAvailable: true });
+            polar.state.customerRefused = false;
+            await buy(teamId, owner);
+        });
+
+        it("lets a new owner open the same billing page after the first one leaves", async () => {
+            const [first, second] = [await createAccount(), await createAccount()];
+            const teamId = await createTeam("Handed Over Team", first, []);
+            await buy(teamId, first);
+            await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: first } }, data: { accountId: second } });
+            const [customer] = polar.teamCustomers(teamId);
+            expect(answer(await post(`/v1/teams/${teamId}/billing/portal`, second))).toEqual({ status: 200, body: { url: `https://polar.sh/portal/${customer.id}` } });
+            expect((await post(`/v1/teams/${teamId}/billing/portal`, first)).statusCode).not.toBe(200);
+        });
     });
 
     it("keeps a Team's plan when its owner adds a person after choosing to end it", async () => {

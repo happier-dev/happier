@@ -6,6 +6,7 @@ import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TeamBillingCheckoutOpenedV1Sch
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -26,13 +27,29 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
         try {
             if (!checkoutId) {
                 const acceptCheckout = (result: { checkoutId?: string }) => setCheckoutId(result.checkoutId);
-                const result = await runTeamAction({
+                const open = (receiptEmail?: string) => runTeamAction({
                     actionId: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
                     scope: context.scope,
-                    input: { v: 1, teamId },
+                    input: { v: 1, teamId, ...(receiptEmail ? { receiptEmail } : {}) },
                     outputSchema: TeamBillingCheckoutOpenedV1Schema,
                     onApprovalSucceeded: acceptCheckout,
                 });
+                let result = await open();
+                // Until the Team has paid, the Home asks when the owner has no single verified e-mail or Polar refused it.
+                while (result.kind === 'failed'
+                    && (result.failure.code === 'receipt_email_required' || result.failure.code === 'receipt_email_refused')) {
+                    const refused = result.failure.code === 'receipt_email_refused';
+                    const receiptEmail = (await Modal.prompt(
+                        t('teams.seats.receiptEmailTitle'),
+                        [refused ? t('teams.seats.receiptEmailRefused') : null, t('teams.seats.receiptEmailHelp')].filter(Boolean).join(' '),
+                        { placeholder: t('teams.invitations.emailPlaceholder'), confirmText: t('common.continue'), inputType: 'email-address' },
+                    ))?.trim();
+                    if (!receiptEmail) {
+                        if (refused) setFailure(teamMutationFailureLabel(result.failure));
+                        return;
+                    }
+                    result = await open(receiptEmail);
+                }
                 if (result.kind === 'succeeded') acceptCheckout(result.value);
                 else setFailure(teamMutationFailureLabel(result.failure));
                 return;

@@ -64,6 +64,12 @@ export async function readAccountsWithVerifiedMailboxesInTx(tx: Tx, accountIds: 
     return withMailboxes;
 }
 
+/** The Account's verified address when it has exactly one; with several the person has to choose. */
+export async function readOnlyVerifiedMailboxInTx(tx: Tx, accountId: string): Promise<NormalizedVerifiedEmail | null> {
+    const evidence = await tx.accountEmail.findMany({ where: { accountId }, take: 2, select: { address: true, normalizedEmail: true } });
+    return evidence.length === 1 ? evidence[0] : null;
+}
+
 /** A verified address for Account-owned transactional notices. */
 export async function readAccountVerifiedMailboxInTx(tx: Tx, accountId: string): Promise<NormalizedVerifiedEmail | null> {
     const evidence = await tx.accountEmail.findFirst({ where: { accountId }, orderBy: { normalizedEmail: 'asc' },

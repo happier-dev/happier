@@ -175,15 +175,18 @@ export async function postBillingRefresh(request: ServerFetch = serverFetch, sig
     if (input?.checkoutId !== undefined) return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
 }
 
-async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
+async function postTeamBillingLink(pathTemplate: string, teamId: string, signal: AbortSignal | undefined, request: ServerFetch, receiptEmail?: string) {
     const path = pathTemplate.replace(':teamId', encodeURIComponent(teamId));
-    const response = await request(path, { method: 'POST', signal });
+    const response = await request(path, {
+        method: 'POST', signal,
+        ...(receiptEmail ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ receiptEmail }) } : {}),
+    });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return TeamBillingCheckoutV1Schema.parse(await response.json());
 }
 
-export function postTeamBillingCheckout(teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {
-    return postTeamBillingLink(TEAM_BILLING_CHECKOUT_PATH, teamId, signal, request);
+export function postTeamBillingCheckout(teamId: string, signal: AbortSignal | undefined, request: ServerFetch, receiptEmail?: string) {
+    return postTeamBillingLink(TEAM_BILLING_CHECKOUT_PATH, teamId, signal, request, receiptEmail);
 }
 
 export function postTeamBillingPortal(teamId: string, signal: AbortSignal | undefined, request: ServerFetch) {

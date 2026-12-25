@@ -100,6 +100,8 @@ const PolarCheckoutReceiptSchema = z.object({
     customer_id: z.nullish(z.string()),
     customer_email: z.nullish(z.string()),
 });
+/** Team customers have exactly one owner; its mailbox gets the receipts and signed-in billing links. */
+const PolarMemberSchema = z.object({ id: z.string(), customer_id: z.string(), email: z.nullish(z.string()), role: z.string() });
 const PolarPortalSchema = z.object({ customer_portal_url: z.url({ protocol: /^https$/ }) });
 const MissingCustomerSchema = z.object({
     detail: z.array(z.object({
@@ -214,6 +216,12 @@ export type PolarTeamClient = Readonly<{
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
     resumeSubscription(subscriptionId: string): Promise<void>;
+    /**
+     * The Team's own Polar customer, made once: a checkout by e-mail alone would fall to the payer's own customer.
+     * Until the Team's first payment a typed e-mail corrects it; afterwards nothing is asked or changed.
+     * A verified e-mail only makes a new customer, so another owner's press never takes over the receipts.
+     */
+    prepareTeamCustomer(input: Readonly<{ teamId: string; teamName: string; typedEmail: string | null; verifiedEmail: string | null }>): Promise<"ready" | "receipt_email_required" | "receipt_email_refused">;
     createTeamCheckout(input: Readonly<{ teamId: string; billingAccountId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string; checkoutId?: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
@@ -321,6 +329,9 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         return parsed.data.customer_portal_url;
     }
 
+    const listOrdersForTeam = async (teamId: string) =>
+        await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION);
+
     return {
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
@@ -334,7 +345,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                 : [['external_customer_id', customer.externalCustomerId] as const]),
             ['name', 'order.paid'], ['source', 'system'],
         ], PolarOrderPaidEventSchema, POLAR_API_VERSION),
-        listOrdersForTeam: async (teamId) => await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION),
+        listOrdersForTeam,
         async getCheckoutReceipt(checkoutId) {
             const parsed = PolarCheckoutReceiptSchema.safeParse(await request(`/v1/checkouts/${encodeURIComponent(checkoutId)}`, { version: POLAR_API_VERSION }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout receipt", null);
@@ -405,6 +416,49 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         },
         createCustomerSession,
         createTeamCustomerSession: teamId => createCustomerSession(teamCustomerId(teamId)),
+        async prepareTeamCustomer({ teamId, teamName, typedEmail, verifiedEmail }) {
+            const externalId = teamCustomerId(teamId);
+            const path = `/v1/customers/external/${encodeURIComponent(externalId)}`;
+            const exists = async () => {
+                try {
+                    await request(path, { version: POLAR_API_VERSION });
+                    return true;
+                } catch (error) {
+                    if (error instanceof PolarRequestError && error.status === 404) return false;
+                    throw error;
+                }
+            };
+            const known = await exists();
+            if (known && (await listOrdersForTeam(teamId)).some(order => order.paid)) return "ready";
+            const receiptEmail = typedEmail ?? verifiedEmail;
+            if (!receiptEmail) return "receipt_email_required";
+            if (known && !typedEmail) return "ready";
+            if (known) {
+                const owner = (await listAll(`${path}/members`, [], PolarMemberSchema, POLAR_API_VERSION)).find(member => member.role === "owner");
+                if (!owner) throw new PolarRequestError("Polar Team customer has no owner", null);
+                if (owner.email?.toLowerCase() === receiptEmail.toLowerCase()) return "ready";
+                try {
+                    await request(`/v1/customers/${encodeURIComponent(owner.customer_id)}/members/${encodeURIComponent(owner.id)}`,
+                        { version: POLAR_API_VERSION, method: "PATCH", body: { email: receiptEmail } });
+                    return "ready";
+                } catch (error) {
+                    if (error instanceof PolarRequestError && error.status === 422) return "receipt_email_refused";
+                    throw error;
+                }
+            }
+            try {
+                // Polar allows one individual customer per e-mail; a Team customer only names it as its owner's.
+                await request("/v1/customers/", { version: POLAR_API_VERSION, method: "POST",
+                    body: { type: "team", external_id: externalId,
+                        // Polar takes no web address as a name.
+                        ...(/https?:\/\//i.test(teamName) ? {} : { name: teamName }), owner: { email: receiptEmail } } });
+                return "ready";
+            } catch (error) {
+                if (!(error instanceof PolarRequestError) || error.status !== 422) throw error;
+                // Another press at the same moment made it; otherwise Polar did not take the e-mail.
+                return await exists() ? "ready" : "receipt_email_refused";
+            }
+        },
         async createTeamCheckout({ teamId, billingAccountId, productId, units, customerIp, affonsoReferral, discountId }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 version: POLAR_API_VERSION, method: "POST",

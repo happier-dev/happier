@@ -38,7 +38,7 @@ import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarRe
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_COPY_DELETE_PATH_V1, SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema, SessionRetentionCopyDeleteInputV1Schema, SessionRetentionCopyDeleteResultV1Schema } from '../../retention/sessionLeavingV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
-import { TeamBillingCheckoutOpenedV1Schema } from '../../teams/teamSeatsV1.js';
+import { TeamBillingCheckoutOpenedV1Schema, TeamBillingCheckoutOpenInputV1Schema } from '../../teams/teamSeatsV1.js';
 import { SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -293,9 +293,12 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     requiredAuthority: 'account_automation',
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['teams', 'billing', 'checkout'], visibility: 'canonical' }] },
-    inputSchema: TeamRefInputV1Schema,
+    inputSchema: TeamBillingCheckoutOpenInputV1Schema,
     outputSchema: TeamBillingCheckoutOpenedV1Schema,
-    inputHints: { description: 'Open the Team owner’s paid seats checkout in a connected browser or desktop app.', fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
+    inputHints: { description: 'Open the Team owner’s paid seats checkout in a connected browser or desktop app.', fields: [
+      { path: 'teamId', title: 'Team', widget: 'text', required: true },
+      { path: 'receiptEmail', title: 'Receipt email', description: 'Gets the receipts and can manage this Team’s billing. Needed before the first payment when the owner’s Account does not have exactly one verified email.', widget: 'text' },
+    ] },
   },
   // A read of the requester's own Account: the Home answers for the
   // authenticated requester, so every surface shares the one Home transport.

@@ -229,6 +229,42 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
+  it('asks an owner without a verified e-mail where receipts go, and asks again when Polar refuses the address', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
+    const checkoutPath = '/v1/teams/team-1/billing/checkout';
+    const url = 'https://checkout.example/team';
+    const prompt = vi.mocked(Modal.prompt).mockReset();
+    prompt.mockImplementationOnce(async () => {
+      harness.answer(serverId, `POST ${checkoutPath}`, { status: 409, body: { error: 'receipt_email_refused' } });
+      return 'nora@nowhere.example';
+    }).mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => {
+        harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+        return ' billing@acme.example ';
+      });
+    harness.answer(serverId, `POST ${checkoutPath}`, { status: 409, body: { error: 'receipt_email_required' } });
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    try {
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-checkout'));
+      await act(async () => { await screen.pressByTestIdAsync('team-seats-checkout'); });
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.seats.receiptEmailRefused'));
+      expect(prompt).toHaveBeenCalledTimes(2);
+      expect(prompt.mock.calls.map(call => String(call[1]).includes('teams.seats.receiptEmailHelp'))).toEqual([true, true]);
+      expect(open).not.toHaveBeenCalled();
+
+      await act(async () => { await screen.pressByTestIdAsync('team-seats-checkout'); });
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+      expect(harness.requestsFor(checkoutPath).at(-1)?.input).toEqual({ receiptEmail: 'billing@acme.example' });
+      expect(screen.getTextContent()).not.toContain('teams.seats.receiptEmailRefused');
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the exact Team checkout pending then reloads the seats after that order settles', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });

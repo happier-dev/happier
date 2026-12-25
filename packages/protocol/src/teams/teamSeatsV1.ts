@@ -6,6 +6,20 @@ import { z } from '../zodRuntimePolicy.js';
 export const TEAM_BILLING_CHECKOUT_PATH = '/v1/teams/:teamId/billing/checkout';
 export const TEAM_BILLING_PORTAL_PATH = '/v1/teams/:teamId/billing/portal';
 
+/** Owns the Team's customer at Polar: gets receipts and billing links. Asked before the first payment unless the owner's Account has exactly one verified e-mail. Never stored here. */
+export const TeamBillingCheckoutRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  receiptEmail: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(320))),
+}));
+export const TeamBillingCheckoutOpenInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamId: z.string().check(z.minLength(1)),
+  receiptEmail: TeamBillingCheckoutRequestV1Schema.shape.receiptEmail,
+}));
+/** The Team has not paid yet: the owner is asked for an e-mail, or Polar did not take the one given. */
+export const TeamBillingReceiptEmailErrorV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['receipt_email_required', 'receipt_email_refused']),
+}));
+
 export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.url().check(z.startsWith('https://')),
   checkoutId: z.optional(BillingCheckoutIdV1Schema),
@@ -55,7 +69,9 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     cancellationAvailable: z.boolean(),
     cancellationPending: z.boolean(),
     cancellationScheduled: z.boolean(),
-    /** When the period already paid for ends; an ended plan stays on until then. Absent when unknown. */
+    /**
+     * When the period already paid for ends; a cancelled plan stays on until then. In the past once
+     * the plan has ended. Absent when unknown. */
     periodEndsAt: z.optional(z.string().check(z.iso.datetime({ offset: true }))),
     /** The last bill was not paid; the plan ends unless the card is fixed. */
     paymentOverdue: z.optional(z.literal(true)),

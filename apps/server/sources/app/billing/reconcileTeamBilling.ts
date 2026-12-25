@@ -202,7 +202,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
 
 type TeamBillingReconcileInput = Readonly<{
     env: NodeJS.ProcessEnv;
-    polar: Omit<PolarTeamClient, "createTeamCheckout" | "createTeamCustomerSession" | "resumeSubscription"> & Partial<Pick<PolarClient, 'listSubscriptionsForRef' | keyof PolarReferralDiscountClient>>;
+    polar: Omit<PolarTeamClient, "prepareTeamCustomer" | "createTeamCheckout" | "createTeamCustomerSession" | "resumeSubscription"> & Partial<Pick<PolarClient, 'listSubscriptionsForRef' | keyof PolarReferralDiscountClient>>;
     revenueCat?: RevenueCatClient | null;
     membershipChanged?: boolean;
     paidCheckout?: PaidPolarCheckout;

@@ -100,6 +100,12 @@ Polar Checkout Links copy `reference_id` into checkout, order, and subscription 
 For hosted Team billing, set `teams.polarProductId` in `HAPPIER_PLANS__CONFIG` to
 the Polar monthly Team product. Set the product's `happier_kind` metadata to
 `team` and configure flat per-seat monthly unit pricing in Polar.
+In 0.3 development, each Team gets its own Polar customer of type `team`, made at its first checkout
+with the external ID `team:<teamId>`. The same email can therefore pay for a personal plan and for
+Teams. Give the access token the rights `customers:read`, `customers:write`, `members:read` and
+`members:write`. Without all four, Teams can't buy seats reliably: somebody who typed a billing
+email and left the checkout gets an error on the next try. In Polar's customer portal settings, turn off
+plan changes and seat number changes for customers. People change both in Happier.
 Happier Cloud's Team Free tier includes one workspace per owner with up to 3 people,
 including guests ($0). On a paid Team, each active owner, admin, or member occupies
 one $24/month seat (`freeSeats = 0` on the paid Team SKU). Guests do not occupy paid
