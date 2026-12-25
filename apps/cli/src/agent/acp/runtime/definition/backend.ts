@@ -5,6 +5,8 @@ import { createAcpBackend } from '@/agent/acp/createAcpBackend';
 import type { AcpPermissionHandler } from '@/agent/acp/permissions/acpPermissionHandler';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
 
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { readApprovalLevelModeIds } from '@/agent/acp/runtime/publicSession/permissionMode';
 import type { AcpRuntimeDefinition } from './_types';
 import { resolveAcpAuthMethodId } from './auth';
 import { mergeDefinedStringEnv, resolveAcpRuntimeLaunch } from './launch';
@@ -68,6 +70,8 @@ export function createAcpBackendFromDefinition(params: Readonly<{
         ? { modelConfigOptionId: params.definition.modelConfigOptionId }
         : {}),
       ...(authMethodId ? { authMethodId } : {}),
+      approvalLevelModeIds: readApprovalLevelModeIds(
+        getAgentSessionModeDescriptor(params.definition.backendId), params.definition.permissionModeMapping),
     }));
   };
 

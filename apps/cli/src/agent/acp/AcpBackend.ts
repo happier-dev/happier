@@ -394,6 +394,8 @@ export interface AcpBackendOptions {
   configuredOmittedSessionModeId?: string;
   /** Additional mode ids that only the admitted permission control can select. */
   permissionSessionModeIds?: readonly string[];
+  /** Advertised modes that only decide about asking; the permission mode sets them, so they are not offered. */
+  approvalLevelModeIds?: readonly string[];
 
   /** Native ingress receipt, before transcript projection; the Session host owns liveness. */
 
@@ -576,6 +578,10 @@ export class AcpBackend implements CatalogAcpBackend {
 
   getSessionWorkflowModeState(): SessionModeState | null {
     const state = this.sessionModeState;
+    const { approvalLevelModeIds } = this.options;
+    if (state && approvalLevelModeIds?.length) {
+      return { ...state, availableModes: state.availableModes.filter(mode => !approvalLevelModeIds.includes(mode.id)) };
+    }
     const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
     if (!state || !workflowIds || !this.options.permissionSessionModeIds) return state;
     return { ...state, availableModes: state.availableModes.filter(mode => workflowIds.includes(mode.id)) };

@@ -15,9 +15,11 @@ function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): strin
   return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-${itemId}`;
 }
 
-const GOOSE_PERMISSION_MODE_MAPPING = Object.freeze({
-  default: null,
+// Goose opens in `auto`, which runs every action, unless the person set another mode.
+export const GOOSE_PERMISSION_MODE_MAPPING = Object.freeze({
+  default: 'approve',
   'read-only': 'approve',
+  plan: 'approve',
   'safe-yolo': 'smart_approve',
   yolo: 'auto',
 });
@@ -37,12 +39,14 @@ export function resolveAcpRegistryRuntimeV1(definition: AcpBackendDefinitionV1):
     || provenance.format !== source.format || provenance.itemId !== 'goose' || provenance.ref.kind !== 'version'
     || definition.id !== deriveAcpRegistryDefinitionId(source.url, provenance.itemId)) return { definition };
 
+  // An installed definition keeps the mapping of its day, where Default was null.
+  const chosen = Object.fromEntries(Object.entries(definition.runtime?.permissionModeMapping ?? {}).filter(([, mode]) => mode !== null));
   return {
     registryRuntime: 'goose',
     definition: {
       ...definition,
       capabilities: { ...definition.capabilities, supportsLoadSession: true },
-      runtime: { ...definition.runtime, permissionModeMapping: definition.runtime?.permissionModeMapping ?? GOOSE_PERMISSION_MODE_MAPPING },
+      runtime: { ...definition.runtime, permissionModeMapping: { ...GOOSE_PERMISSION_MODE_MAPPING, ...chosen } },
     },
   };
 }

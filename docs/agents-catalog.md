@@ -314,7 +314,10 @@ A descriptor may supply `agentModeIds` to identify the native modes that carry
 Agent behavior. The shared resolver returns an empty Agent mode for other
 native IDs when the list is supplied. Antigravity declares `plan`; its approval
 levels continue through its permission mapping. A descriptor without the list
-keeps its native mode IDs. `modePermissionModes` names, for a mode that also
+keeps its native mode IDs, except those its permission mapping sets: without
+`agentModeIds` or `modePermissionModes`, every mode the mapping names (other than
+its `plan` entry) is a level of asking. It isn't offered beside the permission mode, and
+a saved or requested one counts as no Agent mode. `modePermissionModes` names, for a mode that also
 approves actions, the strictest permission mode in which it counts. The same
 resolver (`resolveSessionAgentModeId`) then returns no Agent mode under a
 stricter one, so the App doesn't offer it and the runner applies the permission

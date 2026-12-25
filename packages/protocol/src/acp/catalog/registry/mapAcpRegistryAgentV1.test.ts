@@ -4,7 +4,7 @@ import { ACP_REGISTRY_V1_FIXTURE, ACP_REGISTRY_BINARY_ENV_FIXTURE } from '../../
 import type { RegistryHttpV1 } from '../../../registries/formats/registryFormatAdapterV1.js';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '../../../registries/registrySourcesV1.js';
 import { AcpBackendDefinitionV1Schema } from '../settingsV1.js';
-import { mapAcpRegistryAgentToDefinitionV1 } from './mapAcpRegistryAgentV1.js';
+import { mapAcpRegistryAgentToDefinitionV1, resolveAcpRegistryRuntimeV1 } from './mapAcpRegistryAgentV1.js';
 import { resolveAcpPlatformFitV1 } from './acpPlatformFitV1.js';
 
 async function agent(id: string) {
@@ -20,11 +20,19 @@ describe('registry Agent mapping', () => {
     const input = await agent('goose');
     expect(mapAcpRegistryAgentToDefinitionV1(input)).toMatchObject({ ok: true, definition: {
       capabilities: { supportsLoadSession: true },
-      runtime: { permissionModeMapping: { default: null, 'read-only': 'approve', 'safe-yolo': 'smart_approve', yolo: 'auto' } },
+      runtime: { permissionModeMapping: { default: 'approve', 'read-only': 'approve', plan: 'approve', 'safe-yolo': 'smart_approve', yolo: 'auto' } },
     } });
     expect(mapAcpRegistryAgentToDefinitionV1({ ...input, provenance: {
       ...input.provenance, sourceId: 'registry:custom', sourceUrl: 'https://example.com/registry.json',
     } })).toMatchObject({ ok: true, definition: { capabilities: { supportsLoadSession: false } } });
+  });
+
+  it('asks under Default for a Goose installed when Default left its own mode, and keeps a chosen one', async () => {
+    const installed = mapAcpRegistryAgentToDefinitionV1(await agent('goose'));
+    if (!installed.ok) throw new Error('Missing definition');
+    const permissionModeMapping = { default: null, 'read-only': 'approve', 'safe-yolo': 'approve', yolo: 'auto' };
+    expect(resolveAcpRegistryRuntimeV1({ ...installed.definition, runtime: { permissionModeMapping } }).definition.runtime?.permissionModeMapping)
+      .toEqual({ default: 'approve', 'read-only': 'approve', plan: 'approve', 'safe-yolo': 'approve', yolo: 'auto' });
   });
 
   it('maps real producer output into strict definitions with optional digests, paths, env and pinned launches', async () => {

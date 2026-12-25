@@ -5698,11 +5698,11 @@ describe('createPublicAcpSession', () => {
         });
         await expectProviderMode('ask');
 
-        configuration = { ...configuration, mode: { value: 'bypass', updatedAtMs: 40 } };
+        configuration = { ...configuration, mode: { value: 'review', updatedAtMs: 40 } };
         await expect(session.updateConfiguration?.(configuration)).resolves.toEqual({
           status: 'applied', changed: ['mode'],
         });
-        await expectProviderMode('bypass');
+        await expectProviderMode('review');
 
         configuration = {
           ...configuration,
@@ -5712,13 +5712,13 @@ describe('createPublicAcpSession', () => {
         await expect(session.updateConfiguration?.(configuration)).resolves.toEqual({
           status: 'applied', changed: ['permissionIntent'],
         });
-        await expectProviderMode('bypass');
+        await expectProviderMode('review');
 
         configuration = { ...configuration, mode: { value: null, updatedAtMs: 60 } };
         await expect(session.updateConfiguration?.(configuration)).resolves.toEqual({
           status: 'applied', changed: ['mode'],
         });
-        await expectProviderMode('bypass');
+        await expectProviderMode('review');
 
         configuration = {
           ...configuration,

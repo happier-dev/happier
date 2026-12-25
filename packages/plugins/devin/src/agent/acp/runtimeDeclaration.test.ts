@@ -16,9 +16,9 @@ describe('Devin declarative ACP runtime', () => {
     });
   });
 
-  it('maps explicit Happier permissions and leaves Devin default configuration untouched', () => {
+  it('maps every Happier permission to a Devin mode, Default only when Devin offers its asking one', () => {
     expect(DEVIN_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping).toEqual({
-      default: null,
+      default: ['ask'],
       'read-only': 'ask',
       'safe-yolo': 'smart',
       yolo: 'bypass',

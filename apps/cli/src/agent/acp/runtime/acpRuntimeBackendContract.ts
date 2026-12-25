@@ -63,6 +63,7 @@ export type AcpProbeBackend = Readonly<
     Pick<CatalogAcpBackend, 'dispose' | 'startSession'> & Partial<{
         getSessionModelState: () => { availableModels?: unknown } | null;
         getSessionModeState: () => { availableModes?: unknown } | null;
+        getSessionWorkflowModeState: () => { availableModes?: unknown } | null;
         getSessionConfigOptionsState: () => unknown;
         getSessionModelConfigOptionId: () => string | null;
         setSessionConfigOption: (sessionId: SessionId, configId: string, value: string) => Promise<unknown>;

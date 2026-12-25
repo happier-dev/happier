@@ -115,8 +115,9 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
         ...(option.groups ? { groups: [] } : {}),
       });
     }
-    if (params.readOnlyPermissionModeConfigOptionId !== undefined) {
-      publishedOptions = publishedOptions.map(option => option.id !== params.readOnlyPermissionModeConfigOptionId ? option : {
+    const readOnlyPermissionModeConfigOptionId = params.readPermissionModeConfigOptionId?.();
+    if (readOnlyPermissionModeConfigOptionId !== undefined) {
+      publishedOptions = publishedOptions.map(option => option.id !== readOnlyPermissionModeConfigOptionId ? option : {
         ...option, category: VENDOR_PERMISSION_MODE_CONFIG_CATEGORY,
       });
     }

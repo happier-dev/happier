@@ -24,6 +24,7 @@ export function createAcpRuntimeDefinition(
     ...(init.auth ? { auth: init.auth } : {}),
     ...(typeof init.fsEnabled === 'boolean' ? { fsEnabled: init.fsEnabled } : {}),
     ...(init.transportLifecycle ? { transportLifecycle: init.transportLifecycle } : {}),
+    ...(init.permissionModeMapping ? { permissionModeMapping: init.permissionModeMapping } : {}),
     ...(init.permissionModeArgv ? { permissionModeArgv: init.permissionModeArgv } : {}),
     ...(init.sessionIdHeaderName ? { sessionIdHeaderName: init.sessionIdHeaderName } : {}),
     ...(init.toolNameInference ? { toolNameInference: Object.freeze({ ...init.toolNameInference }) } : {}),

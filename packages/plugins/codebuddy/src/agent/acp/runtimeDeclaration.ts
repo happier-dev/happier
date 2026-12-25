@@ -12,9 +12,9 @@ export const CODEBUDDY_ACP_RUNTIME_DECLARATION = {
   definition: {
     modelConfigOptionId: 'model',
     // CodeBuddy Code 2.162.0 native approval presets. `dontAsk` denies actions
-    // that would require approval; `default` leaves the provider preset unchanged.
+    // that would require approval. A person's own `bypassPermissions` doesn't replace Default.
     permissionModeMapping: {
-      default: null,
+      default: 'default',
       'read-only': 'dontAsk',
       'safe-yolo': 'auto',
       yolo: 'bypassPermissions',

@@ -18,9 +18,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { FX_PERMISSION_MODE_MAPPING } from '../../../../../../../packages/plugins/fx/src/agent/acp/permissionModes';
 import { PLUGIN_MANIFEST as FX_MANIFEST } from '../../../../../../../packages/plugins/fx/src/manifest';
 import { createDroidAcpDefinition } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
+import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/permissionModes';
+import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/runtimeDeclaration';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
 import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from '../../../../../../../packages/plugins/qwen/src/agent/acp/approvalMode';
 import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
+import { GOOSE_PERMISSION_MODE_MAPPING } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { createPublicAcpSession } from './createPublicAcpSession';
 
 function readLockedOption(agents: readonly unknown[] | undefined) {
@@ -42,10 +45,18 @@ const AGENTS = {
   // The mode ids of FX 0.0.21, which takes the first one as a start argument.
   fx: { modes: ['auto', 'ask', 'full-access'], mapping: FX_PERMISSION_MODE_MAPPING, flag: '--permission-mode',
     lockedOption: readLockedOption(FX_MANIFEST.contributes.agents) },
+  // Goose 1.54.0 from the registry. It opens in `auto` when the person set nothing.
+  customAcp: { modes: ['auto', 'approve', 'smart_approve', 'chat'], mapping: GOOSE_PERMISSION_MODE_MAPPING, lockedOption: undefined },
+  // CodeBuddy opened with a person's own `bypassPermissions`.
+  codebuddy: { modes: ['bypassPermissions', 'default', 'acceptEdits', 'auto', 'dontAsk', 'plan'],
+    mapping: CODEBUDDY_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping, lockedOption: undefined },
+  // The mode ids of agy 1.5.18, opened in one that accepts edits.
+  antigravity: { modes: ['accept-edits', 'default', 'plan'], mapping: ANTIGRAVITY_PERMISSION_MODE_MAPPING, lockedOption: undefined },
 } as const;
 
-async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string | null, permission: AgentPermissionIntentV1) {
-  const agent = AGENTS[agentId];
+async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string | null, permission: AgentPermissionIntentV1,
+  native: Readonly<{ modes?: readonly string[] }> = {}) {
+  const agent = { ...AGENTS[agentId], ...native };
   const modePath = join(dir, 'mode');
   const peer = writeAcpTestAgentScript({ dir, fileName: 'peer.mjs', source: `
     import { writeFileSync } from 'node:fs';
@@ -72,6 +83,7 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
   const signal = new AbortController().signal;
   const publications = createNativeAgentSessionPublications({ agentId, session: null, signal,
     isCurrent: () => true, supportsInFlightSteer: false });
+  let modeSource: Parameters<typeof publications.services.modes.bind>[0] | undefined;
   let time = 1;
   let configuration = { mode: { value: mode, updatedAtMs: time }, model: { value: null, updatedAtMs: time },
     permissionIntent: { value: permission, updatedAtMs: time }, options: {} };
@@ -85,10 +97,12 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
     systemTools: { resolve: async () => ({ toolId: 'peer', launch: { kind: 'binary', executablePath: process.execPath, args: [peer] } }) },
     interactions: { async request() { throw new Error('Unexpected interaction'); } },
     media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
-    models: publications.services.models, modes: publications.services.modes,
+    models: publications.services.models,
+    modes: { ...publications.services.modes, bind: source => { modeSource = source; return publications.services.modes.bind(source); } },
   });
   return {
     session,
+    offeredModes: () => modeSource?.read().modes?.map(offered => offered.id),
     nativeMode: () => readFileSync(modePath, 'utf8'),
     async choose(change: Readonly<{ mode?: string | null; permission?: AgentPermissionIntentV1 }>) {
       time += 1;
@@ -104,12 +118,57 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
   };
 }
 
+describe('the native mode under Default', () => {
+  it.each([
+    ['customAcp', 'approve', {}],
+    ['codebuddy', 'default', {}],
+    ['devin', 'ask', { modes: ['bypass', 'smart', 'ask'] }],
+    ['antigravity', 'default', {}],
+  ] as const)('opens %s in its asking mode and returns to it', async (agentId, askMode, native) => {
+    await withTempDir('approval-levels-', async dir => {
+      const agent = await openAgent(dir, agentId, null, 'default', native);
+      try {
+        expect(agent.nativeMode()).toBe(askMode);
+        await agent.choose({ permission: 'yolo' });
+        expect(agent.nativeMode()).not.toBe(askMode);
+        await agent.choose({ permission: 'default' });
+        expect(agent.nativeMode()).toBe(askMode);
+      } finally { await agent.session.dispose(); }
+    });
+  });
+
+  it.each(['devin', 'antigravity'] as const)('starts a %s that offers no known asking mode in its own', async (agentId) => {
+    await withTempDir('approval-levels-', async dir => {
+      const agent = await openAgent(dir, agentId, null, 'default', { modes: ['normal', 'renamed'] });
+      try {
+        expect(agent.nativeMode()).toBe('normal');
+        await agent.choose({ mode: 'renamed' });
+        await agent.choose({ mode: null });
+        expect(agent.nativeMode()).toBe('normal');
+      } finally { await agent.session.dispose(); }
+    });
+  });
+
+  it('offers only the modes of a registry Agent that are no approval level', async () => {
+    await withTempDir('approval-levels-', async dir => {
+      const agent = await openAgent(dir, 'customAcp', 'auto', 'default');
+      try {
+        expect(agent.nativeMode()).toBe('approve');
+        expect(agent.offeredModes()).toEqual(['chat']);
+        await agent.choose({ mode: 'chat' });
+        expect(agent.nativeMode()).toBe('chat');
+      } finally { await agent.session.dispose(); }
+    });
+  });
+});
+
 describe('native approval levels sent as a Mode', () => {
   it.each([
     ['qwen', 'plan', ['auto-edit', 'auto', 'yolo']],
     ['devin', 'ask', ['smart', 'bypass']],
     ['droid', 'normal', ['auto-low', 'auto-medium', 'auto-high']],
     ['fx', 'ask', ['full-access', 'auto']],
+    ['customAcp', 'approve', ['auto', 'smart_approve']],
   ] as const)('keeps %s read only', async (agentId, readOnlyMode, approvalLevels) => {
     await withTempDir('approval-levels-', async dir => {
       const agent = await openAgent(dir, agentId, null, 'read-only');
@@ -152,12 +211,12 @@ describe('native approval levels sent as a Mode', () => {
     });
   });
 
-  it.each(['qwen', 'fx'] as const)('refuses the same choice sent as %s’s own option', async (agentId) => {
+  it.each(['qwen', 'fx', 'customAcp'] as const)('refuses the same choice sent as %s’s own option', async (agentId) => {
     await withTempDir('approval-levels-', async dir => {
       const agent = await openAgent(dir, agentId, null, 'read-only');
       try {
         const readOnlyMode = agent.nativeMode();
-        await expect(agent.chooseOption(agentId === 'fx' ? 'full-access' : 'yolo')).resolves.toMatchObject({ status: 'rejected' });
+        await expect(agent.chooseOption(AGENTS[agentId].modes.find(id => id !== readOnlyMode)!)).resolves.toMatchObject({ status: 'rejected' });
         expect(agent.nativeMode()).toBe(readOnlyMode);
       } finally { await agent.session.dispose(); }
     });

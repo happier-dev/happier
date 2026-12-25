@@ -5230,7 +5230,7 @@ decisions run that way. `projectNativeAgentProviderBindingConfiguration` gives
 the Agent `read-only` there, at the open and at every later change, so it asks and
 the host refuses; a Run is recorded as `read_only`. What an Agent does without
 asking in Read only stays open, such as FX's page fetches,
-and Goose's own `auto` mode still wins when a person picks it. Kilo and Auggie
+and a tool the person set to always allow in Goose. Kilo and Auggie
 deny every tool by name.
 Pi never asks the host, so it refuses every exclusive list. OpenCode over ACP refuses a nonempty
 one. All use that code; `AGENT_STARTUP_FAILURE_PREVIEWS` holds its sentence, and the one for a

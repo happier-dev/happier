@@ -58,7 +58,7 @@ describe('Devin plugin manifest', () => {
                 policy: 'drop',
                 nativeSessionConfig: { directory: 'devin', fileName: 'mcp_config.json' },
               },
-              permissionModeMapping: { default: null, 'safe-yolo': 'smart' },
+              permissionModeMapping: { default: ['ask'], 'safe-yolo': 'smart' },
             },
           },
           capabilities: {

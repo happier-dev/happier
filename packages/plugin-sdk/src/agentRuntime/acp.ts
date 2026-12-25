@@ -387,7 +387,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   nativeChildActivity?: NonNullable<PluginAgentAcpDefinitionV2['nativeChildActivity']>;
   /** Forward explicit unlisted choices for native acceptance/refusal; inherited choices still use the advertised catalog. */
   allowExplicitUnlistedModels?: boolean;
-  /** Ordered candidates require an advertised Session mode; no match refuses configuration. */
+  /** Ordered candidates require an advertised Session mode; no match refuses configuration, except that `default` keeps the Agent's own mode. */
   permissionModeMapping?: Readonly<Partial<Record<
     AgentPermissionIntent,
     string | readonly string[] | null

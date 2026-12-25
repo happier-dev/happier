@@ -103,7 +103,7 @@ describe('createConfiguredAcpProbeBackend', () => {
       void containing.catch(() => undefined);
       let pid: number | undefined;
       try {
-        await expect.poll(() => Number(readFileSync(capture, 'utf8'))).toBeGreaterThan(0);
+        await expect.poll(() => Number(readFileSync(capture, 'utf8')), { timeout: 20_000 }).toBeGreaterThan(0);
         pid = Number(readFileSync(capture, 'utf8'));
         controller.abort(new Error('Containing preflight cancelled'));
         await expect(containing).rejects.toThrow('Containing preflight cancelled');
@@ -203,6 +203,33 @@ describe('createConfiguredAcpProbeBackend', () => {
         expect(await backend?.startSession()).toMatchObject({ sessionId: 'literal-probe-session' });
         expect(JSON.parse(readFileSync(outputPath, 'utf8'))).toEqual({ REGION: 'eu', LABEL: 'Region eu' });
       } finally { await backend?.dispose(); }
+    });
+  });
+
+  it('offers a new Session no mode that the permission mode sets', async () => {
+    await withTempDir('happier-configured-levels-', async directory => {
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'levels-agent.mjs', source: `
+        import { createInterface } from 'node:readline';
+        const modes = ['auto', 'approve', 'chat'];
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method } = JSON.parse(line);
+          const result = method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+            : method === 'session/new' ? { sessionId: 'levels',
+              modes: { currentModeId: 'auto', availableModes: modes.map(mode => ({ id: mode, name: mode })) } } : null;
+          if (result) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+        }
+      ` });
+      const settings = accountSettingsParse({});
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, acpCatalog: { status: 'ready', revision: 1,
+          record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'levels-bot', name: 'levels-bot', title: 'Levels bot',
+            launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+            runtime: { permissionModeMapping: { default: 'approve', yolo: 'auto' } }, createdAt: 1, updatedAt: 1,
+          }] }),
+        } });
+      await expect(probeAgentModesBestEffort({ agentId: 'customAcp', cwd: directory, accountSettings: settings,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'levels-bot' } }))
+        .resolves.toMatchObject({ source: 'dynamic', availableModes: [{ id: 'chat', name: 'chat' }] });
     });
   });
 

@@ -164,10 +164,10 @@ export async function probeModesFromAcpBackend(params: {
 
   await startAcpProbeSession(params);
 
-  return normalizeAcpModesSnapshot(
-    backend.getSessionModeState?.()?.availableModes,
-    backend.getSessionConfigOptionsState?.(),
-  );
+  const advertised = backend.getSessionModeState?.()?.availableModes;
+  const offered = normalizeDynamicModes(backend.getSessionWorkflowModeState?.()?.availableModes ?? advertised);
+  // The option that mirrors the modes stands in only for an Agent that advertises none.
+  return offered ?? (normalizeDynamicModes(advertised) ? null : normalizeModesFromConfigOptions(backend.getSessionConfigOptionsState?.()));
 }
 
 export async function probeAgentModesBestEffort(params: {

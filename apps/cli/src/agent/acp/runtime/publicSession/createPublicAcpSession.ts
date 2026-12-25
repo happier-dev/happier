@@ -121,7 +121,7 @@ import {
 
 import { createPublicAcpDiagnostic as diagnostic } from './diagnostic';
 import { createPublicAcpPermissionHandler } from './createPublicAcpPermissionHandler';
-import { resolvePermissionMode } from './permissionMode';
+import { readApprovalLevelModeIds, resolvePermissionMode } from './permissionMode';
 import { importToolSidechain } from './importToolSidechain';
 import { buildAcpPromptContentBlocks } from './buildAcpPromptContentBlocks';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
@@ -1741,6 +1741,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const authSelector = readAuthSelector(options);
   const parameterizedModelPicker = readParameterizedModelPicker(options);
   const permissionMapping = options.definition?.permissionModeMapping;
+  const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
+  const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
+  const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
+    const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
+    return modeId !== null && approvalLevelModeIds.includes(modeId) ? null : modeId;
+  };
   const workflowDefaultMode = options.resolveSessionModeIds
     ? options.initialSessionModeId
     : options.sessionModesWhenOmitted?.buildModeId;
@@ -1979,6 +1985,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     sessionModesWhenOmitted: options.sessionModesWhenOmitted,
     configuredOmittedSessionModeId: initialConfiguration?.mode.value ?? undefined,
     permissionSessionModeIds,
+    ...(permissionSessionModeIds ? {} : { approvalLevelModeIds }),
     agentName: dependencies.agentId,
     cwd: launch.kind === 'stdio' ? launch.cwd ?? request.cwd : request.cwd,
     ...(launch.kind === 'stdio'
@@ -2341,11 +2348,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     onPublishedTerminalToolResult: observePublishedTerminalToolResult,
   };
   backend = createAcpBackend(backendOptions);
-  const { readOnlyPermissionModeConfigOptionId } = dependencies;
+  // Without a declared one, the option that mirrors the native mode is a second way to the same approval levels.
+  const readPermissionModeConfigOptionId = () => dependencies.readOnlyPermissionModeConfigOptionId
+    ?? (approvalLevelModeIds.length > 0 && !permissionSessionModeIds
+      ? backend.getSessionConfigOptionsState()?.find(option => option.category === 'mode')?.id : undefined);
   const catalogs = createPublicAcpSessionCatalogs({
     backend, models: dependencies.models, modes: dependencies.modes,
     modelConfigOptionId: options.definition?.modelConfigOptionId,
-    readOnlyPermissionModeConfigOptionId,
+    readPermissionModeConfigOptionId,
     catalogConfidence: options.definition?.models?.catalogConfidence,
     publish,
   });
@@ -2491,7 +2501,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const changedOptions = Object.entries(update.options).filter(([id, value]) => (
       configurationFieldChanged(previous?.options[id], value)
     ));
-    if (!applyOptions?.initial && changedOptions.some(([id]) => id === readOnlyPermissionModeConfigOptionId)) {
+    if (!applyOptions?.initial && changedOptions.some(([id]) => id === readPermissionModeConfigOptionId())) {
       return { status: 'rejected', diagnostic: diagnostic('acp_config_option_read_only') };
     }
 
@@ -2500,11 +2510,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? readToolListRefusal(request.configuration, nextConfiguration.permissionIntent.value, permissionMapping) : null;
     if (toolListRefusal) return { status: 'rejected', diagnostic: diagnostic(toolListRefusal.code, toolListRefusal.message) };
     // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
-    const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
-    const previousAgentModeId = resolveSessionAgentModeId(modeDescriptor, previous?.mode.value, previous?.permissionIntent.value);
-    const agentModeId = resolveSessionAgentModeId(
-      modeDescriptor, nextConfiguration.mode.value, nextConfiguration.permissionIntent.value,
-    );
+    const previousAgentModeId = readAgentModeId(previous);
+    const agentModeId = readAgentModeId(nextConfiguration);
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
         status: 'unsupported',
@@ -2550,9 +2557,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // Native overrides own the ACP mode until cleared. A null mapping leaves the Agent its own
         // policy: the mode it opened with. An Agent that reported none keeps the mode it is in.
         const permissionIntent = nextConfiguration.permissionIntent.value;
-        const selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
+        let selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
         const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, backend.getSessionModeState());
-        if (Array.isArray(selection) && mappedMode === undefined) {
+        if (Array.isArray(selection) && mappedMode === undefined && (permissionIntent ?? 'default') === 'default') {
+          logger.infoFile(`[${dependencies.agentId}] The Agent offers no known asking mode; Default leaves it in its own`);
+          selection = null;
+        } else if (Array.isArray(selection) && mappedMode === undefined) {
           return {
             status: 'unsupported',
             diagnostic: diagnostic('acp_permission_intent_unsupported',
@@ -2574,8 +2584,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
       // Old selections must never overwrite the native policy when opening a retained Session.
+      const lockedOptionId = readPermissionModeConfigOptionId();
       const requestedOptions = changedOptions.filter(([id, value]) => (
-        id !== readOnlyPermissionModeConfigOptionId && value.value !== null
+        id !== lockedOptionId && value.value !== null
       ));
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));

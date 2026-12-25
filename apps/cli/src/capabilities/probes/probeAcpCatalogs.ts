@@ -239,7 +239,7 @@ export async function probeAcpSessionControlsFromBackend(params: Readonly<{
     // The backend remains the authority. A lost previously observed model state
     // after an accepted setter is a withdrawal, not an unobserved catalog.
     models: params.backend.getSessionModelState?.()?.availableModels ?? (applied && modelCatalogObserved ? [] : null),
-    modes: params.backend.getSessionModeState?.()?.availableModes ?? null,
+    modes: (params.backend.getSessionWorkflowModeState?.() ?? params.backend.getSessionModeState?.())?.availableModes ?? null,
     configOptions,
     ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
     ...(refreshError ? { refreshError } : {}),

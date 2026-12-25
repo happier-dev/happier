@@ -49,7 +49,8 @@ commands to its own service, so don't put the key into one.
 Happier permission modes select CodeBuddy's native approval preset. Happier
 separately enforces permissions for host-mediated tools:
 
-- **Default** keeps your CodeBuddy permission settings.
+- **Default** uses `default`: CodeBuddy asks before it acts, even if your own
+  settings open it in another mode. Rules you set in CodeBuddy still count.
 - **Read Only Mode** uses `dontAsk`: safe actions and anything you pre-approved
   in CodeBuddy's permission settings run, and everything that would need
   approval is denied without a prompt.
@@ -59,9 +60,8 @@ separately enforces permissions for host-mediated tools:
 - **Plan Mode** uses `plan`.
 
 **Mode** offers **Build** and **Plan**. Choose **Build** to leave Plan and use
-the current permission setting again. Going back to **Default** permissions
-returns CodeBuddy to the approval mode it started with. Host-mediated tool
-permissions still apply. See [Session modes](/sessions/session-modes).
+the current permission setting again. Host-mediated tool permissions still
+apply. See [Session modes](/sessions/session-modes).
 
 CodeBuddy does not advertise ACP session listing, so Happier resumes sessions it
 started but cannot browse sessions created directly in the CodeBuddy terminal.

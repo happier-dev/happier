@@ -35,7 +35,7 @@ describe('CodeBuddy plugin', () => {
     expect(CODEBUDDY_ACP_RUNTIME_DECLARATION).toMatchObject({
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'codebuddy-cli' }, args: ['--acp'] },
       definition: { modelConfigOptionId: 'model',
-        permissionModeMapping: { default: null, 'read-only': 'dontAsk', 'safe-yolo': 'auto', yolo: 'bypassPermissions', plan: 'plan' },
+        permissionModeMapping: { default: 'default', 'read-only': 'dontAsk', 'safe-yolo': 'auto', yolo: 'bypassPermissions', plan: 'plan' },
         mcp: { policy: 'pass_through' } },
     });
     expect(agent).not.toHaveProperty('factory');
