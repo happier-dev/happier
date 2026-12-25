@@ -725,6 +725,21 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
       }
+      if (request.resume === true) {
+        // The Session's process ended with the Run, or the Session was stopped. Resume starts it, as a message does.
+        const resumed = await resumeInactiveSessionTransport({
+          transport,
+          localId: `execution.run.ensure:${randomUUID()}`,
+          effectActionId: 'execution.run.start',
+          ...(opts?.authority ? { executionAuthority: opts.authority } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          waitForReady: true,
+        });
+        if (!resumed.ok) {
+          return { ok: false, code: resumed.code, message: resumed.message,
+            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
+        }
+      }
       const { ensureExecutionRun } = await import("@/session/services/executionRuns");
       return await ensureExecutionRun({
         ...transport,
