@@ -1,5 +1,5 @@
 import React from 'react';
-import { View } from 'react-native';
+import { View, type TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
@@ -11,7 +11,8 @@ import {
 } from '@/components/sessions/runs/ExecutionRunResultLayout';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
-import { StructuredFindText, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { StructuredFindText, useStructuredFindState, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
 import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -22,15 +23,16 @@ function buildPlanOutputContent(payload: PlanOutputV1, options: Readonly<{
     presentation?: ExecutionRunResultPresentation;
 }>) {
     const block = (id: string, text: string) => ({ id: `structured-plan-${id}`, text });
+    const prose = (id: string, text: string) => ({ ...block(id, text), format: 'markdown' as const });
     const risks = payload.risks ?? [];
     const milestones = payload.milestones ?? [];
     return {
         header: options.presentation === 'page' ? null : block('header', t('session.planOutput.title')),
-        summary: block('summary', payload.summary),
+        summary: prose('summary', payload.summary),
         sections: (payload.sections ?? []).slice(0, 10).map((section, sectionIndex) => ({
             key: section.title,
             title: block(`section:${sectionIndex}:title`, section.title),
-            items: section.items.slice(0, 12).map((text, index) => block(`section:${sectionIndex}:item:${index}`, text)),
+            items: section.items.slice(0, 12).map((text, index) => prose(`section:${sectionIndex}:item:${index}`, text)),
         })),
         recommendedBackend: payload.recommendedBackendId ? {
             label: block('recommendedBackend:label', t('session.planOutput.recommendedBackend')),
@@ -38,18 +40,18 @@ function buildPlanOutputContent(payload: PlanOutputV1, options: Readonly<{
         } : null,
         risks: risks.length > 0 ? {
             label: block('risks:label', t('session.planOutput.risks')),
-            items: risks.slice(0, 12).map((text, index) => block(`risk:${index}`, text)),
+            items: risks.slice(0, 12).map((text, index) => prose(`risk:${index}`, text)),
         } : null,
         milestones: milestones.length > 0 ? {
             label: block('milestones:label', t('session.planOutput.milestones')),
             items: milestones.slice(0, 12).map((milestone, index) => ({
                 title: block(`milestone:${index}:title`, milestone.title),
-                details: milestone.details ? block(`milestone:${index}:details`, milestone.details) : null,
+                details: milestone.details ? prose(`milestone:${index}:details`, milestone.details) : null,
             })),
         } : null,
         tasks: (payload.tasks ?? []).map(task => ({
             title: block(`task:${task.id}:title`, task.title),
-            details: task.details ? block(`task:${task.id}:details`, task.details) : null,
+            details: task.details ? prose(`task:${task.id}:details`, task.details) : null,
         })),
         adopt: options.canSendMessages === true ? block('adopt', t('session.planOutput.adoptPlan')) : null,
     };
@@ -110,6 +112,9 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
     const [isSending, setIsSending] = React.useState(false);
     const canSendMessagesRef = React.useRef(props.canSendMessages === true);
     const content = buildPlanOutputContent(props.payload, props);
+    const find = useStructuredFindState();
+    const written = (block: StructuredFindTextBlock, textStyle: TextStyle) => <MarkdownView key={block.id} markdown={block.text}
+        profile="document" textStyle={textStyle} findSourceRanges={find.ranges(block.id)} findActive={find.findActive} />;
 
     React.useLayoutEffect(() => {
         canSendMessagesRef.current = props.canSendMessages === true;
@@ -169,14 +174,12 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
             {content.header ? (
                 <StructuredFindText blockId={content.header.id} text={content.header.text} selectable accessibilityRole="header" style={styles.headerText} />
             ) : null}
-            <StructuredFindText blockId={content.summary.id} text={content.summary.text} selectable style={styles.lead} />
+            {written(content.summary, styles.lead)}
 
             {content.sections.map((section) => (
                 <View key={section.key} style={styles.section}>
                     <StructuredFindText blockId={section.title.id} text={section.title.text} selectable accessibilityRole="header" style={styles.sectionTitle} />
-                    {section.items.map((item) => (
-                        <StructuredFindText blockId={item.id} text={item.text} selectable key={item.id} style={styles.sectionItem} />
-                    ))}
+                    {section.items.map((item) => written(item, styles.sectionItem))}
                 </View>
             ))}
 
@@ -190,9 +193,7 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
             {content.risks ? (
                 <View style={styles.section}>
                     <StructuredFindText blockId={content.risks.label.id} text={content.risks.label.text} selectable accessibilityRole="header" style={styles.sectionTitle} />
-                    {content.risks.items.map((risk) => (
-                        <StructuredFindText blockId={risk.id} text={risk.text} selectable key={risk.id} style={styles.sectionItem} />
-                    ))}
+                    {content.risks.items.map((risk) => written(risk, styles.sectionItem))}
                 </View>
             ) : null}
 
@@ -202,7 +203,7 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
                     {content.milestones.items.map((milestone) => (
                         <View key={milestone.title.id} style={styles.milestone}>
                             <StructuredFindText blockId={milestone.title.id} text={milestone.title.text} selectable style={styles.milestoneTitle} />
-                            {milestone.details ? <StructuredFindText blockId={milestone.details.id} text={milestone.details.text} selectable style={styles.sectionItem} /> : null}
+                            {milestone.details ? written(milestone.details, styles.sectionItem) : null}
                         </View>
                     ))}
                 </View>
@@ -214,7 +215,7 @@ function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<
                     {content.tasks.map(task => (
                         <View key={task.title.id} style={styles.milestone}>
                             <StructuredFindText blockId={task.title.id} text={task.title.text} selectable style={styles.milestoneTitle} />
-                            {task.details ? <StructuredFindText blockId={task.details.id} text={task.details.text} selectable style={styles.sectionItem} /> : null}
+                            {task.details ? written(task.details, styles.sectionItem) : null}
                         </View>
                     ))}
                 </View>

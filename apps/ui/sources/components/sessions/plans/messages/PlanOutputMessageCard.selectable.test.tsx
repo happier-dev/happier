@@ -84,6 +84,19 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.getTextContent()).toContain('needle summary');
   });
 
+  it('reads the plan\'s sentences as Markdown', async () => {
+    const payload: PlanOutputV1 = {
+      runRef: { runId: 'run1', callId: 'call1', backendId: 'engine1' }, generatedAtMs: 123, summary: 'Key it by **route**.',
+      sections: [{ title: 'Change', items: ['**Modal:** use `useRouteKey`'] }], risks: ['Needs `RouteKind`'],
+      milestones: [{ title: 'First', details: '- **one**\n- two' }], tasks: [{ id: 't1', title: 'Task', details: 'Run `resize`' }],
+    };
+    const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />);
+    const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+    expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown))
+      .toEqual(['Key it by **route**.', '**Modal:** use `useRouteKey`', 'Needs `RouteKind`', '- **one**\n- two', 'Run `resize`']);
+    expect(projectPlanOutputFindText(payload).filter((block) => block.format === 'markdown')).toHaveLength(5);
+  });
+
   it('projects displayed semantic fields while excluding host action labels from Find', async () => {
     const payload: PlanOutputV1 = {
       runRef: { runId: 'hidden-run', callId: 'hidden-call', backendId: 'hidden-backend' },
@@ -235,16 +248,19 @@ describe('PlanOutputMessageCard (selection)', () => {
     };
 
     let tree!: renderer.ReactTestRenderer;
-    tree = (await renderScreen(
+    const screen = await renderScreen(
       <PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />,
-    )).tree;
+    );
+    tree = screen.tree;
 
     const findTextNode = (text: string) => findTestInstanceByTypeContainingText(tree, 'Text', text)!;
 
     expect(findTextNode('Plan').props.selectable).toBe(true);
-    expect(findTextNode('Do the thing').props.selectable).toBe(true);
+    const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+    const prose = screen.findAllByType(MarkdownView);
+    expect(prose.map((node) => node.props.markdown)).toEqual(['Do the thing', 'one', 'two', 'risk1', 'd1']);
+    expect(prose.every((node) => node.props.selectable !== false)).toBe(true);
     expect(findTextNode('Steps').props.selectable).toBe(true);
-    expect(findTextNode('one').props.selectable).toBe(true);
 
     // Action label: keep taps reliable; selection is not necessary here.
     expect(findTextNode('Adopt plan').props.selectable).not.toBe(true);

@@ -455,8 +455,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             {review}
             {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
                 showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
-                find={{ findSourceRanges: find.ranges('structured-worker-result'), findActive: find.findActive,
-                    revealRequest: find.revealBlockId === 'structured-worker-result' ? find.revealRequestId : undefined }} /> : null}
+                findBlockId="structured-worker-result" /> : null}
         </> : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>

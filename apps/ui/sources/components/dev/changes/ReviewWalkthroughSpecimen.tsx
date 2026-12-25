@@ -333,7 +333,7 @@ function OtherRunResults(props: Readonly<{ phone: boolean }>) {
             { title: 'Change', items: ['Add useSettingsRouteKey and use it in the modal and the phone sheet.', 'Pass the compact layout as a prop instead of reading the window width.'] },
             { title: 'Prove', items: ['Resize twice in a component test and keep the draft.'] },
         ],
-        risks: ['Plugins that build SettingsRoute objects need the new route kind.'],
+        risks: ['Plugins that build `SettingsRoute` objects need the **new** route kind.'],
         generatedAtMs: new Date(2026, 9, 3, 10, 12).getTime(),
     }), []);
     const delegation = React.useMemo(() => ({
@@ -342,6 +342,7 @@ function OtherRunResults(props: Readonly<{ phone: boolean }>) {
         deliverables: [
             { id: 'callers', title: 'Callers of the size key', details: 'SettingsModal.tsx and SettingsSheet.tsx; both now use the route key.' },
             { id: 'tests', title: 'Tests still keyed by size', details: 'SettingsModal.test.tsx:65 and :88.' },
+            { id: 'handbook', title: 'Every file explained', details: Array.from({ length: 12 }, (_, index) => `## src/settings/route${index + 1}.ts\n\nOwns the **route key** of one page. \`readKey()\` returns it, so a resize never makes a new one.\n\n- Read by the modal\n- Read by the phone sheet\n\n\`\`\`ts\nexport const readKey = (route: Route) => route.id;\n\`\`\``).join('\n\n') },
         ],
         generatedAtMs: new Date(2026, 9, 3, 10, 12).getTime(),
     }), []);

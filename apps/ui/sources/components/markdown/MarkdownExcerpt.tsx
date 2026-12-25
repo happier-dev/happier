@@ -8,6 +8,7 @@ import {
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { useStructuredFindState } from '@/components/sessions/transcript/structured/structuredFindText';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -64,19 +65,16 @@ export function MarkdownExcerpt(
 export function ClippedMarkdown(
   props: Readonly<{
     markdown: string;
-    lines: number;
+    /** Null draws the text whole, where the page itself is the text. */
+    lines: number | null;
     showMore: string;
     showLess: string;
     /** The surrounding text's step and ink; the interface reading size when absent. */
     textStyle?: TextStyle;
     /** The preview's own text can be selected (off where it only quotes something). */
     selectable?: boolean;
-    /** What Find in the chat marks in this text; a new `revealRequest` opens the text for a match under the clip. */
-    find?: Pick<
-      React.ComponentProps<typeof MarkdownView>,
-      'findSourceRanges' | 'findActive'
-    > &
-      Readonly<{ revealRequest?: number }>;
+    /** This text's block in Find in the chat, which marks its matches and opens it for one under the clip. */
+    findBlockId?: string;
     testID?: string;
     /** On the Markdown itself, inside the clip. */
     markdownTestID?: string;
@@ -84,6 +82,23 @@ export function ClippedMarkdown(
 ) {
   const { theme } = useUnistyles();
   const mutateLayout = useTranscriptRowLayoutMutation();
+  const find = useStructuredFindState();
+  const markdown = (
+    <MarkdownView
+      testID={props.markdownTestID}
+      markdown={props.markdown}
+      profile="document"
+      selectable={props.selectable ?? false}
+      textStyle={props.textStyle}
+      {...(props.findBlockId === undefined
+        ? {}
+        : {
+            findSourceRanges: find.ranges(props.findBlockId),
+            findActive: find.findActive,
+          })}
+    />
+  );
+  if (props.lines === null) return markdown;
   const lineHeight = props.textStyle?.lineHeight ?? EXCERPT_LINE_HEIGHT;
   return (
     <HappierCollapsibleBody
@@ -100,7 +115,12 @@ export function ClippedMarkdown(
           sourceId: props.testID ?? 'clipped-markdown',
         })
       }
-      revealRequest={props.find?.revealRequest}
+      revealRequest={
+        props.findBlockId !== undefined &&
+        find.revealBlockId === props.findBlockId
+          ? find.revealRequestId
+          : undefined
+      }
       {...(props.testID
         ? {
             testID: `${props.testID}.body`,
@@ -108,15 +128,7 @@ export function ClippedMarkdown(
           }
         : {})}
     >
-      <MarkdownView
-        testID={props.markdownTestID}
-        markdown={props.markdown}
-        profile="document"
-        selectable={props.selectable ?? false}
-        textStyle={props.textStyle}
-        findSourceRanges={props.find?.findSourceRanges}
-        findActive={props.find?.findActive}
-      />
+      {markdown}
     </HappierCollapsibleBody>
   );
 }

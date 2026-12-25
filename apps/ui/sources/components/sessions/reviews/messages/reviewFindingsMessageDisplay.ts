@@ -86,7 +86,7 @@ export function buildReviewFindingsMessageDisplay(payload: ReviewFindingsV1 | Re
     });
     return {
         compact, findings, findingDisplays, severitySummary,
-        summary: block('structured-review:summary', normalized.summary),
+        summary: { ...block('structured-review:summary', normalized.summary), format: 'markdown' as const },
         started: normalized.fileCount !== null ? block('structured-review:started', t('reviewWalkthrough.started.transcript', { engineCount: 1, fileCount: normalized.fileCount })) : null,
         finished: block('structured-review:finished', t('reviewWalkthrough.finished.title')),
         meta: block('structured-review:meta', [reviewer, finishedAt].filter(Boolean).map((part) => ` · ${part}`).join('')),

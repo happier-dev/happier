@@ -344,6 +344,17 @@ describe('ReviewFindingsMessageCard', () => {
         expect(screen.getTextContent()).not.toContain('Ambient title');
     });
 
+    it('reads a reviewer\'s Markdown summary in the chat and folds a long one', async () => {
+        const payload = { ...payloadFor([finding('f1', 'medium')]), summary: '## Cart\n\nReads the **total** twice.\n\n'.repeat(40) };
+        const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, messages: [] });
+        const screen = await renderWithSessionTranscriptSource(<ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1" canSendMessages={false} />, source);
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown)).toContain(payload.summary);
+        const measured = screen.findByTestId('review-findings-summary.body')!.findAll((node) => typeof node.props.onLayout === 'function')[0]!;
+        await act(async () => { measured.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 2_000 } } }); });
+        expect(screen.findByTestId('review-findings-summary.fold')).not.toBeNull();
+    });
+
     it('does not read authenticated Home comments for a transcript without a viewer account scope', async () => {
         let reads = 0;
         serveComments([commentFor('f1')], () => { reads += 1; });

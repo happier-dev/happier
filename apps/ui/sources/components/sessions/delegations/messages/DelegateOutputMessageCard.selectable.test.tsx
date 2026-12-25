@@ -51,6 +51,26 @@ describe('DelegateOutputMessageCard (selection)', () => {
         expect(screen.getTextContent()).toContain('needle details');
     });
 
+    it.each([['message', 1], ['page', 0]] as const)('reads a long deliverable as Markdown, folded in the chat only (%s)', async (presentation, folds) => {
+        const { DelegateOutputMessageCard, projectDelegateOutputFindText } = await import('./DelegateOutputMessageCard');
+        const payload: DelegateOutputV1 = {
+            runRef: { runId: 'run1', callId: 'call1', backendId: 'engine1' }, generatedAtMs: 123, summary: 'Read **every** file.',
+            deliverables: [{ id: 'd1', title: 'Handbook', details: '## src/price.js\n\nThe `format` step.\n\n'.repeat(60) }],
+        };
+        const screen = await renderScreen(<DelegateOutputMessageCard payload={payload} presentation={presentation} />);
+        for (const body of ['delegate-output.summary.body', 'delegate-output.deliverable.0.body'].flatMap((id) => screen.findAllHostsByTestId(id))) {
+            const measured = body.findAll((node) => typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => { measured.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: body.props.testID.includes('summary') ? 22 : 6_711 } } }); });
+        }
+        expect(screen.findAllHostsByTestId('delegate-output.summary.fold')).toHaveLength(0);
+        expect(screen.findAllHostsByTestId('delegate-output.deliverable.0.fold')).toHaveLength(folds);
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown)).toEqual([payload.summary, payload.deliverables[0]!.details]);
+        // Find reads the words as they are drawn, not their marks.
+        expect(projectDelegateOutputFindText(payload).filter((block) => block.format === 'markdown').map((block) => block.id))
+            .toEqual(['structured-delegate-summary', 'structured-delegate-deliverable:0:details']);
+    });
+
     it('projects displayed deliverables for Find without hidden payload fields or overflow', async () => {
         const { DelegateOutputMessageCard, projectDelegateOutputFindText } = await import('./DelegateOutputMessageCard');
         const payload: DelegateOutputV1 = {
@@ -90,14 +110,15 @@ describe('DelegateOutputMessageCard (selection)', () => {
         };
 
         let tree!: renderer.ReactTestRenderer;
-        tree = (await renderScreen(<DelegateOutputMessageCard payload={payload} />)).tree;
+        const screen = await renderScreen(<DelegateOutputMessageCard payload={payload} />);
+        tree = screen.tree;
 
         const findTextNode = (text: string) => findTestInstanceByTypeContainingText(tree, 'Text', text)!;
 
         expect(findTextNode('Delegation output').props.selectable).toBe(true);
-        expect(findTextNode('Summary').props.selectable).toBe(true);
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        expect(screen.findAllByType(MarkdownView).map((node) => [node.props.markdown, node.props.selectable])).toEqual([['Summary', true], ['Details', true]]);
         expect(findTextNode('Deliverables').props.selectable).toBe(true);
         expect(findTextNode('Title').props.selectable).toBe(true);
-        expect(findTextNode('Details').props.selectable).toBe(true);
     });
 });

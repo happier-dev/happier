@@ -16,6 +16,7 @@ import type {
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { ReviewFindingRow, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
@@ -368,7 +369,8 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 ? <Text testID="review-findings-headline" style={styles.lead}>{groupHeadline}</Text>
                 : isPage
                     ? <MarkdownView markdown={normalized.overviewMarkdown} textStyle={styles.lead} agentTexMath />
-                    : <StructuredFindText blockId={findDisplay.summary.id} text={findDisplay.summary.text} selectable style={styles.lead} />}
+                    : <ClippedMarkdown testID="review-findings-summary" findBlockId={findDisplay.summary.id} markdown={findDisplay.summary.text} lines={6} selectable
+                        textStyle={styles.lead} showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />}
             {!isPage && rows.length > 0 ? <ReviewSeveritySummary testID="review-findings-severity-summary" findings={rowFindings} findBlockPrefix="structured-review:count" /> : null}
 
             {isPage ? (
