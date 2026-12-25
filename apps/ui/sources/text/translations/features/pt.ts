@@ -21295,15 +21295,10 @@ const portuguese: TeamsTranslationRoot = {
                 remove: 'Remover acesso',
                 ceilingBlocked: 'O acesso direto n\u00e3o \u00e9 permitido para esta credencial. Permita-o primeiro em Editar.',
                 directTitle: 'Partilhar esta credencial diretamente?',
-                directBody: 'A própria credencial pode chegar às ferramentas locais das pessoas que escolher. Remover o acesso para as entregas futuras, mas não recupera o que já foi entregue.',
                 directConfirm: 'Partilhar diretamente',
-                keepBrokered: 'Apenas através do Happier',
+                directRecipients: ({ names }: { names: string }) => `Quem recebe acesso: ${names}`,
+                directRecipientsUnset: "Quem recebe acesso: quem os gestores da sua equipe escolherem",
                 limitsNote: 'O uso direto acontece fora do Happier e n\u00e3o \u00e9 registado.',
-            },
-            nativeDisclosure: {
-                title: "Compartilhar esta chave com a Vercel?",
-                body: "A chave da fonte selecionada é revelada ao plano de controle da Vercel, separadamente do token de provisionamento da Vercel. A Vercel mantém a chave fora do ambiente convidado, mas você ainda precisa confiar no custodiante da fonte e na Vercel. As solicitações configuradas não passam pelo Happier, portanto a autorização por solicitação, as políticas de modelo e corpo e os limites de solicitações, tokens ou custo do Happier não se aplicam. Os critérios de correspondência do fornecedor restringem a substituição de chaves; não inspecionam o JSON do modelo nem recusam solicitações sem correspondência. Defina orçamentos e restrições de chave no gateway ou fornecedor; a cobertura deles não é verificada aqui. As regras existentes podem continuar enquanto o controlador estiver offline, e alterações ou remoção não podem ser garantidas nesse período. Rotacione ou revogue a chave de origem para interromper o uso de forma independente; desativar o envio não recupera uma chave que a Vercel já recebeu. A atribuição é um metadado de observação, não uma identidade de membro autenticada nem um rateio de custos. Membros que compartilham um usuário do sistema operacional da sandbox podem ler e reutilizar os marcadores uns dos outros; eles não são privados entre membros.",
-                confirm: "Permitir o envio ao fornecedor",
             },
             directUse: {
                 ownerVisibility: 'O início de sessão é enviado para o computador, onde o proprietário o pode ler.',

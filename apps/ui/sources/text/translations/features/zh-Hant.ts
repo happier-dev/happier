@@ -21206,15 +21206,10 @@ const traditionalChinese: TeamsTranslationRoot = {
                 remove: '\u79fb\u9664\u5b58\u53d6',
                 ceilingBlocked: '\u6b64\u6191\u8b49\u4e0d\u5141\u8a31\u76f4\u63a5\u5b58\u53d6\u3002\u8acb\u5148\u5728\u7de8\u8f2f\u4e2d\u5141\u8a31\u3002',
                 directTitle: '\u76f4\u63a5\u5206\u4eab\u6b64\u6191\u8b49\uff1f',
-                directBody: '憑證本身可能會交給你所選人員的本機工具。移除存取會停止後續遞送，但無法收回已交付的內容。',
                 directConfirm: '\u76f4\u63a5\u5206\u4eab',
-                keepBrokered: '僅透過 Happier',
+                directRecipients: ({ names }: { names: string }) => `取得存取權的人：${names}`,
+                directRecipientsUnset: "取得存取權的人：由團隊管理員選擇",
                 limitsNote: '\u76f4\u63a5\u4f7f\u7528\u767c\u751f\u5728 Happier \u4e4b\u5916\uff0c\u4e0d\u6703\u88ab\u8a18\u9304\u3002',
-            },
-            nativeDisclosure: {
-                title: "要將此金鑰分享給 Vercel 嗎？",
-                body: "所選來源的金鑰會揭露給 Vercel 的控制平面，與 Vercel 的資源配置權杖分開。Vercel 將金鑰保存在客體環境之外，但你仍須信任來源的保管者和 Vercel。已設定的請求會繞過 Happier，因此 Happier 的逐一請求授權、模型和請求本文原則，以及請求數、權杖數或費用限制均不適用。供應商的比對規則會縮小金鑰替換範圍，但不會檢查模型 JSON，也不會拒絕不相符的請求。請在閘道或供應商處設定預算和金鑰限制；此處不會驗證其涵蓋範圍。控制器離線時，現有規則可能繼續運作，此時無法保證變更或移除規則。請輪替或撤銷上游金鑰，以獨立停止使用；停用傳遞無法收回 Vercel 已收到的金鑰。歸屬資訊只是觀測中繼資料，並非經過驗證的成員身分或費用分攤依據。共用沙箱作業系統使用者的成員可以讀取並重複使用彼此的預留位置；這些預留位置在成員之間並不私密。",
-                confirm: "允許向供應商傳遞金鑰",
             },
             directUse: {
                 ownerVisibility: '登入資訊會傳送到這台電腦，電腦的擁有者可以讀取。',

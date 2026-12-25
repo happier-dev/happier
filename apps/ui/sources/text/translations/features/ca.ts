@@ -21323,15 +21323,10 @@ const catalan: TeamsTranslationRoot = {
                 remove: 'Treu l\u2019acc\u00e9s',
                 ceilingBlocked: 'L\u2019acc\u00e9s directe no est\u00e0 perm\u00e8s per a aquesta credencial. Permet-lo abans a Edita.',
                 directTitle: 'Vols compartir aquesta credencial directament?',
-                directBody: 'La mateixa credencial pot arribar a les eines locals de les persones que triïs. Treure l’accés atura els lliuraments futurs, però no recupera el que ja s’ha lliurat.',
                 directConfirm: 'Comparteix directament',
-                keepBrokered: 'Només a través de Happier',
+                directRecipients: ({ names }: { names: string }) => `Qui hi té accés: ${names}`,
+                directRecipientsUnset: "Qui hi té accés: qui triïn els responsables del teu equip",
                 limitsNote: 'L\u2019\u00fas directe passa fora de Happier i no queda registrat.',
-            },
-            nativeDisclosure: {
-                title: "Voleu compartir aquesta clau amb Vercel?",
-                body: "La clau de la font seleccionada es revela al pla de control de Vercel, separadament del testimoni d’aprovisionament de Vercel. Vercel manté la clau fora de l’entorn convidat, però encara heu de confiar en el custodi de la font i en Vercel. Les sol·licituds configurades no passen per Happier, de manera que no s’hi apliquen l’autorització per sol·licitud, les polítiques del model i del cos ni els límits de sol·licituds, testimonis o cost de Happier. Els criteris de coincidència del proveïdor restringeixen la substitució de claus; no inspeccionen el JSON del model ni rebutgen les sol·licituds sense coincidència. Establiu pressupostos i restriccions de clau amb la passarel·la o el proveïdor; aquí no se’n verifica la cobertura. Les regles existents poden continuar mentre el controlador està fora de línia, i aleshores no es poden garantir els canvis ni la supressió. Roteu o revoqueu la clau d’origen per aturar-ne l’ús de manera independent; desactivar la tramesa no permet recuperar una clau que Vercel ja ha rebut. L’atribució és una metadada d’observació, no una identitat de membre autenticada ni una imputació de costos. Els membres que comparteixen un usuari del sistema operatiu de l’entorn aïllat poden llegir i reutilitzar els marcadors dels altres; no són privats entre membres.",
-                confirm: "Permet la tramesa al proveïdor",
             },
             directUse: {
                 ownerVisibility: 'L’inici de sessió s’envia a l’ordinador, on el seu propietari el pot llegir.',

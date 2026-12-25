@@ -21245,15 +21245,10 @@ const spanish: TeamsTranslationRoot = {
                 remove: 'Quitar acceso',
                 ceilingBlocked: 'El acceso directo no est\u00e1 permitido para esta credencial. Perm\u00edtelo primero en Editar.',
                 directTitle: '\u00bfCompartir esta credencial directamente?',
-                directBody: 'La propia credencial puede llegar a las herramientas locales de las personas que elijas. Quitar el acceso detiene entregas futuras, pero no recupera lo que ya se entregó.',
                 directConfirm: 'Compartir directamente',
-                keepBrokered: 'Solo a través de Happier',
+                directRecipients: ({ names }: { names: string }) => `Quién recibe acceso: ${names}`,
+                directRecipientsUnset: "Quién recibe acceso: a quien elijan los responsables de tu equipo",
                 limitsNote: 'El uso directo ocurre fuera de Happier y no queda registrado.',
-            },
-            nativeDisclosure: {
-                title: "¿Compartir esta clave con Vercel?",
-                body: "La clave de la fuente seleccionada se revela al plano de control de Vercel, por separado del token de aprovisionamiento de Vercel. Vercel mantiene la clave fuera del entorno invitado, pero debes seguir confiando en el custodio de la fuente y en Vercel. Las solicitudes configuradas no pasan por Happier, por lo que no se aplican su autorización por solicitud, las políticas del modelo y del cuerpo ni sus límites de solicitudes, tokens o coste. Los criterios de coincidencia del proveedor restringen la sustitución de claves; no inspeccionan el JSON del modelo ni rechazan las solicitudes sin coincidencia. Configura presupuestos y restricciones de claves con la pasarela o el proveedor; aquí no se verifica su cobertura. Las reglas existentes pueden seguir funcionando mientras el controlador está desconectado, y entonces no se pueden garantizar los cambios ni la eliminación. Rota o revoca la clave de origen para detener su uso de forma independiente; desactivar la entrega no permite recuperar una clave que Vercel ya recibió. La atribución son metadatos de observación, no una identidad de miembro autenticada ni una imputación de costes. Los miembros que comparten un usuario del sistema operativo del entorno aislado pueden leer y reutilizar los marcadores de los demás; no son privados entre miembros.",
-                confirm: "Permitir la entrega al proveedor",
             },
             directUse: {
                 ownerVisibility: 'El inicio de sesión se envía al ordenador, donde su propietario puede leerlo.',

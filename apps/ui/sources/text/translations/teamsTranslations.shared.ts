@@ -1447,15 +1447,10 @@ export const english = {
                 remove: 'Remove access',
                 ceilingBlocked: 'Direct access is not allowed for this credential. Allow it in Edit first.',
                 directTitle: 'Share this credential directly?',
-                directBody: 'The credential itself may go to local tools of the people you choose. Removing access stops future delivery, but can’t take back what was already delivered.',
                 directConfirm: 'Share directly',
-                keepBrokered: 'Only through Happier',
+                directRecipients: ({ names }: { names: string }) => `Who gets it: ${names}`,
+                directRecipientsUnset: "Who gets it: whoever your Team's managers choose",
                 limitsNote: 'Direct use happens outside Happier and is not recorded.',
-            },
-            nativeDisclosure: {
-                title: 'Share this key with Vercel?',
-                body: 'The selected source’s key is disclosed to Vercel’s control plane, separate from the Vercel provisioning token. Vercel keeps the key outside the guest, but you still trust the source custodian and Vercel. Installed requests bypass Happier, so Happier’s per-request authorization, model/body policy and request, token or cost limits do not apply. Vendor matchers narrow key substitution; they do not inspect model JSON or deny unmatched requests. Set budgets and key restrictions with the Gateway/vendor; their coverage is not verified here. Existing rules may continue while the controller is offline, and changes or removal cannot be guaranteed then. Rotate or revoke the upstream key to stop use independently; disabling delivery cannot recall a key Vercel already received. Attribution is observational metadata, not authenticated member identity or chargeback. Members sharing a sandbox OS user can read and reuse each other’s placeholders; these are not private between members.',
-                confirm: 'Allow vendor delivery',
             },
             directUse: {
                 ownerVisibility: 'The sign-in goes to the computer, where its owner can read it.',

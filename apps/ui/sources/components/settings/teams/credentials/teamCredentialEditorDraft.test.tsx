@@ -180,8 +180,8 @@ describe('useTeamCredentialResourceDraft', () => {
         expect(hook.getCurrent().isDirty).toBe(false);
     });
 
-    it('requires review when a native-only resource changes source, even before granting an audience', async () => {
-        const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, useTeamCredentialResourceDraft } = editorDraft;
+    it('confirms a newly enabled disclosure before anyone is picked', () => {
+        const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, needsTeamCredentialDisclosureConfirmation } = editorDraft;
         const initial: TeamCredentialResourceDraft = {
             ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
             source: {
@@ -190,95 +190,38 @@ describe('useTeamCredentialResourceDraft', () => {
                 connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:source-a'),
                 credentialSlotId: ProviderLocalIdSchema.parse('apiKey'),
             },
-            deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
         };
-        const hook = await renderHook(() => useTeamCredentialResourceDraft({ targetKey: 'home:account:team:resource', initial }));
-        expect(hook.getCurrent().disclosureAccepted).toBe(true);
-        expect(hook.getCurrent().disclosureReviewCompleted).toBe(false);
-        act(() => hook.getCurrent().setDraft(current => ({ ...current,
-            source: current.source?.kind === 'provider_connection'
-                ? { ...current.source, connectionId: ProviderConnectionIdSchema.parse('connection-b') }
-                : current.source,
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(false);
-        expect(hook.getCurrent().disclosureReviewCompleted).toBe(false);
-        act(() => hook.getCurrent().acceptDisclosure());
-        act(() => hook.getCurrent().setDraft(current => ({ ...current,
-            name: 'Renamed', deliveryPolicy: { preferredAllowedModes: ['brokered', 'vendor-native'] },
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(true);
-        expect(hook.getCurrent().disclosureReviewCompleted).toBe(true);
+        expect(needsTeamCredentialDisclosureConfirmation({
+            ...initial, deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+        }, initial)).toBe(true);
     });
 
-    it('keys disclosure acknowledgement to the exact source and direct audience consequence', async () => {
-        const { useTeamCredentialResourceDraft } = editorDraft;
-        const hook = await renderHook(() => useTeamCredentialResourceDraft({ targetKey: 'home-a:account-a:team-a:new' }));
-
-        act(() => {
-            hook.getCurrent().setDraft((current) => ({
-                ...current,
-                name: 'Credential',
-                source: {
-                    v: 1,
-                    kind: 'provider_connection',
-                    connectionId: ProviderConnectionIdSchema.parse('connection-a'),
-                    connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:source-a'),
-                    credentialSlotId: ProviderLocalIdSchema.parse('apiKey'),
-                },
-                deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
-                brokerPlacement: { kind: 'machine', machineId: 'machine-a' },
-                audience: {
-                    ...current.audience,
-                    members: new Map([['membership-a', ['direct']]]),
-                },
-            }));
-        });
-        act(() => {
-            hook.getCurrent().acceptDisclosure();
-        });
-        expect(hook.getCurrent().disclosureAccepted).toBe(true);
-
-        // Non-disclosure fields do not make the person repeat the same consent.
-        act(() => hook.getCurrent().setDraft((current) => ({
-            ...current,
-            brokerPlacement: { kind: 'machine', machineId: 'machine-b' },
-            name: 'Renamed',
-            requestPolicy: { ...current.requestPolicy, allowedModelIds: ['model-a'] },
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(true);
-
-        // Narrowing the ceiling removes the direct consequence entirely.
-        act(() => hook.getCurrent().setDraft((current) => ({
-            ...current,
-            deliveryPolicy: { preferredAllowedModes: ['brokered'] },
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(true);
-
-        act(() => hook.getCurrent().setDraft((current) => ({
-            ...current,
-            deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
-        })));
-        act(() => hook.getCurrent().acceptDisclosure());
-
-        act(() => hook.getCurrent().setDraft((current) => ({
-            ...current,
-            source: current.source?.kind === 'provider_connection'
-                ? { ...current.source, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:source-b') }
-                : current.source,
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(false);
-
-        act(() => hook.getCurrent().acceptDisclosure());
-
-        // A new direct recipient changes the material disclosure consequence.
-        act(() => hook.getCurrent().setDraft((current) => ({
-            ...current,
-            audience: {
-                ...current.audience,
-                members: new Map([['membership-a', ['direct']], ['membership-b', ['direct']]]),
+    it('confirms new direct recipients while allowing narrowing and edits to brokered access', () => {
+        const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, needsTeamCredentialDisclosureConfirmation,
+            teamCredentialDisclosureRecipients } = editorDraft;
+        const initial: TeamCredentialResourceDraft = {
+            ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
+            source: {
+                v: 1, kind: 'provider_connection',
+                connectionId: ProviderConnectionIdSchema.parse('connection-a'),
+                connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:source-a'),
+                credentialSlotId: ProviderLocalIdSchema.parse('apiKey'),
             },
-        })));
-        expect(hook.getCurrent().disclosureAccepted).toBe(false);
+            deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+            audience: { allMembers: null, groups: new Map([['group-a', ['direct']]]), members: new Map() },
+        };
+        expect(needsTeamCredentialDisclosureConfirmation({
+            ...initial, audience: { ...initial.audience, groups: new Map(), members: new Map([['member-a', ['brokered']]]) },
+        }, initial)).toBe(false);
+        const expanded: TeamCredentialResourceDraft = {
+            ...initial, audience: { ...initial.audience, members: new Map([['member-a', ['direct']], ['member-b', ['brokered']]]) },
+        };
+        expect(needsTeamCredentialDisclosureConfirmation(expanded, initial)).toBe(true);
+        const names = new Map([['group:group-a', 'Design'], ['member:member-a', 'Ada']]);
+        expect(teamCredentialDisclosureRecipients(expanded, key => names.get(key))).toEqual(['Design', 'Ada']);
+        expect(needsTeamCredentialDisclosureConfirmation(expanded, {
+            ...initial, audience: { ...initial.audience, allMembers: ['direct'] },
+        })).toBe(false);
     });
 
     it('fingerprints the complete draft deterministically, including unordered audience and invalid raw limit input', async () => {

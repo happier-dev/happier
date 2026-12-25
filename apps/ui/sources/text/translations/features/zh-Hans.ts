@@ -21186,15 +21186,10 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 remove: '\u79fb\u9664\u8bbf\u95ee',
                 ceilingBlocked: '\u6b64\u51ed\u636e\u4e0d\u5141\u8bb8\u76f4\u63a5\u8bbf\u95ee\u3002\u8bf7\u5148\u5728\u7f16\u8f91\u4e2d\u5141\u8bb8\u3002',
                 directTitle: '\u76f4\u63a5\u5171\u4eab\u6b64\u51ed\u636e\uff1f',
-                directBody: '凭据本身可能会交给你所选人员的本地工具。移除访问会停止后续交付，但无法收回已交付的内容。',
                 directConfirm: '\u76f4\u63a5\u5171\u4eab',
-                keepBrokered: '仅通过 Happier',
+                directRecipients: ({ names }: { names: string }) => `获得访问权限的人：${names}`,
+                directRecipientsUnset: "获得访问权限的人：由团队管理员选择",
                 limitsNote: '\u76f4\u63a5\u4f7f\u7528\u53d1\u751f\u5728 Happier \u4e4b\u5916\uff0c\u4e0d\u4f1a\u88ab\u8bb0\u5f55\u3002',
-            },
-            nativeDisclosure: {
-                title: "要将此密钥共享给 Vercel 吗？",
-                body: "所选来源的密钥会披露给 Vercel 的控制平面，与 Vercel 的资源配置令牌分开。Vercel 将密钥保存在访客环境之外，但你仍需信任来源的保管者和 Vercel。已配置的请求会绕过 Happier，因此 Happier 的逐请求授权、模型和请求正文策略，以及请求数、令牌数或费用限制均不适用。供应商的匹配规则会缩小密钥替换范围，但不会检查模型 JSON，也不会拒绝不匹配的请求。请在网关或供应商处设置预算和密钥限制；此处不会验证其覆盖范围。控制器离线时，现有规则可能继续运行，此时无法保证更改或移除规则。请轮换或撤销上游密钥，以独立停止使用；禁用传递无法收回 Vercel 已收到的密钥。归属信息只是观测元数据，并非经过身份验证的成员身份或费用分摊依据。共享沙箱操作系统用户的成员可以读取并重复使用彼此的占位符；这些占位符在成员之间并不私密。",
-                confirm: "允许向供应商传递密钥",
             },
             directUse: {
                 ownerVisibility: '登录信息会发送到这台电脑，电脑的所有者可以读取。',

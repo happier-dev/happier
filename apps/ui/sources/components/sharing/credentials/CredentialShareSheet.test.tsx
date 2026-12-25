@@ -333,6 +333,7 @@ describe('Credential Share sheet', () => {
         confirm.mockImplementationOnce(async () => false);
         await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
         expect(confirm).toHaveBeenCalledTimes(1);
+        expect(confirm).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('Platform'), expect.any(Object));
         expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(0);
         expect(row()?.level).toMatchObject({ value: 'view' });
 

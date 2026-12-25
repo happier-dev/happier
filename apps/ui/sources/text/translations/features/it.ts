@@ -21310,15 +21310,10 @@ const italian: TeamsTranslationRoot = {
                 remove: 'Rimuovi accesso',
                 ceilingBlocked: 'L\u2019accesso diretto non \u00e8 consentito per questa credenziale. Consentilo prima in Modifica.',
                 directTitle: 'Condividere direttamente questa credenziale?',
-                directBody: 'La credenziale stessa può arrivare agli strumenti locali delle persone che scegli. Rimuovere l’accesso ferma le consegne future, ma non recupera ciò che è già stato consegnato.',
                 directConfirm: 'Condividi direttamente',
-                keepBrokered: 'Solo tramite Happier',
+                directRecipients: ({ names }: { names: string }) => `Chi riceve l’accesso: ${names}`,
+                directRecipientsUnset: "Chi riceve l’accesso: chi viene scelto dai responsabili del tuo team",
                 limitsNote: 'L\u2019uso diretto avviene fuori da Happier e non viene registrato.',
-            },
-            nativeDisclosure: {
-                title: "Condividere questa chiave con Vercel?",
-                body: "La chiave della fonte selezionata viene comunicata al piano di controllo di Vercel, separatamente dal token di provisioning di Vercel. Vercel conserva la chiave fuori dall’ambiente ospite, ma devi comunque fidarti del custode della fonte e di Vercel. Le richieste configurate non passano da Happier, quindi non si applicano l’autorizzazione per richiesta, le politiche sul modello e sul corpo né i limiti di richieste, token o costo di Happier. I criteri di corrispondenza del fornitore limitano la sostituzione della chiave; non esaminano il JSON del modello né rifiutano le richieste senza corrispondenza. Imposta budget e restrizioni della chiave presso il gateway o il fornitore; qui non ne viene verificata la copertura. Le regole esistenti possono continuare mentre il controller è offline; in tal caso non è possibile garantire modifiche o rimozione. Ruota o revoca la chiave di origine per interromperne l’uso in modo indipendente; disabilitare l’invio non permette di recuperare una chiave già ricevuta da Vercel. L’attribuzione è un metadato di osservazione, non un’identità di membro autenticata né un riaddebito. I membri che condividono un utente del sistema operativo della sandbox possono leggere e riutilizzare i segnaposto altrui; non sono privati tra membri.",
-                confirm: "Consenti l’invio al fornitore",
             },
             directUse: {
                 ownerVisibility: 'L’accesso viene inviato al computer, dove il proprietario può leggerlo.',

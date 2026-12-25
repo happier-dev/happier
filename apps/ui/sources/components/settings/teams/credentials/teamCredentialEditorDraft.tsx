@@ -243,17 +243,38 @@ export function teamCredentialUsageLimitDeltaFromDraft(
     };
 }
 
-function disclosureAudienceEntries(audience: AudienceDraft, route: 'direct' | 'vendor-native'): readonly unknown[] {
-    const discloses = (routes: readonly TeamCredentialRouteV1[] | null) => routes?.includes(route) === true;
+const DISCLOSURE_ROUTES = ['direct', 'vendor-native'] as const;
+
+function directAudienceKeys(audience: AudienceDraft, route: typeof DISCLOSURE_ROUTES[number]): string[] {
+    if (audience.allMembers?.includes(route)) return ['everyone'];
     return [
-        ...(discloses(audience.allMembers) ? [['all_members']] : []),
-        ...orderedEntries(audience.groups)
-            .filter(([, mode]) => discloses(mode))
-            .map(([id]) => ['group', id]),
-        ...orderedEntries(audience.members)
-            .filter(([, mode]) => discloses(mode))
-            .map(([id]) => ['member', id]),
+        ...[...audience.groups].filter(([, routes]) => routes.includes(route)).map(([id]) => `group:${id}`),
+        ...[...audience.members].filter(([, routes]) => routes.includes(route)).map(([id]) => `member:${id}`),
     ];
+}
+
+export function needsTeamCredentialDisclosureConfirmation(
+    draft: TeamCredentialResourceDraft,
+    baseline: TeamCredentialResourceDraft,
+): boolean {
+    if (draft.source === null) return false;
+    return DISCLOSURE_ROUTES.some(route => {
+        if (!draft.deliveryPolicy.preferredAllowedModes.includes(route)) return false;
+        if (!baseline.deliveryPolicy.preferredAllowedModes.includes(route)
+            || JSON.stringify(sourceKey(draft.source)) !== JSON.stringify(sourceKey(baseline.source))) return true;
+        const previous = directAudienceKeys(baseline.audience, route);
+        return !previous.includes('everyone') && directAudienceKeys(draft.audience, route).some(key => !previous.includes(key));
+    });
+}
+
+export function teamCredentialDisclosureRecipients(
+    draft: TeamCredentialResourceDraft,
+    nameOf: (key: string) => string | undefined,
+): string[] {
+    const keys = new Set(DISCLOSURE_ROUTES.flatMap(route => draft.deliveryPolicy.preferredAllowedModes.includes(route)
+        ? directAudienceKeys(draft.audience, route) : []));
+    if (keys.has('everyone')) return [t('teams.credentials.audience.everyone')];
+    return [...keys].map(key => nameOf(key) ?? t('teams.credentials.limits.unknownSubject'));
 }
 
 /**
@@ -286,30 +307,7 @@ export function narrowTeamCredentialResourceDraftToBrokeredOnly(
     };
 }
 
-/** Identity of the exact material-disclosure consequence acknowledged by a user. */
-export function teamCredentialDisclosureConsequenceFingerprint(
-    targetKey: string,
-    draft: TeamCredentialResourceDraft,
-): string | null {
-    const directAudience = draft.deliveryPolicy.preferredAllowedModes.includes('direct')
-        ? disclosureAudienceEntries(draft.audience, 'direct') : [];
-    const nativeAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native');
-    if (draft.source === null || (!nativeAllowed && directAudience.length === 0)) return null;
-    return JSON.stringify([
-        targetKey,
-        sourceKey(draft.source),
-        directAudience,
-        nativeAllowed ? disclosureAudienceEntries(draft.audience, 'vendor-native') : null,
-    ]);
-}
-
-/**
- * Canonical route-owned state for the fields shared by create and edit.
- *
- * A target change replaces the entire draft and invalidates any disclosure
- * acknowledgement. Field validation and server/CAS failures do neither: the
- * caller keeps this state until an explicit reset or successful navigation.
- */
+/** Route-owned draft fields shared by Create and Edit. */
 export function useTeamCredentialResourceDraft(input: Readonly<{
     targetKey: string;
     initial?: TeamCredentialResourceDraft;
@@ -317,7 +315,6 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
     const initial = input.initial ?? EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT;
     const [draft, setDraftState] = React.useState<TeamCredentialResourceDraft>(initial);
     const [baseline, setBaseline] = React.useState<TeamCredentialResourceDraft>(initial);
-    const [acceptedDisclosureFingerprint, setAcceptedDisclosureFingerprint] = React.useState<string | null>(null);
     const targetRef = React.useRef(input.targetKey);
 
     React.useEffect(() => {
@@ -325,97 +322,32 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         targetRef.current = input.targetKey;
         setDraftState(initial);
         setBaseline(initial);
-        setAcceptedDisclosureFingerprint(null);
     }, [initial, input.targetKey]);
 
     const setDraft = React.useCallback((next: React.SetStateAction<TeamCredentialResourceDraft>) => {
         setDraftState(next);
     }, []);
-    const updateDisclosureConsequence = React.useCallback((next: React.SetStateAction<TeamCredentialResourceDraft>) => {
-        setDraftState(next);
-    }, []);
     const reset = React.useCallback((next: TeamCredentialResourceDraft) => {
         setDraftState(next);
         setBaseline(next);
-        setAcceptedDisclosureFingerprint(null);
     }, []);
-    const disclosureFingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, draft);
-    const baselineDisclosureFingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, baseline);
     return {
         draft,
         baseline,
         setDraft,
-        updateDisclosureConsequence,
         reset,
         isDirty: teamCredentialResourceDraftFingerprint(draft) !== teamCredentialResourceDraftFingerprint(baseline),
         hasAudienceChanges: () => audienceKey(draft.audience) !== audienceKey(baseline.audience),
-        disclosureAccepted: disclosureFingerprint === null
-            || disclosureFingerprint === baselineDisclosureFingerprint
-            || disclosureFingerprint === acceptedDisclosureFingerprint,
-        disclosureFingerprint,
-        // Existing disclosure is accepted content, not confirmation given in this edit.
-        disclosureReviewCompleted: disclosureFingerprint !== null
-            && disclosureFingerprint === acceptedDisclosureFingerprint,
-        isDisclosureAcceptedForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
-            const fingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, next);
-            return fingerprint === null
-                || fingerprint === baselineDisclosureFingerprint
-                || fingerprint === acceptedDisclosureFingerprint;
-        }, [acceptedDisclosureFingerprint, baselineDisclosureFingerprint, input.targetKey]),
-        acceptDisclosure: React.useCallback(() => {
-            setAcceptedDisclosureFingerprint(disclosureFingerprint);
-        }, [disclosureFingerprint]),
-        acceptDisclosureForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
-            setAcceptedDisclosureFingerprint(
-                teamCredentialDisclosureConsequenceFingerprint(input.targetKey, next),
-            );
-        }, [input.targetKey]),
-        resetDisclosureConsent: React.useCallback(() => setAcceptedDisclosureFingerprint(null), []),
     } as const;
 }
 
-/**
- * The one confirmation shown before a draft starts disclosing material.
- *
- * Create/edit source and audience changes use the same reviewed direct/vendor
- * consequences. Each caller decides whether its draft has already acknowledged
- * this exact consequence, so the question appears once per distinct consequence
- * rather than once per press — and a draft that needs no question is applied
- * without waiting on one.
- */
-export async function confirmTeamCredentialDisclosure(draft: TeamCredentialResourceDraft): Promise<boolean> {
-    const nativeAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native');
-    const directAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('direct')
-        && disclosureAudienceEntries(draft.audience, 'direct').length > 0;
-    return await Modal.confirm(
-        nativeAllowed ? t('teams.credentials.nativeDisclosure.title') : t('teams.credentials.audience.directTitle'),
-        nativeAllowed ? [t('teams.credentials.nativeDisclosure.body'),
-            ...(directAllowed ? [t('teams.credentials.audience.directBody')] : []),
-        ].join('\n\n') : t('teams.credentials.audience.directBody'),
-        {
-            confirmText: nativeAllowed ? t('teams.credentials.nativeDisclosure.confirm') : t('teams.credentials.audience.directConfirm'),
-            // Saying no keeps the brokered use only where the draft has one.
-            cancelText: !nativeAllowed && draft.deliveryPolicy.preferredAllowedModes.includes('brokered')
-                ? t('teams.credentials.audience.keepBrokered') : t('common.cancel'),
-            destructive: true,
-        },
-    );
-}
-
-/**
- * The confirmation a source custodian answers before a resource is allowed to
- * disclose material at all.
- *
- * Widening the ceiling grants nobody anything on its own, but it is the
- * decision that makes every later direct grant possible, so it is asked once
- * here rather than implied by the first grant. Create and edit ask it in the
- * same words.
- */
-export async function confirmTeamCredentialDisclosureWidening(): Promise<boolean> {
-    return await Modal.confirm(
+export function confirmTeamCredentialDisclosure(recipients: readonly string[]): Promise<boolean> {
+    return Modal.confirm(
         t('teams.credentials.audience.directTitle'),
-        t('teams.credentials.edit.ceilingNote'),
-        { confirmText: t('teams.credentials.edit.ceilingDirectAllowed'), destructive: true },
+        recipients.length > 0
+            ? t('teams.credentials.audience.directRecipients', { names: recipients.join(', ') })
+            : t('teams.credentials.audience.directRecipientsUnset'),
+        { confirmText: t('teams.credentials.audience.directConfirm'), cancelText: t('common.cancel'), destructive: true },
     );
 }
 

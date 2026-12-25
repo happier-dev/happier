@@ -39,7 +39,7 @@ import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from '.
 import { submitTeamCredentialOffer } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, TeamCredentialReadableCopiesSection, TeamCredentialShareKeyRequired } from './TeamCredentialShareReview';
-import { confirmTeamCredentialDisclosure, confirmTeamCredentialDisclosureWidening, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
+import { confirmTeamCredentialDisclosure, needsTeamCredentialDisclosureConfirmation, teamCredentialDisclosureRecipients, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import {
     projectTeamCredentialRequestPolicyEditorSupport,
@@ -106,7 +106,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const placement = placementAnswered ? chosenPlacement : onlyTeamCredentialBrokerPlacement(sources.brokerPresentation);
     const ceiling = deliveryPolicy.preferredAllowedModes.includes('direct') ? 'direct_allowed' : 'brokered_only';
     const savedLimits = resourceDraft.draft.limits;
-    const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>, _legacyResetsConsent = false) => {
+    const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>) => {
         const update = (current: typeof resourceDraft.draft) => ({ ...current, ...patch });
         resourceDraft.setDraft(update);
     }, [resourceDraft]);
@@ -218,19 +218,16 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             if (confirmed) setPolicyDraft(reconciliation.draft);
         });
     }, [locale, providerPolicyReconciliation, requestPolicySupportResult]);
-    const chooseSource = React.useCallback(async (candidate: TeamCredentialSourceCandidatePresentationV1) => {
+    const chooseSource = React.useCallback((candidate: TeamCredentialSourceCandidatePresentationV1) => {
         const nextDraft = {
             ...resourceDraft.draft,
             source: candidate.candidate.source,
             ...(!nameEdited ? { name: candidate.candidate.label } : {}),
         };
-        if (!resourceDraft.isDisclosureAcceptedForDraft(nextDraft)
-            && !await confirmTeamCredentialDisclosure(nextDraft)) return;
         setCandidateId(candidate.selectionId);
         setPoolChanged(false);
         setNotice(null);
         resourceDraft.setDraft(nextDraft);
-        resourceDraft.acceptDisclosureForDraft(nextDraft);
     }, [nameEdited, resourceDraft]);
     const discardDraft = React.useCallback(() => {
         resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT);
@@ -282,15 +279,12 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         directExportSupport: selected?.candidate.directExportSupport,
         directExportFailure: selected?.candidate.directExportFailure,
     });
-    const chooseMode = async (
+    const chooseMode = (
         mode: readonly TeamCredentialRouteV1[] | null,
         update: (draft: TeamCredentialResourceDraft, mode: readonly TeamCredentialRouteV1[] | null) => TeamCredentialResourceDraft,
     ) => {
         const nextDraft = update(resourceDraft.draft, mode);
-        if (!resourceDraft.isDisclosureAcceptedForDraft(nextDraft)
-            && !await confirmTeamCredentialDisclosure(nextDraft)) return;
         resourceDraft.setDraft(nextDraft);
-        resourceDraft.acceptDisclosureForDraft(nextDraft);
         setExpanded(null);
     };
     const chooser = (
@@ -298,7 +292,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         title: string,
         mode: readonly TeamCredentialRouteV1[] | null,
         update: (draft: TeamCredentialResourceDraft, next: readonly TeamCredentialRouteV1[] | null) => TeamCredentialResourceDraft,
-    ) => expanded === key ? <TeamCredentialDeliveryModeChooser principalKey={key} principalName={title} modes={modes} current={mode} disabled={busy} onChoose={next => void chooseMode(next, update)} /> : null;
+    ) => expanded === key ? <TeamCredentialDeliveryModeChooser principalKey={key} principalName={title} modes={modes} current={mode} disabled={busy} onChoose={next => chooseMode(next, update)} /> : null;
     const requestPolicy = managesResources ? teamCredentialPolicyFromDraft(policyDraft) : null;
     const hasLimit = limitDraft.maximum.trim() !== '';
     const pendingLimit: TeamCredentialUsageLimitDefinitionV1 | null = hasLimit && teamCredentialLimitMaximumValid(limitDraft) && teamCredentialLimitSubjectSelected(limitDraft) ? { ...limitDraft, maximum: limitDraft.maximum.trim(), enabled: true } : null;
@@ -319,7 +313,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const usageLimits = needsBroker ? [...savedLimits, ...(pendingLimit ? [pendingLimit] : [])] : [];
     const uniqueLimits = new Set(usageLimits.map(limitIdentity)).size === usageLimits.length;
     const ready = selected !== null && name.trim().length > 0 && name.trim().length <= NAME_MAX_LENGTH
-        && resourceDraft.disclosureAccepted && teamCredentialPoolIsReviewable(poolAccounts)
+        && teamCredentialPoolIsReviewable(poolAccounts)
         && (directExportSupported || grants.every(routes => !routes.includes('direct')))
         && (!managesResources || (grants.length > 0 && (!needsBroker || placement !== null)
             && providerPolicyReconciliation.invalidatedModelIds.length === 0
@@ -397,7 +391,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         {providerConnections.error && sources.supportedKinds.includes('provider_connection') ? <ItemGroup description={t('teams.credentials.requestPolicy.catalogUnavailable')}><Item testID="team-credential-create-provider-source-retry" title={t('teams.unavailable.retry')} onPress={() => void providerConnections.refresh()} showChevron={false} /></ItemGroup> : null}
         <ItemGroup title={t('teams.credentials.edit.nameLabel')}><Item title={t('teams.credentials.edit.nameLabel')} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="team-credential-create-name" value={name} onChangeText={value => { setNameEdited(true); patchResourceDraft({ name: value }); }} placeholder={t('teams.credentials.edit.namePlaceholder')} accessibilityLabel={t('teams.credentials.edit.nameLabel')} maxLength={NAME_MAX_LENGTH} editable={!busy} />} /></ItemGroup>
         <ItemGroup title={t('teams.credentials.edit.ceilingLabel')} description={credentialDirectExportFailureMessage(selected?.candidate.directExportFailure, selected?.candidate.directExportSupport, selectedSource) ?? t('teams.credentials.edit.ceilingNote')} accessibilityRole="radiogroup" accessibilityLabel={t('teams.credentials.edit.ceilingLabel')}>
-            {(['brokered_only', 'direct_allowed'] as const).filter(value => value === 'brokered_only' || directExportSupported).map(value => <Item key={value} testID={`team-credential-create-ceiling:${value}`} title={value === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} accessibilityRole="radio" webRole="radio" selected={ceiling === value} disabled={busy} onPress={async () => { if (value === 'direct_allowed' && ceiling !== value && !await confirmTeamCredentialDisclosureWidening()) return; if (value === 'brokered_only') resourceDraft.setDraft(narrowTeamCredentialResourceDraftToBrokeredOnly); else patchResourceDraft({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } }, true); }} showChevron={false} />)}
+            {(['brokered_only', 'direct_allowed'] as const).filter(value => value === 'brokered_only' || directExportSupported).map(value => <Item key={value} testID={`team-credential-create-ceiling:${value}`} title={value === 'brokered_only' ? t('teams.credentials.edit.ceilingBrokeredOnly') : t('teams.credentials.edit.ceilingDirectAllowed')} accessibilityRole="radio" webRole="radio" selected={ceiling === value} disabled={busy} onPress={() => { if (value === 'brokered_only') resourceDraft.setDraft(narrowTeamCredentialResourceDraftToBrokeredOnly); else patchResourceDraft({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } }); }} showChevron={false} />)}
         </ItemGroup>
         {managesResources ? <TeamCredentialBrokerPlacementSection
             scope={context.scope}
@@ -407,7 +401,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             placement={placement}
             poolDisplayNames={brokerPoolDisplayNames}
             disabled={busy}
-            onChange={(next) => { setPlacementAnswered(true); patchResourceDraft({ brokerPlacement: next }, true); }}
+            onChange={(next) => { setPlacementAnswered(true); patchResourceDraft({ brokerPlacement: next }); }}
         /> : null}
         {managesResources ? <ItemGroup title={t('teams.credentials.audience.title')} description={t('teams.credentials.audience.limitsNote')}>
             <Item testID="team-credential-create-audience-everyone" title={t('teams.credentials.audience.everyone')} detail={allMembers === null ? t('teams.credentials.audience.everyoneOff') : deliveryModeLabel(allMembers)} disabled={busy} onPress={() => setExpanded(expanded === 'everyone' ? null : 'everyone')} showChevron={false} />
@@ -488,7 +482,13 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                     if (!ready || !selected) return; const requestedTargetKey = targetKey; setSubmitting(true); setNotice(null);
                     try {
                         if (selectedProviderOffer !== null) { const refreshedOffers = await providerConnections.refresh(); if (!isTeamCredentialProviderSourceOfferCurrent(selectedProviderOffer, refreshedOffers)) { setNotice(t('teams.credentials.directReadiness.state.sourceChanged')); return; } }
-                        const outcome = await submitTeamCredentialOffer({ ...(resourceDraft.disclosureReviewCompleted ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, resourceId: requestId.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: managesResources ? placement : null, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code)); } } });
+                        const confirmedByPresentUser = needsTeamCredentialDisclosureConfirmation(resourceDraft.draft, resourceDraft.baseline);
+                        if (currentTargetKey.current !== requestedTargetKey) return;
+                        if (confirmedByPresentUser && !await confirmTeamCredentialDisclosure(
+                            teamCredentialDisclosureRecipients(resourceDraft.draft, key => pickedNames.get(key)),
+                        )) return;
+                        if (currentTargetKey.current !== requestedTargetKey) return;
+                        const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, resourceId: requestId.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: managesResources ? placement : null, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code)); } } });
                         if (currentTargetKey.current !== requestedTargetKey) return; if (outcome.kind === 'name_unsealed') { setNotice(t('teams.errors.generic')); return; } if (outcome.kind === 'succeeded') { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, outcome.value.id)); } else refused(outcome.failure.code, credentialFailureMessage(outcome.failure));
                     } catch (cause) { if (currentTargetKey.current !== requestedTargetKey) return; if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration); else setNotice(t('teams.errors.generic')); } finally { if (currentTargetKey.current === requestedTargetKey) setSubmitting(false); }
                 }} />

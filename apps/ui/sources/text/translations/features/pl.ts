@@ -21338,15 +21338,10 @@ const polish: TeamsTranslationRoot = {
                 remove: 'Odbierz dost\u0119p',
                 ceilingBlocked: 'Dost\u0119p bezpo\u015bredni nie jest dozwolony dla tych po\u015bwiadcze\u0144. Najpierw zezw\u00f3l na niego w Edytuj.',
                 directTitle: 'Udost\u0119pni\u0107 te po\u015bwiadczenia bezpo\u015brednio?',
-                directBody: 'Same dane uwierzytelniające mogą trafić do lokalnych narzędzi wybranych osób. Odebranie dostępu zatrzymuje przyszłe dostarczanie, ale nie cofa tego, co już dostarczono.',
                 directConfirm: 'Udost\u0119pnij bezpo\u015brednio',
-                keepBrokered: 'Tylko przez Happier',
+                directRecipients: ({ names }: { names: string }) => `Kto otrzyma dostęp: ${names}`,
+                directRecipientsUnset: "Kto otrzyma dostęp: osoby wybrane przez zarządzających Twoim zespołem",
                 limitsNote: 'U\u017cycie bezpo\u015brednie odbywa si\u0119 poza Happier i nie jest rejestrowane.',
-            },
-            nativeDisclosure: {
-                title: "Udostępnić ten klucz Vercel?",
-                body: "Klucz wybranego źródła jest ujawniany warstwie sterowania Vercel, oddzielnie od tokenu aprowizacji Vercel. Vercel przechowuje klucz poza środowiskiem gościa, ale nadal musisz ufać opiekunowi źródła i Vercel. Skonfigurowane żądania omijają Happier, więc autoryzacja każdego żądania, zasady dotyczące modelu i treści oraz limity żądań, tokenów i kosztów Happier nie mają zastosowania. Reguły dopasowania dostawcy zawężają podmianę klucza; nie sprawdzają JSON modelu ani nie odrzucają niedopasowanych żądań. Ustaw budżety i ograniczenia klucza w bramie lub u dostawcy; ich zakres nie jest tutaj weryfikowany. Istniejące reguły mogą działać, gdy kontroler jest offline; nie można wtedy zagwarantować zmian ani usunięcia. Wymień lub unieważnij klucz źródłowy, aby niezależnie zatrzymać użycie; wyłączenie przekazywania nie pozwala odzyskać klucza już otrzymanego przez Vercel. Przypisanie to metadane obserwacyjne, a nie uwierzytelniona tożsamość członka ani rozliczenie kosztów. Członkowie współdzielący użytkownika systemu operacyjnego piaskownicy mogą odczytywać i ponownie wykorzystywać swoje znaczniki zastępcze; nie są one prywatne między członkami.",
-                confirm: "Zezwól na przekazanie dostawcy",
             },
             directUse: {
                 ownerVisibility: 'Dane logowania trafiają na komputer, gdzie może je odczytać jego właściciel.',

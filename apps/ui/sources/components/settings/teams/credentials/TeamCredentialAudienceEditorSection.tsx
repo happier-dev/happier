@@ -32,6 +32,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     draft: TeamCredentialResourceDraft;
     busy: boolean;
     automationScopesDisabled: boolean;
+    nameOfRef: React.Ref<(key: string) => string | undefined>;
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
     const { context, resource, draft, busy, onRequestDraftChange } = props;
@@ -78,6 +79,12 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         enabled: true,
     });
     const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
+    const nameOf = React.useCallback((key: string) => {
+        if (key.startsWith('group:')) return groupDisplayNames.get(key.slice('group:'.length)) ?? pickedNames.get(key);
+        const membership = members.rows.find(row => `member:${row.id}` === key);
+        return (membership ? formatAccountDisplayName(membership.account) : null) ?? pickedNames.get(key);
+    }, [groupDisplayNames, members.rows, pickedNames]);
+    React.useImperativeHandle(props.nameOfRef, () => nameOf, [nameOf]);
     const modes = offeredDeliveryModes({
         deliveryPolicy: draft.deliveryPolicy,
         directExportSupport: resource.directExportSupport,
@@ -226,10 +233,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     {groupPrincipals.map((groupId) => {
                         const mode = draft.audience.groups.get(groupId) ?? null;
                         const group = groups.rows.find((row) => row.id === groupId);
-                        const name = (group === undefined ? null : groupDisplayNames.get(group.id))
-                            ?? pickedNames.get(`group:${groupId}`)
-                            ?? t('teams.credentials.limits.unknownSubject');
                         const key = `group:${groupId}`;
+                        const name = nameOf(key) ?? t('teams.credentials.limits.unknownSubject');
                         return (
                             <React.Fragment key={groupId}>
                                 <Item
@@ -257,10 +262,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     {memberPrincipals.map((membershipId) => {
                         const mode = draft.audience.members.get(membershipId) ?? null;
                         const membership = members.rows.find((row) => row.id === membershipId);
-                        const name = membership
-                            ? formatAccountDisplayName(membership.account) ?? t('teams.credentials.limits.unknownSubject')
-                            : pickedNames.get(`member:${membershipId}`) ?? t('teams.credentials.limits.unknownSubject');
                         const key = `member:${membershipId}`;
+                        const name = nameOf(key) ?? t('teams.credentials.limits.unknownSubject');
                         return (
                             <React.Fragment key={membershipId}>
                                 <Item

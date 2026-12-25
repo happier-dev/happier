@@ -480,12 +480,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const row = rowsRef.current.get(teamId);
         if (row?.phase.kind === 'level') {
             const { offer } = row.phase;
-            if (level === 'edit' && await confirmTeamCredentialDisclosure({
-                ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
-                source: offer.candidate.candidate.source,
-                deliveryPolicy: { preferredAllowedModes: OWN_LOGIN_ROUTES },
-                audience: { allMembers: OWN_LOGIN_ROUTES, groups: new Map(), members: new Map() },
-            })) await create(teamId, offer, null, OWN_LOGIN_ROUTES);
+            if (level === 'edit' && await confirmTeamCredentialDisclosure([row.principal.displayName])) await create(teamId, offer, null, OWN_LOGIN_ROUTES);
             return;
         }
         if (!row || row.phase.kind !== 'shared' || row.phase.saving !== null) return;
@@ -494,13 +489,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const routes = level === 'edit' ? VALUE_ROUTES : USE_ROUTES;
         if (levelOf(routes) === levelOf(shared.routes) || (ownLoginOnly && level === 'view')) return;
         const widening = routes.includes('direct');
-        if (widening && !await confirmTeamCredentialDisclosure({
-            ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
-            source: shared.offer.candidate.candidate.source,
-            deliveryPolicy: { preferredAllowedModes: routes },
-            brokerPlacement: shared.placement,
-            audience: { allMembers: routes, groups: new Map(), members: new Map() },
-        })) return;
+        if (widening && !await confirmTeamCredentialDisclosure([row.principal.displayName])) return;
         await replace(teamId, { routes, placement: shared.placement, saving: 'level', widening });
     }, [create, ownLoginOnly, replace]);
 

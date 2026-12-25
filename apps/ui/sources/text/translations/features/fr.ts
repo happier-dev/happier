@@ -21383,15 +21383,10 @@ const french: TeamsTranslationRoot = {
                 remove: 'Retirer l\u2019acc\u00e8s',
                 ceilingBlocked: 'L\u2019acc\u00e8s direct n\u2019est pas autoris\u00e9 pour cet identifiant. Autorise-le d\u2019abord dans Modifier.',
                 directTitle: 'Partager cet identifiant directement\u00a0?',
-                directBody: 'L’identifiant lui-même peut être transmis aux outils locaux des personnes choisies. Retirer l’accès arrête les livraisons futures, mais ne reprend pas ce qui a déjà été transmis.',
                 directConfirm: 'Partager directement',
-                keepBrokered: 'Uniquement via Happier',
+                directRecipients: ({ names }: { names: string }) => `Qui reçoit l’accès : ${names}`,
+                directRecipientsUnset: "Qui reçoit l’accès : les personnes choisies par les responsables de votre équipe",
                 limitsNote: 'L\u2019usage direct a lieu hors de Happier et n\u2019est pas enregistr\u00e9.',
-            },
-            nativeDisclosure: {
-                title: "Partager cette clé avec Vercel ?",
-                body: "La clé de la source sélectionnée est divulguée au plan de contrôle de Vercel, séparément du jeton de provisionnement Vercel. Vercel conserve la clé hors de l’environnement invité, mais vous devez toujours faire confiance au dépositaire de la source et à Vercel. Les requêtes configurées contournent Happier : l’autorisation par requête, les règles sur le modèle et le corps des requêtes et les limites de requêtes, de jetons ou de coût de Happier ne s’appliquent donc pas. Les critères de correspondance du fournisseur restreignent la substitution de clé ; ils n’inspectent pas le JSON du modèle et ne refusent pas les requêtes sans correspondance. Définissez les budgets et restrictions de clé auprès de la passerelle ou du fournisseur ; leur couverture n’est pas vérifiée ici. Les règles existantes peuvent continuer à s’appliquer lorsque le contrôleur est hors ligne ; leur modification ou suppression ne peut alors être garantie. Renouvelez ou révoquez la clé en amont pour arrêter son utilisation indépendamment ; désactiver la transmission ne peut pas rappeler une clé déjà reçue par Vercel. L’attribution est une métadonnée d’observation, pas une identité de membre authentifiée ni une refacturation. Les membres partageant un utilisateur du système d’exploitation du bac à sable peuvent lire et réutiliser les valeurs de substitution des autres ; elles ne sont pas privées entre membres.",
-                confirm: "Autoriser la transmission au fournisseur",
             },
             directUse: {
                 ownerVisibility: 'La connexion est transmise à l’ordinateur, où son propriétaire peut la lire.',

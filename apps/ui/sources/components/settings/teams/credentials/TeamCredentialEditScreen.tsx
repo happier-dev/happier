@@ -40,7 +40,8 @@ import {
     EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
     TeamCredentialBrokerPlacementSection,
     confirmTeamCredentialDisclosure,
-    confirmTeamCredentialDisclosureWidening,
+    needsTeamCredentialDisclosureConfirmation,
+    teamCredentialDisclosureRecipients,
     narrowTeamCredentialResourceDraftToBrokeredOnly,
     teamCredentialPolicyFromDraft,
     teamCredentialResourceDraftFingerprint,
@@ -172,7 +173,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     } = resourceDraft.draft;
     const nativeAllowed = deliveryPolicy.preferredAllowedModes.includes('vendor-native');
     const ceiling = deliveryPolicy.preferredAllowedModes.includes('direct') ? 'direct_allowed' : 'brokered_only';
-    const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>, _legacyResetsConsent = false) => {
+    const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>) => {
         const update = (current: typeof resourceDraft.draft) => ({ ...current, ...patch });
         resourceDraft.setDraft(update);
     }, [resourceDraft]);
@@ -214,6 +215,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const shareState = resource ? share.stateFor(resource) : null;
     const poolAccounts = useTeamCredentialPoolAccounts(context.scope.serverId, showFull ? source : null);
     const [poolChanged, setPoolChanged] = React.useState(false);
+    const audienceNameOf = React.useRef<((key: string) => string | undefined) | null>(null);
     const currentTargetKey = React.useRef(targetKey);
     currentTargetKey.current = targetKey;
 
@@ -399,8 +401,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const canSave = draftChanged
         && managerFieldsValid
         && limitsValid
-        && (!sourceChanged || teamCredentialPoolIsReviewable(poolAccounts))
-        && (resourceDraft.disclosureFingerprint === null || resourceDraft.disclosureAccepted);
+        && (!sourceChanged || teamCredentialPoolIsReviewable(poolAccounts));
 
     const refused = (code: string | null, message: string | null) => {
         // The Home saved this; the share's own page says what is left to do and does it.
@@ -441,15 +442,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         disabled={busy || needsShareKey || sourceCandidates.status === 'loading'}
                         unavailableReason={noSources ? sourceRefusal?.message ?? null : null}
                         onSelect={(candidate) => {
-                            const nextDraft = { ...resourceDraft.draft, source: candidate.candidate.source };
-                            void (async () => {
-                                if (!resourceDraft.isDisclosureAcceptedForDraft(nextDraft)) {
-                                    if (!await confirmTeamCredentialDisclosure(nextDraft)) return;
-                                    resourceDraft.acceptDisclosureForDraft(nextDraft);
-                                }
-                                resourceDraft.setDraft(nextDraft);
-                                setNotice(null);
-                            })();
+                            patchResourceDraft({ source: candidate.candidate.source });
+                            setNotice(null);
                         }}
                     />
                     {sourceRefusal?.action ? <Item
@@ -499,7 +493,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     placement={brokerPlacement}
                     poolDisplayNames={brokerPoolDisplayNames}
                     disabled={busy}
-                    onChange={(next) => patchResourceDraft({ brokerPlacement: next }, true)}
+                    onChange={(next) => patchResourceDraft({ brokerPlacement: next })}
                 />
             ) : null}
 
@@ -551,13 +545,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     webRole="radio"
                     selected={!nativeAllowed && ceiling === 'direct_allowed'}
                     disabled={busy || needsShareKey || nativeAllowed || directExportFailure !== undefined || !resource.capabilities.updateDeliveryPolicy}
-                    onPress={() => {
-                        if (ceiling === 'direct_allowed') return;
-                        void (async () => {
-                            if (!await confirmTeamCredentialDisclosureWidening()) return;
-                            patchResourceDraft({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } });
-                        })();
-                    }}
+                    onPress={() => patchResourceDraft({ deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } })}
                     showChevron={false}
                 /> : null}
             </ItemGroup> : null}
@@ -570,17 +558,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     draft={resourceDraft.draft}
                     busy={busy}
                     automationScopesDisabled={movedUnderEditor || resourceDraft.hasAudienceChanges()}
-                    onRequestDraftChange={(nextDraft) => {
-                        if (resourceDraft.isDisclosureAcceptedForDraft(nextDraft)) {
-                            resourceDraft.setDraft(nextDraft);
-                            return;
-                        }
-                        void (async () => {
-                            if (!await confirmTeamCredentialDisclosure(nextDraft)) return;
-                            resourceDraft.setDraft(nextDraft);
-                            resourceDraft.acceptDisclosureForDraft(nextDraft);
-                        })();
-                    }}
+                    nameOfRef={audienceNameOf}
+                    onRequestDraftChange={resourceDraft.setDraft}
                 />
             ) : null}
 
@@ -661,6 +640,11 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         setSaving(true);
                         setNotice(null);
                         try {
+                            const confirmedByPresentUser = needsTeamCredentialDisclosureConfirmation(resourceDraft.draft, resourceDraft.baseline);
+                            if (confirmedByPresentUser && !await confirmTeamCredentialDisclosure(
+                                teamCredentialDisclosureRecipients(resourceDraft.draft, key => audienceNameOf.current?.(key)),
+                            )) return;
+                            if (currentTargetKey.current !== requestedTargetKey) return;
                             const sealedDisplayName = !quotaVisibilityOnly && resource.capabilities.managePolicy
                                 ? await prepareCredentialEditDisplayName({
                                     scope: context.scope,
@@ -680,7 +664,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                 resourceId,
                                 expectedRevision: basis,
                                 ...(quotaVisibilityChanged ? { quotaVisible } : {}),
-                                ...(resourceDraft.disclosureReviewCompleted ? { confirmedByPresentUser: true } : {}),
+                                ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}),
                                 ...(shareChanged ? { share: {
                                     teamId: context.address.teamId,
                                     // A new source is agreed to account by account; otherwise the accounts agreed to earlier stay.

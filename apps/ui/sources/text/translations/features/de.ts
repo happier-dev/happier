@@ -21116,15 +21116,10 @@ const german: TeamsTranslationRoot = {
                 remove: 'Zugriff entziehen',
                 ceilingBlocked: 'Direkter Zugriff ist f\u00fcr diese Zugangsdaten nicht erlaubt. Erlaube ihn zuerst unter Bearbeiten.',
                 directTitle: 'Diese Zugangsdaten direkt teilen?',
-                directBody: 'Die Zugangsdaten selbst können an lokale Werkzeuge der gewählten Personen gehen. Zugriff zu entziehen stoppt künftige Zustellungen, holt aber bereits Zugestelltes nicht zurück.',
                 directConfirm: 'Direkt teilen',
-                keepBrokered: 'Nur über Happier',
+                directRecipients: ({ names }: { names: string }) => `Wer Zugriff erhält: ${names}`,
+                directRecipientsUnset: "Wer Zugriff erhält: wen die Verantwortlichen deines Teams auswählen",
                 limitsNote: 'Direkte Nutzung geschieht au\u00dferhalb von Happier und wird nicht erfasst.',
-            },
-            nativeDisclosure: {
-                title: "Diesen Schlüssel mit Vercel teilen?",
-                body: "Der Schlüssel der ausgewählten Quelle wird der Vercel-Steuerungsebene offengelegt, getrennt vom Vercel-Bereitstellungstoken. Vercel hält den Schlüssel außerhalb der Gastumgebung, doch du musst weiterhin dem Verwalter der Quelle und Vercel vertrauen. Die eingerichteten Anfragen umgehen Happier. Daher gelten weder Happiers Autorisierung pro Anfrage noch seine Richtlinien zu Modell und Anfrageinhalt oder seine Anfrage-, Token- und Kostenlimits. Die Abgleichregeln des Anbieters grenzen die Schlüsselersetzung ein; sie prüfen weder das Modell-JSON noch lehnen sie nicht passende Anfragen ab. Legen Sie Budgets und Schlüsselbeschränkungen beim Gateway oder Anbieter fest; deren Abdeckung wird hier nicht überprüft. Bestehende Regeln können bei offline geschaltetem Controller weiterlaufen; Änderungen oder Entfernung sind dann nicht garantiert. Rotieren oder widerrufen Sie den ursprünglichen Schlüssel, um die Nutzung unabhängig zu stoppen. Eine deaktivierte Übermittlung kann einen bereits an Vercel übermittelten Schlüssel nicht zurückholen. Die Zuordnung besteht lediglich aus Beobachtungsmetadaten, keine authentifizierte Mitgliedsidentität oder Kostenverrechnung. Mitglieder mit demselben Betriebssystembenutzer in einer Sandbox können die Platzhalter der anderen lesen und wiederverwenden; diese sind zwischen Mitgliedern nicht privat.",
-                confirm: "Übermittlung an den Anbieter erlauben",
             },
             directUse: {
                 ownerVisibility: 'Die Anmeldung geht an den Computer, wo sein Eigentümer sie lesen kann.',

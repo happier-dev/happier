@@ -677,7 +677,7 @@ describe('TeamCredentialCreateScreen', () => {
             .toContain('teams.credentials.directReadiness.state.sourceChanged');
     });
 
-    it('requires fresh consent when source selection changes an accepted direct-delivery consequence', async () => {
+    it('confirms the direct audience once at Submit and retains a cancelled share', async () => {
         const serverId = await addHome();
         answerViewer(serverId, true);
         const first = teamCredentialSourceCandidateFixture({
@@ -685,24 +685,9 @@ describe('TeamCredentialCreateScreen', () => {
             label: 'Primary source',
             directExportSupport: 'supported',
         });
-        const second = teamCredentialSourceCandidateFixture({
-            candidateId: 'candidate-pool-2',
-            label: 'Secondary source',
-            directExportSupport: 'supported',
-            source: {
-                v: 1,
-                kind: 'connected_pool',
-                target: {
-                    kind: 'group',
-                    service: { pluginId: 'happier.connected-account.test', localId: 'subscription' },
-                    groupId: 'secondary',
-                },
-                poolIncarnation: 'pool-life-2',
-            },
-        });
         harness.answer(serverId, SOURCES_PATH, {
             body: {
-                candidates: [first, second],
+                candidates: [first],
                 supportedKinds: ['connected_pool'],
                 brokerPresentation: emptyBrokerPresentation(),
             },
@@ -719,20 +704,24 @@ describe('TeamCredentialCreateScreen', () => {
         await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
         await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
         await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:direct');
-        confirmPolicyInvalidation.mockClear();
+        expect(confirmPolicyInvalidation).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
 
-        await screen.pressByTestIdAsync('team-credential-create-source');
-        picker = shownModals.at(-1);
-        step = picker?.props?.rootStep as { sections: { options: { id: string }[] }[] };
-        await act(async () => {
-            await (picker?.props?.onSelect as (id: string) => Promise<void>)(step.sections[0]!.options[1]!.id);
-        });
-
+        confirmPolicyInvalidation.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        expect(confirmPolicyInvalidation).toHaveBeenCalledOnce();
         expect(confirmPolicyInvalidation).toHaveBeenCalledWith(
             'teams.credentials.audience.directTitle',
-            'teams.credentials.audience.directBody',
+            expect.stringContaining('teams.credentials.audience.everyone'),
             expect.objectContaining({ destructive: true }),
         );
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false);
+
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(confirmPolicyInvalidation).toHaveBeenCalledTimes(2);
+        expect(harness.requestsFor(CREATE_PATH)[0]?.input).toMatchObject({ allMembersAllowedRoutes: ['direct'] });
     });
 
     // Child 01 §7.1 rule 5: narrowing withdraws only direct disclosure. The

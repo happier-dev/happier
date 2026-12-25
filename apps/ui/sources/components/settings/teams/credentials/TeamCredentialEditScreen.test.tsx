@@ -452,19 +452,21 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(option).toBeDefined();
         vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(confirmed);
         await act(async () => picker.props.onSelect(option!.id));
-        expect(Modal.confirm).toHaveBeenCalledOnce();
-        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe(confirmed ? 'Fallbacks' : originalLabel);
-        if (!confirmed) {
-            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
-            expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
-            expect(routerBack).not.toHaveBeenCalled();
-            return;
-        }
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe('Fallbacks');
         harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision + 1 } });
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
-        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
         expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(Modal.confirm).toHaveBeenCalledWith(t('teams.credentials.audience.directTitle'),
+            t('teams.credentials.audience.directRecipientsUnset'), expect.objectContaining({ destructive: true }));
+        if (confirmed) {
+            await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        } else {
+            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+            expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe('Fallbacks');
+            expect(routerBack).not.toHaveBeenCalled();
+        }
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
@@ -794,9 +796,8 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(actionArgs.replacement).not.toHaveProperty('memberGrants');
     });
 
-    it.each([false, true])('asks before renaming an unchanged native disclosure and preserves a declined draft (reselect=%s)', async (reselect) => {
+    it.each([false, true])('renames an unchanged native share without a disclosure confirmation (reselect=%s)', async (reselect) => {
         const { screen, serverId, resource } = await renderEditor({
-            approvalRequired: true,
             sourceReadFails: reselect,
             resourceOverrides: {
                 deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
@@ -824,25 +825,13 @@ describe('TeamCredentialEditScreen broker placement', () => {
             expect(modalConfirm).not.toHaveBeenCalled();
         }
         act(() => screen.changeTextByTestId('team-credential-edit-name', 'Renamed native credential'));
-        modalConfirm.mockClear().mockResolvedValueOnce(false);
-        await screen.pressByTestIdAsync('team-credential-edit-save');
-        await waitForHomeGovernance(() => {
-            expect(modalConfirm).toHaveBeenCalledOnce();
-            expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false);
-        });
-        expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
-        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
-        expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Renamed native credential');
-        expect(routerBack).not.toHaveBeenCalled();
-
-        modalConfirm.mockResolvedValueOnce(true);
         await screen.pressByTestIdAsync('team-credential-edit-save');
         await waitForHomeGovernance(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
         expect(lastCredentialUpdateInput().replacement).toMatchObject({ displayName: PrivateLabelStoredV1Schema.parse({
             content: { t: 'plain', v: 'Renamed native credential' }, recipients: [],
         }) });
         expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('custodian');
-        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        expect(modalConfirm).not.toHaveBeenCalled();
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
