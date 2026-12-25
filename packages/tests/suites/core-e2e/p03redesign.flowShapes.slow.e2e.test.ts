@@ -46,6 +46,7 @@ import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { sleep, waitFor } from '../../src/testkit/timing';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
@@ -503,7 +504,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         const spawn = async (name: string) => {
             const directory = resolve(join(testDir, name));
-            await mkdir(directory, { recursive: true });
+            // Its own small repository: otherwise a checkpoint reads the checkout this test lies in, and the next Turn waits for it.
+            await initGitRepo({ repoDir: directory });
             const result = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
                 port: daemon!.state.httpPort,
                 path: '/spawn-session',
@@ -592,7 +594,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         runTerminalLaunch = async () => {
             const directory = resolve(testDir, 'terminal-workspace');
-            await mkdir(directory, { recursive: true });
+            await initGitRepo({ repoDir: directory });
             const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
                 snapshotDir: resolve(testDir, 'terminal-cli'), preferSourceEntrypoint: true,
             });
@@ -1020,10 +1022,10 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             const none = { modeReads: 0, hostFeedReads: 0, hostTranscriptReads: 0, pendingListReads: 0, usageHttp: 0,
                 indexerReads: 0, daemonNonFeedReads: 0, followRouteReads: 0, workflowOriginPulls: 0 };
             // The first Turn also opens the Agent and settles the start; what it may read is what was measured. A later
-            // Turn may read what a plugin adds to it, and nothing else.
+            // Turn reads nothing beyond the rules above.
             const limits = charges.map((_, turn) => turn === 0
-                ? { ...none, modeReads: 6, hostFeedReads: 2, indexerReads: 1, daemonNonFeedReads: 10 }
-                : { ...none, daemonNonFeedReads: 2 });
+                ? { ...none, modeReads: 6, hostFeedReads: 2, indexerReads: 1, daemonNonFeedReads: 8 }
+                : none);
             const over = charges.map((charge, turn) => Object.fromEntries(Object.entries(charge)
                 .filter(([name, reads]) => reads > limits[turn]![name as keyof typeof none])));
             expect(over).toEqual(charges.map(() => ({})));
