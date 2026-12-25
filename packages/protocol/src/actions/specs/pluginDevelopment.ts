@@ -153,6 +153,7 @@ export const PluginDoctorActionInputSchema = lazyZodSchema(() => z.strictObject(
 
 export const PluginPackActionInputSchema = lazyZodSchema(() => z.strictObject({
   locator: z.string().check(z.trim(), z.minLength(1)),
+  machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   outPath: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sdkRegistryOrigin: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));

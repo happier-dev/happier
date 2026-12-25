@@ -67,7 +67,7 @@ const operands = [
   ['plugins.dev.build', ['projectRoot', 'sdkRegistryOrigin']],
   ['plugins.dev.test', ['projectRoot', 'sdkRegistryOrigin']],
   ['plugins.doctor', ['locator']],
-  ['plugins.pack', ['locator', 'outPath', 'sdkRegistryOrigin']],
+  ['plugins.pack', ['locator', 'machineId', 'outPath', 'sdkRegistryOrigin']],
   ['plugins.reload', ['pluginId']],
   ['plugins.change.status', ['pendingChangeId']],
   ['registries.sources.list', ['kind']],
