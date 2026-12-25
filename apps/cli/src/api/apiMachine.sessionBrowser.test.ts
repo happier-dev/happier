@@ -82,7 +82,7 @@ it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Brow
         getRequester: () => runtime, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
     onTestFinished(async () => { await runtime?.dispose(); await host.dispose(); await rm(directory, { recursive: true, force: true }); });
     const bootstrap = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(guest) },
-        existingSessionId: sessionId, boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory }, context: {
+        provenRequest: { request: null }, existingSessionId: sessionId, boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory }, context: {
             signal: new AbortController().signal, machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId,
                 installationId: boundary.identity.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } });
     if (!bootstrap) throw new Error('Requester bootstrap was not admitted');

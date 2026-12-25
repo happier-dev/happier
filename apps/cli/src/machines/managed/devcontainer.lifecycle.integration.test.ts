@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
+import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 import type { ManagedNativeBootstrapIO } from './enrollment';
@@ -229,7 +230,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
       const admission = ManagedAdmissionInputV1Schema.parse(body);
       if (admission.input.selection.kind !== 'one-off') throw new Error('This boundary accepts only the reviewed one-off selection');
       row = ManagedMachineFullV1Schema.parse({ ...row, launch: admission.input.selection.launch,
-        reviewedFacts: admission.input.reviewedFacts, enrollmentIdentity: admission.input.enrollmentIdentity });
+        reviewedFacts: admission.input.reviewedFacts, enrollmentIdentity: readReviewedManagedEnrollmentIdentityV1(admission.input) });
       return { status: 200, data: { machine: row, replayed: false } };
     }
     if (path.endsWith('/context')) return { status: 200, data: { machine: row, requestId: 'approved-create' } };

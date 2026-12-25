@@ -1,5 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createDeferred } from '@/testkit/async/deferred';
 import { projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -739,7 +740,7 @@ describe('external Action mounted plugin admission', () => {
     // An unbound claim, or a bound claim for another occurrence, never yields a caller.
     const unbound = await run();
     expect(unbound, JSON.stringify(unbound)).toMatchObject(callerRefused);
-    expect(await run({ ...invocation.clientActionBinding, occurrenceId: 'other-occurrence' })).toMatchObject(callerRefused);
+    expect(await run({ ...invocation.clientActionBinding, occurrenceId: createPluginRuntimeOccurrenceId('other-occurrence') })).toMatchObject(callerRefused);
     expect(invoked).toBe(1);
   });
 

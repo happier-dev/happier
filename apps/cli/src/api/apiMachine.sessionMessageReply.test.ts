@@ -496,7 +496,7 @@ it.each([
     // The authenticated Machine ingress is the boundary; requester Account,
     // settings/currentness, runtime and tracked-context resolver remain real.
     const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester',
-      credentials: { token: requesterCredentials.token } }, existingSessionId: requestSessionId,
+      credentials: { token: requesterCredentials.token } }, provenRequest: { request: null }, existingSessionId: requestSessionId,
       boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory }, context: { signal: new AbortController().signal,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'owner', machineId: 'target-machine',
           installationId: os.identity!.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => requesterCurrent } });

@@ -119,7 +119,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
     plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
       controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     const admitted = await admitRequesterSessionBootstrap({
-      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token } }, existingSessionId: 'bob-session',
+      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token } }, provenRequest: { request: null }, existingSessionId: 'bob-session',
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
       context: { signal: new AbortController().signal,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',

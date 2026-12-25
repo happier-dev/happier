@@ -7,6 +7,7 @@ import * as childProcesses from 'node:child_process';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -108,7 +109,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
     const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
         content: { v: 1, name: 'Bootstrap key', kind: 'other', value: bootstrapCredential } });
     let machine = ManagedMachineV1Schema.parse({ id: 'mac36-managed', homeId, custodianAccountId: accountId, controller,
-        launch: input.selection.launch, enrollmentIdentity: input.enrollmentIdentity, allocation: 'unsubmitted', creationState: 'active',
+        launch: input.selection.launch, enrollmentIdentity: readReviewedManagedEnrollmentIdentityV1(input), allocation: 'unsubmitted', creationState: 'active',
         desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: input.selection.retention,
         wakeOnAcceptedMessage: false, bootstrapCredentialRef: { kind: 'shared_resource', resourceId } });
     if (alreadyEnrolled) machine = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', enrolledMachineId: 'mac36-guest',

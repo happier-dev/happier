@@ -7,6 +7,7 @@ import { activateContributionModule } from '@/plugins/runtime/lifecycle/activati
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { TargetActionInvocationRegistration } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { request as httpRequest } from 'node:http';
@@ -531,7 +532,7 @@ lines.close(); process.stdin.destroy();\n`);
                 { env: { ...process.env, HOME: guestHome } });
             expect(installed.stdout).toBe('public-author-installed\n');
         }
-        if (actionInput.enrollmentIdentity?.kind === 'dedicatedDaemonUser') {
+        if (readReviewedManagedEnrollmentIdentityV1(actionInput)?.kind === 'dedicatedDaemonUser') {
             expect(rootSteps).toEqual(expect.arrayContaining(['bootstrap-isolation-packages', 'agent-account']));
         }
         return observed.guest;

@@ -41,6 +41,7 @@ function createContributionRegistry(catalogEntry: ResolvedCatalogEntry): Resolve
     const agent = createAgentContribution(catalogEntry);
     return {
         voiceProviders: [],
+        backupDestinations: [],
         connectedAccountDescriptorsById: new Map(),
         providersByContributionKey: new Map(),
         agents: [agent],

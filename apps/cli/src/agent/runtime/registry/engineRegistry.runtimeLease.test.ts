@@ -66,6 +66,7 @@ function createContributionRegistry(
     }
     return {
         voiceProviders: [],
+        backupDestinations: [],
         connectedAccountDescriptorsById: new Map(),
         providersByContributionKey: new Map(),
         agents: Object.freeze([]),
