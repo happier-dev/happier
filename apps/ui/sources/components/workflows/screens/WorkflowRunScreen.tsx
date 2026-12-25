@@ -1574,7 +1574,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         const hydratedActive = summary !== null && !isTerminalWorkflowRunState(summary.state)
             && summary.state !== 'interrupted'
             && contentScopeKeyRef.current === requestIdentity && sameContentRevision && sameLifecycle
-            && !WORKFLOW_ATTENTION_LIFECYCLES.includes(selectedInvocationLifecycle)
+            // Every change of a held review has its own content revision, and answering names it. Other holds are asked again.
+            && (selectedInvocationLifecycle === 'waiting_for_review' || !WORKFLOW_ATTENTION_LIFECYCLES.includes(selectedInvocationLifecycle))
             && !isActiveGeneration;
         if (hydratedTerminal || hydratedInterrupted || hydratedActive) {
             retirement.dispose();

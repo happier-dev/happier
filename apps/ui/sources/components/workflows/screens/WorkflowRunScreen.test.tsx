@@ -1547,6 +1547,43 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent && input.lifecycles)).toHaveLength(1);
     });
 
+    it('keeps Use available while only another step of the Run moves on, and reads the review again when it changed itself', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, heldCount: 1, invocationAttentionRequired: true });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', runId: run.id, sequence: '0', lifecycle: 'running' });
+        const held = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', runId: run.id,
+            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review', contentRevision: '1' });
+        const review = (index: typeof held, parentRevision: number, result: string) => ({ index, parentRevision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+                logicalInvocationRecordId: held.id, invocationPath: { blockId: 'analyze', scope: [] }, result, resultContract: { kind: 'text' } }) });
+        detailActions.getInvocation.mockResolvedValue({ invocation: review(held, run.revision, 'First result') });
+        routeState.invocationId = held.id;
+        const screen = await renderRunScreen({ run, invocations: [root, held], attentionInvocations: [held] });
+        const use = () => screen.findHostByTestId('workflow-review-use');
+        await vi.waitFor(() => expect(use()?.props.disabled ?? use()?.props['aria-disabled']).toBeFalsy());
+        await vi.waitFor(() => expect(readContentProps()?.selectedContentUnavailable).toBe(false));
+        const read = createDeferred<unknown>();
+        detailActions.getInvocation.mockReset();
+        detailActions.getInvocation.mockReturnValue(read.promise);
+        for (let tick = 1; tick <= 3; tick += 1) {
+            const revision = run.revision + tick;
+            await act(async () => {
+                storeState.state.upsertWorkflowRunInvocation({ runId: run.id, parentRevision: revision, invocation: createWorkflowInvocationIndexFixture({
+                    id: `55555555-5555-4555-8555-55555555555${tick}`, runId: run.id, parentRecordId: root.id, sequence: String(tick + 1), lifecycle: 'completed' }) });
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision })]);
+            });
+            expect(readContentProps()?.selectedContentUnavailable).toBe(false);
+        }
+        expect(detailActions.getInvocation).not.toHaveBeenCalled();
+
+        const changed = { ...held, contentRevision: '2' };
+        await act(async () => storeState.state.upsertWorkflowRunInvocation({ runId: run.id, invocation: changed, parentRevision: run.revision + 3 }));
+        await vi.waitFor(() => expect(detailActions.getInvocation).toHaveBeenCalledTimes(1));
+        expect(readContentProps()?.selectedContentUnavailable).toBe(true);
+        await act(async () => read.resolve({ invocation: review(changed, run.revision + 3, 'Second result') }));
+        await vi.waitFor(() => expect(readContentProps()?.selectedContentUnavailable).toBe(false));
+        expect(screen.findByType(WorkflowReviewCard).props.progress.result).toBe('Second result');
+    });
+
     it('opens a collection hold at its exact invocation through the Run owner without acknowledging failure', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', failureUnseen: true, attentionRequired: true,
             finishedAt: '2026-10-23T10:00:00.000Z' });
