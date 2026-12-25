@@ -429,13 +429,19 @@ export function compare(entry, { failures, keep }, sha, name, read) {
   const before = entry.failures;
   const events = [];
   const ranges = new Map();
+  // Few tests ran before this tool, so most that are red at first have long been. The last landing beside them is a place to ask.
+  const beside = new Map();
+  const firstRun = file => {
+    const folder = posix.dirname(file);
+    if (!beside.has(folder)) beside.set(folder, git('log', '-1', '--no-merges', '--format=%h %s [%(trailers:key=Lane,valueonly,separator=%x2C)]', sha, '--', `:(glob)${folder}/*`, ...['test', 'spec', 'testkit', 'integration'].map(kind => `:(exclude,glob)${folder}/*.${kind}.*`)).trim());
+    return { why: 'red the first time it ran here', before: true, beside: beside.get(folder) };
+  };
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
   for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
-    if (before[key]) { entry.failures[key] = { ...before[key], text, times }; continue; }
+    if (before[key]) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
     if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
     entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from),
-      // Few tests ran before this tool, so most that are red at first have long been.
-      by: !from && name === 'tests' ? { why: 'red the first time it ran here', before: true } : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
+      by: !from && name === 'tests' ? firstRun(file) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
   for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
@@ -581,8 +587,11 @@ export function render(state, { running = {}, landing, note, restart }) {
   if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'The commit is the nearest change, not proof. 57 → 41, new 2: before and after the last reading, and how many of the 41 are new. Those in tests are only in the complete lists.', '',
     '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => count(b, 0) - count(a, 0) || count(b, 1) - count(a, 1)).map(lane => `| ${lane} | ${told(lane, 0)} | ${told(lane, 1)} |`));
   byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
-  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
-  if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}, or a test that was red the first time it ran here. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
+  const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.beside !== undefined), ({ file }) => file)];
+  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'Most have been red for long. The commit is the last landing in the code of the same folder, not proof.', '',
+    ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.beside || 'no code in the same folder'}`));
+  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && commit.beside === undefined), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
+  if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   if (all.length) out.push('', 'Complete lists beside this file: LANDED-types.txt, LANDED-generated.txt, LANDED-tests.txt (failure, commit, Lane; separated by tabs).');
   return `${[...out, '', restart].join('\n')}\n`;
 }

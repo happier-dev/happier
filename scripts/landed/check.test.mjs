@@ -333,7 +333,7 @@ test('what had to wait goes before what is near a new change', async t => {
   assert.equal(waiting.exec((await tests()).page)[1], 'three', `${name} waited longer`);
 });
 
-test('a test that was red the first time it ran here is nobody\'s, whoever changed its file last', async t => {
+test('a test that was red the first time it ran here is nobody\'s, the page tells its error and the last landing in the code beside it', async t => {
   const { write, commit, file, tests } = await repositoryWithTests(t);
   file('old.integration', "it('is one', () => expect(value).toBe(2));");
   commit('test: add one that does not run yet', 'TWO');
@@ -344,7 +344,7 @@ test('a test that was red the first time it ran here is nobody\'s, whoever chang
   const { failures, page } = await tests();
   assert.equal(Object.keys(failures).length, 1);
   assert.doesNotMatch(page, /THREE/u);
-  assert.match(page, /red the first time[^\n]*\n- 1 packages\/a\/src/u);
+  assert.match(page, /red the first time they ran here \(1 files\)\n[^\n]*\n\n- packages\/a\/src\/old[^\n]*: is one: AssertionError[^\n]* <- [0-9a-f]+ feat: start \[ONE\]\n/u);
 });
 
 test('a start file that no longer loads is a failure of the change since it last loaded', async t => {
