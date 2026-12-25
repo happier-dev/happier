@@ -49,14 +49,13 @@ describe('W33-F plugin WebSocket hot-path cost contracts', () => {
     let encoderConstructions = 0;
     let decoderConstructions = 0;
 
-    const SpyTextEncoder = function (this: TextEncoder) {
+    const SpyTextEncoder = function () {
       encoderConstructions += 1;
       return new OriginalTextEncoder();
     } as unknown as typeof TextEncoder;
     SpyTextEncoder.prototype = OriginalTextEncoder.prototype;
 
     const SpyTextDecoder = function (
-      this: TextDecoder,
       ...args: ConstructorParameters<typeof TextDecoder>
     ) {
       decoderConstructions += 1;

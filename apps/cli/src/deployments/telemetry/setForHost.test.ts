@@ -39,7 +39,7 @@ function run(
     publiclyServed?: true;
     incumbentSecretRef?: string;
     incumbent?: {
-      bindings: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['bindings']>;
+      bindings: ReturnType<typeof applyEnvironmentSecretBindingsPatchV1>;
     };
     childInvoke?: (request: { input: unknown }) => Promise<unknown>;
     rotateOn?: Pick<Parameters<typeof createEnvironmentTelemetrySetForHost>[0], 'credentials' | 'serverHttpBaseUrl' | 'savedSecretOperationContext'>;
@@ -398,7 +398,7 @@ describe('Vercel collector exporter', () => {
       managedBy: 'telemetry' as const,
       valueFormat: 'otelAuthorizationHeader' as const,
     };
-    let currentBindings: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['bindings']> = [headerBinding];
+    let currentBindings: ReturnType<typeof applyEnvironmentSecretBindingsPatchV1> = [headerBinding];
     let currentPin: { machineId: string; installationKeyFingerprint: string } | undefined;
     let ownedVariables: Array<{ key: string; providerId: string; desiredRevision: number }> = [];
     let rejectProvider = true;

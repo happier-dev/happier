@@ -68,9 +68,9 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
   it('reports the actual post-repair native launch failure instead of an unexplained denied result', async () => {
     const native = fixture();
     // The fixed member shim is an OS boundary; setup and readiness classification remain real.
-    native.effects.nativeReadiness!.system!.run = async () => {
+    vi.spyOn(native.effects.nativeReadiness!.system!, 'run').mockImplementation(async () => {
       throw Object.assign(new Error('PRIVATE_NATIVE_STDERR'), { code: 73 });
-    };
+    });
     const result = await native.prepare();
     expect(result).toMatchObject({ kind: 'not_ready', result: { outcome: 'not_applied', reasonCode: 'denied' },
       readinessCode: 'payload_not_accessible', probeFailure: { check: 'managed_payload', exitCode: 73 } });

@@ -307,7 +307,7 @@ describe('workflow loop outcomes', () => {
     let maxInFlight = 0;
     let historySequentialRounds = 0;
     const baseReadCurrent = restarted.readCurrent.bind(restarted);
-    restarted.readCurrent = async (query) => {
+    const measured: typeof restarted = { ...restarted, readCurrent: async (query) => {
       if (!historyWindowOpen) return await baseReadCurrent(query);
       if (inFlight === 0) historySequentialRounds += 1;
       inFlight += 1;
@@ -319,7 +319,7 @@ describe('workflow loop outcomes', () => {
       } finally {
         inFlight -= 1;
       }
-    };
+    } };
 
     // Open the history measurement window right after loop progress is read and close when work starts.
     const observedHistory: unknown[] = [];
@@ -333,16 +333,16 @@ describe('workflow loop outcomes', () => {
       return { kind: 'completed', resultEncoding: 'typed', result: `worked-${params.iteration!.index}` };
     };
 
-    const origReadCurrent = restarted.readCurrent;
-    restarted.readCurrent = async (query) => {
+    const origReadCurrent = measured.readCurrent;
+    const observed: typeof restarted = { ...measured, readCurrent: async (query) => {
       // History reconstruction reads loop body frames (`blockId: 'rounds'` with `parentKey`) and evaluator (`blockId: 'judge'`)
       // for prior indices 0..3 right before iteration 4's body frame executes.
       if (query.blockId === 'rounds' && query.parentKey !== undefined && query.memberOrdinal === '0') historyWindowOpen = true;
       if (query.blockId === 'rounds' && query.parentKey !== undefined && query.memberOrdinal === '4') historyWindowOpen = false;
       return await origReadCurrent(query);
-    };
+    } };
 
-    await expect(createWorkflowCoordinator(deps(restarted, resumeExecute)).run(run(definition)))
+    await expect(createWorkflowCoordinator(deps(observed, resumeExecute)).run(run(definition)))
       .resolves.toEqual({ state: 'succeeded' });
 
     expect(observedHistory).toContainEqual({

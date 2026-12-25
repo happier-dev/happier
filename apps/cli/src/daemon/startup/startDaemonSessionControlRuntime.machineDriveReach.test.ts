@@ -5,6 +5,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -50,6 +51,8 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
     setActiveAccountSettingsSnapshot({
       source: 'network',
       settings: accountSettingsParse({}),
+      rawSettings: {},
+      settingsSecretsReadKeys: [],
       settingsVersion: 1,
       loadedAtMs: Date.now(),
       scopeKey,
@@ -68,14 +71,16 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
       readAccountSettingsSnapshot: () => ({
         source: 'network' as const,
         settings: accountSettingsParse({}),
+        rawSettings: {},
+        settingsSecretsReadKeys: [],
         settingsVersion: 1,
         loadedAtMs: Date.now(),
         scopeKey,
       }),
     };
-    const trackedSession = { happySessionId: sessionId, pid: process.pid, requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: requesterRuntime };
-    const trackedSessionsByKey = new Map<string, any>([
-      [sessionId, trackedSession],
+    const trackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon' as const, happySessionId: sessionId, pid: process.pid, requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: requesterRuntime };
+    const trackedSessionsByKey = new Map([
+      [trackedSession.trackingKey, trackedSession],
     ]);
     const retainedAgent = createAgentSessionRunnerFactoryBinding({
       v: 1,
@@ -169,7 +174,7 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
         },
       });
     } finally {
-      await daemon.controlServer?.stop?.();
+      await daemon.stopControlServer();
       await rm(home, { recursive: true, force: true });
     }
   });

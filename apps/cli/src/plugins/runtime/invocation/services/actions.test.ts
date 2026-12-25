@@ -322,7 +322,7 @@ describe('plugin invocation ActionsService', () => {
                 ...(approved ? { currentIntentParent: createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
                     input: { action: parentAction, input: {} }, context, reviewAdmitted: true }).parent } : {}),
                 signal: new AbortController().signal, isOccurrenceCurrent: () => true },
-            actionExecutor: createActionExecutorForTest({ machineRolesAction: async ({ input }) => {
+            actionExecutor: createActionExecutorForTest({ machineRolesAction: async ({ input }: Parameters<NonNullable<ActionExecutorDeps['machineRolesAction']>>[0]) => {
                 const policy = (input as { policy: { active: string[] } }).policy;
                 policies.push(policy.active);
                 return { status: 'applied', policy, metadataVersion: 2 };

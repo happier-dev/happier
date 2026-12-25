@@ -897,7 +897,7 @@ describe('managed database attachment at the deployment owner', () => {
             // keeps its stored address with verified TLS instead of a refusal.
             const declarationRequest = { targetLinkId: selected.targetLink.id, database: target.database,
                 context: { ...stored.request.context, authority: 'present_user' as const }, signal: new AbortController().signal };
-            for (const linkSource of [{ kind: 'host' as const, id: selected.targetLink.targetId }, undefined]) {
+            for (const linkSource of [{ kind: 'host' as const, id: selected.targetLink.targetKind }, undefined]) {
                 const environmentDetail = { ...stored.state.environment, targetLinks: stored.state.environment.targetLinks.map(row => (
                     row === selected ? { ...row, targetLink: { ...row.targetLink, source: linkSource } } : row)) };
                 await expect(service.withManagedDataEndpoint({ ...declarationRequest, environment: environmentDetail as never }, async () => {

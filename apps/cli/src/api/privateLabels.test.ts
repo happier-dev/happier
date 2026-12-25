@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import fastify, { type FastifyInstance } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -31,7 +31,7 @@ describe('CLI private label Account boundary', () => {
 
   it.skip('seals to the server-selected recipient and opens only the bound field', async () => {
     const requests: unknown[] = [];
-    app.post(accountRecipientCensusPath, async request => {
+    app.post(accountRecipientCensusPath, async (request: FastifyRequest) => {
       requests.push(request.body);
       return {
         contentEncryptionMode: 'e2ee',

@@ -141,7 +141,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
       const manager = createSessionRunnerRespawnManager({
         enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
         isSessionAlreadyRunning: () => false, logDebug: () => {}, logWarn: () => {},
-        resolveSpawnOptions: async ({ sessionId, spawnOptions, vendorResumeId, defaultOptions }) => (
+        resolveRespawnOptions: async ({ sessionId, spawnOptions, vendorResumeId, defaultOptions }) => (
           resolveRespawnSessionOptionsWithRuntimeSnapshot({ sessionId, spawnOptions, vendorResumeId, defaultOptions,
             readPersistedSessionMetadata: async () => ({ path: '/workspace/project', flavor: 'codex', codexSessionId: 'native-1' }) })),
         spawnSession,

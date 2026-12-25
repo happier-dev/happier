@@ -75,7 +75,7 @@ function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee'
     },
   };
   app.get('/v1/features', async () => features);
-  app.get('/v1/features/authenticated', async (request, reply) => {
+  app.get('/v1/features/authenticated', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.headers.authorization?.startsWith('Bearer ')) return reply.code(401).send({ error: 'unauthorized' });
     return features;
   });

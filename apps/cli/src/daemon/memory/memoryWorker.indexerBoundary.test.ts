@@ -370,7 +370,7 @@ describe('Memory daemon/indexer boundary', () => {
     const admitted: unknown[] = [];
     try {
       const { worker, enable, publish } = await setup({
-        inventory: async (_signal, observations) => { admitted.push(...observations); },
+        inventory: async (_signal, observations) => { admitted.push(...(observations ?? [])); },
       }, undefined, credentials, launchActivity);
       await enable({ backfillPolicy: 'all_history' });
       publish('idle', true, [], { candidateSessionIds: ['proven-tail'], observedSeqBySessionId: [['proven-tail', 1]] });

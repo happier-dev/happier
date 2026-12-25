@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { Client, InMemoryTransport, SdkErrorCode } from "@modelcontextprotocol/client";
@@ -141,12 +142,11 @@ describe('createHappierMcpServer goal parity', () => {
 
   it('replaces the bound Session task list through MCP and preserves the provider goal', async () => {
     const sessionId = 'native-task-list-session';
-    let metadata = createTestMetadata({
+    let metadata = writeSessionWorkStateV1ToMetadata(createTestMetadata({
       flavor: 'grok', machineId: 'machine-1', path: '/repo',
-      sessionWorkStateV1: {
-        v: 1, backendId: 'grok', updatedAt: 1,
-        items: [{ id: 'vendor-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship', updatedAt: 1 }],
-      },
+    }), {
+      v: 1, backendId: 'grok', updatedAt: 1,
+      items: [{ id: 'vendor-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship', updatedAt: 1 }],
     });
     let writes = 0;
     const session = { sessionId, async updateMetadata(update: (current: typeof metadata) => typeof metadata) {

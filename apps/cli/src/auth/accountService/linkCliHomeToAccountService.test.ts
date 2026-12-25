@@ -5,6 +5,7 @@ import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import tweetnacl from 'tweetnacl';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { z } from 'zod';
 import {
   ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1,
   ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
@@ -150,8 +151,8 @@ describe('linkCliHomeToAccountService production adapter', () => {
     const authenticateService = async (request: FastifyRequest, reply: FastifyReply) => {
       if (request.headers.authorization !== serviceBearer) return reply.code(403).send();
     };
-    census.get('/v1/features/authenticated', async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
-    census.get('/v1/features', async (request, reply) => {
+    census.get('/v1/features/authenticated', async (_request: FastifyRequest, reply: FastifyReply) => reply.code(403).send({ error: 'forbidden' }));
+    census.get('/v1/features', async (request: FastifyRequest, reply: FastifyReply) => {
       if (request.headers.authorization) return reply.code(403).send({ error: 'forbidden' });
       return FeaturesResponseSchema.parse({ features: {}, capabilities: {
         accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
@@ -194,7 +195,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
       expect(linked).toMatchObject({ issuerServerIdentityId: issuerId, issuerSubjectId: issuerSubject });
       const directory = await fetch(serviceOrigin + ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, { headers: authorization });
       expect(directory.status).toBe(200);
-      expect((await directory.json()).homes).toEqual([expect.objectContaining({ connectionDescriptor: descriptor })]);
+      expect(z.looseObject({ homes: z.array(z.unknown()) }).parse(await directory.json()).homes).toEqual([expect.objectContaining({ connectionDescriptor: descriptor })]);
     } finally {
       await home.close();
     }
@@ -334,7 +335,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
     const oldToken = ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: nowSeconds - 60 })).toString('base64url'), 'signature'].join('.');
     const newToken = ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: nowSeconds + 86_400 })).toString('base64url'), 'signature'].join('.');
     readCredentialMock.mockResolvedValueOnce({ token: oldToken, refreshCredential: 'old-refresh-credential' });
-    census.post('/v1/account-directory/private-labels/recipient-census', async request => {
+    census.post('/v1/account-directory/private-labels/recipient-census', async (request: FastifyRequest) => {
       expect(request.headers.authorization).toBe(`Bearer ${newToken}`);
       return { contentEncryptionMode: 'plain', recipients: [] };
     });

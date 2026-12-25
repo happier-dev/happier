@@ -129,7 +129,6 @@ describe('W33-F streaming framing O(N) vs O(N^2) cost contracts', () => {
     const OriginalTextDecoder = globalThis.TextDecoder;
     let decoderConstructions = 0;
     const SpyTextDecoder = function (
-      this: TextDecoder,
       ...args: ConstructorParameters<typeof TextDecoder>
     ) {
       decoderConstructions += 1;

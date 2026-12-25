@@ -9,6 +9,8 @@ import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/
 
 /** Real installed Machine receiver; only authenticated Home HTTP is substituted.
  * No saved exact Home descriptor is needed when the connection holds its Home. */
+type ConnectMachineArguments = [ConstructorParameters<typeof ApiMachineClient>[1], undefined, ApiMachineClientLifecycleDependencies];
+
 export async function createInstalledFilesystemMachineFixture(options: Readonly<{
     registerCleanup?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['registerCleanup'];
     accountSettings?: Readonly<Record<string, unknown>>;
@@ -25,7 +27,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
     readWorkspaceSync?: () => ApiMachineClientLifecycleDependencies['workspaceSync'];
     createProjectFiniteRuntime?: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
     /** Connect through another owner than the bare client, for example the daemon's own Machine client factory. */
-    connectMachine?: (...args: [ConstructorParameters<typeof ApiMachineClient>[1], undefined, ApiMachineClientLifecycleDependencies]) => Promise<ApiMachineClient>;
+    connectMachine?: (...args: ConnectMachineArguments) => Promise<ApiMachineClient>;
     machineRow?: Partial<ConstructorParameters<typeof ApiMachineClient>[1]>;
 }> = {}) {
     const accountId = options.accountId ?? 'requester';
@@ -52,7 +54,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
         return { status: ok && f.isHomeCurrent() ? 200 : 403,
             data: ok && f.isHomeCurrent() ? { v: 1, ok: true } : { error: 'access_denied' } };
     });
-    const connect = options.connectMachine ?? (async (...args: Parameters<NonNullable<typeof options.connectMachine>>) =>
+    const connect = options.connectMachine ?? (async (...args: ConnectMachineArguments) =>
         new ApiMachineClient(f.bootstrap.credentials.token, ...args));
     const machine = await connect({ id: 'machine',
         ...(options.machineEncryption ? { encryptionMode: 'e2ee' as const, ...options.machineEncryption } : { encryptionMode: 'plain' as const }),

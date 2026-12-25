@@ -188,10 +188,10 @@ describe('Live Session MCP hot path cost contracts (CM-B5)', () => {
         });
         session.getEphemeralStreamConnectionEpoch = () => 1;
         session.isDaemonPluginCatalogSignalReady = () => true;
-        session.subscribeDaemonPluginCatalogChanges = (listener) => {
+        Object.assign(session, { subscribeDaemonPluginCatalogChanges: ((listener) => {
             onCatalogChange = listener;
             return () => { onCatalogChange = undefined; };
-        };
+        }) satisfies typeof session.subscribeDaemonPluginCatalogChanges });
 
         const registerBuiltInSpy = vi.spyOn(registerBuiltInTools, 'registerHappierMcpBuiltInTools');
         const prepareInventorySpy = vi.spyOn(registerBuiltInTools, 'prepareHappierMcpToolInventory');
@@ -278,10 +278,10 @@ describe('Live Session MCP hot path cost contracts (CM-B5)', () => {
         const session = createMutableApiSessionClientFixture({ sessionId: 'mcp-http-list-perf', metadata: createTestMetadata() });
         session.getEphemeralStreamConnectionEpoch = () => 1;
         session.isDaemonPluginCatalogSignalReady = () => true;
-        session.subscribeDaemonPluginCatalogChanges = (listener) => {
+        Object.assign(session, { subscribeDaemonPluginCatalogChanges: ((listener) => {
             onCatalogChange = listener;
             return () => { onCatalogChange = undefined; };
-        };
+        }) satisfies typeof session.subscribeDaemonPluginCatalogChanges });
 
         let settings = accountSettingsParse({});
         const prepareInventorySpy = vi.spyOn(registerBuiltInTools, 'prepareHappierMcpToolInventory');
@@ -528,7 +528,7 @@ describe('Relay, HTTP tools/call, and forwardingMcpServer cost contracts (CM2-B1
         );
         session.getEphemeralStreamConnectionEpoch = () => 1;
         session.isDaemonPluginCatalogSignalReady = () => true;
-        session.subscribeDaemonPluginCatalogChanges = () => () => undefined;
+        Object.assign(session, { subscribeDaemonPluginCatalogChanges: () => () => undefined });
 
         const registerBuiltInSpy = vi.spyOn(registerBuiltInTools, 'registerHappierMcpBuiltInTools');
         const registerResourcesSpy = vi.spyOn(registerResourcesModule, 'registerHappierMcpResources');

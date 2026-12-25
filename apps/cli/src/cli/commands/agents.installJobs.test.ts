@@ -232,11 +232,11 @@ describe('Agent CLI compiled install jobs', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const decisions: unknown[] = [];
     const createExecutorFn = owner.deps.createExecutorFn!;
-    owner.deps.createExecutorFn = async (input: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]) => {
+    vi.spyOn(owner.deps, 'createExecutorFn').mockImplementation(async (input: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]) => {
       if (input.onApprovalRequested) await input.onApprovalRequested('ask-1', new AbortController().signal,
         async (value: unknown) => { decisions.push(value); return { ok: true, result: null }; });
       return createExecutorFn(input);
-    };
+    });
     try {
       await owner.run(args);
       expect(decisions[0] ?? null).toBe(decision);

@@ -1982,9 +1982,7 @@ describe('executeExternalAction', () => {
       return;
     }
     const authorization = sealRequester();
-    const storedSettings = { actionsSettingsV1: { v: 1, ...(authority === 'present_user' ? {
-      actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
-    } : {}) } };
+    const storedSettings = { actionsSettingsV1: { v: 1 } };
     const aliceSnapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
       loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: 'alice-custodian' };
     setActiveAccountSettingsSnapshot(aliceSnapshot);
@@ -2579,9 +2577,9 @@ describe('executeExternalAction', () => {
     // The production credentialed executor supplies these host facts on replay;
     // the lower-level harness requires them through its public currentAccount input.
     const replay = daemon.replayApprovedApprovalRequest;
-    daemon.replayApprovedApprovalRequest = (args, ingress) => replay({ ...args, currentAccount: {
+    vi.spyOn(daemon, 'replayApprovedApprovalRequest').mockImplementation((args, ingress) => replay({ ...args, currentAccount: {
       accountId: accountPrincipal.accountId, serverId: 'profile', serverIdentityId: 'srv_home', actionsSettings: settings,
-    } }, ingress);
+    } }, ingress));
     const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
     registerApprovalRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
       actionExecutor: custody === 'own' ? daemon : createActionExecutor(createUnavailableHostActionDeps()) });
@@ -2671,10 +2669,7 @@ describe('executeExternalAction', () => {
     expect(states).toEqual(['open', 'approved', 'executing', 'executed']);
     expect(artifacts.size).toBe(1);
     expect(effects).toBe(1);
-    const repeated = actionId === 'machines.managed.bootstrap.retry'
-      ? await client.replayApprovedApprovalRequest({ artifactId: 'approval-1', callerAuthority: 'present_user',
-        currentAccount: { accountId: accountPrincipal.accountId, serverId: 'profile', serverIdentityId: 'srv_home' } })
-      : await handlers.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!({ artifactId: 'approval-1' },
+    const repeated = await handlers.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!({ artifactId: 'approval-1' },
         { callerAuthority: 'present_user', signal: new AbortController().signal });
     expect(repeated).toEqual(decision);
     expect(effects).toBe(1);

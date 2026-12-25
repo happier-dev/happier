@@ -77,7 +77,7 @@ function createAuthorizedMultiAgentReadiness(input: Readonly<{
         });
     }
     const systemTools: ExecSystemToolServiceV1 = Object.freeze({
-        async resolve(request) {
+        async resolve(request: Parameters<ExecSystemToolServiceV1['resolve']>[0]) {
             await appendFile(input.orderingLogFile, `custody-resolve-start:${input.caller}:${request.toolId}\n`, 'utf8');
             const grant = await baseSystemTools.resolve(request);
             await appendFile(input.orderingLogFile, `custody-resolve-done:${input.caller}:${request.toolId}\n`, 'utf8');

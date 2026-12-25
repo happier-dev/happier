@@ -136,7 +136,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
     registerDaemonProcessesRpcHandlers(registrar, {
       target: () => rpcTarget,
       view: {
-        list: async (_input, requester: ProcessRequester) => {
+        list: async (_input: unknown, requester: ProcessRequester) => {
           const envReadable = await requester.canReadEnvironment?.({
             serverId: params.homeId,
             environmentId: 'private-environment',

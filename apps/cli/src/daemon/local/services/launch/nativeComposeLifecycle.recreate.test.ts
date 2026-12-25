@@ -135,7 +135,7 @@ describe('Environment changed-service recreation', () => {
                 const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal,
                     isCurrent: () => true, async prepare() {
                         return { env: { PATH: process.env.PATH ?? '', HOME: root, DB_PASSWORD: password, UNUSED: unused },
-                            fingerprintMountedFiles: content => createHmac('sha256', 'installation key').update(content).digest('hex'),
+                            fingerprintMountedFiles: (content: string) => createHmac('sha256', 'installation key').update(content).digest('hex'),
                             secretValues: [password], refs: [], async recheck() {}, dispose() {} };
                     },
                 });

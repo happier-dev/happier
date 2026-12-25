@@ -175,7 +175,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
           action: {
             executor: exec,
             buildContext: async () => ({ surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default' }),
-            prepareTargetAction: async (actionId, actionContext) => {
+            prepareTargetAction: async (actionId: string, actionContext: unknown) => {
               const callIndex = options.prepCalls.length + 1;
               const captureId = params.withCapture ? `${options.capturePrefix}#${callIndex}` : null;
               options.prepCalls.push({
@@ -194,7 +194,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
                 } : {}),
               };
             },
-            observeApproval: async ({ signal }) => {
+            observeApproval: async ({ signal }: { signal: AbortSignal }) => {
               if (options.abortAtObserve) {
                 const err = new Error('simulated_daemon_restart');
                 err.name = 'AbortError';
@@ -491,7 +491,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
         },
         action: {
           executor: exec,
-          buildContext: async (execution) => ({
+          buildContext: async (execution: Readonly<{ runId: string; authorization: Readonly<{ admittedPermissionCeiling?: string }> }>) => ({
             surface: 'agent',
             authority: 'account_automation',
             runtimeAccountId: accountId,
@@ -499,7 +499,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
             executionRunWorkflowRunId: execution.runId,
             callerPermissionMode: execution.authorization.admittedPermissionCeiling,
           }),
-          prepareTargetAction: async (actionId) => actionId === qualifiedId ? { definition: targetDef } : { definition: null },
+          prepareTargetAction: async (actionId: string) => actionId === qualifiedId ? { definition: targetDef } : { definition: null },
           observeRun: async () => { throw new Error('unexpected observeRun'); },
         },
       } as any,

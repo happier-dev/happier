@@ -41,8 +41,8 @@ it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in end
     environment.patch({ HAPPIER_HOME_DIR: directory, [HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]: kind === 'refused reconnect' ? undefined
         : String(accessEndsAtMs) });
     const longWaits: (() => void)[] = [];
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number, ...args: unknown[]) => {
-        if ((delay ?? 0) < 24 * 3_600_000) return startTimer(callback, delay, ...args);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if ((delay ?? 0) < 24 * 3_600_000) return startTimer(() => callback(...args), delay);
         longWaits.push(callback);
         return startTimer(() => undefined, 0);
     }) as typeof setTimeout);
