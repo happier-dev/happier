@@ -3,6 +3,7 @@ import type { App, Image, ModalClient, SandboxCreateParams } from 'modal';
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas,
   projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readModalNativeFailure } from './nativeFailure.js';
 import { MODAL_CONTRIBUTION_REF } from './roles.js';
 import { MODAL_PREPARATION_HOME, ModalLaunchV1Schema, hasExactModalCpuEncoding } from './schemas.js';
 
@@ -83,8 +84,13 @@ export function createModalPreparationRoles(client: ModalPreparationClient, sign
   const unknown = (operation: Operation, code: string) => ({ kind: 'unknown' as const, code, nativeOperationRef: ref(operation) });
   const pending = (operation: Operation) => ({ kind: 'pending' as const, nativeOperationRef: ref(operation) });
   const failure = (error: unknown, operation: Operation, code: string) => projectMachineProvisionerActionFailure(error,
-    () => error instanceof PreparationIdentityMismatch ? { kind: 'refused' as const, code: 'modal_preparation_identity_mismatch' }
-      : unknown(operation, code));
+    () => {
+      if (error instanceof PreparationIdentityMismatch) return { kind: 'refused' as const, code: 'modal_preparation_identity_mismatch' };
+      const failed = readModalNativeFailure(code, error);
+      return failed.code === 'credential_unavailable'
+        ? { ...unknown(operation, failed.code), nativeCause: failed.nativeCause }
+        : unknown(operation, code);
+    });
   async function locate(operation: Operation) {
     const app = await client.apps.fromName(operation.launch.appReference.trim(), { createIfMissing: false });
     if (operation.appId !== undefined && operation.appId !== app.appId) throw new PreparationIdentityMismatch();

@@ -27,6 +27,17 @@ function boundary() {
   return { client, sandbox, roles: createModalPreparationRoles(client), setExit(value: number | null) { exit = value; } };
 }
 describe('Modal native preparation', () => {
+  it('preserves the credential refusal and source operation through preparation, inspection, and destruction', async () => {
+    const { roles, client } = boundary();
+    const nativeOperation = { operationId: input.operationId, launch };
+    const refusal = Object.assign(new Error('private credential'), { '@@nice-grpc:ClientError': true, code: 16 });
+    vi.mocked(client.apps.fromName).mockRejectedValue(refusal);
+    const expected = { kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: nativeOperation } };
+    expect(MODAL_PREPARATION_SCHEMAS.buildResult.parse(await roles.prepareBuild(input))).toMatchObject(expected);
+    expect(MODAL_PREPARATION_SCHEMAS.inspectResult.parse(await roles.prepareInspect(nativeOperation))).toMatchObject(expected);
+    expect(MODAL_PREPARATION_SCHEMAS.destroyResult.parse(await roles.prepareDestroy({ nativeOperation: { contributionRef: input.input.launch.provider,
+      schemaVersion: 1, value: nativeOperation } }))).toMatchObject(expected);
+  });
   it('recovers finished sandboxes through the pinned native list boundary with App and operation scope', async () => {
     const { client, sandbox } = boundary();
     const sandboxList = vi.fn().mockResolvedValueOnce({ sandboxes: [{ id: sandbox.sandboxId, createdAt: 123 }] })

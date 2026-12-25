@@ -54,6 +54,20 @@ describe('Modal scoped SDK construction', () => {
       } }, invocation)).rejects.toMatchObject({ name: 'PluginError', code: 'modal_sdk_unsupported' });
     } finally { workerBoundary.reply = undefined; }
   });
+  it('carries a native Options credential refusal through the worker reply and activated Action', async () => {
+    const handlers = new Map<string, ActionHandler>();
+    await MODAL_PLUGIN.activate({ actions: { register(id: string, handler: ActionHandler) {
+      handlers.set(id, handler); return { dispose() {} };
+    } }, connectedAccounts: { register() {} } } as unknown as PluginApi);
+    workerBoundary.reply = { ok: false, code: 'credential_unavailable', nativeCause: { grpcStatusCode: 16 } };
+    try {
+      await expect(handlers.get('options')!({
+        appReference: 'selected', imageReference: 'ubuntu:24.04', resources: { cpu: 0.125, memoryMb: 512 }, timeoutMs: 300000,
+      }, context(credentials).value)).rejects.toMatchObject({ name: 'PluginError', code: 'credential_unavailable',
+        details: { available: false, code: 'credential_unavailable', nativeCause: { grpcStatusCode: 16 } },
+        remediation: { kind: 'selectAccount', service: account.service } });
+    } finally { workerBoundary.reply = undefined; }
+  });
   it.each([false, true])('admits only the closed native failure cause from the worker (malformed=%s)', async malformed => {
     workerBoundary.reply = { ok: false, code: 'modal_lookup_unavailable', nativeCause: { grpcStatusCode: 7,
       ...(malformed ? { message: 'private reflected input' } : {}) }, error: 'private native body' };

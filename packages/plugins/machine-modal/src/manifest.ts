@@ -1,10 +1,11 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { machinePresentationLabel, machineCheckPresentation } from './ui/translations.js';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionContribution } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   observeMachineProvisionerNativeRead, projectMachineProvisionerActionFailure, projectMachineProvisionerOptionsFailure,
-  MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
+  MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema, MachineProvisionerNativeCauseV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema,
   MachineProvisionerOptionsResultV1Schema, MachineProvisionerPutFileResultV1Schema,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -109,7 +110,11 @@ export const MODAL_PLUGIN = definePlugin({
         catch (error) {
           const reason = code(error);
           if (reason !== 'credential_unavailable') throw error;
-          return projectMachineProvisionerActionFailure(error, () => projectMachineProvisionerOptionsFailure(reason));
+          const details = isPluginError(error) ? error.details : undefined;
+          const cause = MachineProvisionerNativeCauseV1Schema.safeParse(
+            details && typeof details === 'object' && 'nativeCause' in details ? details.nativeCause : undefined);
+          return projectMachineProvisionerOptionsFailure(reason, cause.success ? cause.data : undefined,
+            { pluginId: MODAL_PLUGIN_ID, localId: MODAL_ACCOUNT_ID });
         }
       } },
     acquire: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.acquire', fallback: 'Acquire finite Modal Sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: MODAL_ROLE_SCHEMAS.acquireInput,

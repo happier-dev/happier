@@ -1,6 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { MachineProvisionerNativeCauseV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readModalWorkerFailureCode } from './nativeFailure.js';
 import { createModalProvisionerRoles } from './roles.js';
 import { createModalPreparationClient, createModalPreparationRoles } from './preparation.js';
 import type { ModalScopedRequest } from './scopedSdk.js';
@@ -33,8 +34,7 @@ try {
   port.postMessage({ ok: true, value });
 } catch (error) {
   // Native diagnostics can contain credentials or enrollment output.
-  const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-    && /^(?:modal_[a-z_]+|invalid_request)$/.test(error.code) ? error.code : 'modal_native_unavailable';
+  const code = readModalWorkerFailureCode(error);
   const details = isPluginError(error) ? error.details : undefined;
   const nativeCause = MachineProvisionerNativeCauseV1Schema.safeParse(
     details !== null && typeof details === 'object' && 'nativeCause' in details ? details.nativeCause : undefined);

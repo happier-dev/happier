@@ -1,6 +1,7 @@
 import type { App, Image } from 'modal';
-import { MachineProvisionerNativeCauseV1Schema, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { ModalNativeClient, ModalSandboxHandle } from './nativeClient.js';
+import { readModalNativeFailure } from './nativeFailure.js';
 import { MODAL_MAX_TIMEOUT_MS, ModalCheckRequestV1Schema, ModalLaunchV1Schema, ModalResourceV1Schema, ModalNativeOperationV1Schema, hasExactModalCpuEncoding, type ModalResourceV1 } from './schemas.js';
 
 export { MODAL_MAX_TIMEOUT_MS } from './schemas.js';
@@ -18,19 +19,10 @@ type Observation =
   | Readonly<{ resource: ModalResourceV1; state: 'ended'; exitCode: number }>
   | Readonly<{ resource: ModalResourceV1; state: 'unknown'; code: FailureCode; nativeCause?: MachineProvisionerNativeCauseV1 }>;
 const privateOutput = { stdout: 'ignore', stderr: 'ignore', mode: 'binary' } as const;
-// modal js/v0.11.0 (8f5ea792ad7310e0f76ef96e0418b92529a18063),
-// js/src/{app,sandbox,errors}.ts, inspected 2026-10-25. Native SDK messages,
-// gRPC details and metadata can contain input; retain only the closed cause.
-function nativeCause(error: unknown): MachineProvisionerNativeCauseV1 | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const parsed = MachineProvisionerNativeCauseV1Schema.safeParse(
-    '@@nice-grpc:ClientError' in error && error['@@nice-grpc:ClientError'] === true && 'code' in error
-      ? { grpcStatusCode: error.code } : 'name' in error ? { sdkError: error.name } : undefined);
-  return parsed.success ? parsed.data : undefined;
-}
 const failure = (code: FailureCode, error?: unknown): Failure => {
-  const cause = nativeCause(error);
-  return { ok: false, code, ...(cause ? { nativeCause: cause } : {}) };
+  const native = readModalNativeFailure(code, error);
+  // An unconfirmed allocation retains custody until its recovery read settles.
+  return { ok: false, ...native, code: code === 'modal_acquisition_unknown' ? code : native.code };
 };
 const validArgv = (argv: readonly string[]) => argv.length > 0 && argv.every(arg => !arg.includes('\0'));
 
@@ -70,9 +62,7 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       return { resource, state: 'running' };
     } catch (error) {
       if (isNativeLookupAbsent(error)) return { resource, state: 'absent' };
-      const cause = nativeCause(error);
-      return { resource, state: 'unknown', code: 'modal_lookup_unavailable',
-        ...(cause ? { nativeCause: cause } : {}) };
+      return { resource, state: 'unknown', ...readModalNativeFailure('modal_lookup_unavailable', error) };
     }
   }
 
@@ -149,10 +139,7 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       try {
         app = await client.apps.fromName(launch.appReference, { createIfMissing: false });
       } catch (error) {
-        const cause = nativeCause(error);
-        // The pinned SDK retains gRPC UNAUTHENTICATED from this pre-create read.
-        return { ok: false, code: cause && 'grpcStatusCode' in cause && cause.grpcStatusCode === 16
-          ? 'credential_unavailable' : 'modal_app_unavailable', ...(cause ? { nativeCause: cause } : {}) };
+        return failure('modal_app_unavailable', error);
       }
       if (signal?.aborted) return failure('modal_operation_cancelled');
       const tags = managedId === undefined ? undefined : { 'happier.managed-id': managedId };
@@ -208,20 +195,24 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       const before = await observe(resource, sandbox);
       if (before.state !== 'running') return before;
       let terminationAcknowledged = false;
-      let terminationCause: MachineProvisionerNativeCauseV1 | undefined;
+      let terminationFailure: Failure | undefined;
       try {
         await sandbox.terminate();
         terminationAcknowledged = true;
       } catch (error) {
         // Even an uncertain terminate response can be reconciled by exact lookup.
-        terminationCause = nativeCause(error);
+        terminationFailure = failure('native_intent_unconfirmed', error);
       }
       const after = await observe(resource, sandbox);
       if (after.state === 'absent' || after.state === 'ended') return after;
+      if (terminationFailure?.code === 'credential_unavailable') return { resource, state: 'unknown',
+        code: terminationFailure.code, ...(terminationFailure.nativeCause ? { nativeCause: terminationFailure.nativeCause } : {}) };
+      const terminationCause = terminationFailure?.nativeCause;
       // Closed diagnostic classification may omit an SDK exception. Only a
       // fulfilled terminate call proves acceptance; a running read cannot.
       if (!terminationAcknowledged && after.state === 'running') return { resource, state: 'unknown', code: 'native_intent_unconfirmed',
         ...(terminationCause ? { nativeCause: terminationCause } : {}) };
+      if (after.state === 'unknown' && after.code === 'credential_unavailable') return after;
       return terminationCause ? { ...after, nativeCause: terminationCause } : after;
     },
     async putFile(resource: ModalResourceV1, input: { path: string; bytes: Uint8Array; mode: number }): Promise<Readonly<{ ok: true }> | Failure> {

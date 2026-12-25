@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { machinePresentationLabel } from '../ui/translations.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { MachineProvisionerDestroyResultV1, MachineProvisionerNativeCauseV1, MachineProvisionerObservationV1, MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { observeMachineProvisionerNativeRead } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { observeMachineProvisionerNativeRead, projectMachineProvisionerOptionsFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createModalNativeProvider } from './provider.js';
 import type { ModalNativeClient } from './nativeClient.js';
 import { MODAL_ROLE_SCHEMAS, MODAL_RECONCILIATION_SCHEMAS, MODAL_PREPARATION_HOME, ModalOptionsInputV1Schema, ModalLaunchV1Schema, hasExactModalCpuEncoding } from './schemas.js';
@@ -48,8 +48,7 @@ export function createModalProvisionerRoles(client: ModalNativeClient, observedA
       if (!complete.success || !hasExactModalCpuEncoding(complete.data.resources.cpu)) return { dimensions: emptyDimensions };
       const launch = complete.data;
       const selected = await native.check({ appReference: launch.appReference });
-      if (!selected.ok) return { dimensions: emptyDimensions, code: 'provider_unavailable' as const,
-        ...(selected.nativeCause ? { nativeCause: selected.nativeCause } : {}) };
+      if (!selected.ok) return projectMachineProvisionerOptionsFailure(selected.code, selected.nativeCause);
       // The SDK cannot enumerate Apps or registry images. Shared schema-backed
       // inputs supply the explicit reviewed variant; no fabricated native catalog.
       const image = { id: launch.imageReference, title: launch.imageReference };

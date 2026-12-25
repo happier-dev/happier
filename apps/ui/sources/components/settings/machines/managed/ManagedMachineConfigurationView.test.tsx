@@ -2308,6 +2308,115 @@ describe('mounted managed configurator', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
+  it('reconnects the selected Modal account after its Options refusal and reloads choices', async () => {
+    type ActionHandler = import('@happier-dev/plugin-sdk/actions').ActionHandler;
+    type PluginApi = import('@happier-dev/plugin-sdk').PluginApi;
+    type PluginInvocationContext = import('@happier-dev/plugin-sdk').PluginInvocationContext;
+    const { MODAL_PLUGIN } = await import('../../../../../../../packages/plugins/machine-modal/src/manifest');
+    const { MODAL_ACCOUNT_ID, MODAL_ACCOUNT_PURPOSE } =
+      await import('../../../../../../../packages/plugins/machine-modal/src/machine/connectedAccount');
+    const { ModalOptionsInputV1Schema } = await import('../../../../../../../packages/plugins/machine-modal/src/machine/schemas');
+    const { PluginError } = await import('@happier-dev/plugin-sdk/errors');
+    const { readPluginActionError } = await import('@happier-dev/protocol/plugins/actions/invocation');
+    const { ManagedMachineControllerError } = await import('@happier-dev/cli-common/machines/managed');
+    const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/resultProjection');
+    const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://modal-reconnect.example.test',
+      serverIdentityId: 'srv_modal_reconnect', accountId: 'owner', currentAccount: true });
+    const activeAccount = await activateStorageAccountScope({
+      serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner',
+    }, storage);
+    onTestFinished(() => activeAccount.dispose());
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+      id: defaultController.machineId, installationId: defaultController.installationId,
+    })]);
+
+    const service = { pluginId: modalManifest.id, localId: MODAL_ACCOUNT_ID };
+    const account = { service, accountId: 'selected-modal-account' };
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+      configurationRevision: 'modal-config', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+    }] } });
+    const descriptor = MachineProvisionerContributionV1Schema.parse(modalManifest.contributes.machineProvisioners?.[0]);
+    const otherRpc = nativeBoundary.rpc.getMockImplementation();
+    nativeBoundary.rpc.mockImplementation(async request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
+      ? { ok: true, inputSchema: ModalOptionsInputV1Schema.jsonSchema }
+      : otherRpc?.(request));
+    const contribution = { pluginId: modalManifest.id, localId: descriptor.id };
+    const purpose = { consumer: contribution, purpose: MODAL_ACCOUNT_PURPOSE };
+    const entry = { ...provisioner, contribution, descriptor,
+      credentialPurposes: [{ purpose, options: [{ value: account, label: 'Selected Modal' }] }] };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [entry] }],
+      ['machines.provisioners.check', { available: true }],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+
+    const handlers = new Map<string, ActionHandler>();
+    await MODAL_PLUGIN.activate({ actions: { register(id: string, handler: ActionHandler) {
+      handlers.set(id, handler); return { dispose() {} };
+    } }, connectedAccounts: { register() {} } } as unknown as PluginApi);
+    const options = handlers.get(descriptor.actions.options!);
+    if (!options) throw new Error('Expected the activated Modal Options Action');
+    // Supply the worker's typed failure at the host service boundary. The Modal
+    // worker test covers production of this failure and the native cause.
+    const invocation = { signal: new AbortController().signal,
+      services: { connectedAccounts: {
+        getBinding: async () => ({ account }),
+        materialize: async () => { throw new PluginError({ code: 'credential_unavailable', details: { nativeCause: { grpcStatusCode: 16 } } }); },
+      } } } as unknown as PluginInvocationContext;
+    const actionId = 'machines.provisioners.options';
+    let repaired = false;
+    await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: async value => {
+      const request = readProvisionerRequest(value);
+      const envelope = { v: 1, actionId, requestId: request.requestId };
+      if (repaired) return { body: { ...envelope, execution: { ok: true,
+        result: createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }]) } } };
+      try {
+        await options({}, invocation);
+      } catch (error) {
+        const failure = readPluginActionError(error);
+        if (!failure) throw error;
+        const controllerError = ManagedMachineControllerError.fromActionFailure({ ok: false, errorCode: failure.code,
+          error: failure.message, details: failure.data }, actionId);
+        return { body: { ...envelope, execution: { ok: false, ...normalizeActionExecutorThrownError(controllerError, actionId) } } };
+      }
+      throw new Error('Expected Modal to refuse Options');
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={defaultController} />);
+    try {
+      const show = vi.mocked(Modal.show);
+      const connect = `managed-config.connect:${MODAL_ACCOUNT_PURPOSE}`;
+      await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).not.toBeNull());
+      await screen.pressByTestIdAsync(connect);
+      await waitForHomeGovernance(() => expect(show.mock.calls.at(-1)?.[0].chrome?.testID).toBe('connect-sheet'));
+      const selectSheet = show.mock.calls.at(-1)?.[0];
+      await act(async () => selectSheet?.props?.onResult({ kind: 'selected', account }));
+
+      await waitForHomeGovernance(() => expect(harness.requestsFor(`/v1/actions/${actionId}`).length, screen.getTextContent()).toBeGreaterThan(0));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.account-repair'), screen.getTextContent()).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('managedMachines.add.action.setUp'));
+      expect(screen.findByTestId('managed-config.unavailable')).toBeNull();
+      await screen.pressByTestIdAsync('managed-config.account-repair');
+      const repairSheet = show.mock.calls.at(-1)?.[0];
+      expect(repairSheet?.chrome?.testID).toBe('connect-sheet');
+      expect(repairSheet?.props?.request).toMatchObject({ intent: 'reconnect', service, account, failureCode: 'credential_unavailable' });
+      repaired = true;
+      await act(async () => repairSheet?.props?.onResult({ kind: 'connected', account }));
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('managed-config.error')).toBeNull();
+        expect(screen.findByTestId('managed-config.sizes:small')).not.toBeNull();
+      });
+    } finally { await screen.unmount(); }
+  });
   it('offers the refused options repair only on the controller that produced it', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();

@@ -94,6 +94,25 @@ describe('Modal public machine provisioner roles', () => {
       expect.objectContaining({ cpu: launch.resources.cpu, memoryMiB: launch.resources.memoryMb, timeoutMs: launch.timeoutMs }));
   });
 
+  it('asks for a repaired credential when Modal refuses Options, then loads choices on retry', async () => {
+    const { roles, client } = boundary();
+    expect(projectOptions(await roles.options(launch))).toMatchObject({ kind: 'ready' });
+    vi.mocked(client.apps.fromName).mockRejectedValueOnce(Object.assign(new Error('private credential'), {
+      '@@nice-grpc:ClientError': true, code: 16,
+    }));
+    await expect(roles.options(launch)).rejects.toMatchObject({ code: 'credential_unavailable',
+      details: { available: false, code: 'credential_unavailable', nativeCause: { grpcStatusCode: 16 } } });
+    expect(projectOptions(await roles.options(launch))).toMatchObject({ kind: 'ready' });
+  });
+  it.each([4, 5, 7, 8, 14])('keeps Modal Options gRPC %s as a provider failure', async code => {
+    const { roles, client } = boundary();
+    vi.mocked(client.apps.fromName).mockRejectedValueOnce(Object.assign(new Error('private provider error'), {
+      '@@nice-grpc:ClientError': true, code,
+    }));
+    expect(MachineProvisionerOptionsResultV1Schema.parse(await roles.options(launch))).toEqual({
+      dimensions: emptyDimensions, code: 'provider_unavailable', nativeCause: { grpcStatusCode: code },
+    });
+  });
   it('does not offer or allocate a reviewed CPU value the SDK would silently truncate', async () => {
     const { roles, client } = boundary();
     for (const cpu of [0.0019, 1.001]) {
@@ -103,24 +122,37 @@ describe('Modal public machine provisioner roles', () => {
     }
     expect(client.sandboxes.create).not.toHaveBeenCalled();
   });
-  it.each(['lookup', 'poll'] as const)('preserves material native %s failure through inspect, destroy and pre-write validation', async phase => {
+  it.each([
+    ['lookup', 7, 'modal_lookup_unavailable'],
+    ['poll', 7, 'modal_lookup_unavailable'],
+    ['lookup', 16, 'credential_unavailable'],
+    ['poll', 16, 'credential_unavailable'],
+  ] as const)('preserves native %s gRPC %s through inspect, destroy and pre-write validation', async (phase, status, code) => {
     const { roles, client, sandbox } = boundary();
-    const error = Object.assign(new Error('private credential'), { '@@nice-grpc:ClientError': true, code: 7, details: 'private reflected input' });
+    const error = Object.assign(new Error('private credential'), { '@@nice-grpc:ClientError': true, code: status, details: 'private reflected input' });
     if (phase === 'lookup') vi.mocked(client.sandboxes.fromId).mockRejectedValue(error);
     else vi.mocked(sandbox.poll).mockRejectedValue(error);
     const inspected = MachineProvisionerObservationV1Schema.parse(await roles.inspect({ resource }));
     const destroyed = MODAL_RECONCILIATION_SCHEMAS.destroyResult.parse(await roles.destroy({ resource }));
     const written = MachineProvisionerPutFileResultV1Schema.parse(await roles.putFile({ resource, guestPath: '/private/bootstrap', bytesBase64: 'AA==' }));
-    expect(inspected).toEqual({ observedAt: 123, availability: 'unavailable', reason: 'modal_lookup_unavailable', nativeCause: { grpcStatusCode: 7 } });
-    expect(destroyed).toEqual({ kind: 'unknown', code: 'modal_lookup_unavailable', nativeCause: { grpcStatusCode: 7 } });
-    expect(written).toEqual({ kind: 'unknown', code: 'modal_lookup_unavailable', nativeCause: { grpcStatusCode: 7 } });
+    expect(inspected).toEqual({ observedAt: 123, availability: 'unavailable', reason: code, nativeCause: { grpcStatusCode: status } });
+    expect(destroyed).toEqual({ kind: 'unknown', code, nativeCause: { grpcStatusCode: status } });
+    expect(written).toEqual({ kind: 'unknown', code, nativeCause: { grpcStatusCode: status } });
     for (const invocation of [() => roles.bootstrap({ resource }), () => roles.exec({ resource, argv: ['true'] })]) {
-      await expect(invocation()).rejects.toMatchObject({ name: 'PluginError', code: 'modal_lookup_unavailable',
-        details: { nativeCause: { grpcStatusCode: 7 } } });
+      await expect(invocation()).rejects.toMatchObject({ name: 'PluginError', code,
+        details: { nativeCause: { grpcStatusCode: status } } });
     }
     expect(sandbox.filesystem.writeBytes).not.toHaveBeenCalled();
     expect(sandbox.terminate).not.toHaveBeenCalled();
     expect(JSON.stringify([inspected, destroyed, written])).not.toContain('private');
+  });
+  it('reports a credential refusal during termination even when the sandbox still runs', async () => {
+    const { roles, sandbox } = boundary();
+    vi.mocked(sandbox.terminate).mockRejectedValue(Object.assign(new Error('private credential'), {
+      '@@nice-grpc:ClientError': true, code: 16,
+    }));
+    expect(await roles.destroy({ resource })).toMatchObject({ kind: 'unknown', code: 'credential_unavailable',
+      nativeCause: { grpcStatusCode: 16 } });
   });
   it('preserves material native write failure through the strict file result without private content', async () => {
     const { roles, sandbox } = boundary();
@@ -283,11 +315,13 @@ describe('Modal public machine provisioner roles', () => {
 
   it('retains an executable reconciliation handle when create and tag lookup lose their replies', async () => {
     const { roles, client } = boundary();
-    vi.mocked(client.sandboxes.create).mockRejectedValue(new Error('native reply lost'));
+    vi.mocked(client.sandboxes.create).mockRejectedValue(Object.assign(new Error('native reply lost'), {
+      '@@nice-grpc:ClientError': true, code: 16,
+    }));
     expect(await roles.acquire({ launch, managedId: 'managed-retained' })).toMatchObject({ kind: 'pending', nativeOperationRef: {
       contributionRef: MODAL_CONTRIBUTION_REF, schemaVersion: 1,
       value: { appReference: launch.appReference, managedId: 'managed-retained' },
-    } });
+    }, nativeCause: { grpcStatusCode: 16 } });
   });
 
   it('cleans a pending allocation only after exact read-only tag recovery and observes its termination', async () => {
