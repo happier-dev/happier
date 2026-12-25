@@ -181,10 +181,10 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         : draft?.targetServerId ?? params.draftScope?.serverId;
     const crossHome = Boolean(executionServerId && params.draftScope
         && !areServerProfileIdentifiersEquivalent(executionServerId, params.draftScope.serverId));
-    // Ending the draft takes its computer away too; the settlement that does it still has the Session to open.
-    const settlingRef = React.useRef<Readonly<{ draftId: string; acquisition: ManagedMachineAcquisitionDraft }> | null>(null);
-    const acquisition = params.managedMachineAcquisition
-        ?? (settlingRef.current?.draftId === params.draftId ? settlingRef.current.acquisition : null);
+    // Ending the draft takes its request and computer away too; the settlement that does it still has the Session to open.
+    const settlingRef = React.useRef<Readonly<{ draftId: string; requestId: string; acquisition: ManagedMachineAcquisitionDraft | null }> | null>(null);
+    const settlingHere = settlingRef.current?.draftId === params.draftId ? settlingRef.current : null;
+    const acquisition = params.managedMachineAcquisition ?? settlingHere?.acquisition ?? null;
     const attemptId = params.requestId ?? acquisition?.requestId ?? null;
     const [targetAccount, setTargetAccount] = React.useState<LazyActionAccountContext | null>(null);
     React.useEffect(() => {
@@ -232,15 +232,19 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         ? madeRows.machinesByServerId[executionScope.serverId]?.find(machine => machine.id === madeId) : undefined;
     const makerIsDone = Boolean(made && !isManagedMachineCreationEnded(made)
         && (acquired || made.homeCreation && !made.homeCreation.pending && !made.homeCreation.errorCode && made.enrolledMachineId));
+    // A start on a computer that exists tells its outcome itself. Without that word, such as after a reload, the Home is asked.
+    // A draft that still has a computer to make gave the one of this request up.
+    const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
+        : operation || draft?.managedMachineSelection ? null : params.requestId ?? settlingHere?.requestId ?? null;
     const settledAcquisitionRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
         const draftScope = params.draftScope;
-        const requestId = acquisition?.requestId;
-        if (params.localCreationInFlight || !requestId || !draftScope || !executionScope || !makerIsDone
+        const requestId = askedRequestId;
+        if (params.localCreationInFlight || !requestId || !draftScope || !executionScope
             || settledAcquisitionRef.current === requestId) return;
         settledAcquisitionRef.current = requestId;
-        const settling = settlingRef.current = { draftId: params.draftId, acquisition };
+        const settling = settlingRef.current = { draftId: params.draftId, requestId, acquisition };
         const retired = new AbortController();
         const isStillActive = () => !retired.signal.aborted && (!crossHome || targetAccount?.accountLifetime.isCurrent() === true);
         let settled = false;
@@ -260,8 +264,10 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
                 const text = readCapturedNewSessionFirstTurnText({ scope: draftScope, draftId: params.draftId, launchUserAttemptId: requestId });
                 const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
                     callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: buildManualSessionCreationKey(requestId) }) });
-                const arrived = text !== null && await hasNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, localId });
+                const arrived = await hasNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, localId });
                 if (!isStillActive()) return;
+                // That computer may still be handing it over, so what it has not said stays on the draft.
+                if (!acquisition && !arrived) { settled = true; return; }
                 settled = await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
                     draftId: params.draftId, requestId,
                     initialInput: null, capturedFirstTurnText: arrived ? null : text,
@@ -281,7 +287,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
             if (settlingRef.current === settling) settlingRef.current = null;
             if (!settled && settledAcquisitionRef.current === requestId) settledAcquisitionRef.current = null;
         };
-    }, [acquired, acquisition?.requestId, makerIsDone, params.disableDraftPersistence, params.draftId, params.draftScope,
+    }, [acquired, acquisition?.requestId, askedRequestId, params.disableDraftPersistence, params.draftId, params.draftScope,
         params.localCreationInFlight, params.router, executionScope, targetAccount, crossHome]);
 
     React.useEffect(() => {

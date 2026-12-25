@@ -39,7 +39,8 @@ import { HubComposerSuggestions, type HomeComposerSuggestionFill } from './sugge
  * next time Home is shown it holds a fresh draft.
  *
  * The folded draft summary stays in the same seat until the person opens the editor or fills a suggestion. A draft
- * that still holds a computer opens by itself: its card says whether that start failed and what may cost money.
+ * whose start is not settled opens by itself: its card says whether that failed and what may cost money, and a
+ * message that arrived leaves the draft.
  */
 /**
  * How the suggestions stand: `tiles` on the plain page; under Home's atmosphere they step back to links or
@@ -160,8 +161,8 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
     const { draftId, onOpen, showEditor } = props;
-    const { hasText, isBot, name, text, holdsComputer } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
-    React.useEffect(() => { if (holdsComputer) showEditor(); }, [holdsComputer, showEditor]);
+    const { hasText, isBot, name, text, startUnsettled } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    React.useEffect(() => { if (startUnsettled) showEditor(); }, [startUnsettled, showEditor]);
     const label = name ?? (isBot ? t('bots.new') : t('session.inputPlaceholder'));
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
     const input = React.useRef<NativeTextInput>(null);

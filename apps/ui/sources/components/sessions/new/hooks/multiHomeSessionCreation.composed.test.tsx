@@ -2104,6 +2104,72 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { home: 'has its message', session: true, arrived: true },
+        { home: 'has its message and the person wrote on', session: true, arrived: true, later: 'Written after Send' },
+        { home: 'has its Session without the message', session: true, arrived: false },
+        { home: 'has no Session of it', session: false, arrived: false },
+    ])('settles on Home after a reload what was sent to an existing computer, when the Home $home', async ({ session, arrived, later = '' }) => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const row = createSessionMetadataHttpBoundary(() => ({ sent: createSessionFixture({ id: 'sent' }) }));
+        const asked: string[] = [];
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v2/sessions/lookup-by-tags') {
+                asked.push(pathname);
+                return Response.json({ sessions: session ? [(await (await row.handle(new URL('/v2/sessions/sent', url).href))!.json() as { session: unknown }).session] : [] });
+            }
+            if (pathname === '/v2/sessions/sent/pending') return Response.json({ pending: [] });
+            const localId = /^\/v2\/sessions\/sent\/messages\/by-local-id\/([^/]+)$/.exec(pathname)?.[1];
+            if (localId) {
+                asked.push('message');
+                return arrived ? Response.json({ message: { id: 'first', seq: 1, localId: decodeURIComponent(localId), messageRole: 'user', createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Fix the build' } } } } })
+                    : Response.json({ error: 'Message not found' }, { status: 404 });
+            }
+            return coreHttp(pathname) ?? await row.handle(url, init) ?? null;
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`home-sent-${session}-${arrived}`, { applyConnectionManager: true }));
+        const { storage } = await import('@/sync/domains/state/storage');
+        await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
+        storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = '00000000-0000-4000-8000-000000000943';
+        const { getSessionComposerDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { captureNewSessionDraftLaunchCurrentness } = await import('../modules/newSessionDraftLifecycle');
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Fix the build' } });
+        captureNewSessionDraftLaunchCurrentness({ scope, draftId, launchUserAttemptId: 'sent-before-reload' });
+        if (later) writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: later } });
+        rememberOrdinaryNewSessionDraftId(scope, draftId);
+        const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
+                <HubComposerSection suggestions="none" />
+            </DestinationInstanceContext.Provider>
+        </InjectedAuthProvider>);
+        const opened = () => [...routeBoundary.replace.mock.calls, ...routeBoundary.push.mock.calls].filter(([path]) => String(path).includes('/session/'));
+        const text = () => getSessionComposerDraftSnapshot(scope, { kind: 'newSession', draftId })?.composer.text.value ?? '';
+        try {
+            // Nobody touched the composer.
+            await vi.waitFor(() => expect(asked).toContain(session ? 'message' : '/v2/sessions/lookup-by-tags'));
+            if (arrived) {
+                await vi.waitFor(() => expect(opened()).toHaveLength(1));
+                expect(text()).toBe(later);
+            } else {
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+                expect(text()).toBe('Fix the build');
+                expect(composerText(screen.root.findByType(AgentInput))).toBe('Fix the build');
+                expect(opened()).toEqual([]);
+            }
+            expect(sessionSpawnCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the Home composer mounted while a page covers its screen and back again', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
