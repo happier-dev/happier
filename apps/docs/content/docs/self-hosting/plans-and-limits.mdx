@@ -142,6 +142,9 @@ organization uses. A refused payment returns the request to approval. In 0.3 dev
 suspending, or demoting a paid member schedules the billed seat decrease for
 the next billing period. The daily billing worker retries failed decreases.
 The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
+A new seat is charged only while that cap has room. Without room nobody is charged and the request
+returns to approval. If the last place is taken while the charge is running, the added seat is released
+and its cost is credited on the next bill. A plan that was set to end still ends.
 
 ### Recover a pending Always-On add-on change
 

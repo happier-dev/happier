@@ -12,11 +12,14 @@ import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { isPolarOrderOfCustomer, provePolarCustomer } from "./polarCheckoutReceipt";
 import { createPolarClient, teamCustomerId } from "./polarClient";
 import { billingRoutes } from "./registerBillingRoutes";
 
 const productId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
+const managedServersProductId = "7d0a6a0e-6f43-4a53-9e0a-0f1b7a0c9d11";
+const serverMonitorsProductId = "7d0a6a0e-6f43-4a53-9e0a-0f1b7a0c9d12";
 const signingKey = Buffer.from("team-journey-webhook-signing-key");
 const DAY_MS = 86_400_000;
 const PERIOD_MS = 30 * DAY_MS;
@@ -41,6 +44,9 @@ function createPolarSimulator() {
     const customers: Customer[] = [];
     /** Customers with a running plan of their own: the organization allows one running subscription per customer. */
     const personalPlans = new Set<string>();
+    /** Always-On extras a person pays for themselves. */
+    const extras: { id: string; accountId: string; productId: string; units: number; status: string; start: number; end: number }[] = [];
+    let openExtraCheckout: { accountId: string; productId: string; units: number } | null = null;
     const personalOrders: { id: string; accountId: string; customerId: string }[] = [];
     const customerOf = (externalId: string) => customers.find(item => item.externalId === externalId);
     const teamCustomer = (teamId: string) => customerOf(`team:${teamId}`)?.id ?? null;
@@ -137,6 +143,10 @@ function createPolarSimulator() {
             return found ? Response.json({ customer_portal_url: `https://polar.sh/portal/${found.id}` })
                 : Response.json({ detail: [{ loc: ["body", "external_customer_id"], msg: "Customer does not exist." }] }, { status: 422 });
         }
+        if (resource === "checkouts" && init?.method === "POST" && body.metadata.reference_id) {
+            openExtraCheckout = { accountId: body.metadata.reference_id, productId: body.products[0], units: body.units };
+            return Response.json({ id: randomUUID(), url: "https://buy.polar.sh/extra" });
+        }
         if (resource === "checkouts" && init?.method === "POST") {
             const checkoutId = randomUUID();
             checkouts.set(checkoutId, { teamId: body.metadata.team_id, payerId: body.metadata.billing_account_id, units: body.units, paid: false });
@@ -147,6 +157,11 @@ function createPolarSimulator() {
             if (!checkout) return new Response(null, { status: 404 });
             return Response.json({ status: checkout.paid ? "succeeded" : "open", product_id: productId,
                 external_customer_id: `team:${checkout.teamId}`, customer_id: teamCustomer(checkout.teamId) });
+        }
+        const extra = resource === "subscriptions" && id ? extras.find(item => item.id === id && item.status === "active") : undefined;
+        if (extra && init?.method === "DELETE") {
+            extra.status = "canceled";
+            return Response.json({ id });
         }
         if (resource === "subscriptions" && id) {
             const item = subscriptions.find(candidate => candidate.id === id);
@@ -163,6 +178,12 @@ function createPolarSimulator() {
                 return state.unitAnswersLost ? new Response(null, { status: 504 }) : answer;
             }
         }
+        const extraOwner = url.searchParams.get("metadata[reference_id]");
+        if (resource === "subscriptions" && extraOwner) return page(extras.filter(item => item.accountId === extraOwner).map(item => ({
+            id: item.id, product_id: item.productId, status: item.status, units: item.units, recurring_interval: "month",
+            recurring_interval_count: 1, started_at: new Date(item.start).toISOString(), cancel_at_period_end: false,
+            current_period_end: new Date(item.end).toISOString(), metadata: { reference_id: item.accountId }, product: { metadata: {} },
+        })));
         if (resource === "subscriptions") return page(subscriptions.filter(item => item.teamId === teamId).map(projectSubscription));
         if (resource === "orders" && state.ordersDown) return new Response(null, { status: 503 });
         const accountId = url.searchParams.get("metadata[reference_id]");
@@ -187,6 +208,13 @@ function createPolarSimulator() {
             const gate = Promise.withResolvers<void>();
             customerLookups = { expected, arrived: 0, all: gate.promise, open: gate.resolve };
         },
+        payExtra() {
+            if (!openExtraCheckout) throw new Error("No open checkout for an extra");
+            extras.push({ ...openExtraCheckout, id: randomUUID(), status: "active", start: Date.now(), end: Date.now() + PERIOD_MS });
+            openExtraCheckout = null;
+        },
+        runningExtras: (accountId: string) => extras.filter(item => item.accountId === accountId && item.status === "active")
+            .map(({ productId, units }) => ({ productId, units })),
         teamCustomers: (teamId: string) => customers.filter(item => item.externalId === `team:${teamId}`),
         /** The person bought a plan for themselves with this e-mail. */
         addPersonalCustomer(accountId: string, email: string, running: boolean) {
@@ -248,6 +276,7 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
     let harness: LightSqliteHarness;
     let polar: ReturnType<typeof createPolarSimulator>;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
+    let env: Record<string, string>;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-team-plan-journey-", initAuth: false });
@@ -255,12 +284,16 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
     afterAll(async () => { if (harness) await harness.close(); });
     beforeEach(() => {
         polar = createPolarSimulator();
-        const env = {
+        env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_journey",
             POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 ...HAPPIER_CLOUD_PLANS_CONFIG_V1, teams: { ...HAPPIER_CLOUD_PLANS_CONFIG_V1.teams, polarProductId: productId },
+                plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => plan.id !== "pro" ? plan
+                    : { ...plan, prices: plan.prices.map(price => price.interval === "month" ? { ...price, storeProductId: "dev.happier.app.pro.monthly" } : price) }),
+                alwaysOn: { planId: "pro", managedServers: { polarProductId: managedServersProductId, amountMinor: 400 },
+                    serverMonitors: { polarProductId: serverMonitorsProductId, amountMinor: 900 } },
             }),
         };
         // Membership changes tell Polar after their transaction, with the Home's own settings and fetch.
@@ -295,8 +328,9 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         return team.id;
     };
     /** Polar tells the Home that something about this Team's subscription changed. */
-    const deliver = async (teamId: string, type = "subscription.updated", expected = 200) => {
-        const body = JSON.stringify({ type, data: { metadata: { team_id: teamId } } });
+    const deliver = (teamId: string, type = "subscription.updated", expected = 200) => deliverFor({ team_id: teamId }, type, expected);
+    const deliverFor = async (metadata: object, type: string, expected = 200) => {
+        const body = JSON.stringify({ type, data: { metadata } });
         const id = randomUUID();
         const stamp = String(Math.floor(Date.now() / 1000));
         const signature = createHmac("sha256", signingKey).update(`${id}.${stamp}.${body}`).digest("base64");
@@ -433,6 +467,180 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         const revenue = await db.billingRevenueEntry.findMany({ where: { accountId: owner }, select: { grossCents: true } });
         expect(revenue.reduce((sum, entry) => sum + entry.grossCents, 0))
             .toBe(polar.charges(teamId).reduce((sum, charge) => sum + charge.amount, 0));
+    });
+
+    describe("extras a member without a plan of their own pays for", () => {
+        const readExtras = async (accountId: string) => {
+            const response = await app.inject({ method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId } });
+            const { status } = response.json().offers.alwaysOn.alwaysOn;
+            const { managedServers, serverMonitors } = response.json().offers.alwaysOn;
+            return { status, servers: managedServers.addOnUnits, monitors: serverMonitors.addOnUnits };
+        };
+        /** The comparison with Polar the Home runs by itself every day. */
+        const runDailyComparison = async () => {
+            const { count } = await db.globalLock.deleteMany({ where: { key: "server.billing.daily-reconciliation" } });
+            expect(count).toBeLessThanOrEqual(1);
+            const worker = startBillingReconciliationWorker({ env, fetchImpl: polar.fetchImpl });
+            try {
+                await vi.waitFor(async () => {
+                    const lock = await db.globalLock.findUnique({ where: { key: "server.billing.daily-reconciliation" } });
+                    expect(lock?.expiresAt.getTime()).toBe((Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS);
+                }, { timeout: 20_000 });
+            } finally {
+                await worker.stop();
+            }
+        };
+        const both = [{ productId: managedServersProductId, units: 1 }, { productId: serverMonitorsProductId, units: 1 }];
+        const startWithExtras = async (own: object = {}) => {
+            const [owner, member] = [await createAccount(), await createAccount(own)];
+            const teamId = await createTeam("Extras Team", owner, [member]);
+            await buy(teamId, owner);
+            for (const addOn of ["managedServers", "serverMonitors"]) {
+                const opened = await post("/v1/billing/always-on/add-ons/set", member, { addOn, units: 1 });
+                expect(opened.json(), opened.body).toMatchObject({ ok: true, kind: "checkout" });
+                polar.payExtra();
+                await deliverFor({ reference_id: member }, "subscription.created");
+            }
+            return { owner, member, teamId };
+        };
+
+        it("keeps them while the seat lasts and ends them once it is gone", async () => {
+            const { owner, member, teamId } = await startWithExtras();
+            expect(polar.runningExtras(member)).toEqual(both);
+            expect(await readExtras(member)).toEqual({ status: "active", servers: 1, monitors: 1 });
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+
+            await removeMember(teamId, owner, member, 1);
+            expect(await readPlan(member)).toMatchObject({ id: "pro", graceEndsAt: expect.any(Number) });
+            expect(await readExtras(member)).toEqual({ status: "available", servers: 0, monitors: 0 });
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual([]);
+        });
+
+        it("ends them after the Team's plan ended", async () => {
+            const { owner, member, teamId } = await startWithExtras();
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            polar.reachPeriodEnd(teamId);
+            await deliver(teamId, "subscription.revoked");
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual([]);
+        });
+
+        /** One part of what the Home asks of Polar and the stores gets this answer instead. */
+        const answerWhen = (matches: (url: URL) => boolean, answer: () => Response) => {
+            const real = polar.fetchImpl;
+            const fetchImpl: typeof fetch = async (input, init) => matches(new URL(String(input))) ? answer() : real(input, init);
+            polar.fetchImpl = fetchImpl;
+            vi.stubGlobal("fetch", fetchImpl);
+            return () => {
+                polar.fetchImpl = real;
+                vi.stubGlobal("fetch", real);
+            };
+        };
+        const teamUnreadable = () => answerWhen(url => url.searchParams.has("metadata[team_id]"), () => new Response(null, { status: 503 }));
+        const passStoredTeamEnd = (teamId: string) => db.team.update({ where: { id: teamId }, data: { planEndsAt: new Date(Date.now() - 60_000) } });
+
+        it.each([
+            { while: "the Team's comparison fails", compare: async () => {
+                const restore = teamUnreadable();
+                await runDailyComparison();
+                restore();
+            } },
+            { while: "only the extra's own message has arrived", compare: (member: string) => deliverFor({ reference_id: member }, "subscription.updated") },
+        ])("keeps them after the Team's stored end while $while", async ({ compare }) => {
+            const { member, teamId } = await startWithExtras();
+            polar.reachPeriodEnd(teamId);
+            await passStoredTeamEnd(teamId);
+            await compare(member);
+            expect(polar.runningExtras(member)).toEqual(both);
+            await deliver(teamId);
+            expect(await readExtras(member)).toEqual({ status: "active", servers: 1, monitors: 1 });
+        });
+
+        it("keeps them while Polar itself still shows the Team's old period end", async () => {
+            const { member, teamId } = await startWithExtras();
+            polar.live(teamId).end = Date.now() - 60_000;
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            // Only the extras stay; what the seat gives still waits for the Team's renewal.
+            expect(await readExtras(member)).toEqual({ status: "available", servers: 0, monitors: 0 });
+        });
+
+        it("ends them with the first comparison that reads a Team whose plan really ended", async () => {
+            const { member, teamId } = await startWithExtras();
+            const restore = teamUnreadable();
+            await passStoredTeamEnd(teamId);
+            polar.live(teamId).status = "canceled";
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            restore();
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual([]);
+        });
+
+        const fromNow = (ms: number) => new Date(Date.now() + ms).toISOString();
+        /** The person's plan comes from the app store alone: they left the Team, and the extras went on. */
+        const startWithStorePlan = async () => {
+            const { owner, member, teamId } = await startWithExtras();
+            env.REVENUECAT_SECRET_KEY = "rc-team-journey";
+            env.REVENUECAT_WEBHOOK_AUTH = "Bearer rc-team-journey";
+            const product = "dev.happier.app.pro.monthly";
+            const purchase: Record<string, unknown> = { store: "app_store", is_sandbox: false, refunded_at: null,
+                purchase_date: new Date(Date.now() - 29 * DAY_MS).toISOString(), expires_date: fromNow(DAY_MS) };
+            answerWhen(url => url.hostname === "api.revenuecat.com", () => Response.json({ subscriber: {
+                entitlements: { pro: { product_identifier: product } }, subscriptions: { [product]: purchase }, non_subscriptions: {},
+            } }));
+            await runDailyComparison();
+            await removeMember(teamId, owner, member, 1);
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            expect(await readPlan(member)).toMatchObject({ id: "pro", source: "app_store", overdue: false });
+            return { member, purchase };
+        };
+
+        it.each([
+            { ending: "cancels it in the store", facts: { unsubscribe_detected_at: fromNow(0) } },
+            { ending: "can't pay for it and the store gives no grace period", facts: { billing_issues_detected_at: fromNow(0), grace_period_expires_date: null } },
+        ])("keeps them between the end of an app store plan and its renewal, until the person $ending", async ({ facts }) => {
+            const { member, purchase } = await startWithStorePlan();
+            purchase.expires_date = fromNow(-60_000);
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            expect(await readPlan(member)).toMatchObject({ id: "pro", renews: true, overdue: true });
+
+            Object.assign(purchase, facts);
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual([]);
+            expect(await readPlan(member)).toMatchObject({ renews: false, overdue: false });
+        });
+
+        it.each([{ outcome: "collects" }, { outcome: "gives up" }])("keeps them usable while the app store's grace period runs after a failed payment, and then the store $outcome", async ({ outcome }) => {
+            const { member, purchase } = await startWithStorePlan();
+            Object.assign(purchase, { expires_date: fromNow(-DAY_MS), billing_issues_detected_at: fromNow(-DAY_MS), grace_period_expires_date: fromNow(15 * DAY_MS) });
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual(both);
+            expect(await readPlan(member)).toMatchObject({ id: "pro", renews: true, overdue: true, graceEndsAt: null });
+            expect(await readExtras(member)).toEqual({ status: "active", servers: 1, monitors: 1 });
+
+            if (outcome === "collects") {
+                Object.assign(purchase, { expires_date: fromNow(29 * DAY_MS), billing_issues_detected_at: null, grace_period_expires_date: null });
+                await runDailyComparison();
+                expect(polar.runningExtras(member)).toEqual(both);
+                expect(await readPlan(member)).toMatchObject({ id: "pro", renews: true, overdue: false });
+                return;
+            }
+            const fetchImpl = vi.fn(polar.fetchImpl);
+            polar.fetchImpl = fetchImpl;
+            purchase.grace_period_expires_date = fromNow(-60_000);
+            await runDailyComparison();
+            await runDailyComparison();
+            expect(polar.runningExtras(member)).toEqual([]);
+            expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(both.length);
+            expect(await readPlan(member)).toMatchObject({ renews: false, overdue: false });
+        });
     });
 
     describe("with the e-mail a person already pays their own plan with", () => {
@@ -1076,6 +1284,96 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             // The same approval sent twice still reports the seat it added.
             expect((await approve(teamId, owner, adminRequestId)).json()).toMatchObject({ status: "confirmed" });
             expect(polar.charges(teamId)).toHaveLength(2);
+        });
+
+        it.each([{ when: "before" }, { when: "during" }])("charges nobody for a seat the Home's member limit no longer allows, filled $when the charge", async ({ when }) => {
+            const { owner, teamId } = await startTeam(2);
+            env.HAPPIER_TEAMS__MAX_MEMBERS = "3";
+            vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "3");
+            const [joining, guest] = [await createAccount(), await createAccount()];
+            const requestId = await requestSeat(teamId, owner, joining);
+            const fillLastPlace = async () => {
+                const added = await post("/v1/teams/members/add", owner, { v: 1, teamId, accountId: guest, role: "guest", historyAccess: "from_membership" });
+                expect(added.statusCode, added.body).toBe(200);
+            };
+            if (when === "before") await fillLastPlace();
+            else polar.interleaveNextUnitChange(fillLastPlace);
+
+            const refused = await approve(teamId, owner, requestId);
+
+            // The owner reads why, and decides again when there is a place.
+            expect.soft({ status: refused.statusCode, body: refused.json() }).toEqual({ status: 409, body: { error: "team_member_limit_reached" } });
+            expect(await isMember(teamId, joining)).toBe(false);
+            await deliver(teamId);
+            expect.soft(await readSeats(teamId, owner)).toMatchObject({ paidSeats: 2, pendingRequests: [{ id: requestId, status: "pending_approval" }] });
+            // What was charged in between comes back on the next bill.
+            await vi.waitFor(() => expect(polar.live(teamId)).toMatchObject({ units: 2, pendingUnits: null }), { timeout: 10_000 });
+            const charged = polar.charges(teamId).slice(1).reduce((sum, charge) => sum + charge.amount, 0);
+            expect(charged > 0).toBe(when === "during");
+            expect(Math.abs(charged + polar.owedOnNextBill(teamId))).toBeLessThanOrEqual(1);
+
+            vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "4");
+            env.HAPPIER_TEAMS__MAX_MEMBERS = "4";
+            expect((await approve(teamId, owner, requestId)).json()).toMatchObject({ status: "confirmed" });
+            expect(await isMember(teamId, joining)).toBe(true);
+        });
+
+        it("lets a Team that was set to end still end when the person got no place after the charge", async () => {
+            const { owner, teamId } = await startTeam(2);
+            env.HAPPIER_TEAMS__MAX_MEMBERS = "3";
+            vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "3");
+            const [joining, guest] = [await createAccount(), await createAccount()];
+            const requestId = await requestSeat(teamId, owner, joining);
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            polar.interleaveNextUnitChange(async () => {
+                await post("/v1/teams/members/add", owner, { v: 1, teamId, accountId: guest, role: "guest", historyAccess: "from_membership" });
+            });
+
+            expect((await approve(teamId, owner, requestId)).json()).toEqual({ error: "team_member_limit_reached" });
+            await vi.waitFor(() => expect(polar.live(teamId)).toMatchObject({ units: 2, cancelAtPeriodEnd: true }), { timeout: 10_000 });
+            await deliver(teamId);
+            expect(await readSeats(teamId, owner)).toMatchObject({
+                pendingRequests: [{ id: requestId, status: "pending_approval" }], billingActions: { cancellationScheduled: true, cancellationPending: false },
+            });
+            expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ paidSeats: 2, planCancellationScheduled: true });
+            const charged = polar.charges(teamId).slice(1).reduce((sum, charge) => sum + charge.amount, 0);
+            expect(charged).toBeGreaterThan(0);
+            expect(Math.abs(charged + polar.owedOnNextBill(teamId))).toBeLessThanOrEqual(1);
+        });
+
+        it("lets a Team that was set to end still end when the owner declines during the charge", async () => {
+            const { owner, teamId } = await startTeam(2);
+            const requestId = await requestSeat(teamId, owner, await createAccount());
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            polar.interleaveNextUnitChange(async () => {
+                await post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, requestId, decision: "reject" });
+            });
+            await approve(teamId, owner, requestId);
+            await vi.waitFor(() => expect(polar.live(teamId)).toMatchObject({ units: 2, cancelAtPeriodEnd: true }), { timeout: 10_000 });
+            expect(await readSeats(teamId, owner)).toMatchObject({ pendingRequests: [] });
+        });
+
+        it.each([{ when: "before" }, { when: "during" }])("holds no paid seat for a guest suspended $when the charge", async ({ when }) => {
+            const { owner, teamId } = await startTeam(2);
+            const guest = await createAccount();
+            const added = await post("/v1/teams/members/add", owner, { v: 1, teamId, accountId: guest, role: "guest", historyAccess: "from_membership" });
+            expect(added.statusCode, added.body).toBe(200);
+            const request = await db.teamSeatRequest.create({ data: { teamId, accountId: guest, requestedRole: "member",
+                historyAccess: "from_membership", status: "pending_approval" }, select: { id: true } });
+            const setStatus = async (status: "active" | "suspended") => {
+                await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: guest } }, data: { status } });
+            };
+            if (when === "before") await setStatus("suspended");
+            else polar.interleaveNextUnitChange(() => setStatus("suspended"));
+
+            const refused = await approve(teamId, owner, request.id);
+            expect.soft({ status: refused.statusCode, body: refused.json() }).toEqual({ status: 409, body: { error: "team_seat_admission_unavailable" } });
+            expect.soft(await readSeats(teamId, owner)).toMatchObject({ pendingRequests: [{ id: request.id, status: "pending_approval" }] });
+            await vi.waitFor(() => expect(polar.live(teamId).units).toBe(2), { timeout: 10_000 });
+            expect(polar.charges(teamId)).toHaveLength(when === "during" ? 2 : 1);
+
+            await setStatus("active");
+            expect((await approve(teamId, owner, request.id)).json()).toMatchObject({ status: "confirmed" });
         });
 
         it("lowers the next bill although Polar's order list fails, and records the payment later", async () => {

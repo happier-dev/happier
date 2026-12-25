@@ -96,6 +96,21 @@ export function isMonthlyRevenueCatPlanProduct(plan: BillingPlan, store: string,
         && readPlanStoreProductId(price, store) === productId);
 }
 
+/** A store plan whose period is over while the store reports neither its renewal, nor a cancellation, nor a failed payment. */
+export function isStorePlanRenewalUnconfirmed(
+    subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[],
+    current: Readonly<{ plan: string | null; planSource: string | null }>, now: Date,
+): boolean {
+    const plan = plans.find(({ id }) => id === current.plan);
+    const productId = plan && subscriber?.entitlements[plan.id]?.product_identifier;
+    const subscription = productId ? subscriber?.subscriptions[productId] : undefined;
+    return Boolean(plan && productId && subscription?.expires_date && new Date(subscription.expires_date) <= now
+        && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId)
+        && current.planSource === (subscription.store === "play_store" ? "play" : "app_store")
+        && !subscription.is_sandbox && !subscription.refunded_at && !subscription.unsubscribe_detected_at
+        && !subscription.billing_issues_detected_at && !subscription.grace_period_expires_date);
+}
+
 /** The only reader of `HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS`: comma-separated purchase references (Account ids on a billing server). */
 export function readSandboxSupporterRefs(env: NodeJS.ProcessEnv): ReadonlySet<string> {
     return new Set((env.HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS ?? "").split(",").map((ref) => ref.trim()).filter(Boolean));

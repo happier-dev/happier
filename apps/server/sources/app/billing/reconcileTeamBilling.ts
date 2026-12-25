@@ -3,13 +3,14 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
-import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
+import { assertTeamSeatRequestCanJoinInTx, finalizeConfirmedTeamSeatRequestInTx, TeamSeatAdmissionRefusedError } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { acquireTeamMutationLockInTx } from "@/app/teams/actorContext";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { log } from "@/utils/logging/log";
 
 import { changeKeptPolarSubscription } from "./accountPlanSubscription";
 import { isPolarSubscriptionPastDue } from "./billingFacts";
@@ -22,10 +23,10 @@ import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supers
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
-import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx } from "./teamSeats";
+import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
 import {
-    endTeamPlanInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
+    endTeamPlanInTx, enqueueEndingTeamBillingInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
     processTeamBillingCancellation, readPendingTeamBillingCancellation,
 } from "./teamBillingCancellation";
 
@@ -52,7 +53,7 @@ function readLatestCancellation(reader: Pick<Tx, "teamBillingCancellation">, tea
 
 export type TeamSeatConfirmationResult =
     | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
-    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" }>;
+    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
 
 /** The refusal every route gives when an owner's yes did not add the seat; null while it is added or still being added. */
 export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResult) {
@@ -63,6 +64,7 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
         case "billing_unavailable":
         case "renewal_not_agreed": return { status: 409, error: "team_seat_request_conflict" } as const;
         case "admission_unavailable": return { status: 409, error: "team_seat_admission_unavailable" } as const;
+        case "member_limit_reached": return { status: 409, error: "team_member_limit_reached" } as const;
         case "request_not_ready": return { status: 404, error: "team_not_found" } as const;
     }
 }
@@ -78,17 +80,36 @@ export function readNextTeamSeatDueNow(
     return remaining === null ? undefined : Math.round(added * input.seatAmountMinor * remaining);
 }
 
-/** Nothing changed at Polar, so the owner is asked again instead of the seat staying half added. */
-async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" | "renewal_not_agreed">(
+const readAdmissionRefusalReason = (error: Error) =>
+    error instanceof TeamSeatAdmissionRefusedError && error.refusal === "team_member_limit_reached" ? "member_limit_reached" as const : "admission_unavailable" as const;
+
+/** Polar changes no units of a plan that is set to end, so the seat goes back first. False when somebody else joined: that keeps the plan. */
+async function releaseSeatOfEndingTeam(
+    polar: Pick<PolarTeamClient, "changeTeamSubscriptionUnits">, paid: Readonly<{ id: string; units: number }>, teamId: string,
+): Promise<boolean> {
+    if (resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId)) > paid.units) return false;
+    await polar.changeTeamSubscriptionUnits(paid.id, paid.units, "prorate").catch(() => {
+        log({ module: "billing", level: "error", teamId, subscriptionId: paid.id }, "A seat nobody took stays charged until the Team's plan ends");
+    });
+    return true;
+}
+
+/** The person did not join, so the owner is asked again instead of the seat staying half added. */
+async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" | "renewal_not_agreed" | "member_limit_reached" | "admission_unavailable">(
     request: Readonly<{ id: string; teamId: string }>, reason: Reason,
+    /** The Team was set to end before this seat, and ends again. */
+    ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
 ) {
     await inTx(async tx => {
+        if (ending) await enqueueEndingTeamBillingInTx(tx, { id: request.teamId, paidSeats: ending.paidSeats }, ending.env, false);
         const returned = await tx.teamSeatRequest.updateMany({
             where: { id: request.id, status: "pending_confirmation" }, data: { status: "pending_approval" },
         });
         if (returned.count === 0) return;
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
-        await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+        // After a refused payment Polar is unchanged. When the Home had no place, Polar may already hold the seat.
+        if (reason === "payment_failed" || reason === "renewal_not_agreed") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+        else if (!ending) await scheduleReleasedTeamSeatInTx(tx, request.teamId);
     });
     return { ok: false, reason } as const;
 }
@@ -131,6 +152,12 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     }
     const offer = readHostedTeamOffer(input.env);
     if (!offer) return { ok: false, reason: "billing_unavailable" };
+    try {
+        await inReadSnapshot(tx => assertTeamSeatRequestCanJoinInTx(tx, { requestId: request.id, env: input.env }));
+    } catch (error) {
+        if (error instanceof TeamSeatAdmissionRefusedError) return await returnTeamSeatRequestToApproval(request, readAdmissionRefusalReason(error));
+        throw error;
+    }
     let subscriptions: PolarUnitSubscription[];
     try {
         subscriptions = await input.polar.listSubscriptionsForTeam(input.teamId);
@@ -194,7 +221,8 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     } catch (error) {
         if (error instanceof TeamSeatTakenError) return await confirmPendingTeamSeatRequest({ ...input, mayRenew: keepsPlan });
         if (error instanceof Error && error.message.startsWith("team_seat_request_")) {
-            return { ok: false, reason: "admission_unavailable" };
+            const endsWithoutSeat = keepsPlan && await releaseSeatOfEndingTeam(input.polar, current, input.teamId);
+            return await returnTeamSeatRequestToApproval(request, readAdmissionRefusalReason(error), endsWithoutSeat ? { paidSeats: current.units, env: input.env } : undefined);
         }
         throw error;
     }

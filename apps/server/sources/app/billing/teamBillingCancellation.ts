@@ -48,13 +48,13 @@ export async function enqueueTeamBillingCancellationInTx(tx: Tx, teamId: string,
     });
 }
 
-/** Archive/erasure preserve billing intent even when the provider is currently unavailable. */
+/** Preserve the intent to end billing even when the provider is currently unavailable: at once for archive and erasure, else with the paid period. */
 export async function enqueueEndingTeamBillingInTx(
-    tx: Tx, team: Readonly<{ id: string; paidSeats: number }>, env: NodeJS.ProcessEnv,
+    tx: Tx, team: Readonly<{ id: string; paidSeats: number }>, env: NodeJS.ProcessEnv, immediate = true,
 ): Promise<void> {
     const config = readPolarConfig(env);
     if (!config && team.paidSeats === 0) return;
-    const intent = await enqueueTeamBillingCancellationInTx(tx, team.id, true);
+    const intent = await enqueueTeamBillingCancellationInTx(tx, team.id, immediate);
     if (!config) return;
     afterTx(tx, () => {
         void processTeamBillingCancellation(intent, createPolarClient(config)).catch(() => {
@@ -72,7 +72,7 @@ export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date, endedAt
         paidSeats: team.paidSeats,
         planEndsAt: team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now,
         planVoiceBillingBlocked: false,
-        planCancellationScheduled: false,
+        planCancellationScheduled: true,
     });
 }
 

@@ -420,6 +420,18 @@ export function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinit
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
 }
 
+/**
+ * Whether the plan that carries this person's paid Always-On extras, their own or a Team seat's, goes on. When it is set
+ * to renew, a passed end only means the renewal isn't confirmed yet: the extras stay, although they give no capacity meanwhile.
+ */
+export async function hasActiveAlwaysOnPlanInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date): Promise<boolean> {
+    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
+    if (!entitlement) return false;
+    const { account, resolved, team } = entitlement;
+    const renews = team ? !team.planCancellationScheduled : account.planRenews;
+    return resolveAlwaysOnPlan(table, resolved.plan, renews ? null : resolved.graceEndsAt).status === 'active';
+}
+
 function hasHostedSharedAppEntitlement(table: ResolvedLimitTable, resolved: {
     plan: PlanDefinitionV1 | null; graceEndsAt: Date | null;
 }): boolean {

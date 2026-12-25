@@ -114,6 +114,22 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 log({ module: "billing", level: "warn" }, "Daily Team billing cancellation drain deferred",
                     error instanceof Error ? error.name : "Error");
             }
+            // Teams first: a member's extras end with the seat, so a renewal the Home missed must be known before them.
+            let teamAfterId: string | undefined;
+            do {
+                const teams: { id: string }[] = await db.team.findMany({
+                    where: { ...(teamAfterId ? { id: { gt: teamAfterId } } : {}), archivedAt: null, paidSeats: { gt: 0 } },
+                    orderBy: { id: "asc" },
+                    select: { id: true },
+                    take: BILLING_RECONCILE_PAGE_SIZE,
+                });
+                for (const { id } of teams) {
+                    if (shouldStop()) return false;
+                    await apply("team", id, () => reconcileTeamBilling(id, { env, polar, revenueCat }));
+                }
+                teamAfterId = teams.length === BILLING_RECONCILE_PAGE_SIZE ? teams.at(-1)?.id : undefined;
+            } while (teamAfterId && !shouldStop());
+            if (shouldStop()) return false;
         }
 
         const vault = polar ? readBackupVaultConfig(env) : null;
@@ -163,21 +179,6 @@ export function startBillingReconciliationWorker(input: Readonly<{
         }
 
         if (!polar) return true;
-        if (shouldStop()) return false;
-        let teamAfterId: string | undefined;
-        do {
-            const teams: { id: string }[] = await db.team.findMany({
-                where: { ...(teamAfterId ? { id: { gt: teamAfterId } } : {}), archivedAt: null, paidSeats: { gt: 0 } },
-                orderBy: { id: "asc" },
-                select: { id: true },
-                take: BILLING_RECONCILE_PAGE_SIZE,
-            });
-            for (const { id } of teams) {
-                if (shouldStop()) return false;
-                await apply("team", id, () => reconcileTeamBilling(id, { env, polar, revenueCat }));
-            }
-            teamAfterId = teams.length === BILLING_RECONCILE_PAGE_SIZE ? teams.at(-1)?.id : undefined;
-        } while (teamAfterId && !shouldStop());
         if (shouldStop()) return false;
         const offer = readHostedTeamOffer(env);
         if (!offer) return sweepComplete;

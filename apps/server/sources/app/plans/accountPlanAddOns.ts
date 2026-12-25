@@ -23,7 +23,8 @@ const AddOnReadbackSchema = z.object({
 export type AccountAddOnReadback = z.infer<typeof AddOnReadbackSchema>;
 
 const EMPTY_READBACK: AccountAddOnReadback = Object.freeze({ managedServers: null, serverMonitors: null });
-const cacheKey = (accountId: string) => `billing.polar-monthly-add-ons.v1:${accountId}`;
+const addOnCacheNamespace = 'billing.polar-monthly-add-ons.v';
+const cacheKey = (accountId: string) => `${addOnCacheNamespace}1:${accountId}`;
 
 /** Serialize usage and purchased-unit changes independently of publication audiences. */
 const EMPTY_READBACK_JSON = JSON.stringify(EMPTY_READBACK);
@@ -112,20 +113,34 @@ export async function hasVerifiedBackupVaultInTx(tx: Tx, accountId: string): Pro
     return await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { key: true } }) !== null;
 }
 
+type ReadbackReader = Pick<Tx, 'account' | 'simpleCache'>;
+
 /** Only positive, previously verified Vault readbacks have a key in this range. */
-export async function* readKnownBackupVaultAccountIds(db: Pick<Tx, 'account' | 'simpleCache'>, pageSize: number): AsyncGenerator<string> {
+export function readKnownBackupVaultAccountIds(db: ReadbackReader, pageSize: number): AsyncGenerator<string> {
+    return readReadbackAccountIds(db, backupVaultCacheNamespace, pageSize);
+}
+
+/** People who pay for Always-On extras. Nothing at Polar says when the plan or Team seat that carries them ends. */
+export function readKnownAlwaysOnAddOnAccountIds(db: ReadbackReader, pageSize: number): AsyncGenerator<string> {
+    return readReadbackAccountIds(db, addOnCacheNamespace, pageSize, { value: { not: EMPTY_READBACK_JSON } });
+}
+
+async function* readReadbackAccountIds(
+    db: ReadbackReader, namespace: string, pageSize: number, where: Readonly<{ value?: { not: string } }> = {},
+): AsyncGenerator<string> {
+    const prefix = `${namespace}1:`;
     let afterKey: string | undefined;
     do {
         const rows: { key: string }[] = await db.simpleCache.findMany({
-            where: { key: { startsWith: backupVaultCachePrefix, gte: backupVaultCachePrefix,
-                lt: `${backupVaultCacheNamespace}2:`, ...(afterKey ? { gt: afterKey } : {}) } },
+            where: { ...where, key: { startsWith: prefix, gte: prefix,
+                lt: `${namespace}2:`, ...(afterKey ? { gt: afterKey } : {}) } },
             orderBy: { key: 'asc' },
             select: { key: true },
             take: pageSize,
         });
         if (rows.length === 0) return;
         // A billing readback may outlive Account erasure. Only reconcile Accounts that still exist.
-        const candidateAccountIds = [...new Set(rows.map(({ key }) => key.slice(backupVaultCachePrefix.length)))];
+        const candidateAccountIds = [...new Set(rows.map(({ key }) => key.slice(prefix.length)))];
         for (const chunk of portableQueryChunks({ values: candidateAccountIds, bindingsPerValue: 1 })) {
             const accounts = await db.account.findMany({
                 where: { id: { in: [...chunk] } },

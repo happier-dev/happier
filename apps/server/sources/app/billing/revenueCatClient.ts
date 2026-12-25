@@ -15,6 +15,7 @@ const responseSchema = z.object({
     subscriber: z.object({
         entitlements: z.record(z.string(), z.object({ product_identifier: z.string() })),
         subscriptions: z.record(z.string(), z.extend(purchase, {
+            billing_issues_detected_at: z.nullish(date),
             expires_date: z.nullable(date),
             grace_period_expires_date: z.nullish(date),
             unsubscribe_detected_at: z.nullish(date),

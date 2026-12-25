@@ -1,7 +1,7 @@
 import { z } from "zod/mini";
 import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
-import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
+import { readKnownAlwaysOnAddOnAccountIds, readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
@@ -267,6 +267,11 @@ export async function* readDueAccountBillingIds(
             yield id;
         }
         for await (const id of readPendingAlwaysOnAddOnAccountIds()) {
+            if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
+            yield id;
+        }
+        for await (const id of readKnownAlwaysOnAddOnAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
             if (visitedAccountIds.has(id)) continue;
             visitedAccountIds.add(id);
             yield id;

@@ -2,7 +2,7 @@ import type { AlwaysOnAddOnV1, BillingCheckoutReceiptV1, PlanIntervalV1, PlansCo
 import type { SupporterKindV1 } from "@happier-dev/protocol";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
-import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
+import { hasActiveAlwaysOnPlanInTx } from "@/app/plans/accountPlanEntitlement";
 import {
     lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountPlanAddOnsInTx,
     type AccountBackupVaultReadback,
@@ -18,6 +18,7 @@ import { eraseExpiredBackupVaultForAccount, reconcileVerifiedBackupVaultInTx, re
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIdsByAccount, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
+import { isStorePlanRenewalUnconfirmed } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
@@ -267,15 +268,16 @@ export async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrd
 /**
  * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
  * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
- * grace and notice apply. Team-derived plans remain with the Team owner.
+ * grace and notice apply. While its renewal is only unconfirmed, it keeps saying that it renews.
+ * Team-derived plans remain with the Team owner.
  */
-function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: string | null; planEndsAt: Date | null }>, plan: DerivedPlanFacts | null, now: Date): Partial<AccountPlanColumns> | null {
+function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: string | null; planEndsAt: Date | null }>, plan: DerivedPlanFacts | null, now: Date, renewalUnconfirmed = false): Partial<AccountPlanColumns> | null {
     if (plan) return { plan: plan.planId, planSource: plan.source, planEndsAt: plan.endsAt, planRenews: plan.renews,
         planVoiceBillingBlocked: plan.voiceBillingBlocked };
     if (current.plan === null) return null;
     if (current.planSource === "team") return null;
     const endsAt = current.planEndsAt && current.planEndsAt.getTime() < now.getTime() ? current.planEndsAt : now;
-    return { planEndsAt: endsAt, planRenews: false, planVoiceBillingBlocked: false };
+    return { planEndsAt: endsAt, planRenews: renewalUnconfirmed, planVoiceBillingBlocked: false };
 }
 
 /**
@@ -336,9 +338,7 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     if (addOnConfig) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
         const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
-        const effective = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
-        if ((effective?.resolved.plan?.id !== addOnConfig.planId || effective?.resolved.graceEndsAt !== null)
-            && (addOns.managedServers || addOns.serverMonitors)) {
+        if ((addOns.managedServers || addOns.serverMonitors) && !await hasActiveAlwaysOnPlanInTx(tx, accountId, table, now)) {
             addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
                 managedServers: null, serverMonitors: null,
             });
@@ -514,10 +514,18 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
                 const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
-                const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
-                    selectedPlan?.planId === alwaysOnPlanId
-                    || (account.planSource === "team" && account.plan === alwaysOnPlanId)
-                );
+                const planColumns = nextPlanColumns(account, selectedPlan, now,
+                    isStorePlanRenewalUnconfirmed(subscriber, table.config?.plans ?? [], account, now));
+                const clearRing = (supporter.revokedNow || id === movedFrom)
+                    && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
+                const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
+                    ? { supporterRing: true as const } : undefined;
+                const plan = await writeAccountPlanStateInTx(tx, account.id, {
+                    ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
+                }, ringHint);
+                // Polar can still show the old period end of a plan it is renewing; the plan is live either way.
+                const keepsAlwaysOnPlan = addOns !== null && (selectedPlan?.planId === alwaysOnPlanId
+                    || await hasActiveAlwaysOnPlanInTx(tx, account.id, table, now));
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
                     const revocations: string[] = [];
@@ -541,14 +549,6 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
-                const planColumns = nextPlanColumns(account, selectedPlan, now);
-                const clearRing = (supporter.revokedNow || id === movedFrom)
-                    && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
-                const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
-                    ? { supporterRing: true as const } : undefined;
-                const plan = await writeAccountPlanStateInTx(tx, account.id, {
-                    ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
-                }, ringHint);
                 if (!plan.changed && (voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
                     await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }

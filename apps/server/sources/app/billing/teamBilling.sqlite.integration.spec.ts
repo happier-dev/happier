@@ -281,7 +281,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             await expect(drainTeamBillingCancellationOutbox(polar)).resolves.toMatchObject({ completed: 1, pending: 0 });
             expect(revoked).toBe(true);
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
-                planEndsAt: expect.any(Date), planCancellationScheduled: false,
+                planEndsAt: expect.any(Date), planCancellationScheduled: true,
             });
         } finally {
             await app.close();
@@ -439,8 +439,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
         await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "suspended" } });
         await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });
-        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_approval" });
         await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "active" } });
+        await db.teamSeatRequest.update({ where: { id: request.id }, data: { status: "pending_confirmation" } });
         const secondProviderRead = vi.fn(async () => Response.json({ items: [], pagination: { max_page: 1 } }));
         // The confirmation uses its supplied provider. A queued membership sync would use the default network client.
         vi.stubGlobal('fetch', secondProviderRead);
