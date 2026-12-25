@@ -72,6 +72,7 @@ import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import type { RpcHandler } from '@/api/rpc/types';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
 import { projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { startSocket } from '../../../../server/sources/app/api/socket';
@@ -315,6 +316,8 @@ it.each([
     // Process when online enters through the same Action and real HTTP PATCH
     // as the client, rather than arming the authorization inside the fixture.
     if (reconnected) {
+        // Home opens a computer's connection only for the sign-in that computer holds.
+        await db.machine.update({ where: { id: guest.id }, data: { signInId: (await auth.verifyTokenForRoute(token))!.signIn!.id } });
         await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
             installationId: guest.installationId, createdAt: Date.now(),
             publicKey: encodeBase64(signing.publicKey, 'base64url'),
@@ -360,6 +363,10 @@ it.each([
             externalActionMachineRequestPrivateKey: signing.secretKey,
             verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
                 privateKey: signing.secretKey, installationId: guest.installationId!, serverHttpBaseUrl: serverUrl }),
+            prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+                purpose: { kind: 'external_action' }, machineId: guest.id, installationId: guest.installationId!,
+                installationPrivateKey: signing.secretKey, serverId: configuration.activeServerId, serverIdentityId: homeId,
+                serverHttpBaseUrl: serverUrl, ownCredentials: credentials, isCurrent: async () => true, createExecutor: () => receiver }),
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverUrl }), executor: receiver });
     }
     const processWhenOnline = await runWithServerHttpBaseUrl(serverUrl, () => reconnected
@@ -474,6 +481,11 @@ it.each([
         }
         return actualPost(url, data, config);
     });
+    const readArtifact = async (id: string): Promise<string> => {
+        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: { authorization: `Bearer ${token}` } });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json().body;
+    };
     try {
         if (accountOwned) {
             expect(controller.id).not.toBe(guest.id);
@@ -512,12 +524,7 @@ it.each([
                 if (policyError) throw policyError;
                 if (policyResult && !policyResult.ok) throw new Error(`Policy refused before Ask: ${JSON.stringify({
                     code: policyResult.errorCode, policyOwnerFailure, installedActionAdmissions, policyPaths })}`);
-                const approvals = await readPowerApprovals(custodian.id, async id => {
-                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
-                        headers: { authorization: `Bearer ${token}` } });
-                    expect(response.statusCode, response.body).toBe(200);
-                    return response.json().body;
-                });
+                const approvals = await readPowerApprovals(custodian.id, readArtifact);
                 artifactId = approvals.find(approval => approval.liveWaiters === 1)?.id ?? '';
                 return { approvals, policyPaths };
             }, { timeout: 10_000 }).toMatchObject({ approvals: expect.arrayContaining([expect.objectContaining({ status: 'open', liveWaiters: 1 })]) });
@@ -535,9 +542,9 @@ it.each([
                     effects, inspections: inspections.mock.calls.length })}`);
                 return policyResult;
             }, { timeout: 10_000 }).toMatchObject({ ok: true });
-            // The fresh vendor observation is already running, so the wake
-            // owner skips redundant power and asks for its bootstrap carrier.
-            expect(effects).toEqual(['bootstrap']);
+            // The fresh vendor observation is already running, so the wake owner skips redundant power,
+            // asks for its bootstrap carrier and starts the Happier installed on the guest.
+            expect(effects).toEqual(['bootstrap', 'exec']);
             expect(installedActionAdmissions).toBe(1);
             expect(inspections).toHaveBeenCalledOnce();
             expect(policyPaths).toEqual(['prepare-policy', 'admit-policy', 'submit-intent', 'report-intent']);
@@ -549,11 +556,12 @@ it.each([
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
                 pendingActivationStatus: 'waiting', pendingActivationRequestId: input.localId,
             });
-            expect(await db.artifact.count({ where: { accountId: custodian.id } })).toBe(1);
+            // One question for one wake. Home's own notes about new sign-ins sit in the same store.
+            expect(await readPowerApprovals(custodian.id, readArtifact)).toHaveLength(1);
             const settledPublications = await readManagedPublications();
             expect(settledPublications).not.toEqual(beforeWakePublications);
             await runtime.notifyChanged();
-            expect(effects).toEqual(['bootstrap']);
+            expect(effects).toEqual(['bootstrap', 'exec']);
             expect(inspections).toHaveBeenCalledOnce();
             expect(installedActionAdmissions).toBe(1);
             expect(policyPaths).toEqual(['prepare-policy', 'admit-policy', 'submit-intent', 'report-intent']);
@@ -567,12 +575,7 @@ it.each([
             if (policyResult || policyError) throw new Error(`Policy settled before Ask: ${JSON.stringify({ policyResult,
                 policyError: policyError instanceof Error ? policyError.message : policyError, censusFailures,
                 policyOwnerFailure, installedActionAdmissions, policyPaths })}`);
-            const approvals = await readPowerApprovals(custodian.id, async id => {
-                const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
-                    headers: { authorization: `Bearer ${token}` } });
-                expect(response.statusCode, response.body).toBe(200);
-                return response.json().body;
-            });
+            const approvals = await readPowerApprovals(custodian.id, readArtifact);
             artifactId = approvals.find(approval => approval.liveWaiters === 1)?.id ?? '';
             return { approvals, policyPaths };
         }, { timeout: 10_000 }).toMatchObject({ approvals: expect.arrayContaining([expect.objectContaining({ status: 'open', liveWaiters: 1 })]) });

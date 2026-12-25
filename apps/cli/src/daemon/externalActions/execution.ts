@@ -146,6 +146,7 @@ export type DaemonExternalActionExecutorFactory = (credentials: Parameters<typeo
       typeof createCliActionExecutorFromCredentials
     >[0]['getCurrentTurnWorkDepth'], isSessionActionCallerCurrent?: () => Promise<boolean>, managedAgentStartMachineId?: string, requesterRuntime?: RequesterSessionRuntimeContext | null, managedPolicyAction?: Readonly<{
       managedMachineAction?: NonNullable<ActionExecutorDeps['managedMachineAction']>;
+      managedPolicyOperation?: true;
       hostActionApprovalLifetime: NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>;
     }>, requesterAccountContext?: RequesterAccountActionContext, postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
       /** The invoked Action's placement when the caller already read its descriptor; a fact, never a grant. */
@@ -277,6 +278,7 @@ resolveServerFeaturesSnapshot?: () =>
     requesterRuntime?: RequesterSessionRuntimeContext | null,
     managedPolicyAction?: Readonly<{
       managedMachineAction?: NonNullable<ActionExecutorDeps['managedMachineAction']>;
+      managedPolicyOperation?: true;
       hostActionApprovalLifetime: NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>;
     }>,
     requesterAccountContext?: RequesterAccountActionContext,
@@ -1666,7 +1668,8 @@ resolveServerFeaturesSnapshot?: () =>
         serverApiUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
         machineId: params.machineId,
         ...(managedPolicyAction
-          ? { hostActionApprovalLifetime: managedPolicyAction.hostActionApprovalLifetime }
+          ? { hostActionApprovalLifetime: managedPolicyAction.hostActionApprovalLifetime,
+              ...(managedPolicyAction.managedPolicyOperation ? { managedPolicyOperation: managedPolicyAction.managedPolicyOperation } : {}) }
           : {}),
         ...(observedServerIdentityId
           ? { serverIdentityId: observedServerIdentityId }

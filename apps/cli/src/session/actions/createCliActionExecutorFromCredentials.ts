@@ -546,6 +546,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
   registerWorkflowTriggerList?: Parameters<typeof createCliActionDeps>[0]['registerWorkflowTriggerList'];
   managedMachineAction?: ActionExecutorDeps['managedMachineAction'];
+  managedPolicyOperation?: true;
   machinePresetPrepare?: ActionExecutorDeps['machinePresetPrepare'];
   acquireSessionIsolationSandbox?: Parameters<typeof createCliActionDeps>[0]['acquireSessionIsolationSandbox'];
   machineRecipesRead?: ActionExecutorDeps['machineRecipesRead'];
@@ -995,6 +996,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         : actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       ...(params.pluginChangeService ? { pluginChangeService: params.pluginChangeService } : {}),
       ...(managedMachineAction ? { managedMachineAction } : {}),
+      ...(params.managedPolicyOperation ? { managedPolicyOperation: params.managedPolicyOperation } : {}),
       ...(params.machinePresetPrepare ? { machinePresetPrepare: params.machinePresetPrepare } : {}),
       ...(params.machineRecipesRead ? { machineRecipesRead: params.machineRecipesRead } : {}),
       ...(params.receivingMachineSetupPlan ? { receivingMachineSetupPlan: params.receivingMachineSetupPlan } : {}),

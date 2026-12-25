@@ -114,6 +114,8 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     deploymentRestore?: ActionExecutorDeps['deploymentRestore'];
     projectReadinessRead?: ActionExecutorDeps['projectReadinessRead'];
     managedMachineAction?: ActionExecutorDeps['managedMachineAction'];
+    /** `managedMachineAction` runs one policy operation Home already admitted for this daemon, also for a computer without a controller. */
+    managedPolicyOperation?: true;
     /** Installed Account custody for a background acquire sign-in after its invocation ends. */
     managedAcquireSignInCustody?: Readonly<{
       credentials: StoredCredentials;
@@ -186,7 +188,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (request.actionId === MANAGED_LIST_ACTION_ID_V1 || request.actionId === MANAGED_RETIRE_ACTION_ID_V1) {
         return await accountManagedMachineAction(request);
       }
-      if (isManagedRetainedControlInvocation(request.actionId, request.input)) {
+      if (!params.managedPolicyOperation && isManagedRetainedControlInvocation(request.actionId, request.input)) {
         const controller = await resolveManagedControlControllerTarget({ actionId: request.actionId, rawInput: request.input,
           credentials: params.credentials?.token === params.token ? params.credentials : { token: params.token, encryption: null },
           serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

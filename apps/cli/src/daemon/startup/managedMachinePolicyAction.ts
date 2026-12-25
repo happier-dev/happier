@@ -32,6 +32,7 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
     createExecutor(options: Readonly<{
         hostActionApprovalLifetime: Readonly<{ operationId: string; signal: AbortSignal }>;
         managedMachineAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
+        managedPolicyOperation: true;
     }>): Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
 }>): Promise<Machine> {
     const { machine, context } = input;
@@ -82,6 +83,7 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
     let approvedFailure: Readonly<{ error: unknown }> | undefined;
     const result = await input.createExecutor({
         hostActionApprovalLifetime: { operationId, signal },
+        managedPolicyOperation: true,
         managedMachineAction: async request => {
             if (request.actionId === 'machines.managed.get') {
                 const target = ManagedMachineActionInputSchemasV1['machines.managed.get'].safeParse(request.input);
