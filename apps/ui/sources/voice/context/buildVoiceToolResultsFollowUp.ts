@@ -4,21 +4,22 @@ import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
 import { isHeldApprovalToolResult } from './spokenActionOutcome';
-import { isVoiceToolResultBlockedByPrivacy, redactVoiceActionExecutionResultForProvider, redactVoiceToolResultForProvider, redactVoiceToolResultValue,
+import { compactVoiceToolResultForProvider, isVoiceToolResultBlockedByPrivacy, redactVoiceActionExecutionResultForProvider, redactVoiceToolResultForProvider, redactVoiceToolResultValue,
   type VoiceToolResultRedactionPrefs } from './redactVoiceToolResult';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 
-/** Preserve the owner's selection, paging and completeness; only privacy projects its data. */
-export function projectVoiceToolResultsForFollowUp(
+function projectVoiceToolResults(
   toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>,
   prefs: VoiceToolResultRedactionPrefs,
+  forDelivery: boolean,
 ): ReadonlyArray<LocalVoiceAgentToolResultEntry> {
   return toolResults.map(entry => {
     const resultOwner = resolveVoiceExecutionSpec(entry.t, entry.args)?.id ?? entry.t;
     if (isVoiceToolResultBlockedByPrivacy(resultOwner, prefs)) {
       return { t: entry.t, args: null, result: redactVoiceToolResultForProvider(resultOwner, null, prefs) };
     }
-    const result = entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME
+    const wrapped = entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME;
+    const result = wrapped
       ? redactVoiceActionExecutionResultForProvider(resultOwner, entry.result, prefs)
       : redactVoiceToolResultForProvider(resultOwner, entry.result, prefs);
     const omitArguments = resultOwner === ACTION_INVOKE_ACTION_ID_V1 || resultOwner === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
@@ -26,15 +27,31 @@ export function projectVoiceToolResultsForFollowUp(
     const args = omitArguments ? null : redactVoiceToolResultValue(entry.args, prefs);
     const summary = resolveVoiceToolResultHumanSummary({ toolName: entry.t, toolInput: omitArguments ? entry.args : args,
       toolResult: result, shareFilePaths: prefs.shareFilePaths, shareSessionSummary: prefs.shareSessionSummary });
+    const body = forDelivery ? compactVoiceToolResultForProvider(resultOwner, result, wrapped) : result;
     return {
       t: entry.t,
       // The provider already owns this call. Repeating input would disclose Action
       // operands or an ephemeral current-UI command id in the result channel.
       args,
-      result: !summary ? result : result && typeof result === 'object' && !Array.isArray(result)
-        ? { ...result, summary } : { summary, value: result },
+      result: !summary ? body : body && typeof body === 'object' && !Array.isArray(body)
+        ? { ...body, summary } : { summary, value: body },
     };
   });
+}
+
+/** Retain the full privacy-projected result for host readers and approval custody. */
+export function projectVoiceToolResultsForFollowUp(
+  toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>,
+  prefs: VoiceToolResultRedactionPrefs,
+): ReadonlyArray<LocalVoiceAgentToolResultEntry> {
+  return projectVoiceToolResults(toolResults, prefs, false);
+}
+
+export function projectVoiceToolResultsForDelivery(
+  toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>,
+  prefs: VoiceToolResultRedactionPrefs,
+): ReadonlyArray<LocalVoiceAgentToolResultEntry> {
+  return projectVoiceToolResults(toolResults, prefs, true);
 }
 
 export function buildToolResultsFollowUpPrompt(
@@ -47,5 +64,5 @@ export function buildToolResultsFollowUpPrompt(
   const instruction = hasErrors
     ? VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX + ' At least one action failed. Do not claim success, do not repeat a requested success token, and explain the failure plainly.'
     : VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX + ' Report the actual outcome, including pending, unknown or approval-required outcomes. Confirm completion only when the result establishes it.';
-  return formatVoiceToolResultsFollowUp({ toolResults: projectVoiceToolResultsForFollowUp(toolResults, prefs) }) + '\n' + instruction;
+  return formatVoiceToolResultsFollowUp({ toolResults: projectVoiceToolResultsForDelivery(toolResults, prefs) }) + '\n' + instruction;
 }

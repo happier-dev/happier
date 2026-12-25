@@ -12,13 +12,83 @@ import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actio
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { AppShellActionOutputSchemas, projectInboxReadItemV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 
+import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import { redactVoiceToolResultForProvider } from '@/voice/context/redactVoiceToolResult';
 import { createRealtimeToolBarrierForVoiceHandlers } from './defaultRealtimeToolBarrier';
 import { t } from '@/text';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const privacy = { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false };
+
+it('shortens a 50-Session page only on delivery and keeps Session and Home coordinates, paging and attention', async () => {
+  const prefs = { ...privacy, shareSessionSummary: true, sharePermissionRequests: true };
+  const sessions = Array.from({ length: 50 }, (_, index) => {
+    const needsPerson = index === 0;
+    const sessionId = `session-${String(index).padStart(3, '0')}-373d83cb-22df-4edd-b932-6e8ac18a77e6`;
+    return {
+      v: 1, sessionId, title: `Review work on the deployment ${index}`, origin: { kind: 'none' },
+      lifecycle: needsPerson ? 'unknown' : 'active',
+      runtime: needsPerson ? 'unknown' : 'offline', freshness: 'offline',
+      operational: needsPerson ? { primary: 'permission_required', reasons: ['permission_required', 'content_locked'] }
+        : { primary: 'none', reasons: ['runtime_offline'] },
+      workspace: { path: '/home/alice/private-repo', ...(needsPerson ? { projectName: 'Deployment' } : {}) },
+      encryption: needsPerson ? 'locked' : 'ready', availability: needsPerson ? 'partial' : 'complete',
+      managedSessions: { total: needsPerson ? 2 : 0, working: 0, needsYou: needsPerson ? 1 : 0, stalled: 0,
+        finished: 0, attentionPrimary: needsPerson ? 'permission_required' : null, archived: 0 },
+      address: { serverId: needsPerson ? 'other-home' : 'primary-home', sessionId },
+    };
+  });
+  const rawPage = { ok: true, view: 'awareness', projectionVersion: 1, sessions, nextCursor: 'page-two',
+    hasNext: true, attentionNextCursor: null, attentionHasNext: false, metadataUpgradeRequiredCount: 2 };
+  const page = { ...rawPage, sessions: sessions.map(session => ({ ...session,
+    workspace: { ...session.workspace, path: '<path_redacted>' },
+  })) };
+  const submitted: unknown[] = [];
+  const wrapped = { ok: true, result: rawPage };
+  const barrier = createRealtimeToolBarrierForVoiceHandlers({
+    handlers: {
+      listSessions: async () => JSON.stringify(rawPage),
+      action_execute: async () => JSON.stringify(wrapped),
+    },
+    readRedactionPrefs: () => prefs,
+    submitResults: async (_id, results) => { submitted.push(...results); },
+    continueResponse: async () => {},
+  });
+  try {
+    const run = await barrier.run({ responseId: 'response-1', calls: [
+      { v: 1, responseId: 'response-1', callId: 'direct', toolName: 'listSessions', order: 0, arguments: {} },
+      { v: 1, responseId: 'response-1', callId: 'generic', toolName: 'action_execute', order: 1,
+        arguments: { actionId: 'session.list', input: {} } },
+      { v: 1, responseId: 'response-1', callId: 'generic-string', toolName: 'action_execute', order: 2,
+        arguments: JSON.stringify({ actionId: 'session.list', input: {} }) },
+    ] });
+    expect(run.results.map(result => result.output)).toEqual([page, { ok: true, result: page }, { ok: true, result: page }]);
+  } finally { barrier.dispose(); }
+  const [direct, generic, genericString] = submitted.map(result => VoiceRealtimeToolResultV1Schema.parse(result).output) as
+    [typeof page, { result: typeof page }, { result: typeof page }];
+  const localEntry = { t: 'listSessions', args: {}, result: rawPage };
+  expect(projectVoiceToolResultsForFollowUp([localEntry], prefs)[0]?.result).toMatchObject(page);
+  const followUp = parseVoiceToolResultsFollowUp(buildToolResultsFollowUpPrompt([localEntry], prefs));
+
+  const expected = { ...page, sessions: sessions.map(session => ({
+    sessionId: session.sessionId, title: session.title, lifecycle: session.lifecycle, runtime: session.runtime,
+    freshness: session.freshness, operational: session.operational, address: { serverId: session.address.serverId },
+    ...(session.sessionId === sessions[0]?.sessionId ? {
+      workspace: { projectName: 'Deployment' }, encryption: 'locked', availability: 'partial',
+      managedSessions: { total: 2, needsYou: 1, attentionPrimary: 'permission_required' },
+    } : {}),
+  })) };
+  const before = JSON.stringify(page).length;
+  const after = JSON.stringify(direct).length;
+  expect(after).toBeLessThan(before * 0.7);
+  expect(direct).toEqual(expected);
+  expect(generic.result).toEqual(expected);
+  expect(genericString.result).toEqual(expected);
+  expect(followUp).toMatchObject({ toolResults: [{ result: expected }] });
+  expect(JSON.stringify(followUp)).not.toContain('<path_redacted>');
+});
 
 async function runTool(toolName: string, args: VoiceRealtimeJsonValue, output: unknown, prefs = privacy) {
   const barrier = createRealtimeToolBarrierForVoiceHandlers({

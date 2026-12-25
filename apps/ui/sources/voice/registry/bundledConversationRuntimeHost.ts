@@ -70,7 +70,7 @@ import {
   unbindVoiceRuntimeAttemptBindingIfOwned,
   voiceSessionBindingStore,
 } from '@/voice/binding/voiceConversationBindingStore';
-import { projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
+import { projectVoiceToolResultsForDelivery } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import {
   createCurrentUiContextAutomaticUpdateProjector,
   voiceHooks,
@@ -727,7 +727,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               // JSON scalar after the host privacy boundary below.
             }
             const privacy = readVoicePrivacySettings(storage.getState().settings);
-            return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
+            return StrictJsonValueSchema.parse(projectVoiceToolResultsForDelivery([
               { t: admitted.toolName, args: admitted.arguments, result: value },
             ], privacy)[0]!.result);
           },
@@ -754,7 +754,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             const privacy = readVoicePrivacySettings(storage.getState().settings);
             const result = !target.toolName || (value && typeof value === 'object' && 'ok' in value && value.ok === false)
               ? value : { ok: true, result: value };
-            return StrictJsonValueSchema.parse(projectVoiceToolResultsForFollowUp([
+            return StrictJsonValueSchema.parse(projectVoiceToolResultsForDelivery([
               { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: admitted.arguments, result },
             ], privacy)[0]!.result);
           },

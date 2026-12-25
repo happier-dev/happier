@@ -10,6 +10,7 @@ import {
   APPROVAL_REQUEST_LIST_ACTION_ID_V1,
   CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
   CURRENT_UI_CONTEXT_READ_ACTION_ID,
+  SESSION_LIST_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
   WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1,
@@ -23,7 +24,7 @@ import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/ac
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
-import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+import { REDACTED_PATH_TOKEN, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
 import { INBOX_GET_ACTION_ID_V1, SESSION_WORK_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
@@ -32,7 +33,7 @@ import { readApprovalAutomaticChecksDecision } from '@/components/approvals/appr
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1, SessionAwarenessProjectionV1Schema, type SessionOperationalReasonV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
-import { SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
+import { SESSION_LIST_AWARENESS_VIEW_V1, SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiHostApiErrorCodeV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ActionAutomationNoticeV1Schema, ActionFailureCauseV1Schema, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceSettings } from '@happier-dev/protocol/voice/settings/voiceSettings';
@@ -468,6 +469,49 @@ function projectMountedReadForProvider(actionId: string, value: unknown, prefs: 
 
 function readResultRecord(value: unknown): Readonly<Record<string, unknown>> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {};
+}
+
+function compactSessionAwarenessRow(value: unknown, projectionVersion: unknown): unknown {
+  const session = readResultRecord(value);
+  if (typeof session.sessionId !== 'string') return value;
+  const row = { ...session };
+  if (row.v === projectionVersion) delete row.v;
+  if (row.encryption === 'ready') delete row.encryption;
+  if (row.availability === 'complete') delete row.availability;
+  const origin = readResultRecord(row.origin);
+  if (origin.kind === 'none' && Object.keys(origin).length === 1) delete row.origin;
+  const address = readResultRecord(row.address);
+  if (address.sessionId === row.sessionId && typeof address.serverId === 'string') {
+    const { sessionId: _sessionId, ...home } = address;
+    row.address = home;
+  }
+  const workspace = readResultRecord(row.workspace);
+  if (workspace.path === REDACTED_PATH_TOKEN) {
+    const { path: _path, ...visibleWorkspace } = workspace;
+    if (Object.keys(visibleWorkspace).length > 0) row.workspace = visibleWorkspace;
+    else delete row.workspace;
+  }
+  const managed = readResultRecord(row.managedSessions);
+  if (typeof managed.total === 'number') {
+    const counts = Object.entries(managed)
+      .filter(([, count]) => count !== 0 && count !== null);
+    if (counts.length > 0) row.managedSessions = Object.fromEntries(counts);
+    else delete row.managedSessions;
+  }
+  return row;
+}
+
+/**
+ * A list of Sessions stays in the conversation until the call ends, so its empty and repeated fields are left out.
+ * Only on delivery: a kept result may be redacted again, and that needs the whole row.
+ */
+export function compactVoiceToolResultForProvider(actionId: string, value: unknown, wrapped: boolean): unknown {
+  if (actionId !== SESSION_LIST_ACTION_ID_V1) return value;
+  const outer = readResultRecord(value);
+  const body = wrapped ? readResultRecord(outer.result) : outer;
+  if (body.view !== SESSION_LIST_AWARENESS_VIEW_V1 || !Array.isArray(body.sessions)) return value;
+  const compact = { ...body, sessions: body.sessions.map(row => compactSessionAwarenessRow(row, body.projectionVersion)) };
+  return wrapped ? { ...outer, result: compact } : compact;
 }
 
 function isSpeakableLabel(label: unknown, prefs: VoiceToolResultRedactionPrefs): label is string {

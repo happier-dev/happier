@@ -70,6 +70,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
+  projectOutputForProvider?: (output: VoiceRealtimeToolResultV1['output'], call: VoiceRealtimeToolCallV1) => VoiceRealtimeToolResultV1['output'];
   summarizeResult?: (redactedValue: unknown, call: VoiceRealtimeToolCallV1) => string | null;
   shouldSpeakSuccessSummary?: (output: unknown) => boolean;
   doesToolSpeakItsOwnAnswer?: (output: unknown, call: VoiceRealtimeToolCallV1) => boolean;
@@ -260,10 +261,13 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
     try {
       await raceWithAbort(
-        () => deps.submitResults(responseId, redactedResults.map(({ result }) => {
+        () => deps.submitResults(responseId, redactedResults.map(({ result }, index) => {
+          const output = result.status === 'success' && deps.projectOutputForProvider
+            ? deps.projectOutputForProvider(result.output, record.calls[index]!) : result.output;
+          const delivery = output === result.output ? result : { ...result, output };
           const picture = result.status === 'success' ? images?.get(result.callId) : undefined;
           return picture && !record.stopSignal?.aborted && !picture.sourceSignal.aborted && picture.isCurrent?.() !== false
-            ? { ...result, image: picture.image } : result;
+            ? { ...delivery, image: picture.image } : delivery;
         }), signal),
         signal,
       );

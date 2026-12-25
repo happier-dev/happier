@@ -8,6 +8,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import {
+  compactVoiceToolResultForProvider,
   redactVoiceToolResultForProvider,
   redactVoiceActionExecutionResultForProvider,
   redactVoiceToolResultValue,
@@ -110,6 +111,15 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider)(
       resolveVoiceExecutionSpec(call.toolName, call.arguments)?.id ?? call.toolName, value, deps.readRedactionPrefs(),
     ),
+    projectOutputForProvider: (output, call) => {
+      const wrapped = call.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME;
+      const decoded = wrapped && typeof call.arguments === 'string'
+        ? decodeVoiceToolInput(call.toolName, call.arguments) : undefined;
+      const args = decoded?.ok ? decoded.arguments : call.arguments;
+      const actionId = resolveVoiceExecutionSpec(call.toolName, args)?.id ?? call.toolName;
+      // The projection only copies valid JSON and removes fields.
+      return compactVoiceToolResultForProvider(actionId, output, wrapped) as typeof output;
+    },
     shouldSpeakSuccessSummary: (output) => isMessageNotDelivered(output) || readGitReport(output)?.worked === true,
     doesToolSpeakItsOwnAnswer: (output, call) => {
       const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: output });
