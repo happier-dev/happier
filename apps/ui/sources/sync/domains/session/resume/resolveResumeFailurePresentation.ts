@@ -18,6 +18,12 @@ export type ResumeFailurePresentation = Readonly<
     | { kind: 'plugin_disabled'; message: string; errorCode: 'plugin_disabled'; pluginId: string | null }
 >;
 
+/** Only the Session's owner can go on from this refusal: any recovery step, or any kind of its own, is theirs. */
+export function resumeFailureNeedsOwner(presentation: ResumeFailurePresentation): boolean {
+    return presentation.kind !== 'alert' || presentation.errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        || presentation.recovery !== undefined;
+}
+
 export function resolveResumeFailurePresentation(result: Readonly<{
     errorCode?: string | null;
     errorMessage?: string | null;

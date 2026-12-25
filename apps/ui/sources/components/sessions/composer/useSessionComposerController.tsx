@@ -84,7 +84,7 @@ import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protoc
 import { readSessionQuotaResetOffer, type SessionQuotaResetOffer } from '@/sync/domains/connectedServices/connectedServiceQuotaResetOffers';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
-import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
+import { resolveResumeFailurePresentation, resumeFailureNeedsOwner } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { presentSessionCredentialReconnectFailure } from "@/sync/ops/actions/sessionSpawnFailurePresentation";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
@@ -4944,6 +4944,10 @@ export function useSessionComposerController({
     }>) => {
         if (showCloudConsent(result.errorCode, result.errorMessage)) return;
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
+        if (isEmbedWindowContext() && resumeFailureNeedsOwner(presentation)) {
+            Modal.alert(t('session.embedded.nobodyCanAnswer'));
+            return;
+        }
         if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
         alertActionFailure({ ...resumeFailureTitle(presentation.message, null), reason: presentation.message, code: null });
@@ -5049,15 +5053,16 @@ export function useSessionComposerController({
                     maybeAlert(t('session.embedded.stoppedByPerson'));
                     return false;
                 }
-                if (isEmbedWindowContext() && isWaitingForPersonRefusal(result)) {
+                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details,
+                    failureCause: result.failureCause },
+                    t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend), session);
+                // Only the owner can go on: Home keeps the visitor's message until then, and the visitor learns no reason.
+                if (isEmbedWindowContext() && (isWaitingForPersonRefusal(result) || resumeFailureNeedsOwner(presentation))) {
                     if (opts?.onWaitsForPerson) opts.onWaitsForPerson();
                     else if (!silent) Modal.alert(t('session.embedded.nobodyCanAnswer'));
                     return false;
                 }
                 if (showCloudConsent(result.errorCode, result.error)) return false;
-                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details,
-                    failureCause: result.failureCause },
-                    t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend), session);
                 const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
                 if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
                 if (presentation.kind === 'plugin_disabled' && presentation.pluginId) {

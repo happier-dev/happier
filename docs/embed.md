@@ -249,6 +249,11 @@ queue gets one hold reason, `waits_for_person`, only while the computer is stopp
 start it, after a start failed, or when no start is on its way because
 somebody stopped the chat. The frame then says that nobody can answer right now and that the message
 waits. It never names a computer, provider or price, and shows none of the wake's stages. The text goes with the reason.
+The frame also puts the message in Home's queue when a start is refused for something only the owner can
+repair (a sign-in, a plugin, a missing folder); it shows neither the reason nor a way to repair it.
+
+When a chat ended by itself, the frame says that it ended because nobody wrote, or only that it ended. It
+reads the reason from the transcript line it already has, never the stop record with its measurements.
 
 On an encrypted Account, an awake chat receives input through the Session's
 encrypted message channel. The frame holds only the allowed Session key.

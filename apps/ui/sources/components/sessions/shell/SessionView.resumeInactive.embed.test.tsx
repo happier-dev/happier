@@ -86,6 +86,8 @@ const actions: Array<{ path: string; body: unknown }> = [];
 let refuseResume = false;
 let reconnectRequired = false;
 let poolUnavailable = false;
+let directoryMissing = false;
+let signedOut = false;
 let runtimeReloadRequired = false;
 let revoked = false;
 /** What Home answers a visitor whose message may not start the owner's stopped computer, and the queue it then keeps. */
@@ -147,6 +149,8 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
                 errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', message: 'Private validation detail' },
             } }
+            : directoryMissing || signedOut
+            ? { ok: false, errorCode: directoryMissing ? 'SESSION_DIRECTORY_MISSING' : 'agent_signed_out', error: 'Private validation detail' }
             : poolUnavailable
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
                 errorDetail: { kind: 'launch_error', code: 'no_eligible_member', message: 'Private validation detail',
@@ -187,6 +191,8 @@ describe('inactive Session in the admitted frame realm', () => {
         refuseResume = false;
         reconnectRequired = false;
         poolUnavailable = false;
+        directoryMissing = false;
+        signedOut = false;
         runtimeReloadRequired = false;
         revoked = false;
         waitsForPerson = null;
@@ -196,12 +202,12 @@ describe('inactive Session in the admitted frame realm', () => {
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
     afterEach(() => { resetRuntimeFetch(); storage.setState(previous, true); });
-    it.each(['allowed', 'refused', 'reconnect', 'pool', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked'] as const)(
+    it.each(['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked'] as const)(
         'shows the inactive composer under Send and retains the draft on typed refusal (%s)', async controls => {
         expect(isEmbedWindowContext()).toBe(true);
         const encryption = await createEmbedEncryption();
         const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
-        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'runtime-reload', 'send-only', 'revoked'].includes(controls);
+        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked'].includes(controls);
         const parentGrant = buildEmbedParentGrantV1({ send: controls !== 'view-only', approve: false,
             changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
             v: 1, ui: { attachments: false }, newChat: null,
@@ -217,10 +223,13 @@ describe('inactive Session in the admitted frame realm', () => {
         refuseResume = controls === 'refused';
         reconnectRequired = controls === 'reconnect';
         poolUnavailable = controls === 'pool';
+        directoryMissing = controls === 'folder-missing';
+        signedOut = controls === 'signed-out';
         runtimeReloadRequired = controls === 'runtime-reload';
         const refusalCode = controls === 'send-only' ? 'credential_scope_denied'
             : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
             : controls === 'revoked' ? 'invalid_token' : reconnectRequired || poolUnavailable ? 'SPAWN_VALIDATION_FAILED'
+            : directoryMissing ? 'SESSION_DIRECTORY_MISSING' : signedOut ? 'agent_signed_out'
                 : refuseResume ? 'vendor_resume_id_missing' : null;
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
@@ -266,42 +275,26 @@ describe('inactive Session in the admitted frame realm', () => {
             expect(resumeAndSendActions()[0]?.body).toMatchObject({ target: { kind: 'session', sessionId: 's1' }, input: { sessionId: 's1', intent: 'resume' } });
             // The computer that passes it on keeps this, so the visitor's message still reads as their own.
             if (!refusalCode) expect(resumeAndSendActions()[1]?.body).toMatchObject({ input: { messageMeta: { sentFrom: 'web' } } });
-            expect(readComposerText(inputs()[0]!)).toBe(refusalCode ? 'Continue this conversation' : '');
-            if (reconnectRequired) {
-                const modal = modalState.current?.spies.alert.mock.calls.at(-1);
-                expect(modal?.[0]).toBe('connectedServices.diagnostics.title.connected_service_credential_reconnect_required');
-                expect(modal?.[1]).not.toContain('Private validation detail');
-                const reconnect = modal?.[2]?.find(button => button.text === 'connectedServices.detail.actions.reconnect');
-                expect(reconnect?.onPress).toBeTypeOf('function');
-                await act(async () => { reconnect?.onPress?.(); });
-                expect(navigation.push).toHaveBeenCalledWith('/(app)/settings/connected-services');
+            if (reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
+                // Only the owner can go on. Home keeps the message; the visitor reads no reason and finds no way into settings.
+                await vi.waitFor(() => expect(queue).toHaveLength(1));
+                expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
+                    content: { t: 'plain', v: { content: { text: 'Continue this conversation' } } } });
+                await vi.waitFor(() => expect(readComposerText(inputs()[0]!)).toBe(''));
+                expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
+                expect(screen.findByTestId('session-directory-missing')).toBeNull();
+                expect(navigation.push).not.toHaveBeenCalled();
                 expect(resumeAndSendActions()).toHaveLength(1);
-            } else if (refusalCode) {
-                if (runtimeReloadRequired) {
-                    const { t } = await import('@/text');
-                    const body = modalState.current?.spies.alert.mock.calls.at(-1)?.[1];
-                    const cause = t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED');
-                    expect.soft(body).toContain(cause);
-                    expect.soft(body).toContain(t('workflows.recovery.reloadSourceRuntime'));
-                    // The text boundary returns keys, so remove the localized cause key before
-                    // checking that the transport code is absent from the rest of the body.
-                    expect.soft(body?.replace(cause, '')).not.toContain(refusalCode);
-                    expect.soft(body).not.toContain('Private validation detail');
-                }
+                return;
+            }
+            expect(readComposerText(inputs()[0]!)).toBe(refusalCode ? 'Continue this conversation' : '');
+            if (refusalCode) {
                 const buttons = modalState.current?.spies.alert.mock.calls.at(-1)?.[2];
-                if (poolUnavailable) {
-                    expect(modalState.current?.spies.alert.mock.calls.at(-1)?.[1]).not.toContain('Private validation detail');
-                    const recover = buttons?.find(button => button.text === 'connectedServices.title');
-                    expect(recover?.onPress).toBeTypeOf('function');
-                    await act(async () => { recover?.onPress?.(); });
-                    expect(navigation.push).toHaveBeenCalledWith('/(app)/settings/connected-services');
-                }
                 const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
                 expect(technical?.onPress).toBeTypeOf('function');
                 await act(async () => { technical?.onPress?.(); });
                 const details = modalState.current?.spies.alert.mock.calls.at(-1)?.[1];
                 expect(readActionFailureDetails((details))).toMatchObject({ code: refusalCode, phase: 'session.open' });
-                if (poolUnavailable) expect(readActionFailureDetails((details))).toMatchObject({ reasonCode: 'no_eligible_member' });
                 expect(resumeAndSendActions()).toHaveLength(1);
             } else expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
             expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)).toBeNull();

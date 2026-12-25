@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { resolveResumeFailurePresentation } from './resolveResumeFailurePresentation';
+import { resolveResumeFailurePresentation, resumeFailureNeedsOwner } from './resolveResumeFailurePresentation';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -8,6 +8,15 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { t } from '@/text';
 
 describe('session resume failure presentation', () => {
+    it.each([
+        ['team sign-in', { errorCode: 'team_authentication_required' }, true],
+        ['plugin off', { errorCode: 'plugin_disabled' }, true],
+        ['conversation gone', { errorCode: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'codex_continuation_unreachable', message: 'Private' } }, true],
+        ['plain alert', { errorCode: 'machine_offline', errorMessage: 'Offline' }, false],
+    ] as const)('knows when only the owner can go on (%s)', (_name, result, needsOwner) => {
+        expect(resumeFailureNeedsOwner(resolveResumeFailurePresentation(result, 'Resume failed'))).toBe(needsOwner);
+    });
+
     it('says that the computer of the person who shares the model could not open it, without a code', () => {
         const code = 'provider_endpoint_unavailable';
         const session = { acceptedTeamCredentialBinding: { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource-1',
