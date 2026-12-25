@@ -2407,7 +2407,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
         accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
-        installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<[typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
+        installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<readonly [typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
