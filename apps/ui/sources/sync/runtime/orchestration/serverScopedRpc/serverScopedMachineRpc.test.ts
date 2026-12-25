@@ -66,7 +66,7 @@ const rows: Record<HomeKey, Map<string, unknown>> = { a: new Map(), b: new Map()
 const heldDials = new Map<HomeKey, Promise<void>>();
 let features: unknown = null;
 let answer: (call: MachineCall) => unknown = () => ({ ok: true });
-let refuse: (call: MachineCall) => Refusal | null = () => null;
+let refuse: (call: MachineCall) => Refusal | null | Promise<Refusal | null> = () => null;
 let homes: Awaited<ReturnType<typeof serveAccountHomes>> | null = null;
 let credentials: Record<HomeKey, AuthCredentials>;
 
@@ -100,7 +100,7 @@ installDisconnectedServerSocketBoundary((socket, homeUrl) => {
         const call: MachineCall = { home, socket, machineId: wire.method.slice(0, separator),
             method: wire.method.slice(separator + 1), params: request.params, wire };
         calls.push(call);
-        const refusal = refuse(call);
+        const refusal = await refuse(call);
         if (refusal) return refusal;
         return { ok: true, result: await socketRpcCodec.encodeResponse(content, await answer(call), request.callId) };
     };
@@ -515,6 +515,32 @@ describe('machineRpcWithServerScope', () => {
         expect(settled).not.toHaveBeenCalled();
         reply.resolve({ ok: true, result: { installed: true } });
         await expect(pending).resolves.toMatchObject({ supported: true, response: { ok: true, result: { installed: true } } });
+        expect(calls).toHaveLength(1);
+    });
+
+    it.each(['completes', 'loses its computer'] as const)('waits for a Session move that copies for 40 minutes and then %s', async outcome => {
+        await openHomes();
+        await applyMachines(MACHINE);
+        rows.a.set(MACHINE, plainRow('a'));
+        const lost = createDeferred<Refusal | null>();
+        refuse = () => lost.promise;
+        const { startSessionHandoff } = await import('@/sync/ops/sessionHandoffs');
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        const pending = startSessionHandoff({ sessionId: 'session-1', sourceMachineId: MACHINE, targetMachineId: 'target-1',
+            serverId: homes!.homes.a!.id, sessionStorageMode: 'persisted', actionRequestId: 'move-1' });
+        const settled = vi.fn();
+        void pending.then(settled, settled);
+        await vi.waitFor(() => expect({ settled: settled.mock.calls, sent: calls.map(call => call.method) })
+            .toEqual({ settled: [], sent: [RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3] }));
+        await vi.advanceTimersByTimeAsync(40 * 60_000);
+        expect(settled.mock.calls).toEqual([]);
+        answer = () => ({ handoffId: 'move-1', workspace: { kind: 'none' },
+            status: { handoffId: 'move-1', status: 'completed', phase: 'finalizing', recoveryActions: [] } });
+        // The Home answers for a computer that went away during the move.
+        lost.resolve(outcome === 'completes' ? null
+            : { ok: false, error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+        expect(await pending).toMatchObject(outcome === 'completes' ? { ok: true, result: { handoffId: 'move-1' } }
+            : { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
         expect(calls).toHaveLength(1);
     });
 

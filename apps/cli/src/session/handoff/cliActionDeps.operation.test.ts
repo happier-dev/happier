@@ -18,6 +18,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -159,6 +160,57 @@ it('retains admitted handoff custody through source enrichment and rejects a cha
   expect(await invoke({ ...input, targetMachineId: 'ffd72b3e-40ca-4644-9bd2-46753a01d8cb' }))
     .toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
   expect(native).toHaveBeenCalledOnce();
+});
+
+it.each(['completes', 'loses its computer'] as const)(
+  'waits for a Session move from another computer that copies for 40 minutes and then %s', async outcome => {
+  const sessionId = 'cmwagqalz008omccdtt4qggcq';
+  const session = createCurrentSessionProjectionRecordFixture({ id: sessionId, encryptionMode: 'plain', share: null,
+    metadata: JSON.stringify({ machineId: 'source', path: '/repo' }),
+    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: {
+    encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.startsWith('/v2/sessions/')) return { status: 200, data: { session } };
+    if (path.startsWith('/v1/machines/')) return { status: 200, data: { machine: {
+      ...destinationMachine(path.split('/').at(-1)!).machine, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 } } };
+    return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+  });
+  const moved = { handoffId: 'move-1', status: { handoffId: 'move-1', status: 'completed', phase: 'finalizing', recoveryActions: [] },
+    workspace: { kind: 'none' } };
+  let answer!: (reply: unknown) => void;
+  const reply = new Promise<unknown>(resolve => { answer = resolve; });
+  const sent: string[] = [];
+  vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (event, packet) => {
+    if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+    sent.push((packet as { method: string }).method);
+    return await reply;
+  } }) as unknown as ReturnType<typeof io>);
+  const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain',
+    ctx: null, serverHttpBaseUrl: 'https://handoff.example.test',
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const settled = vi.fn();
+    const pending = deps.sessionHandoffStart!({ sessionId, targetMachineId: 'destination', workspaceAction: { kind: 'none' } })
+      .then(result => ({ result }), (error: unknown) => ({ error }));
+    void pending.then(settled);
+    await vi.waitFor(() => expect(sent).toEqual([`source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`]));
+    await vi.advanceTimersByTimeAsync(40 * 60_000);
+    expect(settled.mock.calls).toEqual([]);
+    // The Home answers for a computer that went away during the move.
+    answer(outcome === 'completes' ? { ok: true, result: moved }
+      : { ok: false, error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+    expect(await pending).toMatchObject(outcome === 'completes' ? { result: moved }
+      : { error: { rpcErrorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN } });
+    expect(sent).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 type ForeignRequesterCorridor = Readonly<{

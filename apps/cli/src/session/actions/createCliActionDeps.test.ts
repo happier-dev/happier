@@ -6551,6 +6551,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3,
       serverUrl: 'https://server-a.example.test',
       signal,
+      timeoutMs: null,
       request: {
         sessionId: 'session-1',
         sourceMachineId: 'machine-source',

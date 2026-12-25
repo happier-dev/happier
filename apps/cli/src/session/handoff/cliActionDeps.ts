@@ -228,6 +228,8 @@ export function createCliSessionHandoffActionDeps(
             handoffTargetReplacementApprovalActionInput,
           } : {}),
         },
+        // Answers when the move is over, its file copy included. Losing that computer, or cancelling, ends the wait.
+        timeoutMs: null,
         ...(signal ? { signal } : {}),
       });
     },
