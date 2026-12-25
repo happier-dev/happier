@@ -2392,7 +2392,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 frameId: context.frameId, expectedFrameRevision: context.expectedFrameRevision, nodeIds: [...context.selection],
                 ...(context.viewportId ? { viewportId: context.viewportId } : {}), ...(context.modeId ? { modeId: context.modeId } : {}),
               } : undefined;
-              void openAgent('Help me edit this Design work.', undefined, { selection })
+              void openAgent('Help me edit this Design work.', {
+                guidance: `Change this Design work instead of creating another one. Read it with ${designActionName(DESIGN_ACTION_IDS.read)}, then save the change with ${designActionName(DESIGN_ACTION_IDS.edit)}. Say it is done only after the save succeeded.`,
+              }, { selection })
                 .catch(error => presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.')));
             } } : {}),
           } : {})}

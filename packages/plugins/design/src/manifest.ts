@@ -123,7 +123,7 @@ export const plugin = definePlugin({
                     + 'If wording is the open choice, offer two or three versions in the question. '
                     + 'Start implementation when the person presses Implement or asks to build. Treat preferences and comments as feedback. '
                     + 'Describe relevant details from references in the brief because generators cannot open the attachments. Quote any wording the person wants kept.\n\n'
-                    + 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
+                    + `Open or create a Design work. To change a design that is already open or saved, don’t create another one: read it with ${designActionName(DESIGN_ACTION_IDS.read)}, then save the change with ${designActionName(DESIGN_ACTION_IDS.edit)}. Send the frame revision with the Artifact revision or repository save basis. `
                     + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
                     + 'For branded social and Open Graph visuals, follow the project\'s DESIGN.md. '
                     + `Use the preset's id, name, width and height in work.viewports in ${designActionName(DESIGN_ACTION_IDS.create)} or ${designActionName(DESIGN_ACTION_IDS.viewports)}. `

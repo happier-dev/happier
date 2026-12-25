@@ -21,7 +21,7 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
@@ -2895,6 +2895,9 @@ describe('Studio tools on a brand-new Work', () => {
         } });
         expect(openSideChat.mock.calls[0]?.[0]).toHaveProperty('seed.currentUiContext.detail.expectedRevision', studio.head().revision);
         expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail.projectKey');
+        // Without the Action's name an Agent made a second design and left the open one empty.
+        expect(openSideChat.mock.calls[0]?.[0]).toHaveProperty('seed.currentUiContext.detail.guidance',
+            expect.stringContaining(designActionName(DESIGN_ACTION_IDS.edit)));
     });
 
     it.each(['artifact', 'repo'] as const)('seeds an exact %s selection attachment when Studio reopens Side Chat', async kind => {
