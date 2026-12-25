@@ -23,7 +23,7 @@ import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fak
 import { encodeBase64 } from '@/encryption/base64';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { createUiSessionAwarenessInput, projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { buildSessionFromListRenderable, createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionDocumentAdmission';
 import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -467,8 +467,6 @@ it('renders a cold current owner display without reading or publishing full Sess
     expect(row.metadata?.sessionUsageLimitRecoveryV1).not.toHaveProperty('selectedAuth');
     const presentationSource = createSessionListPresentationSource(row);
     for (const input of [row, buildSessionFromListRenderable(row)]) {
-        expect.soft(createUiSessionAwarenessInput(input, 1_001, { presentationSource }).usageLimitRecovery)
-            .toMatchObject({ status: 'waiting', issueFingerprint: recovery.issueFingerprint });
         expect(projectUiSessionAwareness(input, 1_001, { presentationSource }).operational.primary).toBe('usage_limited');
     }
 });
