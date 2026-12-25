@@ -24,6 +24,17 @@ it.each([false, true])('retains an application broker refusal beside generic dis
     readiness: unavailable.readiness, recoveryAction: 'retry' });
 });
 
+it.each([false, true])('keeps a passing failure over an application the source never had (reverse=%s)', reverse => {
+  const failed = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...generic,
+    readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry' });
+  const incompatible = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...generic,
+    readiness: { kind: 'broker_unavailable', reason: 'incompatible' }, recoveryAction: 'source_owner_action' });
+  const pages = [[incompatible], [incompatible], [failed]];
+  if (reverse) pages.reverse();
+  expect(mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: true }).get('team:shared')).toMatchObject({
+    readiness: failed.readiness, recoveryAction: 'retry' });
+});
+
 
 it('settles an empty model read without changing generic credential discovery', () => {
   expect(mergeTeamCredentialCatalogResourcesV1([[generic]], null).get('team:shared')?.readiness.kind).toBe('available');

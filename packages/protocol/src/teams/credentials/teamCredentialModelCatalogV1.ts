@@ -178,12 +178,14 @@ export function mergeTeamCredentialCatalogResourcesV1(
       });
       // A usable application alternative wins. Generic discovery has no
       // application observation, so its available/empty row cannot erase a
-      // refusal from an application catalog.
+      // refusal from an application catalog. Nor does an application this source
+      // never had: "incompatible" stands only when every application says so.
       let basis = previous;
       if (resource.providerModels.some(model => model.availability === 'available')) {
         if (!previous.providerModels.some(model => model.availability === 'available')) basis = resource;
       } else if (previous.providerModels.length === 0 && (resource.providerModels.length > 0
-        || (previous.readiness.kind === 'available' && resource.readiness.kind !== 'available'))) {
+        || (resource.readiness.kind !== 'available' && (previous.readiness.kind === 'available'
+          || (previous.readiness.kind === 'broker_unavailable' && previous.readiness.reason === 'incompatible'))))) {
         basis = resource;
       }
       merged.set(key, {

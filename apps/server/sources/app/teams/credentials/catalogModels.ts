@@ -16,13 +16,26 @@ import { readManagedNativeCredentialQualification } from '@/app/machines/managed
 type CatalogApplication = NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>['application']>;
 type NativeQualificationByMachine = Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>;
 
+/** What one catalog request reads once and shares between its applications. */
+type SharedCatalogReads = Readonly<{
+    nativeQualificationByMachine: NativeQualificationByMachine;
+    projectionByKey: Map<string, Promise<TeamCredentialSourceModelObservation | null>>;
+    /** Agents asking with several applications: their connection answers once, with all it offers. */
+    multiApplicationAgents: ReadonlySet<string>;
+}>;
+
+function createSharedCatalogReads(applications: readonly CatalogApplication[]): SharedCatalogReads {
+    const agents = applications.map(application => application.agentTargetKey);
+    return { nativeQualificationByMachine: new Map(), projectionByKey: new Map(),
+        multiApplicationAgents: new Set(agents.filter((agent, index) => agents.indexOf(agent) !== index)) };
+}
+
 export async function projectTeamCredentialCatalogApplications(
     app: Pick<Fastify, 'forwardRpcForUser'>,
     result: TeamCredentialCatalogReadinessProjection,
     applications: readonly CatalogApplication[],
 ) {
-    // Machine qualification is the same observation for every application in this request.
-    const nativeQualificationByMachine: NativeQualificationByMachine = new Map();
+    const reads = createSharedCatalogReads(applications);
     return await Promise.all(applications.map(application => {
         // Each application projector owns its mutable rows and refusals.
         const page = { nextCursor: result.page.nextCursor, resources: result.page.resources.map(resource => ({
@@ -34,7 +47,7 @@ export async function projectTeamCredentialCatalogApplications(
             } : {}),
         })) };
         return result.projectionRequests.length > 0
-            ? projectTeamCredentialCatalogModels(app, { ...result, page }, application, nativeQualificationByMachine)
+            ? projectTeamCredentialCatalogModels(app, { ...result, page }, application, reads)
             : page;
     }));
 }
@@ -43,11 +56,10 @@ export async function projectTeamCredentialCatalogModels(
     app: Pick<Fastify, 'forwardRpcForUser'>,
     result: TeamCredentialCatalogReadinessProjection,
     application: CatalogApplication,
-    nativeQualificationByMachine: NativeQualificationByMachine = new Map(),
+    reads: SharedCatalogReads = createSharedCatalogReads([application]),
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
-    const projectionRpcByKey = new Map<string, Promise<TeamCredentialSourceModelObservation | null>>();
     type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty';
     const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
@@ -60,10 +72,10 @@ export async function projectTeamCredentialCatalogModels(
                 resource.recoveryAction = 'choose_another_resource';
                 return;
             }
-            let qualified = nativeQualificationByMachine.get(target.machine.id);
+            let qualified = reads.nativeQualificationByMachine.get(target.machine.id);
             if (!qualified) {
                 qualified = readManagedNativeCredentialQualification(app, target);
-                nativeQualificationByMachine.set(target.machine.id, qualified);
+                reads.nativeQualificationByMachine.set(target.machine.id, qualified);
             }
             const qualification = await qualified;
             if (qualification !== 'supported') {
@@ -91,12 +103,17 @@ export async function projectTeamCredentialCatalogModels(
                 : poolSnapshot?.ok
                     ? readTeamCredentialBrokerPoolCandidateMachineIds(poolSnapshot.value)
                     : [];
+        // A saved connection names each application on its own rows, which the projector below matches exactly.
+        // Connected accounts and native sources resolve through the application and are still asked with it.
+        const askOnceForAgent = projectionRequest.source.kind === 'provider_connection'
+            && projectionRequest.deliveryMode !== 'vendor-native'
+            && reads.multiApplicationAgents.has(application.agentTargetKey);
         const readProjection = async (machineId: string) => {
             const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,
-                projectionRequest.source, application,
+                projectionRequest.source, askOnceForAgent ? application.agentTargetKey : application,
                 projectionRequest.deliveryMode,
                 projectionRequest.deliveryMode === 'vendor-native' ? [projectionRequest.resourceId, projectionRequest.resourceRevision] : null]);
-            let rpc = projectionRpcByKey.get(rpcKey);
+            let rpc = reads.projectionByKey.get(rpcKey);
             if (!rpc) {
                 rpc = app.forwardRpcForUser({
                     userId: projectionRequest.custodianAccountId,
@@ -104,7 +121,7 @@ export async function projectTeamCredentialCatalogModels(
                     params: {
                         machineId,
                         agentTargetKey: application.agentTargetKey,
-                        application,
+                        ...(askOnceForAgent ? {} : { application }),
                         sourceCatalog: true,
                         ...(projectionRequest.deliveryMode === 'vendor-native'
                             ? { nativeSource: { resourceId: projectionRequest.resourceId,
@@ -114,7 +131,7 @@ export async function projectTeamCredentialCatalogModels(
                         ...projectTeamCredentialSourceCatalogQuery(projectionRequest.source),
                     },
                 }).then(outcome => outcome.ok ? admitTeamCredentialSourceModelRowsV1(outcome.result) : null, () => null);
-                projectionRpcByKey.set(rpcKey, rpc);
+                reads.projectionByKey.set(rpcKey, rpc);
             }
             const observation = await rpc;
             if (!observation) return { machineId, models: [], sourcePresentation: null, failure: 'projection_unavailable' as const };

@@ -4,7 +4,7 @@ import { DaemonProviderModelProjectionRequestV1Schema, type DaemonProviderModelP
 
 import type { Fastify } from '@/app/api/types';
 import type { TeamCredentialCatalogReadinessProjection } from './brokerReadiness';
-import { projectTeamCredentialCatalogModels } from './catalogModels';
+import { projectTeamCredentialCatalogApplications, projectTeamCredentialCatalogModels } from './catalogModels';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
@@ -87,4 +87,64 @@ it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker obse
     expect(requests).toHaveLength(2);
     expect(requests.filter(request => request.includeDirectMaterialization === true)).toHaveLength(1);
     expect(requests.filter(request => request.includeDirectMaterialization === undefined)).toHaveLength(1);
+});
+
+it.each(['offered', 'key_unavailable'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
+        connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
+    if (source.kind !== 'provider_connection') throw new Error('expected Provider Connection source fixture');
+    const applicationOf = (provider: string, protocol: 'openai-chat' | 'openai-responses', agent = 'pi') => ({
+        agentTargetKey: `agent:happier.agent.${agent}/${agent}`,
+        implementationIdentity: { pluginId: `happier.provider.${provider}`, localId: provider }, endpointTemplateId: protocol, protocol });
+    // A start names every application its Agent could use: one per installed Provider and protocol.
+    const applications = [...Array.from({ length: 12 }, (_, index) => `other-${index}`), 'gateway'].flatMap(provider => [
+        applicationOf(provider, 'openai-chat'), applicationOf(provider, 'openai-responses')]);
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: SOURCE_LABEL,
+        resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+        sourcePresentation: { kind: 'provider', provider: { identity: applications.at(-1)!.implementationIdentity, definitionRevision: 1 } } });
+    const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources: [resource], nextCursor: null },
+        brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: [{ resourceId: resource.id, teamId: resource.teamId, resourceRevision: 4,
+            custodianAccountId: 'custodian', brokerMachineId: 'machine', brokerPoolId: null, source, allowedModelIds: null,
+            deliveryMode: 'brokered', directMaterialReferences: [] }],
+        brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(), presenceByAccount: new Map() } };
+    const requests: DaemonProviderModelProjectionRequestV1[] = [];
+    // The daemon RPC is the network boundary; without an application it answers with all of its own.
+    const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async request => {
+        const { agentTargetKey, application } = DaemonProviderModelProjectionRequestV1Schema.parse(request.params);
+        requests.push(DaemonProviderModelProjectionRequestV1Schema.parse(request.params));
+        if (outcome === 'key_unavailable') return { ok: true, result: { status: 'error', error: createProviderErrorV1('provider_secret_unavailable') } };
+        const own = (['openai-chat', 'openai-responses'] as const).map(protocol => ({ ...applicationOf('gateway', protocol), agentTargetKey }));
+        return { ok: true, result: { status: 'success', agentTargetKey, currentSelectionRecovery: null,
+            groups: own.filter(candidate => !application || JSON.stringify(candidate) === JSON.stringify(application)).map(candidate => ({
+                connectionId: source.connectionId, providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
+                connectionDisplayNameMode: 'custom', connectionRevision: 1, sourceAuthority: { connectionSecurityFingerprint: source.connectionSecurityFingerprint },
+                sourceRevision: `source-${candidate.protocol}`, modelLoadAction: 'available', modelLoadPreflightPolicy: null,
+                authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
+                rows: [{ ref: { agentTargetKey, providerConnectionId: source.connectionId, modelId: 'model-a' },
+                    descriptor: { id: 'model-a', name: 'Model A' }, application: candidate, sources: { manual: false, static: true, probe: false },
+                    confidence: 'verified_static', compatibility: { result: { status: 'verified', selectedProtocol: candidate.protocol,
+                        evidence: { sourceUrls: ['https://docs.example.test'], verifiedAt: '2026-09-10' } },
+                        compatibilityFingerprint: 'compatibility:v1:current', confirmed: false },
+                    endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }],
+            })) } };
+    } };
+
+    const pages = await projectTeamCredentialCatalogApplications(app, result, applications);
+    expect(requests).toHaveLength(1);
+    expect(pages.flatMap(page => page.resources[0]!.providerModels.map(model => model.application))).toEqual(
+        outcome === 'offered' ? [applicationOf('gateway', 'openai-chat'), applicationOf('gateway', 'openai-responses')] : []);
+    // A key the computer can't open right now is never "this Agent can't use it".
+    if (outcome === 'key_unavailable') {
+        for (const page of pages) expect(page.resources[0]!.readiness).toEqual({ kind: 'broker_unavailable', reason: 'projection_unavailable' });
+        return;
+    }
+
+    // Another Agent is another question; a single application stays an exact one.
+    requests.length = 0;
+    const other = applicationOf('gateway', 'openai-chat', 'opencode');
+    const mixed = await projectTeamCredentialCatalogApplications(app, result, [...applications, other]);
+    expect(requests.map(request => [request.agentTargetKey, request.application])).toEqual([
+        [applications[0]!.agentTargetKey, undefined], [other.agentTargetKey, other]]);
+    expect(mixed.at(-1)!.resources[0]!.providerModels.map(model => model.application)).toEqual([other]);
 });
