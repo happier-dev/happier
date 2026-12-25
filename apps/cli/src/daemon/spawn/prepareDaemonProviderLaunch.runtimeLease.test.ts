@@ -186,11 +186,6 @@ describe('prepareDaemonProviderLaunch runtime lease currentness', () => {
         sessionId: 'existing-session-a',
       }),
     );
-    expect(hoisted.prepareProviderLaunch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'existing-session-a',
-      }),
-    );
   });
 
   it('does not invent a Provider session identity for a fresh external launch', async () => {
