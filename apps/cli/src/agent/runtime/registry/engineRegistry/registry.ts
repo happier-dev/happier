@@ -144,16 +144,16 @@ export async function resolveCliEngineRegistry(
                 await runtimeRegistryHandle.release();
             }
         },
-        async resolveForAgentTarget(target: AgentExecutionTargetV1,
-            definitionAccount = params?.savedSecretOperationContext): Promise<EngineAdapterResolution | null> {
+        async resolveForAgentTarget(target: AgentExecutionTargetV1, definitionAccount = params?.savedSecretOperationContext,
+            suppliedDefinition = params?.suppliedAcpDefinition): Promise<EngineAdapterResolution | null> {
             const agentTarget = AgentExecutionTargetV1Schema.parse(target);
             const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
             if (!routingId) return null;
             const backendId = resolveEngineBackendIdForCatalogAgent(contributions, routingId);
-            return backendId ? await this.resolveForBackendId(backendId, agentTarget, definitionAccount) : null;
+            return backendId ? await this.resolveForBackendId(backendId, agentTarget, definitionAccount, suppliedDefinition) : null;
         },
         async resolveForBackendId(backendId: string, agentTarget = params?.agentTarget,
-            definitionAccount = params?.savedSecretOperationContext): Promise<EngineAdapterResolution | null> {
+            definitionAccount = params?.savedSecretOperationContext, suppliedDefinition = params?.suppliedAcpDefinition): Promise<EngineAdapterResolution | null> {
             if (agentTarget) {
                 const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
                 const targetBackendId = routingId
@@ -166,7 +166,10 @@ export async function resolveCliEngineRegistry(
                 }
             }
             const cacheKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : backendId;
-            const existing = resolutionPromises.get(cacheKey);
+            // Two people's own Agents can have the same id, so work in progress for one is never handed to the other.
+            const ownDefinition = agentTarget?.definitionId !== undefined && (definitionAccount !== params?.savedSecretOperationContext
+                || suppliedDefinition !== params?.suppliedAcpDefinition);
+            const existing = ownDefinition ? undefined : resolutionPromises.get(cacheKey);
             if (existing) {
                 return await existing;
             }
@@ -249,7 +252,7 @@ export async function resolveCliEngineRegistry(
                         agentTarget,
                         startupRuntimeDescriptorV1: params?.startupRuntimeDescriptorV1,
                         savedSecretOperationContext: definitionAccount,
-                        suppliedAcpDefinition: params?.suppliedAcpDefinition,
+                        suppliedAcpDefinition: suppliedDefinition,
                         contributions: resolutionContributions,
                         runtimeRegistry,
                         ...(runtimeRegistryHandle?.resolveCurrentPluginMaterializationRef
@@ -279,7 +282,7 @@ export async function resolveCliEngineRegistry(
                     await runtimeRegistryHandle?.release();
                 }
             })();
-            resolutionPromises.set(cacheKey, resolutionPromise);
+            if (!ownDefinition) resolutionPromises.set(cacheKey, resolutionPromise);
             try {
                 const resolution = await resolutionPromise;
                 // Account rows can change independently of this plugin registry.

@@ -2049,6 +2049,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const requesterIngress = opts.projectLaunchContext?.ingress;
     const carriesRequester = readRunRequesterAuthorization(requesterIngress) || requesterIngress?.requesterSessionBootstrap
       || (scope === 'detached' && run?.executionAuthorization);
+    const workflow = requesterIngress?.requesterSessionBootstrap;
+    const starter = readRequesterAccountActionContext(run?.executionAuthorization ?? readRunRequesterAuthorization(requesterIngress));
+    const broughtAgents = workflow?.credentials.heldWorkflowRun
+      ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
+      : starter && { accountId: starter.authorization.binding.accountId, agents: starter.runSignIns?.ownAgents };
     const accountSnapshotResolver = usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
@@ -2192,6 +2197,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.secretReferenceEnvironment
         ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
         : {}),
+      ...(broughtAgents ? { broughtAgents } : {}),
       ...(run?.launchProfileId ? { presetId: run.launchProfileId,
         presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
           ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),

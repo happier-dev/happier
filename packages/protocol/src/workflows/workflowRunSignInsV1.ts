@@ -8,6 +8,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
@@ -35,6 +36,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
       z.strictObject({ refusal: refusalSchema, label: z.optional(z.string()) }),
     ]),
   })),
+  /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
+  ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
 
@@ -89,16 +92,38 @@ export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Rea
   return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices) };
 }
 
+/** The Agent one background Run starts, in the form Agents are chosen in. */
+export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: string; target: AgentExecutionTargetV1 }> | null {
+  const { runnerAgentTarget, backendTarget } = readRecord(input);
+  const key = readBackendTargetKeyV2(runnerAgentTarget ?? backendTarget);
+  const target = key ? parseBackendTargetKeyV2(key) : null;
+  return key && target?.kind === 'agent' ? { key, target } : null;
+}
+
 /** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
-  const { runnerAgentTarget, backendTarget, connectedServices } = readRecord(input);
+  const { connectedServices } = readRecord(input);
   if (connectedServices !== undefined) {
     const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
     return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], roleIds: new Set() };
   }
-  const key = readBackendTargetKeyV2(runnerAgentTarget ?? backendTarget);
-  const agentTarget = key ? parseBackendTargetKeyV2(key) : null;
-  return { connectedServices: [], roleIds: new Set(), agentTargets: key && agentTarget?.kind === 'agent' ? new Map([[key, agentTarget]]) : new Map() };
+  const agent = readBackgroundRunAgentTargetV1(input);
+  return { connectedServices: [], roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
+}
+
+/** The own Agent to send along with this background Run. A Run in a Session starts in that Session's process, which takes none yet. */
+export function listBackgroundRunOwnAgentTargetsV1(input: unknown): readonly AgentExecutionTargetV1[] {
+  const agent = readRecord(input).sessionId ? null : readBackgroundRunAgentTargetV1(input);
+  return agent ? [agent.target] : [];
+}
+
+/** The person's own Agent this target names, as their device sent it. */
+export function selectRunOwnAgentV1(ownAgents: WorkflowRunSignInsV1['ownAgents'], agentTarget: AgentExecutionTargetV1 | null | undefined): RunOwnAgentV1 | undefined {
+  return agentTarget?.definitionId ? ownAgents?.find(({ definition }) => definition.id === agentTarget.definitionId) : undefined;
+}
+
+export function withRunOwnAgentsV1(signIns: WorkflowRunSignInsV1 | undefined, ownAgents: readonly RunOwnAgentV1[]): WorkflowRunSignInsV1 | undefined {
+  return ownAgents.length === 0 ? signIns : { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ownAgents: [...ownAgents] };
 }
 
 /** Why this Run can't start with its accounts, or null. Nothing runs without an account it was given. */

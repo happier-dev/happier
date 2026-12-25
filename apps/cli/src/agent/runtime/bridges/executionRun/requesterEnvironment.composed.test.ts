@@ -1,7 +1,7 @@
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
@@ -40,9 +40,20 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { ApiClient } from '@/api/api';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
+import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
+import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
+import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeCredentialsTokenOnly } from '@/persistence';
+import { configuration } from '@/configuration';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { bindHeldWorkflowRun, writeCredentialsTokenOnly } from '@/persistence';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
@@ -98,7 +109,9 @@ it.each([
   // Their Account's key never reaches this computer, so nothing here can read the Preset their Crew row names.
   { requesterKind: 'requester B with an encrypted Account, from a Crew row', installedAccountId: 'account-a', encrypted: true, expected: filtered },
   { requesterKind: 'requester A', installedAccountId: undefined, encrypted: false, expected: inherited },
-  { requesterKind: 'encrypted requester B, for their own Agent', installedAccountId: 'account-a', encrypted: true, ownAgent: true, expected: filtered },
+  { requesterKind: 'encrypted requester B, for an own Agent their device sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'sent', expected: filtered },
+  { requesterKind: 'encrypted requester B, for a Workflow step with an own Agent their device sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'sent with the Workflow', expected: filtered },
+  { requesterKind: 'encrypted requester B, for an own Agent nobody sent', installedAccountId: 'account-a', encrypted: true, ownAgent: 'not sent', expected: filtered },
 ])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, ownAgent, expected }) => {
   stubEnvironment();
   let answersEncrypted = false;
@@ -109,10 +122,13 @@ it.each([
       script = writeAcpTestAgentScript({ dir: directory, fileName: 'my-agent.mjs', source: `
         import { appendFileSync } from 'node:fs';
         import { createInterface } from 'node:readline';
-        appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + '\\n');
+        appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + ' ' + process.env.MY_AGENT_KEY + '\\n');
         for await (const line of createInterface({ input: process.stdin })) {
           const request = JSON.parse(line);
           if (request.id === undefined) continue;
+          if (request.method === 'session/prompt') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+            sessionId: 'my-agent', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
+              text: JSON.stringify({ summary: 'My key is ' + process.env.MY_AGENT_KEY + '.', sections: [] }) } } } }) + '\\n');
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
             ? { protocolVersion: 1, authMethods: [] } : request.method === 'session/new' ? { sessionId: 'my-agent' }
             : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }) + '\\n');
@@ -200,16 +216,45 @@ it.each([
       serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
       isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
       createExecutor: () => createActionExecutor({}) });
-    const custody = await admit(seal({ runSignIns: lentToRun }));
+    const ownAgents = ownAgent ? [{ definition: agentsNamedFor(script, 'guest').definitions[0]!, secretEnvironment: { MY_AGENT_KEY: 'guest-agent-key' } }] : [];
+    const custody = await admit(seal({ runSignIns: { ...lentToRun, ...(ownAgent === 'sent' ? { ownAgents } : {}) } }));
     if (!custody) throw new Error('The signed requester was not admitted');
+    // A Workflow step starts its Run for the person whose Workflow this computer holds.
+    const holdWorkflow = async () => {
+      const admittedAccount = readRequesterAccountActionContext(custody.authorization)!;
+      const runDataKey = nacl.randomBytes(32);
+      const prepared = await prepareRequesterSessionBootstrap({ admittedAccount, attribution: requester, homeServerIdentityId: 'fixture-home',
+        machineAdmission: { actorAccountId: requester.accountId, custodianAccountId }, ownRequestEvidence: { kind: 'admitted' }, verifyMachineAdmissionCurrent: async () => true,
+        boundary: { serverId: requester.serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
+        credentials: bindHeldWorkflowRun({ ...admittedAccount.credentials }, { runId: 'workflow', birth: { runDataKey: encodeBase64(runDataKey),
+          dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run', contentRoot: nacl.randomBytes(32),
+            dataKey: runDataKey, randomBytes: nacl.randomBytes })), launchFacts: { workDepthLimit: 3 }, signIns: { ...lentToRun, ownAgents } } }) });
+      if (!prepared) throw new Error('The Workflow is not held');
+      onTestFinished(async () => { await prepared.cleanupOnFailure(); });
+      return { requesterSessionBootstrap: prepared.admitted };
+    };
+    const held = ownAgent === 'sent with the Workflow' ? await holdWorkflow() : {};
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       context: { cwd: fixture.directory, sessionId: null, serverId: requester.serverId, serverUrl: fixture.serverHttpBaseUrl,
         runtimeAccountId: custodianAccountId, readPromptCredentials: () => fixture.credentials,
         // As the Machine host does: the launch keeps the signed starter.
         resolveProjectLaunchContext: async context => context.signal ? {
-          ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
-          resolveRuntime: async () => { if (ownAgent) return null; throw new Error('This Run has no Project'); } } : null } });
+          ingress: { ...context, ...held, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
+          resolveRuntime: async () => {
+            if (!ownAgent || ownAgent === 'not sent') { if (ownAgent) return null; throw new Error('This Run has no Project'); }
+            return await createInstalledProjectFiniteRuntime({ api: await ApiClient.create(custodianCredentials), credentials: custodianCredentials,
+              externalActionAccountId: custodianAccountId, finiteServerId: requester.serverId, finiteServerHttpBaseUrl: fixture.serverHttpBaseUrl,
+              registeredMachineId: requester.machineId, admission: createProjectWorkerAdmission({ machineId: requester.machineId,
+                admissionDrain: createDaemonAdmissionDrain(),
+                readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) }),
+              nativeIo: createProjectNativeIo({}), successHomeDir: join(fixture.directory, 'success'), isCurrent: async () => true,
+              prepareBetween: async () => { throw new Error('No Workspace sync here'); }, resolveCurrentMachineExecutionOriginContext: async () => null,
+            })({ operationRuntime: createHostActionOperationRuntime({ machineId: requester.machineId, resolveAccountId: async () => custodianAccountId,
+              supportsCoreCancellation: () => true, custodyBinding: { serverId: requester.serverId, installationId: installation.installationId } }),
+            terminalSessions: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager,
+              ptyProvider: { spawn: () => { throw new Error('No terminal here'); } } }) }, { ...context, signal: context.signal! });
+          } } : null } });
     const start = (intent: 'plan' | 'review', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
@@ -255,9 +300,11 @@ it.each([
     try {
       if (ownAgent) {
         await vi.waitFor(() => expect(bridge.getPublic(runId)?.status).not.toBe('running'), SLOW);
-        // Never the computer owner's Agent of the same id.
+        // Never the computer owner's Agent of the same id. It has its key, and what it says about it is masked.
         expect({ startedAs: await readFile(join(fixture.directory, 'started-as'), 'utf8').catch(() => null), code: bridge.getPublic(runId)?.error?.code })
-          .toEqual({ startedAs: null, code: 'own_agent_unavailable_on_machine' });
+          .toEqual(ownAgent !== 'not sent' ? { startedAs: 'guest guest-agent-key\n', code: undefined } : { startedAs: null, code: 'own_agent_unavailable_on_machine' });
+        expect(JSON.stringify([bridge.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('guest-agent-key');
+        expect(Object.values(process.env)).not.toContain('guest-agent-key');
         return;
       }
       await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);

@@ -150,7 +150,13 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   region, go along in the same sealed content, secret ones only for an account
   lent as a whole key. No Account or recovery key goes along. A Pool lends the account it uses at the start (`pools`), and the Run
   keeps to it. When an account can't be lent, as with an empty Pool or a Team's account,
-  the start is refused before anything runs. The Machine keeps the accounts in
+  the start is refused before anything runs. When the Run names one of the guest's own Agents,
+  that one definition goes along (`ownAgents`) with the values of its secrets
+  beside it, never in it. A secret that belongs to somebody else isn't sent, and
+  the start names the variable. The values reach only that Agent's process, and Happier masks
+  them in what the Agent writes. The Machine never uses its owner's Agent of
+  the same id instead. A Run in the guest's Session there gets no own Agent yet.
+  The Machine keeps the accounts and Agents in
   memory with the Run's requester custody and never writes them to the Run's
   record, so after a daemon restart the Run can't continue and the guest starts
   a new one. It can't read the guest's Settings: a Preset's Agent, model and
@@ -194,6 +200,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   Agent they name (`workflowRunSignInsV1.ts`). A Pool lends the account it uses
   at the start, and the Run keeps to it (`pools`). An empty Pool or a Team's
   account is not lent. The guest's device cuts each account to what a Session start may lend.
+  The guest's own Agents that the steps name go along the same way (`ownAgents`); one that is gone
+  stops only its step. A step's Session gets the values of its Agent's secrets as its own sealed
+  grant. A saved schedule holds no own Agent.
   They are kept with the Run key, and each step Session gets only its own as a
   sealed grant.
 - **That Run's step Sessions.** The Machine starts them as scoped Sessions of

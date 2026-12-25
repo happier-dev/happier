@@ -247,11 +247,11 @@ export async function readSavedSecretReferenceInContext(
     return { ok: true, value: material.value, revision: material.revision };
 }
 
-/** The values of the secrets that can be read now. `sendable`: the secret is this person's own, or the computer it is for is. */
+/** The values of the secrets that can be read now. `sendable`: the secret is this person's own, or the computer it is for is (`custodianAccountId`). */
 export async function readSavedSecretValuesInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
-    custodianAccountId: string,
+    custodianAccountId: string | undefined,
     signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>> {
     return new Map((await Promise.all(references.map(async ref => {

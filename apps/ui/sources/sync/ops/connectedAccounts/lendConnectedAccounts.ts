@@ -9,11 +9,13 @@ import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protoco
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
+import { readSavedSecretReferenceInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
@@ -140,9 +142,24 @@ export function readKeptWorkflowSignInsInContext(account: LazyActionAccountConte
     return readSignInsInContext(account, readArmedWorkflowSignInNeedsV1(start), machineId, signal);
 }
 
+/** The person's own Agents a Run uses, which that computer can't read, added to its accounts. */
+async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns: WorkflowRunSignInsV1 | undefined,
+    agentTargets: Iterable<AgentExecutionTargetV1>, required: boolean, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    const own = await prepareRunOwnAgentsV1(agentTargets, { required,
+        readAgentDefinition: async definitionId => {
+            const { catalog } = await readAcpCatalogInContext(account, signal);
+            return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
+        },
+        readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs, undefined, signal),
+    });
+    if (!own.ok) throw createActionExecuteFailureError(own);
+    return withRunOwnAgentsV1(signIns, own.ownAgents);
+}
+
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     input: Parameters<typeof readWorkflowRunSignInNeedsV1>[0], machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    return (await readSignInsInContext(account, readWorkflowRunSignInNeedsV1(input), machineId, signal)).signIns;
+    const needs = readWorkflowRunSignInNeedsV1(input);
+    return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, machineId, signal)).signIns, needs.agentTargets.values(), false, signal);
 }
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */
@@ -151,5 +168,5 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
     const { signIns } = await readSignInsInContext(account, readBackgroundRunSignInNeedsV1(input), machineId, signal);
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
     if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
-    return signIns;
+    return await withOwnAgentsInContext(account, signIns, listBackgroundRunOwnAgentTargetsV1(input), true, signal);
 }

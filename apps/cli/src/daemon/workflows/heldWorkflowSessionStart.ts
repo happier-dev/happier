@@ -15,7 +15,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -126,6 +126,11 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   // The Session is told the account its Pool lends, never the Pool, which this computer can't read.
   const sessionInput = connectedServices
     ? { ...input.admission.input, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : input.admission.input;
+  // This computer can't read the guest's own Agents either. As for a Session they start themselves, its keys are the Session's own.
+  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
+  const agentKeys = ownAgent?.secretEnvironment;
+  const selected = [...lent.selected, ...(agentKeys ? [{ credential: { kind: 'startEnvironment' as const },
+    open: async () => ({ kind: 'startEnvironment' as const, values: agentKeys }) }] : [])];
   const checkCurrent = async () => {
     signal?.throwIfAborted();
     if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -189,7 +194,9 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
-    retainRestrictedSessionBirthCarrier(authorization, { birth, workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+    retainRestrictedSessionBirthCarrier(authorization, { birth,
+      ...(ownAgent ? { startValues: { agent: ownAgent.definition, ...(agentKeys ? { secretEnvironmentNames: Object.keys(agentKeys) } : {}) } } : {}),
+      workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {
         const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: sessionSpawnInstallation,
@@ -202,7 +209,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
               headers: { ...credential, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });
             return { status: response.status, ok: response.status === 200, body: response.data };
           } };
-        if (lent.selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected: lent.selected,
+        if (selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected,
           createSessionCipher: createSessionDataKeyCipher });
         else await publishRestrictedSpawnSessionKeyV1(publication);
       } } });

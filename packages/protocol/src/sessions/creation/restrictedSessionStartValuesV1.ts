@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
-import { AcpCatalogDefinitionV1Schema, type AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
+import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
 import { areConnectedAccountSessionModelRefsEqual, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '../../providers/selection/v2.js';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
@@ -25,7 +25,7 @@ import type { StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
-import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
+import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -57,11 +57,6 @@ function isLiteralSecret(variable: ProfileEnvironmentVariable): boolean {
   return (variable.isSecret ?? SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(variable.name)) && variable.value !== '' && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(variable.value);
 }
 
-function isLiteralAgentSecret(name: string, value: AcpCatalogDefinitionV1['env'][string]): boolean {
-  return SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)
-    && (value.t === 'literal' ? value.v !== '' : value.t === 'template' && listValueRefSecretIdsV1(value).length === 0);
-}
-
 /** Facts of the requester's own catalog row. They address that Account, so they stay on its device. */
 const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOnly', 'revision', 'enabled',
   'promptStack', 'skillSeeds', 'profileRecordRevision'] as const satisfies readonly (keyof AiLaunchProfile)[];
@@ -74,10 +69,7 @@ const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOn
  * The Machine keeps these values to run the Session again.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
-  agent: z.optional(AcpCatalogDefinitionV1Schema.check(z.refine(
-    agent => Object.values(agent.env).every(value => listValueRefSecretIdsV1(value).length === 0),
-    'Start values carry no Saved Secret reference'), z.refine(
-    agent => !Object.entries(agent.env).some(([name, value]) => isLiteralAgentSecret(name, value)), 'Start values carry no secret value'))),
+  agent: z.optional(RestrictedStartAgentV1Schema),
   launchProfile: z.optional(AiLaunchProfileV1Schema.check(
     z.refine(profile => PROFILE_SOURCE_FIELDS.every(field => profile[field] === undefined), 'Start values carry only the profile body'),
     z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
@@ -148,6 +140,32 @@ function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belongs_to_s
     missing: `Select a saved secret for '${name}' to start on that Machine.`,
   };
   return refuse('saved_secret_unavailable', errors[reason], { name, reason: reason === 'belongs_to_somebody_else' ? 'not_shareable' : reason });
+}
+
+const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+
+/**
+ * This person's own Agents among those a Run uses, as they go along with it. A background Run names one Agent, which must exist.
+ * A Workflow may name one that is gone for a step it never reaches, so there only that step stops.
+ */
+export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
+  required: boolean;
+  readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
+  readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
+}>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[] }> | ActionExecuteFailure> {
+  const ownAgents: RunOwnAgentV1[] = [];
+  for (const definitionId of new Set([...agentTargets].flatMap(target => target.definitionId ? [target.definitionId] : []))) {
+    const definition = await input.readAgentDefinition(definitionId);
+    if (!definition) {
+      if (input.required) return refuseAgent(definitionId);
+      continue;
+    }
+    const { agent, secrets } = splitStartAgentSecretsV1(definition);
+    const values = await readStartAgentSecretsV1(secrets, input.readSavedSecretValues);
+    if (!values.ok) return refuseSavedSecret(values.name, values.reason);
+    ownAgents.push({ definition: agent, ...(secrets.size > 0 ? { secretEnvironment: values.environment } : {}) });
+  }
+  return { ok: true, ownAgents };
 }
 
 export type RestrictedStartSecretRevisionsV1 = ReadonlyMap<string, number | 'linked_to_vault'>;
@@ -346,15 +364,11 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     try {
       const definition = await input.readAgentDefinition(definitionId);
       if (!definition || definition.id !== definitionId) {
-        refusal = refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+        refusal = refuseAgent(definitionId);
       } else {
-        const env: AcpCatalogDefinitionV1['env'] = {};
-        for (const [name, value] of Object.entries(definition.env)) {
-          if (value.t !== 'savedSecret' && (isLiteralAgentSecret(name, value) || listValueRefSecretIdsV1(value).length > 0)) {
-            agentSecrets.set(name, value);
-            continue;
-          }
-          if (value.t !== 'savedSecret') { env[name] = value; continue; }
+        const split = splitStartAgentSecretsV1(definition);
+        for (const [name, value] of split.secrets) {
+          if (value.t !== 'savedSecret') { agentSecrets.set(name, value); continue; }
           const existingRef = readSelectedRef(name);
           if (existingRef) {
             if (existingRef !== value.secretId) { refusal = refuseSavedSecret(name, 'conflict'); break; }
@@ -363,7 +377,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
           refusal = selectDefault(name, value.secretId);
           if (refusal) break;
         }
-        agent = { ...definition, env };
+        agent = split.agent;
       }
     } catch (error) {
       agentReadFailure = { error };
@@ -411,14 +425,9 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   for (const { name, value } of profileSecrets) {
     if (readSelectedRef(name) === undefined && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name)) secretEnvironment[name] = value;
   }
-  const refs = new Set([...agentSecrets.values()].flatMap(listValueRefSecretIdsV1));
-  const values = refs.size > 0 ? await input.readSavedSecretValues([...refs]) : null;
-  for (const [name, ref] of agentSecrets) {
-    const value = resolveValueRefPlaintextV1(ref, secretId => values?.get(secretId)?.value ?? null);
-    if (listValueRefSecretIdsV1(ref).some(secretId => values?.get(secretId)?.sendable === false)) return refuseSavedSecret(name, 'belongs_to_somebody_else');
-    if (value === null) return refuseSavedSecret(name, 'unavailable');
-    secretEnvironment[name] = value;
-  }
+  const agentValues = await readStartAgentSecretsV1(agentSecrets, input.readSavedSecretValues);
+  if (!agentValues.ok) return refuseSavedSecret(agentValues.name, agentValues.reason);
+  Object.assign(secretEnvironment, agentValues.environment);
   const secretEnvironmentNames = Object.keys(secretEnvironment);
 
   // A picked Provider or Team model is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.

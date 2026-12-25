@@ -1,3 +1,6 @@
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
@@ -163,7 +166,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     if (path.endsWith('/machine-secret-grants')) {
       const body = SessionSecretGrantRequestV1Schema.parse(sent);
       // The Session's own process asks for its grants here too.
-      if (body.operation === 'read') return { status: 200, data: { ok: true, grants: [] } };
+      if (body.operation === 'read') return { status: 200, data: { ok: true, grants: home.grants.flatMap(kept => kept.operation === 'set' ? kept.grants : []) } };
       order.push('grants');
       home.grants.push(body);
       return { status: 200, data: { ok: true, grants: [] } };
@@ -195,10 +198,10 @@ async function createFixture(homeNames: keyof typeof secrets,
     origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
-    connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true) => {
+    connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}) }));
+      agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -788,6 +791,31 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // A Pool without an account starts nothing, neither without one nor on what the owner of the computer is signed in to.
       await expect(f.prepare(lending, `workflow:${runId}:empty`, pickPool('empty'))).rejects.toMatchObject({ code: 'connected_account_not_lendable' });
       expect(f.post.mock.calls).toHaveLength(posts);
+    });
+  });
+
+  it('starts a step with the guest\'s own Agent as their device sent it, its keys sealed for the Session', async () => {
+    await withGuestRun('guest', async f => {
+      const agent = (id: 'mine' | 'other') => ({ definition: AcpCatalogDefinitionV1Schema.parse({ id, name: id, title: id, launch: { kind: 'command', command: `/guest/${id}`, args: [] }, capabilities: { supportsLoadSession: false },
+        env: { MODE: { t: 'literal', v: 'quiet' } }, createdAt: 1, updatedAt: 1 }), secretEnvironment: { [`${id.toUpperCase()}_KEY`]: `fixture-${id}-key` } });
+      const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [agent('mine'), agent('other')] };
+      const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
+      const prepared = await f.prepare(lending, undefined, undefined, undefined, { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' });
+      expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toEqual({ agent: agent('mine').definition, secretEnvironmentNames: ['MINE_KEY'] });
+      const started = await f.launch(prepared);
+      if (!started.ok) throw new Error(JSON.stringify(started.result));
+      const [lent] = f.home.grants;
+      const grant = lent?.operation === 'set' ? lent.grants[0] : undefined;
+      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
+      if (!grant || !sessionKey) throw new Error('The Home got no grant the guest can open');
+      expect(await openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant, sessionId: started.session.sessionId, machineId,
+        installationId: f.installation.installationId, installationXWingSeed: await readOrCreateInstallationXWingSeed(f.installation),
+        sessionCipher: createSessionDataKeyCipher(sessionKey) })).toEqual({ kind: 'startEnvironment', values: { MINE_KEY: 'fixture-mine-key' } });
+      // Only the Session's own process gets the key. The Home sees sealed bytes only, and nothing here names another step's Agent.
+      const { restrictedEnvironment, ...rest } = started.session;
+      expect(restrictedEnvironment).toEqual({ MINE_KEY: 'fixture-mine-key' });
+      expect(JSON.stringify([f.home.grants, f.births, rest])).not.toMatch(/fixture-|guest\/other/u);
     });
   });
 

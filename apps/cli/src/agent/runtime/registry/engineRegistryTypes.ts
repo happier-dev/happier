@@ -406,10 +406,11 @@ export type ResolvedCliEngineRegistry = Readonly<{
     resolveForBackendId(backendId: string): Promise<EngineAdapterResolution | null>;
     /**
      * Contribution-addressed resolution preserves the exact configured instance. A person's own Agent is read from
-     * `definitionAccount`, or from the Account signed in here when none is named.
+     * `definitionAccount`, or from the Account signed in here when none is named. One that came with the start is used as it is.
      */
     resolveForAgentTarget(target: import('@happier-dev/protocol/agents/executionTargetV1').AgentExecutionTargetV1,
-        definitionAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1): Promise<EngineAdapterResolution | null>;
+        definitionAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1,
+        suppliedDefinition?: import('./engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition): Promise<EngineAdapterResolution | null>;
     resolveExecutionSurfaces(backendId?: string | null): Promise<BackendExecutionSurfaces>;
 }>;
 

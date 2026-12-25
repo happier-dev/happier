@@ -6,14 +6,16 @@ import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountExport
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
-  readWorkflowRunPoolAccountsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
+  readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
 import { ConnectedServicesDefaultUnavailableError, createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
   resolveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
 
@@ -92,12 +94,14 @@ async function readSignIns(lender: RunLender,
   return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts } };
 }
 
-/** What one background Run on another person's Machine needs: the account it names, or this person's default for its Agent. */
+/** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */
 export async function readBackgroundRunSignIns(lender: RunLender, input: unknown): Promise<WorkflowRunSignInsV1 | undefined> {
   const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input));
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
   if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
-  return signIns;
+  const own = await prepareRunOwnAgentsV1(listBackgroundRunOwnAgentTargetsV1(input), { required: true, ...createRequesterAgentReads(lender) });
+  if (!own.ok) throw createActionExecuteFailureError(own);
+  return withRunOwnAgentsV1(signIns, own.ownAgents);
 }
 
 /**

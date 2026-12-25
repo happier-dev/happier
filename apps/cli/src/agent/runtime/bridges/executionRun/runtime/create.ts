@@ -8,6 +8,7 @@ import type { AgentId } from '@happier-dev/agents';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2, writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { selectRunOwnAgentV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 
@@ -137,6 +138,9 @@ type LazyExecutionRunRuntimeShellConfig = Parameters<typeof createLazyExecutionR
     retireProviderResources(): Promise<void>;
 }>;
 
+/** The own Agents an encrypted person's device sent with this Run. Their Account can't be read here. */
+export type ExecutionRunBroughtAgents = Readonly<{ accountId: string; agents: WorkflowRunSignInsV1['ownAgents'] }>;
+
 function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     backgroundTaskDirect?: true | 'voice_auto';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
@@ -177,6 +181,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
+    broughtAgents?: ExecutionRunBroughtAgents;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
@@ -225,19 +230,24 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 providerLaunch: opts.providerLaunch });
             const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
+            // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
+            const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+            const readBroughtAgent = (agentTarget: AgentExecutionTargetV1 | undefined) =>
+                forAnotherPerson ? selectRunOwnAgentV1(opts.broughtAgents?.agents, agentTarget) : undefined;
             const resolveEngine = (backendId: string, agentTarget?: AgentExecutionTargetV1) => {
-                // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
-                const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+                const brought = readBroughtAgent(agentTarget);
+                const suppliedAcpDefinition = brought && { definition: brought.definition, accountId: opts.broughtAgents!.accountId };
                 const definitionAccount = forAnotherPerson ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
-                if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount) {
+                if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
                     throw new AcpCatalogUnavailableError('encryption-material-unavailable');
                 }
                 if (!opts.engineRegistry) return resolveBackendEngineAdapterResolution(backendId, {
                     happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir,
                     ...(agentTarget ? { agentTarget } : {}),
                     ...(definitionAccount ? { savedSecretOperationContext: definitionAccount } : {}),
+                    ...(suppliedAcpDefinition ? { suppliedAcpDefinition } : {}),
                 });
-                return agentTarget ? opts.engineRegistry.resolveForAgentTarget(agentTarget, definitionAccount)
+                return agentTarget ? opts.engineRegistry.resolveForAgentTarget(agentTarget, definitionAccount, suppliedAcpDefinition)
                     : opts.engineRegistry.resolveForBackendId(backendId);
             };
             const engineResolution = await trace('engine_resolution', () => resolveEngine(opts.backendId, opts.agentTarget));
@@ -539,6 +549,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return await failStartup(error);
                 }
             }
+            // Its secrets reach the Agent as a Session's do: in the environment of its own process.
+            secretReferenceEnvironment = { ...secretReferenceEnvironment,
+                ...readBroughtAgent(opts.agentTarget)?.secretEnvironment, ...readBroughtAgent(opts.runnerAgentTarget)?.secretEnvironment };
             let presetEnvironment: Awaited<ReturnType<typeof import('./presetEnvironment')['readExecutionRunPresetEnvironment']>> = { values: {}, secretValues: [] };
             if (opts.presetId) {
                 try {
@@ -882,6 +895,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
+    broughtAgents?: ExecutionRunBroughtAgents;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
@@ -992,6 +1006,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.secretReferenceEnvironment
                 ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
                 : {}),
+            ...(opts.broughtAgents ? { broughtAgents: opts.broughtAgents } : {}),
             ...(opts.presetId ? { presetId: opts.presetId, presetInherited: opts.presetInherited } : {}),
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }

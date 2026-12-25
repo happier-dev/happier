@@ -31,6 +31,8 @@ import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profil
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -4486,7 +4488,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool'] as const)(
+  it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
+    'own Agent', 'own Agent that is gone'] as const)(
     'lends an encrypted Run on another person’s Machine only the account it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
@@ -4510,11 +4513,16 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
     const attached = variant.endsWith('inside a Session');
     const onDefault = variant.startsWith('saved default');
+    // Two Agents of this person; the Run names one.
+    const ownAgents = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['mine', 'other'].map(id => ({ id, name: id, title: id,
+      launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
     const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
-      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      intent: 'agent', backendTarget: variant.startsWith('own Agent')
+        ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent' ? 'mine' : 'gone' }
+        : { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
-      ...(onDefault ? {} : { connectedServices: variant.startsWith('named account') ? selection : pool }) };
+      ...(onDefault || variant.startsWith('own Agent') ? {} : { connectedServices: variant.startsWith('named account') ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
@@ -4524,6 +4532,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
               payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
+          : url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record: ownAgents }) }
           : url.pathname === '/v1/account/entity-rows/connected-accounts/purposes' ? { status: 'present', revision: 1,
             content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
               purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
@@ -4545,8 +4554,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       target: { kind: 'machine', machineId: 'alice-machine' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
     });
-    if (variant === 'empty Pool') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
+    if (variant === 'empty Pool' || variant === 'own Agent that is gone') {
+      expect(result).toMatchObject({ ok: false, errorCode: variant === 'empty Pool' ? 'connected_account_not_lendable' : 'ACP_CATALOG_UNAVAILABLE' });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
@@ -4557,9 +4566,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
     const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: receiver.opener });
     expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
+    // The Agent this Run names goes with its key beside it, and no other Agent.
+    const { API_KEY: _key, ...env } = ownAgents.definitions[0]!.env;
+    expect(opened?.runSignIns?.ownAgents).toEqual(variant === 'own Agent' ? [{ definition: { ...ownAgents.definitions[0], env }, secretEnvironment: { API_KEY: 'mine-key' } }] : undefined);
+    expect(JSON.stringify([target.readReceived(), opened])).not.toMatch(/other-key|guest\/other/u);
     expect(opened?.runSignIns?.defaultsByAgentTargetKey).toMatchObject(onDefault ? { 'agent:happier.agent.codex/codex': selection } : {});
     expect(opened?.runSignIns?.pools).toEqual(variant === 'named Pool' ? [{ service, groupId: 'pool', accountId: 'current' }] : undefined);
-    expect(opened?.runSignIns?.accounts).toEqual([{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
+    expect(opened?.runSignIns?.accounts).toEqual(variant === 'own Agent' ? [] : [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
         payload: { v: 1, values: { accessToken: 'current-access', expiresAtMs } } } }]);
     // The computer finds this person's Project of the folder with the setup steps they agreed to, and hears of no other computer's.
     expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{
