@@ -219,11 +219,10 @@ async function admitMarketplaceRequest(
   }, service);
   if (!result.ok) {
     if (result.code === 'registry_profile_required') throw new PluginRegistryProfileRequiredError(result.requirement);
-    if (expected) throw new NpmRegistryProfileOperationError('source_changed');
     throw new DaemonPluginChangePreparationError(result.code, result.message);
   }
   if (expected && !marketplaceListingMatchesExpected(expected, result.resolution.listing)) {
-    throw new NpmRegistryProfileOperationError('source_changed');
+    throw new DaemonPluginChangePreparationError('source_changed', 'The catalog now lists this plugin differently than when it was reviewed.');
   }
   const { listing, registryProfileId } = result.resolution;
   return {

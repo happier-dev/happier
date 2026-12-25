@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
 import {
   createEphemeralRunnerController,
+  RunnerPluginAcquisitionError,
   type EphemeralRunnerDependencies,
   type EphemeralRunnerEndpointUi,
 } from './controlPlane';
@@ -1122,7 +1123,7 @@ describe('ephemeral Runner endpoint control plane', () => {
     const h = harness();
     vi.mocked(h.deps.prepareReviewedPluginAcquisition).mockImplementation(async () => ({
       review: { pluginId: 'acme.reviewed-external' } as never,
-      apply: vi.fn(async () => { throw new Error('runner_reviewed_plugin_acquisition_failed'); }),
+      apply: vi.fn(async () => { throw new RunnerPluginAcquisitionError({ kind: 'failed', code: 'plugin_install_failed', message: 'The disk is full.' }); }),
       release: vi.fn(async () => { h.events.push('plugin.release'); }),
     }));
     const controller = createEphemeralRunnerController({
@@ -1136,8 +1137,12 @@ describe('ephemeral Runner endpoint control plane', () => {
 
     await expect(controller.run()).resolves.toMatchObject({
       status: 'failed',
-      error: expect.objectContaining({ message: 'runner_reviewed_plugin_acquisition_failed' }),
+      error: expect.objectContaining({ message: 'runner_reviewed_plugin_acquisition_failed: plugin_install_failed: The disk is full.' }),
     });
+    expect(h.ui.requestFailureRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: { kind: 'before_session', reason: 'The disk is full.' } }),
+    );
+    expect(h.snapshots.at(-1)?.failure).toEqual({ kind: 'before_session_terminal', reason: 'The disk is full.' });
     expect(h.events).toContain('decline');
     expect(h.events).not.toContain('consent');
     expect(h.deps.prepareAgent).not.toHaveBeenCalled();

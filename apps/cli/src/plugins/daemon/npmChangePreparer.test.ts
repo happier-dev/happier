@@ -2325,7 +2325,10 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         review: { status: 'approved', reviewedAt: '2026-07-21T00:00:00.000Z' },
         updatePolicy: 'allowed',
       },
-    })).resolves.toMatchObject({ kind: 'failed', message: 'source_changed' });
+    })).resolves.toMatchObject({
+      kind: 'failed', code: 'source_changed',
+      message: 'The catalog now lists this plugin differently than when it was reviewed.',
+    });
 
     expect(createClient).not.toHaveBeenCalled();
     expect(prepareRuntime).not.toHaveBeenCalled();
@@ -2365,7 +2368,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         review: { status: 'approved', reviewedAt: '2026-07-21T00:00:00.000Z' },
         updatePolicy: 'allowed',
       },
-    })).rejects.toMatchObject({ code: 'source_changed' });
+    })).rejects.toMatchObject({ code: 'install_unavailable' });
 
     expect(createClient).not.toHaveBeenCalled();
     expect(prepareRuntime).not.toHaveBeenCalled();

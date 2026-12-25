@@ -44,11 +44,12 @@ import {
   createEphemeralRunnerHttpControlConnection,
   EphemeralRunnerControlHttpError,
 } from './controlClient';
-import type {
-  EphemeralRunnerDependencies,
-  ReviewedRunnerPluginAcquisition,
-  ReviewedRunnerPluginPreparation,
-  ReviewedRunnerPluginRegistrySelection,
+import {
+  RunnerPluginAcquisitionError,
+  type EphemeralRunnerDependencies,
+  type ReviewedRunnerPluginAcquisition,
+  type ReviewedRunnerPluginPreparation,
+  type ReviewedRunnerPluginRegistrySelection,
 } from './controlPlane';
 import { selectEndpointRegistryProfile } from './endpointRegistryProfileSelection';
 import { createEphemeralRunnerTerminalUi } from './endpointTerminalUi';
@@ -254,7 +255,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
     // must reach Install and Trust. Anything else is refused rather than
     // installed without the endpoint user deciding.
     await changeService.shutdown().catch(() => undefined);
-    throw new Error(`runner_reviewed_plugin_acquisition_${requested.kind}`);
+    throw new RunnerPluginAcquisitionError(requested);
   }
   const pendingChangeId = requested.pendingChangeId;
   let settled = false;
@@ -276,7 +277,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
         await changeService.shutdown().catch(() => undefined);
       }
       if (decided.kind !== 'committed') {
-        throw new Error(`runner_reviewed_plugin_acquisition_${decided.kind}`);
+        throw new RunnerPluginAcquisitionError(decided);
       }
     },
     release: async () => {

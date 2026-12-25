@@ -663,6 +663,10 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       },
       locale,
     });
+    expect(resolveEphemeralRunnerFailureRecoveryPresentation({
+      failure: { kind: 'before_session', reason: 'Npm registry request failed (server_error)' },
+      locale,
+    }).message).toBe(`Npm registry request failed (server_error). ${failure.message}`);
     const running = resolveEphemeralRunnerEndpointPresentation({
       phase: 'running',
       connection: 'connected',

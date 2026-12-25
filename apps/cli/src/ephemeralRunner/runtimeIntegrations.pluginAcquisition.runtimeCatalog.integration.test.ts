@@ -15,7 +15,7 @@ import { projectExpectedMarketplaceListing } from '@happier-dev/protocol/marketp
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
   client: null as null | { getJson: (...args: unknown[]) => Promise<unknown>; getBody: (...args: unknown[]) => Promise<unknown> },
@@ -47,17 +47,6 @@ vi.mock('@/plugins/distribution/npm/httpsClient', async (importOriginal) => ({
   },
 }));
 
-vi.mock('node:dns/promises', () => ({ lookup: async () => [{ address: '93.184.216.34', family: 4 }] }));
-vi.mock('undici', async (importOriginal) => ({
-  ...await importOriginal<typeof import('undici')>(),
-  fetch: async (url: string | URL) => {
-    if (String(url) !== CUSTOM_SOURCE_URL) throw new Error(`index not served: ${url}`);
-    if (!boundary.snapshot) throw new Error('index access not expected');
-    boundary.indexLoads.push(boundary.snapshot.source.id);
-    return new Response(JSON.stringify(boundary.snapshot), { status: 200, headers: { 'content-type': 'application/json' } });
-  },
-}));
-
 import { NpmRegistryHttpError } from '@/plugins/distribution/npm/httpsClient';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
@@ -85,7 +74,18 @@ function currentRunnerArtifactTarget() {
   return target;
 }
 
+// Catalog reads go through the process's own fetch.
+beforeEach(() => {
+  vi.stubGlobal('fetch', async (url: string | URL) => {
+    if (String(url) !== CUSTOM_SOURCE_URL) throw new Error(`index not served: ${url}`);
+    if (!boundary.snapshot) throw new Error('index access not expected');
+    boundary.indexLoads.push(boundary.snapshot.source.id);
+    return new Response(JSON.stringify(boundary.snapshot), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+});
+
 afterEach(async () => {
+  vi.unstubAllGlobals();
   boundary.client = null;
   boundary.snapshot = null;
   boundary.acceptedAuthorizations = null;
@@ -201,7 +201,7 @@ async function creatorCommitment(fixture: Awaited<ReturnType<typeof createSample
   const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await host.execute('registries.items.read', {
     kind: 'plugin', sourceId: fixture.snapshot.source.id, itemId: SAMPLE_PLUGIN_ID, version: fixture.version,
   }));
-  if (item.payload.kind !== 'plugin') throw new Error('Expected a plugin listing');
+  if (item.payload.kind !== 'plugin' || !('listing' in item.payload)) throw new Error('Expected a plugin listing');
   return projectExpectedMarketplaceListing({ ...item.payload.listing, source: item.payload.source }, null);
 }
 
@@ -307,12 +307,11 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
       registryProfileId: endpointProfile.profileId,
       packageName: PACKAGE_NAME,
     });
-    // Every endpoint registry request carried only the endpoint's credential.
-    expect(boundary.registryAuthorizations.length).toBeGreaterThan(0);
-    expect(new Set(boundary.registryAuthorizations)).toEqual(new Set(['Bearer endpoint-secret']));
+    // Adding the profile checks the registry once before sign-in; the only credential ever sent is the endpoint's.
+    expect(new Set(boundary.registryAuthorizations.filter((sent) => sent !== null))).toEqual(new Set(['Bearer endpoint-secret']));
   });
 
-  it('refuses a remote catalog rebinding after review and before the install commits', async () => {
+  it('installs only the reviewed bytes when the catalog changes after the review', async () => {
     const fixture = await createSampleAgentNpmFixture();
     boundary.client = fixture.client;
     boundary.snapshot = fixture.snapshot;
@@ -330,8 +329,30 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
     });
     if ('kind' in acquisition) throw new Error('A public registry needs no registry selection');
     boundary.snapshot = { ...fixture.snapshot, entries: fixture.snapshot.entries.map(entry => ({ ...entry, manifestDigest: `sha256:${'d'.repeat(64)}` })) };
-    await expect(acquisition.apply({ signal, optionalSelections: [] })).rejects.toThrow();
-    expect((await createPluginRegistryStateStore({ happyHomeDir: activationHome }).read()).plugins[SAMPLE_PLUGIN_ID]).toBeUndefined();
+    boundary.client = null;
+    const readsBefore = { index: boundary.indexLoads.length, registry: boundary.registryCalls.length };
+    await acquisition.apply({ signal, optionalSelections: [] });
+    // Nothing is read again, so the bytes the review showed are the only ones there are to install.
+    expect({ index: boundary.indexLoads.length, registry: boundary.registryCalls.length }).toEqual(readsBefore);
+    expect((await createPluginRegistryStateStore({ happyHomeDir: activationHome }).read()).plugins[SAMPLE_PLUGIN_ID]?.install.manifestVersion).toBe(fixture.version);
+  });
+
+  it('says that the catalog cannot be read instead of only that the acquisition failed', async () => {
+    const fixture = await createSampleAgentNpmFixture();
+    const commitment = await creatorCommitment(fixture);
+    const root = await mkdtemp(join(tmpdir(), 'runner-pkg1-unreachable-'));
+    roots.push(root);
+    const activationFilePath = join(root, 'happier-runner.activation.json');
+    await writeActivationFile(activationFilePath, 46);
+    const app = await createProductionEphemeralRunnerApplication({ activationFilePath });
+    await expect(app.dependencies.prepareReviewedPluginAcquisition({
+      manifest: { preparedAuthoring: { agentPluginDistribution: commitment } } as never,
+      homeDirectory: root, signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      name: 'RunnerPluginAcquisitionError',
+      reason: 'The exact marketplace source facts are currently unavailable.',
+    });
+    expect(boundary.registryCalls).toEqual([]);
   });
 
   it('refuses a creator profile binding before any endpoint acquisition', async () => {

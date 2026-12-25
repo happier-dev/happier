@@ -57,7 +57,21 @@ export type EphemeralRunnerConnectionState = 'connected' | 'reconnecting';
  */
 export type EphemeralRunnerEndpointFailure = Readonly<{
   kind: 'before_session' | 'before_session_terminal' | 'session_runtime_or_stop' | 'activation_close_unconfirmed';
+  /** Why the reviewed plugin wasn't installed, in the plugin change owner's own user-safe words. */
+  reason?: string;
 }>;
+
+/** A reviewed plugin that wasn't prepared or installed. `reason` is the change owner's redacted sentence for a person. */
+export class RunnerPluginAcquisitionError extends Error {
+  readonly reason: string | undefined;
+
+  constructor(outcome: Readonly<{ kind: string; code?: string; message?: string }>) {
+    super([`runner_reviewed_plugin_acquisition_${outcome.kind}`, outcome.code, outcome.message]
+      .filter((part) => part !== undefined).join(': '));
+    this.name = 'RunnerPluginAcquisitionError';
+    this.reason = outcome.message;
+  }
+}
 
 export type EphemeralRunnerEndpointSnapshot = Readonly<{
   phase: EphemeralRunnerEndpointPhase;
@@ -313,9 +327,13 @@ function endpointFailure(input: Readonly<{
   canRetry: boolean;
   /** A Session, Machine and AccessKey exist only once materialization succeeded. */
   sessionExists: boolean;
+  error?: unknown;
 }>): EphemeralRunnerEndpointFailure {
-  if (input.canRetry) return FAILURE_BEFORE_SESSION;
-  return input.sessionExists ? FAILURE_SESSION_RUNTIME_OR_STOP : FAILURE_BEFORE_SESSION_TERMINAL;
+  if (!input.canRetry && input.sessionExists) return FAILURE_SESSION_RUNTIME_OR_STOP;
+  const failure = input.canRetry ? FAILURE_BEFORE_SESSION : FAILURE_BEFORE_SESSION_TERMINAL;
+  return input.error instanceof RunnerPluginAcquisitionError && input.error.reason
+    ? Object.freeze({ ...failure, reason: input.error.reason })
+    : failure;
 }
 
 export function createEphemeralRunnerController<Manifest, Materialized, Preparation>(input: Readonly<{
@@ -367,7 +385,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   let closeUnconfirmed = false;
   let recoverMaterializedForStop: (() => Promise<void>) | null = null;
 
-  const present = (nextPhase: EphemeralRunnerEndpointPhase, canRetry?: boolean) => {
+  const present = (nextPhase: EphemeralRunnerEndpointPhase, canRetry?: boolean, error?: unknown) => {
     phase = nextPhase;
     input.ui.present(Object.freeze({
       phase,
@@ -375,7 +393,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
       ...(nextPhase === 'failed' && canRetry !== undefined
         ? { failure: closeUnconfirmed
           ? { kind: 'activation_close_unconfirmed' as const }
-          : endpointFailure({ canRetry, sessionExists: materialized !== null }) }
+          : endpointFailure({ canRetry, sessionExists: materialized !== null, error }) }
         : {}),
       ...(canRetry !== undefined ? { canRetry } : {}),
     }));
@@ -749,7 +767,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             await pluginAcquisition.release().catch(() => undefined);
             recoveryAbort = new AbortController();
             const recovery = await input.ui.requestFailureRecovery({
-              failure: endpointFailure({ canRetry: true, sessionExists: false }),
+              failure: endpointFailure({ canRetry: true, sessionExists: false, error }),
               canRetry: true,
               signal: recoveryAbort.signal,
             }).catch(() => 'exit' as const);
@@ -960,8 +978,8 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         const canRetry = materialized === null && activeClaim === null;
         const publicFailure = closeUnconfirmed
           ? { kind: 'activation_close_unconfirmed' as const }
-          : endpointFailure({ canRetry, sessionExists: materialized !== null });
-        present('failed', canRetry);
+          : endpointFailure({ canRetry, sessionExists: materialized !== null, error: failure });
+        present('failed', canRetry, failure);
         recoveryAbort = new AbortController();
         const recovery = externalStopRequested ? 'exit' : await input.ui.requestFailureRecovery({
           failure: publicFailure,

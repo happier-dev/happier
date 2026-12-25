@@ -489,6 +489,12 @@ const FAILURE_COPY_KEYS = {
   activation_close_unconfirmed: 'failure.closeUnconfirmed',
 } as const satisfies Record<EphemeralRunnerEndpointFailure['kind'], EndpointCopyKey>;
 
+function endpointFailureMessage(failure: EphemeralRunnerEndpointFailure, t: ReturnType<typeof createEndpointTranslator>): string {
+  const consequence = t(FAILURE_COPY_KEYS[failure.kind]);
+  if (!failure.reason) return consequence;
+  return `${failure.reason}${/[.!?]$/u.test(failure.reason) ? '' : '.'} ${consequence}`;
+}
+
 /** The terminal or retryable failure and the recovery the endpoint may choose. */
 export type EphemeralRunnerFailureRecoveryPresentation = Readonly<{
   documentLanguage: EphemeralRunnerEndpointLocale;
@@ -506,7 +512,7 @@ export function resolveEphemeralRunnerFailureRecoveryPresentation(input: Readonl
   const t = createEndpointTranslator(locale);
   return Object.freeze({
     documentLanguage: locale,
-    message: t(FAILURE_COPY_KEYS[input.failure.kind]),
+    message: endpointFailureMessage(input.failure, t),
     question: t('failure.question'),
     retryLabel: t('action.retry'),
     exitLabel: t('action.exit'),
@@ -570,7 +576,7 @@ export function resolveEphemeralRunnerEndpointPresentation(
   const status = reconnecting ? t('connection.reconnecting') : t(PHASE_COPY_KEYS[input.phase]);
   const detail = failed
     ? input.failure
-      ? t(FAILURE_COPY_KEYS[input.failure.kind])
+      ? endpointFailureMessage(input.failure, t)
       : t('failure.fallback')
     : reconnecting
       ? t('connection.reconnectingDetail')
