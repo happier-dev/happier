@@ -50,6 +50,8 @@ it('prepares a start on somebody else\'s computer with the pool\'s current accou
                 'happier.agent.muse/muse-account': { source: 'connected', selection: 'group', groupId: 'pool' } } } },
             readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map(),
             readSavedSecretValues: async () => new Map(), readPoolAccount: async () => 'second', readAgentSignInDefault: async () => null,
+            readGitIdentity: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null,
+            readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
             ...createPickedAccountStartReads(context, shared.id),
         })).resolves.toMatchObject({ ok: true, connectedServices: second,
             startValues: { connectedAccountModel: { descriptor: { id: 'muse-1' }, credentialKind: 'token' } } });

@@ -391,8 +391,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
-    async launchScopedSession() {
-      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest' },
+    async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>) {
+      const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest', gitIdentity },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
         resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
       onTestFinished(() => admitted.disposeProjectAgentLaunch());
@@ -1051,6 +1051,10 @@ it("launches another person's scoped Session without the Machine owner's Project
   const authorized = await h.launchScopedSession();
   onTestFinished(() => authorized.release());
   // Empty values keep Git from falling back to the Machine owner's name and address.
+  const named = await h.launchScopedSession({ name: 'Guest Person', email: 'guest@example.test' });
+  onTestFinished(() => named.release());
+  expect(named.env).toMatchObject({ GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test',
+    GIT_COMMITTER_NAME: 'Guest Person', GIT_COMMITTER_EMAIL: 'guest@example.test' });
   expect(authorized.env).toMatchObject({ GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: '', GIT_COMMITTER_NAME: '', GIT_COMMITTER_EMAIL: '' });
   expect(authorized.env).not.toHaveProperty('NATIVE');
   expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);

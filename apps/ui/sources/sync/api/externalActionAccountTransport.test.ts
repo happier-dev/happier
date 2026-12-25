@@ -1019,6 +1019,7 @@ describe('captured Account Action response decoding', () => {
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
+        const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         let sessionDataKey: Uint8Array | undefined;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
@@ -1038,6 +1039,7 @@ describe('captured Account Action response decoding', () => {
                 installationXWing: { recipient: installedXWing, kem: installedKem } });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
+            expect(opened.startValues?.gitIdentity).toEqual(ownAccount ? ownGitName : undefined);
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
             expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
                 ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);
@@ -1134,6 +1136,12 @@ describe('captured Account Action response decoding', () => {
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         if (ownAccount) {
             await installOwnCodexAccount(captured);
+            const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
+                    payload: { scmGitIdentity: ownGitName } }) } } });
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });

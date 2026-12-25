@@ -28,6 +28,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isUnapprovedWorkForAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
+import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
 import { readGitTurnIdentity } from '@/scm/gitTurnIdentity';
 
 /** The retained producer owns review; its runner controller owns lifecycle and Stop. */
@@ -101,7 +102,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     prepareNativeOperation?: (cwd: string, signal: AbortSignal, correlationId: string) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     disposeNativeOperation?: () => Promise<void>;
     /** Another person's scoped Session. Its start gave it no Project, and no Account here may prepare one for it. */
-    scopedSession?: Readonly<{ accountId: string }>;
+    scopedSession?: Readonly<{ accountId: string; /** The person's own Git name, when the start brought one. */ gitIdentity?: ScmGitIdentity }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -158,8 +159,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     };
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
-        // A guest's Git identity: the repository's own, never the Machine owner's.
-        if (input.scopedSession) return { gitIdentity: await resolveLaunchGitIdentity({ person: null, isCustodian: false }) };
+        // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
+        if (input.scopedSession) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
         if (!owner) {
             const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount

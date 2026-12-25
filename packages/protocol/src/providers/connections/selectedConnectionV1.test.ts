@@ -32,7 +32,9 @@ const start = ({ selectedProviderConnection: selected }: ReturnType<typeof selec
     ref: { source: 'account_provider_connection', agentTargetKey: 'agent:a/b', providerConnectionId: 'pc_mine', modelId: 'model-a' } }) },
   readAgentDefinition: async () => null, readLaunchProfile: async () => null,
   selectProviderConnection: async () => ({ ok: true, selectedProviderConnection: selected }),
-  readSavedSecretRevisions: async ids => new Map(ids.map(id => [id, 3])),
+  readSavedSecretRevisions: async ids => new Map(ids.map(id => [id, 3])), readSavedSecretValues: async () => new Map(),
+  readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readGitIdentity: async () => null,
+  readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
 });
 
 it('opens the key only for a computer where the requester enabled the Provider', async () => {

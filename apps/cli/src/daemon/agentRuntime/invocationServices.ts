@@ -1584,7 +1584,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   } : { followsSessionTurns: true }),
                   ...(nativeLaunchOperation ? { operation: nativeLaunchOperation } : {}),
                   ...(requester ? { requester } : {}),
-                  scopedSession: tracked.scopedSessionRequester?.attribution,
+                  ...(tracked.scopedSessionRequester ? { scopedSession: { accountId: tracked.scopedSessionRequester.attribution.accountId,
+                    gitIdentity: tracked.scopedSessionRequester.startValues?.gitIdentity } } : {}),
                   references: {
                     ...(invocationContext.profileId ? { profileId: invocationContext.profileId } : {}),
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),

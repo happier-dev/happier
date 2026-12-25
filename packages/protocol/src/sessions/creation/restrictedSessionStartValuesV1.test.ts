@@ -7,6 +7,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profil
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
@@ -30,6 +31,7 @@ function prepare(input: Readonly<{
   skillRules?: Awaited<ReturnType<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillRules']>>;
   skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
   /** Null: the list can't be read. */
+  gitIdentity?: ScmGitIdentity | null;
   accountPrompts?: readonly PromptStackEntryV1[] | null; promptTexts?: Readonly<Record<string, string>>; promptReadFails?: boolean;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
@@ -42,6 +44,10 @@ function prepare(input: Readonly<{
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
     readSkillRules: vi.fn(async () => input.skillRules === undefined ? noSkills : input.skillRules),
+    readGitIdentity: vi.fn(async () => {
+      if (input.gitIdentity === null) throw new Error('offline');
+      return input.gitIdentity ?? null;
+    }),
     readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null),
     readAccountPrompts: vi.fn(async () => {
       if (input.accountPrompts === null) throw new Error('offline');
@@ -63,12 +69,19 @@ describe('start values for another person\'s Machine', () => {
     await expect(prepare({ skillRules: null }).result).resolves.toEqual({ ok: true, startValues: { skillsIncomplete: true } });
   });
 
-  it('reads only the rules for Skills and the list of prompts, and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
+  it("brings the person's own Git name, and starts without it when it can't be read", async () => {
+    const gitIdentity = { name: 'Guest Person', email: 'guest@example.test' };
+    await expect(prepare({ gitIdentity }).result).resolves.toEqual({ ok: true, startValues: { gitIdentity } });
+    await expect(prepare({ gitIdentity: null }).result).resolves.toEqual({ ok: true });
+  });
+
+  it('reads only the rules for Skills, the list of prompts and the Git name, and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
     const { reads, result } = prepare({});
     await expect(result).resolves.toEqual({ ok: true });
-    const { readSkillRules, readAccountPrompts, ...catalogReads } = reads;
+    const { readSkillRules, readAccountPrompts, readGitIdentity, ...catalogReads } = reads;
     expect(readSkillRules).toHaveBeenCalledOnce();
     expect(readAccountPrompts).toHaveBeenCalledOnce();
+    expect(readGitIdentity).toHaveBeenCalledOnce();
     for (const read of Object.values(catalogReads)) expect(read).not.toHaveBeenCalled();
   });
 
@@ -134,7 +147,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -151,7 +164,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -307,7 +320,7 @@ describe('start values for another person\'s Machine', () => {
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
-      readAgentSignInDefault: async () => null,
+      readAgentSignInDefault: async () => null, readGitIdentity: async () => null,
       readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({

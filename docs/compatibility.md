@@ -336,6 +336,10 @@ is gone or the list couldn't be read, and only then the Session shows that promp
 that exists but can't be read stops the start, as on the requester's own Machine. The Machine keeps the
 text with the other start values, and the Session gets it also when the start carried no sign-in.
 
+`startValues.gitIdentity` is the requester's own name and address for commits, from their settings. A
+name set in the repository wins. No field means that their device found none or couldn't read it, and
+Git then refuses to commit in a repository without a name.
+
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
 skills from the requester's own library travel from there in the Session's `startSkills` grant.

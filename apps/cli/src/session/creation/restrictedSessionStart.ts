@@ -136,6 +136,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
         resolveCliPromptStackSystemAppendBlocks({ ...layers, credentials, operationContext, signal }));
     },
+    readGitIdentity: async () => (await readOperation()).readSnapshot()?.settings.scmGitIdentity ?? null,
     readPoolAccount: async group => {
       const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
       const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({

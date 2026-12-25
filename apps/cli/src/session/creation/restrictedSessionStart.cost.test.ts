@@ -63,6 +63,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => id === promptRow.id ? promptRow : null);
     throw new Error(`Unexpected requester Home request: ${url.pathname}`);
   });
+  const scmGitIdentity = { name: 'Guest Person', email: 'guest@example.test' };
   const materialRequests: string[][] = [];
   let removedResourceId: string | null = null;
   let failResourceId: string | null = null;
@@ -70,7 +71,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     const url = new URL(String(input));
     expect(url.origin).toBe(serverHttpBaseUrl);
     expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-    if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+    if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: { scmGitIdentity } } } };
     if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 4, content: { t: 'plain', v: agentCatalog } } };
     if (url.pathname === '/v4/connect/qualified/group') return { status: 200, data: { group: { v: 1,
       ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-1' }, incarnation: 'pool-incarnation',
@@ -113,7 +114,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
   } })).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
     // This Home fixture has no Skill rules to read, and the start says so.
-    secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] }, skillsIncomplete: true },
+    secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] }, skillsIncomplete: true, gitIdentity: scmGitIdentity },
     secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } }));
   expect(materialRequests).toEqual([[selections[0]!.resourceId]]);

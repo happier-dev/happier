@@ -1139,6 +1139,11 @@ there. They would learn a name and address that also stand in the commits. The
 Home can't do that in an encrypted Session. In a plain Session it could, as it
 could with everything else there.
 
+The person whose own Session runs on another person's computer sends their name once, with
+the start: their device puts it into the sealed start values (`startValues.gitIdentity`), which
+only that computer opens. It keeps the name with the other start values. The computer's
+owner can read it, as they can read the commits.
+
 ## Overview
 
 ```mermaid

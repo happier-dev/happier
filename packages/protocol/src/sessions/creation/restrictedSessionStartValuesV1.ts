@@ -29,6 +29,7 @@ import { listSessionSkillCandidatesV1, resolveSessionCapabilitiesV1 } from '../.
 import { isReachPlaceApplicableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import type { FeatureId } from '../../features/catalog.js';
+import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
@@ -81,6 +82,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   skillsIncomplete: z.optional(z.literal(true)),
   /** The person's own prompts. Absent when they have none. */
   prompts: z.optional(RestrictedStartPromptsV1Schema),
+  /** The person's own name for commits. A name set in the repository still wins. */
+  gitIdentity: z.optional(ScmGitIdentitySchema),
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
@@ -211,6 +214,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** One Skill of this person's own library as it is stored. */
   readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
   readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
+  readGitIdentity(): Promise<ScmGitIdentity | null>;
 } & RestrictedStartPromptPortsV1>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -393,17 +397,20 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (!(error instanceof PromptStackPreparationError)) throw error;
     return refuse(error.code, "One of your prompts can't be read now, so the Session wasn't started.", { reason: error.reason });
   }
+  // Without it the Session starts all the same, and Git asks for a name at the first commit.
+  const gitIdentity = await input.readGitIdentity().catch(() => null);
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 
   return { ok: true,
     ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
       ...(prompts ? { prompts } : {}),
+      ...(gitIdentity ? { gitIdentity } : {}),
       ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, rule, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}), ...(rule ? { rule } : {}) })) } : {}),
       ...(skillsIncomplete ? { skillsIncomplete } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };

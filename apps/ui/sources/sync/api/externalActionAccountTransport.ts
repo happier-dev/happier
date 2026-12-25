@@ -929,6 +929,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 return await readUiStartSkillRules(account, spawnMachineId, params.signal);
             },
             ...createUiStartPromptPorts(account, params.signal),
+            readGitIdentity: async () => (await account.readSettings()).scmGitIdentity,
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });
