@@ -179,6 +179,16 @@ describe('People Follow summary rows and their sheet', () => {
         await screen.unmount();
     });
 
+    it('says on the Following row that the session follows a discussion', async () => {
+        api.list.mockResolvedValue({ kind: 'ok', value: { rules: [], sources: [{
+            source: { kind: 'discussion', discussionId: 'refund-window' }, destinationSessionId: 'this', policy: { preset: 'quiet' },
+            deliveryState: 'eligible', sourceAvailability: 'available', hasPendingUpdates: null, relation: 'follower',
+        }] } });
+        const screen = await renderSettingsView(<SessionPeopleFollowSections target={target} session={null} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.collaboration.pane.followingDiscussions'));
+        await screen.unmount();
+    });
+
     it('on a phone: an "Edit what it follows" request pushes the Following page', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
         const screen = await renderSettingsView(<SessionPeopleFollowSections target={target} session={null} openRequest={{ direction: 'following' }} />);

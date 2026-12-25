@@ -25,7 +25,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './sessionAttention/inboxSessionPrivacy';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
-import { countInbox, countInboxNeedsYou, countInboxNeedsYouByKind } from './inboxCounts';
+import { countInbox, countInboxDiscussionItems, countInboxNeedsYou, countInboxNeedsYouByKind } from './inboxCounts';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createInboxItemRoute, readInboxItemFocus } from './inboxItemFocus';
 import { projectInboxReadItemV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
@@ -498,6 +498,9 @@ describe('one Inbox row projection', () => {
         const botRows = buildInboxItems(produced, before);
         expect(botRows[0]?.author).toEqual({ name: 'Payments coordinator' });
         expect(botRows[0]).not.toBe(before[0]);
+        // The row leads with the Agent's own mark, so the item says which Session wrote it, readable name or not.
+        expect(botRows[0]?.producerSession).toEqual({ serverId: 'home-b', sessionId: 'payments-bot' });
+        expect(before[0]?.producerSession).toBeUndefined();
         expect(buildInboxItems({ ...produced, discussions: { ...produced.discussions, sessionDisplayNames: new Map() } }, botRows)[0]?.author).toBeNull();
         expect(buildInboxItems({ ...emptyInput, discussions: source({ ...message, content: null }) }, before)).toEqual([]);
         const read = { ...summary, lastReadSeq: 3, unreadCount: 0, unreadMentionCount: 0 };
@@ -513,6 +516,39 @@ describe('one Inbox row projection', () => {
         }
         expect(countInbox(countsFor(buildInboxItems({ ...emptyInput, discussions: { scope, entries: [] } })))).toBe(0);
         expect(buildInboxItems({ ...emptyInput, discussions: { scope, entries: [] } }, before)).toEqual([]);
+    });
+    it('shows one Updates row per Discussion with its newest line, and reading that row clears them all', () => {
+        const scope = { serverId: 'home-b', accountId: 'me' };
+        const summary = (lastReadSeq: number) => DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'me', encryptionMode: 'plain',
+            anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Runbook',
+            latestMessage: { id: 'm5', localId: null, seq: 5, authorAccountId: null, accountActor: null, producerV1: null, createdAt: 5 },
+            messageSeq: 5, lastReadSeq, unreadCount: 5 - lastReadSeq, unreadMentionCount: 1, recentAuthorAccountIds: [], archivedAt: null,
+            capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
+        const occurrence = (seq: number, type: 'update' | 'mention') => {
+            const committed = DiscussionMessageV1Schema.parse({ id: `m${seq}`, discussionId: 'thread', localId: null, seq,
+                authorAccountId: 'alice', accountActor: null, producerV1: null, mentionedAccountIds: type === 'mention' ? ['me'] : [],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: `Line ${seq}` }] } }, createdAt: seq });
+            return { type, message: DiscussionOpenedMessageV1Schema.parse({ ...committed,
+                content: committed.content.t === 'plain' ? committed.content.v : null,
+                messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'thread' }, committed) }) };
+        };
+        const occurrences = [occurrence(5, 'update'), occurrence(4, 'update'), occurrence(3, 'mention'), occurrence(2, 'update')];
+        const at = (lastReadSeq: number) => {
+            const discussions = { scope, entries: [{ discussion: summary(lastReadSeq), occurrences }] };
+            const items = buildInboxItems({ ...emptyInput, discussions });
+            return { updates: items.filter(item => item.view === 'updates'), mentions: items.filter(item => item.view === 'mentions'),
+                count: countInboxDiscussionItems(discussions, 'updates') };
+        };
+        const unread = at(1);
+        expect(unread.updates).toEqual([expect.objectContaining({ read: false, excerpt: 'Line 5' })]);
+        expect(unread.updates[0]?.discussion).toMatchObject({ seq: 5, newMessageCount: 3 });
+        expect(unread.count).toBe(1);
+        // The older mention keeps its own row.
+        expect(unread.mentions).toEqual([expect.objectContaining({ excerpt: 'Line 3' })]);
+        // "Mark all as read" and opening both read up to the row's own message, so no older line takes its place.
+        const read = at(unread.updates[0]!.discussion!.seq);
+        expect(read.updates.filter(item => !item.read)).toEqual([]);
+        expect(read.count).toBe(0);
     });
     it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected', () => {
         const scope = { serverId: 'home-b', accountId: 'me' };

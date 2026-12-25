@@ -205,7 +205,8 @@ export function projectMyWorkSourceEntries(input: Readonly<{
                 node: { kind: 'my_work_source', id: JSON.stringify(['discussion', scope.serverId, discussion.id]),
                     sourceRow: <DiscussionWorkRow discussion={discussion} scope={scope} showKindMark={input.showKindMarks} /> },
                 updatedAt: discussion.latestMessage.createdAt,
-                attention: discussion.unreadMentionCount > 0,
+                // A mention is news, not a request: "Needs you" means here what it means in the Inbox.
+                attention: false,
                 after: anchor?.kind === 'session'
                     ? buildSessionListIndexNodeId({ type: 'session', serverId: scope.serverId, sessionId: anchor.sessionId })
                     : undefined,

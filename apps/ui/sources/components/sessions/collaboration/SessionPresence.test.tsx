@@ -344,7 +344,7 @@ describe('Session presence surfaces', () => {
     });
 });
 
-describe('Collaboration rail mention dot', () => {
+describe('Collaboration rail dot', () => {
     function MentionedProbe(props: Readonly<{ onRender: () => void }>) {
         props.onRender();
         const mentioned = useSessionConversationMentioned(target);
@@ -362,6 +362,27 @@ describe('Collaboration rail mention dot', () => {
 
         await act(async () => publishViewerAttention(['mentioned'], false));
         expect(screen.findByTestId('session-action-rail:collaboration:badge')).toBeNull();
+    });
+
+    it('shows the dot while somebody else is there now, and drops it when they leave or the answer is old', async () => {
+        publishViewerAttention([], false);
+        home = sessionHumanPresenceStore.attachHome(target.serverId, 'self');
+        home.beginDeclaration([target.sessionId]);
+        const badge = 'session-action-rail:collaboration:badge';
+        const screen = await renderScreen(<SessionCollaborationRailBadge target={target} />);
+        const seen = async (viewers: readonly string[]) => act(async () => home!.receiveSnapshot({
+            v: 1, sessionId: target.sessionId, observedAt: 2,
+            viewers: viewers.map((name) => ({ account: account(name), typing: false })),
+        }));
+        await seen(['self']);
+        expect(screen.findByTestId(badge)).toBeNull();
+        await seen(['self', 'Sam']);
+        expect(screen.findByTestId(badge)).not.toBeNull();
+        await seen(['self']);
+        expect(screen.findByTestId(badge)).toBeNull();
+        await seen(['Sam']);
+        await act(async () => home!.setStatus('unavailable'));
+        expect(screen.findByTestId(badge)).toBeNull();
     });
 
     it('re-renders always-mounted chrome only when the mention bit changes', async () => {

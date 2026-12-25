@@ -7,7 +7,6 @@ import type { FollowSourceRelationV1, SessionFollowSourceV1 } from '@happier-dev
 import { resolveFollowDeliveryV1, type FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { projectAccountSessionFollowPolicyEditor } from '@/components/sessions/follow/accountSessionFollowController';
 import { AccountSessionFollowControl } from '@/components/sessions/follow/AccountSessionFollowControl';
 import type { AccountSessionFollowEditorParts } from '@/components/sessions/follow/AccountSessionFollowEditor';
@@ -197,16 +196,20 @@ function describeFollowersSummary(people: SessionPeopleFollow): string | null {
     return facts.length > 0 ? facts : null;
 }
 
-/** Following in one line: its rules, then the Sessions it follows; nothing yet says what belongs there. */
+/** Following in one line: its rules, then the Sessions, Discussions and runs it follows; nothing yet says what belongs there. */
 function describeFollowingSummary(people: SessionPeopleFollow): string | null {
     const projection = people.following.projection;
     if (people.following.error !== null && !projection) return t('errors.unknownError');
     if (!projection) return null;
     const sessions = projection.sources.filter((source) => 'sourceSessionId' in source).length;
+    const discussions = projection.sources.filter((source) => 'source' in source && source.source.kind === 'discussion').length;
+    const runs = projection.sources.length - sessions - discussions;
     if (projection.rules.length === 0 && projection.sources.length === 0) return t('session.follow.sources.empty');
     return joinHappierFacts(
         projection.rules.length > 0 ? t('session.collaboration.pane.followingRules', { count: projection.rules.length }) : null,
         sessions > 0 ? t('session.collaboration.pane.followersSessions', { count: sessions }) : null,
+        discussions > 0 ? t('session.collaboration.pane.followingDiscussions', { count: discussions }) : null,
+        runs > 0 ? t('session.collaboration.pane.followingRuns', { count: runs }) : null,
     );
 }
 
@@ -214,8 +217,7 @@ function describeFollowingSummary(people: SessionPeopleFollow): string | null {
  * Who hears about this session, and what it hears about (C1 §6.1 R12): two summary rows under the
  * Discussions, Followers then Following, each opening the same Follow sheet in its direction, where the rows,
  * rules and their panels are. The sheet floats from its row on a wide window and is a pushed page on a phone.
- * The pane header says both in one line (lab P1-CP: "Follows 2 rules · 1 session", then "3 people · 2 sessions
- * follow it"), from the same censuses.
+ * The rows say the counts; the pane's header does not repeat them.
  */
 export const SessionPeopleFollowSections = React.memo(function SessionPeopleFollowSections(props: Readonly<{
     target: SessionAddress;
@@ -231,8 +233,7 @@ export const SessionPeopleFollowSections = React.memo(function SessionPeopleFoll
     onOpenRequestAccepted?: (request: SessionPeopleFollowOpenRequest) => boolean;
 }>) {
     const people = useSessionPeopleFollow(props.target);
-    const { census, following } = people;
-    const { sessions, peopleCount } = census;
+    const { following } = people;
     const machineId = props.session ? (readSessionOwnerMetadataView(props.session)?.machineId ?? null) : null;
     const router = useRouter();
     const anchored = useIsTablet();
@@ -242,32 +243,6 @@ export const SessionPeopleFollowSections = React.memo(function SessionPeopleFoll
     const followingAnchorRef = props.followingAnchorRef ?? ownFollowingAnchorRef;
     const followersTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
     const followingTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
-
-    const followingProjection = following.projection;
-    const headerLine = React.useMemo(() => {
-        // What it follows: its rules, then the Sessions it follows by name (other source kinds stay in the list).
-        const ruleCount = followingProjection?.rules.length ?? 0;
-        const followedSessions = followingProjection?.sources.filter((source) => 'sourceSessionId' in source).length ?? 0;
-        const follows = joinHappierFacts(
-            ruleCount > 0 ? t('session.collaboration.pane.followingRules', { count: ruleCount }) : null,
-            followedSessions > 0 ? t('session.collaboration.pane.followersSessions', { count: followedSessions }) : null,
-        );
-        const sessionCount = sessions?.length ?? 0;
-        const peopleTotal = peopleCount ?? 0;
-        const followedBy = sessions && sessionCount + peopleTotal > 0
-            ? t('session.collaboration.pane.followedBy', {
-                facts: joinHappierFacts(
-                    peopleTotal > 0 ? t('session.collaboration.pane.followersPeople', { count: peopleTotal }) : null,
-                    sessionCount > 0 ? t('session.collaboration.pane.followersSessions', { count: sessionCount }) : null,
-                ),
-                count: sessionCount + peopleTotal,
-            })
-            : null;
-        const segments = [follows ? t('session.collaboration.pane.follows', { facts: follows }) : null, followedBy]
-            .filter((segment): segment is string => segment !== null);
-        return segments.length > 0 ? { segments } : null;
-    }, [followingProjection, peopleCount, sessions]);
-    usePaneHeaderSlotContent(React.useMemo(() => ({ line: headerLine }), [headerLine]));
 
     const close = React.useCallback(() => setOpenDirection(null), []);
     const { target } = props;

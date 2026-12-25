@@ -165,6 +165,8 @@ export type InboxItem = Readonly<{
         session?: SessionAddress }>;
     /** Account byline or producing Session name; never inferred from the source owner. */
     author?: Readonly<{ name: string; isSelf?: boolean; avatar?: ReturnType<typeof resolveAccountActorPresentation>['avatar'] }> | null;
+    /** The Session whose Agent wrote it: the row leads with that Agent's mark. */
+    producerSession?: SessionAddress;
     excerpt?: string | null;
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     /** A pending machine sign-in's exact occurrence: the row answers this task, never a replacement. */
@@ -181,6 +183,8 @@ export type InboxItem = Readonly<{
         accountId: string;
         messageRef: DiscussionOpenedMessageV1['messageRef'];
         seq: number;
+        /** How many unread messages this row stands for; more than one only for a Discussion's updates. */
+        newMessageCount: number;
         anchor: DiscussionAnchorV1 | null;
         replyTarget?: DiscussionOpenedMessageV1['replyTarget'];
         proposalDisposition?: DiscussionOpenedMessageV1['docEditProposalDispositionV1'];
@@ -431,7 +435,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>,
             ReadonlyMap<string, NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>[number]>
         >();
-        for (const { discussion, message, type } of admittedInboxDiscussionOccurrences(input.discussions)) {
+        for (const { discussion, message, type, newMessageCount } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
                 ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
             const producerName = message.producerV1?.kind === 'agent'
@@ -467,7 +471,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                     },
                     session: sessionId => input.discussions?.sessionDisplayNames?.get(sessionId) ?? null,
                 }),
-                discussion: { accountId: scope.accountId, messageRef: message.messageRef, seq: message.seq, anchor: discussion.anchor,
+                ...(message.producerV1?.kind === 'agent' ? { producerSession: { serverId: scope.serverId, sessionId: message.producerV1.sessionId } } : {}),
+                discussion: { accountId: scope.accountId, messageRef: message.messageRef, seq: message.seq, newMessageCount, anchor: discussion.anchor,
                     ...(message.replyTarget ? { replyTarget: message.replyTarget } : {}),
                     ...(message.docEditProposalDispositionV1 ? { proposalDisposition: message.docEditProposalDispositionV1 } : {}) } });
         }
@@ -551,7 +556,7 @@ function sameDiscussion(left: InboxItem['discussion'], right: InboxItem['discuss
     if (left === right) return true;
     if (left == null || right == null) return false;
     return left.accountId === right.accountId
-        && left.seq === right.seq
+        && left.seq === right.seq && left.newMessageCount === right.newMessageCount
         && sameDiscussionMessageRef(left.messageRef, right.messageRef)
         && sameOptionalJsonField(left.anchor, right.anchor)
         && sameOptionalJsonField(left.replyTarget, right.replyTarget)
@@ -611,7 +616,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
-        && sameAuthor(left.author, right.author)
+        && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
         && sameQuestion(left.question, right.question)
         && sameDiscussion(left.discussion, right.discussion)
         && left.machineSignIn === right.machineSignIn

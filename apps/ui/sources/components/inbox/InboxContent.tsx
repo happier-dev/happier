@@ -23,6 +23,8 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { FollowSessionMark } from '@/components/sessions/follow/FollowSessionMark';
+import { useSessionListRowSelector } from '@/sync/store/hooks';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -104,6 +106,13 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
 });
 
+const readWholeSessionListRow = <T,>(row: T) => row;
+/** The mark of the Agent that wrote a message, as the Session list knows it. */
+const InboxProducerMark = React.memo(function InboxProducerMark({ session }: Readonly<{ session: SessionAddress }>) {
+    const row = useSessionListRowSelector(session.serverId, session.sessionId, readWholeSessionListRow);
+    return <FollowSessionMark session={row} serverId={session.serverId} rowGlyph />;
+});
+
 /**
  * A row for an item no work owner draws (a stored notice, a Discussion message): the same Work row
  * anatomy as every other Inbox row (lab P4: one row for everything), opening the item's own page.
@@ -165,7 +174,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     return <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
         : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title}
-        facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null, fact]}
+        facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
+            item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, fact]}
         byline={byline}
         selected={props.selected} showDivider={props.showDivider} narrow={props.narrow}
         phase={item.phase ?? (item.view === 'needs_you' ? 'attention' : 'finished')} status={item.workStatus}
@@ -173,7 +183,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.
         mark={item.author?.avatar ? (
             <Avatar id={item.author.avatar.id} imageUrl={item.author.avatar.imageUrl} size={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize} />
-        ) : item.workStatus?.tone === 'danger' ? (
+        ) : item.producerSession ? <InboxProducerMark session={item.producerSession} />
+        : item.workStatus?.tone === 'danger' ? (
             // A failing item says so by its rose mark alone (InboxWorkRow keeps the word in quiet ink).
             <WorkStatusRowMark status={item.workStatus} testIDSuffix={`inbox.item.${item.key}`} />
         ) : <Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}

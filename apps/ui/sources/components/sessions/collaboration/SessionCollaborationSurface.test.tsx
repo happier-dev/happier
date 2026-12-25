@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createCollaborationSessionRecord, createSessionCollaborationHttpBoundary } from '@/dev/testkit/harness/sessionCollaborationNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -24,6 +25,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { publishSessionCollaborationIntent, resetSessionCollaborationIntentsForTests } from './sessionCollaborationIntent';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { applyTeamProjection } from '@/sync/store/teams/teamsSnapshots';
 import { t } from '@/text';
 
 const publicationModal = vi.hoisted(() => ({
@@ -611,7 +613,8 @@ describe('SessionCollaborationSurface', () => {
         const session = createSessionFixture({
             id: 'same-id', serverId: active.id, currentStorageState: 'hosted', transcriptShareable: true,
             responsibleAccountId: null, responsibleAccount: null,
-            access: createSessionAccessFixture('owner', { managePublicLink: false, assignResponsibility: true }),
+            access: { ...createSessionAccessFixture('owner', { managePublicLink: false, assignResponsibility: true }),
+                audienceContext: { kind: 'team', teamId: 'team-payments' } },
         });
         storage.setState((state) => ({
             profileScope: { serverId: active.id, accountId: credentials.accountId },
@@ -642,6 +645,11 @@ describe('SessionCollaborationSurface', () => {
         const foot = screen.findByTestId('session-collaboration-foot');
         expect(foot?.findAll((node) => node.props.testID === 'session-collaboration-access-card').length).toBeGreaterThan(0);
         expect(foot?.findAll((node) => node.props.testID === 'session-responsibility-row').length).toBeGreaterThan(0);
+        // Share says who it is shared with, from what the Session list already knows.
+        const teamScope = { serverId: active.id, accountId: credentials.accountId };
+        await act(async () => applyTeamProjection({ scope: teamScope, address: { serverId: active.id, teamId: 'team-payments' },
+            team: teamSummaryFixture({ id: 'team-payments', name: 'Payments' }), observedAt: 1 }));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared with Payments'));
         const column = screen.findByTestId('session-collaboration-main-column');
         const order = column?.findAll((node) => typeof node.props.testID === 'string'
             && ['session-presence-section', 'session-discussion-activity-list', 'session-collaboration-foot'].includes(node.props.testID as string)

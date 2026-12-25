@@ -9,6 +9,7 @@ import { SessionTerminalRailBadge } from '@/components/sessions/terminal/strip/S
 import { SessionGitActionRailBadge, SessionGitActionRailTooltip } from './SessionGitActionRailBadge';
 import { SessionBoardRailBadge, SessionServicesRailBadge } from './SessionResourceRailBadge';
 import { SessionCollaborationRailBadge, useSessionConversationMentioned } from '@/components/sessions/collaboration/sessionConversationAttention';
+import { useSessionOthersHere } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { parseSessionPaneScopeId } from './sessionPaneScopeId';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -1126,6 +1127,7 @@ const SessionActionRailView = React.memo(function SessionActionRailView(props: R
     });
     // The rail reads only the one summary bit; the dot itself subscribes in its own leaf.
     const collaborationMentioned = useSessionConversationMentioned(model.collaborationAddress);
+    const othersHere = useSessionOthersHere(model.collaborationAddress);
     const actions: RightSidebarRailAction[] = [];
     for (const tab of model.rightPanelTabs) {
         if (tab.navigation?.kind === 'page' || tab.id === 'companion' || tab.hiddenInLauncher || tab.id === model.mainTabId) continue;
@@ -1138,6 +1140,7 @@ const SessionActionRailView = React.memo(function SessionActionRailView(props: R
                 ? t('projects.scripts.tabRunning', { count: String(badgeCount) })
                 : tab.id === 'collaboration' && collaborationMentioned
                     ? `${getRightSidebarTabLabel(tab)}. ${t('session.collaboration.discussion.mentioned')}`
+                    : tab.id === 'collaboration' && othersHere ? `${getRightSidebarTabLabel(tab)}. ${t('session.collaboration.pane.othersHere')}`
                     : getRightSidebarTabLabel(tab),
             icon: tab.icon,
             // Plugin tabs sit after the built-in groups, behind their own hairline.

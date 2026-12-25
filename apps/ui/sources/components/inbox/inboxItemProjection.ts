@@ -38,16 +38,28 @@ export type InboxItemType = InboxItemTypeV1;
 
 export const inboxItemView = inboxItemViewV1;
 
-/** Shared source admission; the badge needs neither thread reads nor row display joins. */
+/**
+ * Shared source admission; the badge needs neither thread reads nor row display joins. A Discussion's plain
+ * updates are one entry, its newest message: the read cursor is per Discussion, so reading that one reads the
+ * older ones too. Mentions and decisions each keep their own.
+ */
 export function* admittedInboxDiscussionOccurrences(source: InboxDiscussionSource) {
     for (const { discussion, occurrences } of source.entries) {
         if (discussion.archivedAt !== null || !discussion.keyReadiness) continue;
+        let newest: (typeof occurrences)[number] | undefined;
+        let newMessageCount = 0;
         for (const occurrence of occurrences) {
             const { message } = occurrence;
             if (message.content === null || message.discussionId !== discussion.id
                 || message.messageRef.discussion.serverId !== source.scope.serverId
                 || message.messageRef.discussion.discussionId !== discussion.id) continue;
-            yield { discussion, ...occurrence };
+            if (occurrence.type !== 'update') {
+                yield { discussion, ...occurrence, newMessageCount: 1 };
+                continue;
+            }
+            if (discussion.lastReadSeq === null || message.seq > discussion.lastReadSeq) newMessageCount += 1;
+            if (!newest || message.seq > newest.message.seq) newest = occurrence;
         }
+        if (newest) yield { discussion, ...newest, newMessageCount };
     }
 }

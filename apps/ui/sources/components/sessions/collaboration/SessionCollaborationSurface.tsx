@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SessionResponsibilitySection } from '@/components/sessions/responsibility/SessionResponsibilitySection';
 import { useSessionResponsibilityController } from '@/components/sessions/responsibility/useSessionResponsibilityController';
@@ -248,6 +249,9 @@ type PaneProps = Readonly<{
 
 function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boolean }>) {
     const { theme } = useUnistyles();
+    // The Team or group it is shared with, as the Session list already knows it. The whole roster is Share's own read.
+    const audienceAddresses = React.useMemo(() => [props.target], [props.target]);
+    const audience = useSessionAudienceContext(audienceAddresses).presentationsBySessionKey.get(sessionAddressKey(props.target)) ?? null;
     const followSections = <>
         <SessionPeopleReadinessSection scope={props.scope} sessionId={props.sessionId} />
         <SessionPeopleFollowSections target={props.target} session={props.snapshot.session} followingAnchorRef={props.refs.followingAnchor}
@@ -264,6 +268,7 @@ function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boo
             <View testID="session-collaboration-foot">
                 {props.namedAccess ? props.responsibility : null}
                 <Item pressableRef={props.refs.card} testID="session-collaboration-access-card" title={`${t('common.share')}…`}
+                    subtitle={audience ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.label }) : undefined}
                     icon={<Icon name="share" color={theme.colors.text.secondary} />} onPress={props.openShare} showDivider={false} />
             </View>
         </View>

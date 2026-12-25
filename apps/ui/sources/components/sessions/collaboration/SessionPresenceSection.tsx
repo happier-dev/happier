@@ -19,10 +19,13 @@ import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteA
 import { STALE_PRESENCE_OPACITY } from './SessionViewerFacepile';
 import { formatSessionPresenceHere, formatSessionPresenceTyping, formatSessionPresenceViewerNames } from './sessionPresenceNames';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 const AVATAR_PX = 28;
 
 const styles = StyleSheet.create((theme) => ({
+    // Somebody arriving or leaving must not move the pane beneath: the line keeps its two-line height.
+    row: { minHeight: HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight },
     // Retained last-known rows are de-emphasized exactly like the header
     // facepile. The `May be out of date` text carries the meaning; the
     // treatment never relies on color alone.
@@ -132,6 +135,7 @@ export function SessionPresenceSection(target: SessionAddress) {
                 mode={hasViewers ? 'interactive' : 'info'}
                 onPress={hasViewers ? () => { void openViewers(); } : undefined}
                 density="compact"
+                style={styles.row}
                 showChevron={false}
                 showDivider={false}
                 leftElement={lead ?? undefined}

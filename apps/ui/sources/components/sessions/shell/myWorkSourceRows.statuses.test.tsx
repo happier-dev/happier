@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DiscussionRepositoryListSnapshot } from '@/sync/ops/discussions/discussionRepository';
 import type { ReviewListSnapshot } from '@/sync/store/domains/reviews/list';
 
-import { projectMyWorkSourceStatuses } from './myWorkSourceRows';
+import { projectMyWorkSourceEntries, projectMyWorkSourceStatuses } from './myWorkSourceRows';
 import { createSessionListViewFilterDefaults } from './search/sessionListViewFilters';
 import type { MyWorkSourceState } from './useMyWorkSources';
 
@@ -48,6 +48,20 @@ function statusIds(sources: readonly MyWorkSourceState[]) {
         isDataActive: () => true,
     }).map(status => status.id);
 }
+
+describe('projectMyWorkSourceEntries', () => {
+    it('keeps a Discussion that mentions you out of "Needs you", as the Inbox does', () => {
+        const [entry] = projectMyWorkSourceEntries({
+            discussions: [{
+                scope: { serverId: SERVER_ID, accountId: 'account-a' },
+                items: [{ id: 'refund-window', anchor: null, unreadMentionCount: 2, latestMessage: { createdAt: 5 } } as never],
+            }],
+            reviews: [],
+            showKindMarks: false,
+        });
+        expect(entry).toMatchObject({ updatedAt: 5, attention: false });
+    });
+});
 
 describe('projectMyWorkSourceStatuses', () => {
     it('draws no per-kind line for a cold Home whose sources are empty or still answering', () => {
