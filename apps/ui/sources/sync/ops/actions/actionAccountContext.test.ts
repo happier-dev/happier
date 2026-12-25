@@ -740,7 +740,7 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
         try {
             expect(context.accountId).toBe('account-a');
             const encryptionReads = () => network.mock.calls.filter(([url]) =>
-                url.origin === 'https://home-e.example.test' && url.pathname === '/v1/account/encryption');
+                url.origin === 'https://home-e.example.test' && url.pathname === '/v1/account/encryption/currentness');
             expect(encryptionReads()).toHaveLength(0);
             const first = await context.resolveAccountEncryption();
             expect(await context.resolveAccountEncryption()).toBe(first);
