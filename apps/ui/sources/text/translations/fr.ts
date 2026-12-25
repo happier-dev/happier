@@ -3072,6 +3072,17 @@ export const fr: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Efface ${field}`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `Retire ${plugin} de cette machine. Ses données et ses connexions sont conservées`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Retire ${plugin} et supprime ses données sur cette machine. Cette action est irréversible`,
+    addressRequest: {
+      app: 'l’application',
+      tailnet: ({ service }: { service: string }) => `Donne à ${service} une adresse que seuls les appareils de votre réseau Tailscale peuvent ouvrir.`,
+      temporary: ({ service }: { service: string }) => `Donne à ${service} une adresse temporaire que toute personne ayant le lien peut ouvrir.`,
+      internet: ({ address, service }: { address: string; service: string }) => `${address} ouvre ${service} à tout le monde sur Internet.`,
+      server: ({ address, service }: { address: string; service: string }) => `${address} ouvre ${service} à toute personne pouvant joindre ce serveur.`,
+      password: ({ address, service }: { address: string; service: string }) => `${address} ouvre ${service} aux personnes ayant le nom d’utilisateur et le mot de passe.`,
+      unknown: ({ address, service }: { address: string; service: string }) => `${address} ouvre ${service}.`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address} redirige les visiteurs vers ${to}.`,
+      stored: 'Ajoute ou modifie une adresse de cet environnement.',
+    },
     confidentialSupplied: "Fournie et gardée masquée",
     linkRemoved: "Ce lien n’existe plus",
     usageReview: {

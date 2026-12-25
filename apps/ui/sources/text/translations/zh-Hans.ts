@@ -3059,6 +3059,17 @@ export const zhHans: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `清除${field}`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `从这台机器移除${plugin}。其数据和连接会保留`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `从这台机器移除${plugin}并删除其数据。此操作无法撤销`,
+    addressRequest: {
+      app: '应用',
+      tailnet: ({ service }: { service: string }) => `为 ${service} 添加一个地址，只有你的 Tailscale 网络中的设备才能打开。`,
+      temporary: ({ service }: { service: string }) => `为 ${service} 添加一个临时地址，任何拥有链接的人都能打开。`,
+      internet: ({ address, service }: { address: string; service: string }) => `互联网上的任何人都能通过 ${address} 打开 ${service}。`,
+      server: ({ address, service }: { address: string; service: string }) => `任何能访问这台服务器的人都能通过 ${address} 打开 ${service}。`,
+      password: ({ address, service }: { address: string; service: string }) => `拥有用户名和密码的人能通过 ${address} 打开 ${service}。`,
+      unknown: ({ address, service }: { address: string; service: string }) => `可以通过 ${address} 打开 ${service}。`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address} 会把访客转到 ${to}。`,
+      stored: '添加或更改此环境的一个地址。',
+    },
     confidentialSupplied: "已提供，内容保持隐藏",
     linkRemoved: "此链接已不存在",
     usageReview: {

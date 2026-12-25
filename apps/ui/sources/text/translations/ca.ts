@@ -3082,6 +3082,17 @@ export const ca: TranslationStructure = {
         clearsField: ({ field }: { field: string }) => `Esborra ${field}`,
         uninstallsPlugin: ({ plugin }: { plugin: string }) => `Treu ${plugin} d'aquesta màquina. Se'n conserven les dades i les connexions`,
         uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Treu ${plugin} i n'elimina les dades en aquesta màquina. No es pot desfer`,
+        addressRequest: {
+          app: 'l’aplicació',
+          tailnet: ({ service }: { service: string }) => `Dona a ${service} una adreça que només poden obrir els dispositius de la teva xarxa de Tailscale.`,
+          temporary: ({ service }: { service: string }) => `Dona a ${service} una adreça temporal que pot obrir qualsevol persona amb l’enllaç.`,
+          internet: ({ address, service }: { address: string; service: string }) => `${address} obre ${service} a tothom a internet.`,
+          server: ({ address, service }: { address: string; service: string }) => `${address} obre ${service} a qualsevol persona que pugui accedir a aquest servidor.`,
+          password: ({ address, service }: { address: string; service: string }) => `${address} obre ${service} a qui tingui el nom d’usuari i la contrasenya.`,
+          unknown: ({ address, service }: { address: string; service: string }) => `${address} obre ${service}.`,
+          redirect: ({ address, to }: { address: string; to: string }) => `${address} redirigeix els visitants a ${to}.`,
+          stored: 'Afegeix o canvia una adreça d’aquest entorn.',
+        },
         confidentialSupplied: 'Proporcionat i mantingut ocult',
         linkRemoved: 'Aquest enllaç ja no existeix',
         usageReview: {

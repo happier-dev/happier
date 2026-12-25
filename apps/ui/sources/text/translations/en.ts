@@ -1935,6 +1935,17 @@ const enApprovals = {
   clearsField: ({ field }: { field: string }) => `Clears ${field}`,
   uninstallsPlugin: ({ plugin }: { plugin: string }) => `Remove ${plugin} from this machine. Its data and connections are kept`,
   uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Remove ${plugin} and delete its data on this machine. This can't be undone`,
+  addressRequest: {
+    app: 'the app',
+    tailnet: ({ service }: { service: string }) => `Gives ${service} an address that only devices in your Tailscale network can open.`,
+    temporary: ({ service }: { service: string }) => `Gives ${service} a temporary address that anyone with the link can open.`,
+    internet: ({ address, service }: { address: string; service: string }) => `${address} opens ${service} for anyone on the internet.`,
+    server: ({ address, service }: { address: string; service: string }) => `${address} opens ${service} for anyone who can reach this server.`,
+    password: ({ address, service }: { address: string; service: string }) => `${address} opens ${service} for people with the user name and password.`,
+    unknown: ({ address, service }: { address: string; service: string }) => `${address} opens ${service}.`,
+    redirect: ({ address, to }: { address: string; to: string }) => `${address} sends visitors to ${to}.`,
+    stored: 'Adds or changes an address of this Environment.',
+  },
   confidentialSupplied: 'Supplied and kept hidden',
   linkRemoved: 'This link no longer exists',
   usageReview: {

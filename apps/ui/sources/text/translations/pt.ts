@@ -3280,6 +3280,17 @@ export const pt: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Limpa ${field}`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `Remove ${plugin} desta máquina. Os dados e as conexões são mantidos`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Remove ${plugin} e exclui seus dados nesta máquina. Isso não pode ser desfeito`,
+    addressRequest: {
+      app: 'o app',
+      tailnet: ({ service }: { service: string }) => `Dá a ${service} um endereço que só os dispositivos da sua rede Tailscale podem abrir.`,
+      temporary: ({ service }: { service: string }) => `Dá a ${service} um endereço temporário que qualquer pessoa com o link pode abrir.`,
+      internet: ({ address, service }: { address: string; service: string }) => `${address} abre ${service} para qualquer pessoa na internet.`,
+      server: ({ address, service }: { address: string; service: string }) => `${address} abre ${service} para qualquer pessoa que consiga acessar este servidor.`,
+      password: ({ address, service }: { address: string; service: string }) => `${address} abre ${service} para quem tem o nome de usuário e a senha.`,
+      unknown: ({ address, service }: { address: string; service: string }) => `${address} abre ${service}.`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address} redireciona os visitantes para ${to}.`,
+      stored: 'Adiciona ou altera um endereço deste ambiente.',
+    },
     confidentialSupplied: "Fornecido e mantido oculto",
     linkRemoved: "Esta ligação já não existe",
     usageReview: {

@@ -7,6 +7,7 @@ installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/
 const { ActionApprovalFieldsCard } = await import('./ActionApprovalFieldsCard');
 const { describeApprovalActionFields } = await import('./approvalFieldValues');
 const { readApprovalPreviewSummary } = await import('./actionApprovalPresentation');
+const { resolveActionSummary } = await import('@/text/actionTitles');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 afterEach(() => { standardCleanup(); setPreferredLanguageFromSettings('en'); });
 it('translates a generated consequence sentence in the existing ordinary row', async () => {
@@ -35,4 +36,25 @@ it.each([
     expect(readApprovalPreviewSummary({ summary: stored }, request)).toBe(stored);
     setPreferredLanguageFromSettings('de');
     expect(readApprovalPreviewSummary({ summary: stored }, request)).toBe(german);
+});
+const domainRequest = (content: unknown) => ({ actionId: 'deployments.domains.add', status: 'open' as const, actionArgs: { serverId: 'home',
+    environmentId: 'environment', expectedRevision: 1, domainId: 'domain', targetLinkId: 'runtime', expectedTargetLinkRevision: 1, requestKey: 'request', content } });
+const domainTarget = { service: 'app', containerPort: 8080 };
+const temporaryAddress = (id: string) => ({ hostname: null, target: domainTarget,
+    ingress: { provider: { kind: 'builtin', id }, config: { machineId: 'machine' }, credentialRefs: [] } });
+it.each([
+    [temporaryAddress('tailscaleServe'), 'app bekommt eine Adresse, die nur Geräte in deinem Tailscale-Netzwerk öffnen können.'],
+    [temporaryAddress('cloudflareQuick'), 'app bekommt eine vorübergehende Adresse, die jeder mit dem Link öffnen kann.'],
+    [{ hostname: 'app.example.com', target: domainTarget }, 'app.example.com öffnet app für alle, die diesen Server erreichen.'],
+    [{ hostname: 'app.example.com', target: { kind: 'provider' } }, 'app.example.com öffnet die App für alle im Internet.'],
+])('says in German which address an agent asks for and who can reach it (%o)', async (content, german) => {
+    await preloadTranslations('de');
+    const request = domainRequest(content);
+    const english = getActionSpec(request.actionId).approvalPresentation?.summary?.(request.actionArgs);
+    if (!english) throw new Error('Missing English sentence');
+    expect(resolveActionSummary(request.actionId, english, request.actionArgs)).toBe(english);
+    // Requests saved before carry the old sentence; the reader says what this input does.
+    expect(readApprovalPreviewSummary({ summary: 'Configure this Domain.' }, request)).toBe(english);
+    setPreferredLanguageFromSettings('de');
+    expect(readApprovalPreviewSummary({ summary: 'Configure this Domain.' }, request)).toBe(german);
 });

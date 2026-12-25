@@ -281,6 +281,7 @@ it('offers the shared investigation beside a failed Domain only; one that needs 
 type ActionBoundary = (input: unknown) => unknown;
 type DomainBoundary = {
   addDomain: ActionBoundary;
+  observeAddConfirmed?: (confirmed: boolean) => void;
   observeDomainHealth?: (settlement: Promise<unknown>) => void;
   setBindings?: ActionBoundary;
   previewDomainDns?: ActionBoundary;
@@ -397,7 +398,10 @@ async function connectDomainActions(environment: Detail['environment'], boundary
   const { addDomain, setBindings, previewDomainDns, createDomainDns, inspectPlatformTarget, offerDomainAddress, offerTemporaryDomainAddress } = boundary;
   const common = { machineId: environment.controllerMachineId, installationId: 'installation-a', tokenEpoch: 0 };
   await answerExternalActionAccountForHome(homes, serverId, { ...common, actionId: 'deployments.domains.add',
-    execute: input => addDomain(input),
+    execute: (input, context) => {
+      boundary.observeAddConfirmed?.(context.invocation.presentUserConfirmation?.actionId === 'deployments.domains.add');
+      return addDomain(input);
+    },
     failure: refusedAction,
   });
   if (setBindings) await answerExternalActionAccountForHome(homes, serverId, {
@@ -1664,7 +1668,8 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     const provider = { kind: 'builtin', id: route.provider } as const;
     const offerTemporaryDomainAddress = vi.fn().mockResolvedValueOnce({ status: 'unavailable', reason: refusal })
       .mockResolvedValueOnce({ status: 'available', lifetime: 'temporary', ...route, provider, machineId });
-    const actions = { ...domainActions(detail), offerTemporaryDomainAddress };
+    const observeAddConfirmed = vi.fn();
+    const actions = { ...domainActions(detail), offerTemporaryDomainAddress, observeAddConfirmed };
     const { screen, controller, settle } = await renderDomains(detail, [], actions, false, receipt);
     try {
       await settle(id);
@@ -1690,6 +1695,8 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
         provider: temporaryAddressProviderLabel(other) }))).toBe(offersOther);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content })));
+      // The filled-in form is the person's yes: the controller needs no second question.
+      expect(observeAddConfirmed).toHaveBeenCalledExactlyOnceWith(true);
       expect(offerTemporaryDomainAddress).toHaveBeenCalledTimes(2);
     } finally { await screen.unmount(); controller.retire(); }
   });

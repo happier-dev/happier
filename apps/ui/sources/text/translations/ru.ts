@@ -3080,6 +3080,17 @@ export const ru: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Очищает ${field}`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `Удаляет ${plugin} с этой машины. Данные и подключения сохраняются`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `Удаляет ${plugin} и его данные с этой машины. Это нельзя отменить`,
+    addressRequest: {
+      app: 'приложение',
+      tailnet: ({ service }: { service: string }) => `Даёт сервису ${service} адрес, который смогут открыть только устройства в вашей сети Tailscale.`,
+      temporary: ({ service }: { service: string }) => `Даёт сервису ${service} временный адрес, который сможет открыть любой, у кого есть ссылка.`,
+      internet: ({ address, service }: { address: string; service: string }) => `${address} открывает ${service} для всех в интернете.`,
+      server: ({ address, service }: { address: string; service: string }) => `${address} открывает ${service} для всех, кому доступен этот сервер.`,
+      password: ({ address, service }: { address: string; service: string }) => `${address} открывает ${service} для тех, у кого есть имя пользователя и пароль.`,
+      unknown: ({ address, service }: { address: string; service: string }) => `${address} открывает ${service}.`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address} перенаправляет посетителей на ${to}.`,
+      stored: 'Добавляет или меняет адрес этого окружения.',
+    },
     confidentialSupplied: "Указано и скрыто",
     linkRemoved: "Эта связь больше не существует",
     usageReview: {

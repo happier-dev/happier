@@ -9,6 +9,7 @@ import {
 import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { homeDomainActionRow, type HomeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
+import { summarizeDeploymentDomainAddReviewV1 } from '../../deployments/deploymentDomainAddReviewV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
@@ -638,8 +639,13 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     deploymentReadScope: createDeploymentReadScopeV1({ childMayMaterializeDomainUse: true,
       childMetadataReads: DEPLOYMENT_DOMAIN_DISCOVERY_CHILD_METADATA_READS_V1 }),
     requesterAccountContentDemandForInput: () => true,
+    // The sentence says which address and who can open it. Ids and stored content pins only route the request.
     approvalPresentation: {
-      summary: () => 'Configure this Domain. For own-server ingress, this may replace an unchanged Happier Caddy startup seed with the selected public or private configuration. When Tunnel ingress needs Caddy setup, it uses a private seed and may recreate a failed, never-started Happier Caddy container. Custom seed files require reconciliation; live routes and certificate state are retained.',
+      summary: summarizeDeploymentDomainAddReviewV1,
+      technicalInputPaths: ['domainId', 'targetLinkId', 'contentArtifactId', 'contentHeaderVersion', 'contentBodyVersion',
+        'content.ingress.provider.kind', 'content.ingress.provider.id'],
+      referenceForField: (path: string, value: unknown) => path === 'content.ingress.config.machineId' && typeof value === 'string'
+        ? { kind: 'machine' as const, id: value } : undefined,
     } },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1, 'Remove deployment domain', '/v1/deployments/environments/:environmentId/domains/:domainId/remove', 'Remove a retained Domain using its Environment and Domain revisions. Review the ingress and provider resources affected before applying.'),
     deploymentReadScope: createDeploymentReadScopeV1({ childMetadataReads: DEPLOYMENT_DOMAIN_DISCOVERY_CHILD_METADATA_READS_V1 }), requesterAccountContentDemandForInput: () => true },

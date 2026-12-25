@@ -2411,6 +2411,17 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     clearsField: ({ field }: { field: string }) => `清除${field}`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `從這台機器移除${plugin}。其資料和連線會保留`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `從這台機器移除${plugin}並刪除其資料。此操作無法復原`,
+    addressRequest: {
+      app: '應用程式',
+      tailnet: ({ service }: { service: string }) => `為 ${service} 新增一個位址，只有你的 Tailscale 網路中的裝置才能開啟。`,
+      temporary: ({ service }: { service: string }) => `為 ${service} 新增一個臨時位址，任何擁有連結的人都能開啟。`,
+      internet: ({ address, service }: { address: string; service: string }) => `網際網路上的任何人都能透過 ${address} 開啟 ${service}。`,
+      server: ({ address, service }: { address: string; service: string }) => `任何能連上這台伺服器的人都能透過 ${address} 開啟 ${service}。`,
+      password: ({ address, service }: { address: string; service: string }) => `擁有使用者名稱和密碼的人能透過 ${address} 開啟 ${service}。`,
+      unknown: ({ address, service }: { address: string; service: string }) => `可以透過 ${address} 開啟 ${service}。`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address} 會把訪客轉到 ${to}。`,
+      stored: '新增或變更此環境的一個位址。',
+    },
     confidentialSupplied: '已提供，內容保持隱藏',
     linkRemoved: '此連結已不存在',
     usageReview: {

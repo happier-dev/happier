@@ -430,13 +430,14 @@ export function DeploymentDomainsPanel(
           onProviderApproval={(url) => void requestOpenExternalUrl(url, { serverId, expectedAccountId: props.controller.scope.accountId })}
           onAdd={async (content) => {
             const link = editing.targetLink!;
+            // The filled-in form is the confirmation.
             const added = await press(() => editing.actions.addDomain({
               environmentId: props.environmentId,
               expectedRevision: editing.environmentRevision,
               targetLinkId: link.id,
               expectedTargetLinkRevision: link.revision,
               content,
-            }), ADD_AT);
+            }, { confirmed: true }), ADD_AT);
             if (added) setAdding(false);
           }}
         />

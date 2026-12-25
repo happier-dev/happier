@@ -287,7 +287,7 @@ describe('native confirmation of a carried executor review', () => {
     for (const agentText of [spec.description, spec.inputHints?.description]) {
       if (agentText) expect(summary).not.toContain(agentText);
     }
-    if (actionId === 'deployments.domains.add') expect(summary).toContain('live routes and certificate state are retained');
+    if (actionId === 'deployments.domains.add') expect(summary).toBe('Adds or changes an address of this Environment.');
   });
 
   it.each([

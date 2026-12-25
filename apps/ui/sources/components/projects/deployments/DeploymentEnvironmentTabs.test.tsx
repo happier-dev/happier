@@ -309,7 +309,7 @@ describe('Environment → Domains', () => {
       await screen.pressByTestIdAsync(`${id}.save`);
       expect(addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: {
         hostname: 'docs.happier.dev', target: { service: 'web', containerPort: 3000 },
-      } }));
+      } }), { confirmed: true });
     } finally { await screen.unmount(); controller.retire(); }
   });
   it.each((['provider', 'admission'] as const).flatMap(boundary =>
@@ -439,7 +439,7 @@ describe('Environment → Domains', () => {
         expect(addDomain).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id,
           expectedRevision: detail.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
           content: { hostname: 'docs.happier.dev', target: { service: 'web', containerPort: 3000 },
-            ingress: options[count === 2 ? 1 : 0]!.selection } });
+            ingress: options[count === 2 ? 1 : 0]!.selection } }, { confirmed: true });
       }
     } finally { await screen.unmount(); controller.retire(); }
   });
@@ -508,7 +508,7 @@ describe('Environment → Domains', () => {
       expect(inspectPlatformTarget).toHaveBeenLastCalledWith(
         'happier.deploy.cloudflare/actions/cloudflare-named/selections-read', expect.objectContaining({ zoneId: `zone-${count === 2 ? 1 : 0}` }), { signal: expect.any(AbortSignal) });
       await screen.pressByTestIdAsync(`${id}.save`);
-      expect(addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: expect.objectContaining({ ingress }) }));
+      expect(addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: expect.objectContaining({ ingress }) }), { confirmed: true });
     } finally { await screen.unmount(); controller.retire(); }
   });
 
@@ -614,7 +614,7 @@ describe('Environment → Domains', () => {
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
         content: { hostname: 'docs.happier.dev', target: { service: 'web', containerPort: 3000, path: '/docs' } },
-      });
+      }, { confirmed: true });
       // A settled add closes the form and gives the section its Add button back.
       expect(await settle(`${id}.add`)).not.toBeNull();
       expect(screen.findByTestId(`${id}.add.host`)).toBeNull();

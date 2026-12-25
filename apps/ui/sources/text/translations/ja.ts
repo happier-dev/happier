@@ -3225,6 +3225,17 @@ export const ja: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `${field}をクリア`,
     uninstallsPlugin: ({ plugin }: { plugin: string }) => `このマシンから${plugin}を削除します。データと接続は残ります`,
     uninstallsPluginAndData: ({ plugin }: { plugin: string }) => `このマシンから${plugin}とそのデータを削除します。元に戻せません`,
+    addressRequest: {
+      app: 'アプリ',
+      tailnet: ({ service }: { service: string }) => `${service}に、あなたのTailscaleネットワーク内のデバイスだけが開けるアドレスを付けます。`,
+      temporary: ({ service }: { service: string }) => `${service}に、リンクを知っている人なら誰でも開ける一時的なアドレスを付けます。`,
+      internet: ({ address, service }: { address: string; service: string }) => `${address}で、インターネット上の誰でも${service}を開けるようになります。`,
+      server: ({ address, service }: { address: string; service: string }) => `${address}で、このサーバーに接続できる人なら誰でも${service}を開けるようになります。`,
+      password: ({ address, service }: { address: string; service: string }) => `${address}で、ユーザー名とパスワードを知っている人が${service}を開けるようになります。`,
+      unknown: ({ address, service }: { address: string; service: string }) => `${address}で${service}を開けるようになります。`,
+      redirect: ({ address, to }: { address: string; to: string }) => `${address}への訪問者を${to}に転送します。`,
+      stored: 'この環境のアドレスを追加または変更します。',
+    },
     confidentialSupplied: "指定済み（非表示）",
     linkRemoved: "このリンクはもう存在しません",
     usageReview: {

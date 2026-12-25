@@ -1,5 +1,6 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readDeploymentDomainAddReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainAddReviewV1';
 import { PluginUninstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import { getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
 import { resolveActionTitleKey } from './translations/actionTitleKeys';
@@ -23,11 +24,21 @@ export function resolveActionSummary(actionId: string, source: string, actionArg
         if (!uninstall) return source;
         return t(uninstall.deleteData ? 'approvals.uninstallsPluginAndData' : 'approvals.uninstallsPlugin', { plugin: uninstall.pluginId });
     }
+    if (actionId === 'deployments.domains.add') return describeAddressRequest(actionArgs);
     if (!Object.hasOwn(ACTION_SUMMARY_KEYS, actionId)) return source;
     const mayStillStart = 'workflows.triggers.custody.turnOffPending.deleteBody';
     const key = actionId === 'workflow.trigger.remove' && source === getTranslationValue(mayStillStart, 'en') ? mayStillStart
         : ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
     return source === getTranslationValue(key, 'en') ? t(key) : source;
+}
+
+/** Which address a request opens and who can reach it; the Action's own English sentence says the same. */
+function describeAddressRequest(actionArgs: unknown): string {
+    const review = readDeploymentDomainAddReviewV1(actionArgs);
+    if (!review) return t('approvals.addressRequest.stored');
+    if (review.reach === 'redirect') return t('approvals.addressRequest.redirect', { address: review.address, to: review.to });
+    if (review.reach === 'tailnet' || review.reach === 'temporary') return t(`approvals.addressRequest.${review.reach}`, { service: review.service });
+    return t(`approvals.addressRequest.${review.reach}`, { address: review.address, service: review.service ?? t('approvals.addressRequest.app') });
 }
 
 /** Lines the Workflow step catalog already names. */
