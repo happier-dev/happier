@@ -21,16 +21,17 @@ type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machin
 
 /** Resolve enrollment custody once for both controller preparation and pairing. */
 export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
+    // A computer somebody else manages signs in as the member who asked for it: that person's own choice counts, not the managing person's.
+    const enrollmentAccountId = readManagedEnrollmentAccountId(row);
+    const memberChoseFull = enrollmentAccountId === row.custodianAccountId
+        || (await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId }, select: { cloudMachineDefaultAccess: true } }))
+            .cloudMachineDefaultAccess === 'full';
     const declaration = await resolveManagedRowDeclarationInTx(tx, row);
     const identity = readManagedAdmissionState(row.admittedInput).computeInput?.enrollmentIdentity;
-    if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignInAllowed: true };
+    if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignInAllowed: memberChoseFull };
     const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
-    // A Team's computer signs in as the member who asked for it: that person's own choice counts, not the managing person's.
-    const enrollmentAccountId = readManagedEnrollmentAccountId(row);
-    const unattendedSignInAllowed = enrollmentAccountId === row.custodianAccountId ? accessClass === 'full'
-        : (await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId }, select: { cloudMachineDefaultAccess: true } }))
-            .cloudMachineDefaultAccess === 'full';
+    const unattendedSignInAllowed = enrollmentAccountId === row.custodianAccountId ? accessClass === 'full' : memberChoseFull;
     // Full custody pairs through the admitted controller for known local provisioning and for an
     // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
     return { accessClass, unattendedSignInAllowed, controllerPairingAllowed: accessClass === 'full'

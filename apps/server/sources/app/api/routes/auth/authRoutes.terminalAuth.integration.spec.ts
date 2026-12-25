@@ -515,7 +515,10 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         // The person answers it: nothing names an admitted acquire.
         { own: "restricted", managing: "full", named: false, status: 200 },
         { own: "full", managing: "full", named: "foreign", status: 403 },
-    ] as const)("leaves a Team computer's sign-in to a member who chose Restricted (own $own, managing $managing, named $named)", async ({ own, managing, named, status }) => {
+        // A local VM they order on somebody else's computer, without a preset.
+        { own: "restricted", managing: "full", named: true, localVm: true, status: 403 },
+        { own: "full", managing: "full", named: true, localVm: true, status: 200 },
+    ])("leaves the sign-in of a computer somebody else manages to a member who chose Restricted (own $own, managing $managing, named $named, local VM $localVm)", async ({ own, managing, named, localVm, status }) => {
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
@@ -525,10 +528,14 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const signInId = (await auth.verifyToken(token))?.signIn?.id;
         if (!signInId) throw new Error("Expected the signed sign-in");
         await db.machine.create({ data: { id: randomUUID(), accountId: member.id, signInId, accessClass: "full", metadata: "test" } });
+        const { fixture } = await import("../../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit");
+        const provisioner = localVm ? fixture().manifest.contributes?.machineProvisioners?.[0] : undefined;
         const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: managingPerson.id,
-            admittedActionRequestId: randomUUID(), presetId: randomUUID(),
-            admittedInput: named === "foreign" ? {} : { enrollmentAccountId: member.id },
-            launch: storeOpaquePresetLaunch({ contentEncryptionMode: "plain", content: { t: "plain", v: {} }, recipients: [] }),
+            admittedActionRequestId: randomUUID(),
+            admittedInput: named === "foreign" ? {} : { enrollmentAccountId: member.id,
+                ...(provisioner ? { acquireProvisioner: { provisioner: { ...provisioner, billing: { location: "local", stoppedBilling: "not-billed" } }, accountAcquire: false } } : {}) },
+            ...(localVm ? { launch: {} } : { presetId: randomUUID(),
+                launch: storeOpaquePresetLaunch({ contentEncryptionMode: "plain", content: { t: "plain", v: {} }, recipients: [] }) }),
             retention: {}, wakeOnAcceptedMessage: false, allocation: "bound" } });
         const terminal = createTerminalKeypair();
         expect((await app.inject({ method: "POST", url: "/v1/auth/request",
