@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NO_TEAM_GROUP_CAPABILITIES_V1,
     TeamGroupsPageV1Schema,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
     teamGroupsQueryKeyV1,
     type TeamGroupMemberV1,
     type TeamGroupV1,
@@ -123,6 +124,18 @@ function seedGroupProjections(serverId: string): Readonly<{
 }
 
 describe('teamGroupOperations', () => {
+    it('leaves the Groups to one read per Team when the Home answers no batch read', async () => {
+        const serverId = await addHome();
+        const batch = async () => (await operations()).listTeamGroupsBatch({
+            scope: scopeFor(serverId), archived: 'active', items: [{ teamId: 'team-1' }, { teamId: 'team-2' }],
+        });
+
+        harness.answer(serverId, TEAM_GROUPS_LIST_BATCH_PATH_V1, { status: 404, body: { error: 'not_found' } });
+        expect(await batch()).toBeNull();
+        harness.answer(serverId, TEAM_GROUPS_LIST_BATCH_PATH_V1, { status: 500, body: { error: 'internal' } });
+        expect([...(await batch())!.values()].map(outcome => outcome.kind)).toEqual(['failed', 'failed']);
+    });
+
     it('reads Groups from the exact Home with the archived sequence it was asked for', async () => {
         const serverId = await addHome();
         harness.answer(serverId, GROUPS_LIST_PATH, { body: { items: [group()], nextCursor: null } });

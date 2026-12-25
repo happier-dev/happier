@@ -132,6 +132,7 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
     subscriptionId: string;
     admittedDigest?: string;
     initialSnapshot?: ResourceContent;
+    initialActionResult?: PluginUiJsonValueV1;
     dispose: () => Promise<void>;
 }>;
 
@@ -477,6 +478,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
                 established,
                 subscriptionId,
                 (bytesBase64) => decodeBase64(bytesBase64, 'base64'),
+                options?.selectedActionInput !== undefined,
             )
             : {};
         if (
@@ -1353,6 +1355,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 subscriptionId: subscription.subscriptionId,
                 ...(subscription.admittedDigest === undefined ? {} : { admittedDigest: subscription.admittedDigest }),
                 ...(subscription.initialSnapshot === undefined ? {} : { initialSnapshot: subscription.initialSnapshot }),
+                ...(subscription.initialActionResult === undefined ? {} : { initialActionResult: subscription.initialActionResult }),
             });
         },
         revealSessionInput: async (input, options) => {

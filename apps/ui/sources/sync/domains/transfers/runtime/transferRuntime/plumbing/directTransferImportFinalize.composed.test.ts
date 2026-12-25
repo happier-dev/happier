@@ -64,7 +64,7 @@ describe('import carrier deadline ownership', () => {
     expect(effects).toBe(0);
   });
 
-  it.each(['chunk', 'finalize', 'cleanup', 'recovery_finalize', 'recovery_discard'] as const)(
+  it.each(['chunk', 'finalize', 'cleanup', 'recovery_finalize', 'recovery_discard', 'recovery_discard_prepared_only'] as const)(
     'allows valid Home RPC %s work beyond the direct HTTP deadline', async phase => {
       const directory = await mkdtemp(join(tmpdir(), 'happier-import-carrier-deadline-'));
       const manager = createDirectTransferImportSessionManager();
@@ -115,7 +115,7 @@ describe('import carrier deadline ownership', () => {
               ? abortOwnedDirectImportSession({ machineId: 'machine', uploadId: prepared.session.uploadId,
                 filesystemRootPath: directory, preparedSession: prepared.session })
               : createDirectTransferFinalizeRecovery({ machineId: 'machine', uploadId: prepared.session.uploadId,
-                filesystemRootPath: directory, baseUrl: endpointUrl, expiresAt: prepared.session.expiresAt,
+                ...(phase === 'recovery_discard_prepared_only' ? { preparedCapabilityOnly: true } : { filesystemRootPath: directory }), baseUrl: endpointUrl, expiresAt: prepared.session.expiresAt,
                 acquireCarrier: async () => carrier, parseFinalizeResponse: value => value.finalized })
                 .invoke(phase === 'recovery_finalize' ? 'retry_finalize' : 'discard_staged');
         const outcome = operation.then(value => ({ value }), error => ({ error }));
@@ -124,7 +124,7 @@ describe('import carrier deadline ownership', () => {
         expect.soft(networkSignal?.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(999);
         if (phase === 'cleanup') expect(await outcome).toEqual({ value: null });
-        else if (phase === 'recovery_discard') expect(await outcome).toEqual({ value: { status: 'discarded' } });
+        else if (phase === 'recovery_discard' || phase === 'recovery_discard_prepared_only') expect(await outcome).toEqual({ value: { status: 'discarded' } });
         else if (phase === 'recovery_finalize') expect(await outcome).toMatchObject({ value: { status: 'finalized' } });
         else expect(await outcome).toMatchObject({ value: { success: true } });
       } finally {

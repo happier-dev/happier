@@ -9,7 +9,7 @@ type TranscriptRecord = Readonly<{
     seq?: number;
     role: 'user' | 'assistant' | 'tool' | 'event';
     text?: string;
-    attachments?: readonly Readonly<{ name: string; path: string }>[];
+    attachments?: readonly Readonly<{ name: string; /** Absent when the file itself is no longer available. */ path?: string }>[];
     thinking?: true;
     tool?: Readonly<{ name: string; input: unknown; result?: unknown; state: string }>;
     event?: unknown;
@@ -24,7 +24,7 @@ export type TranscriptExportOptions = Readonly<{
 function transcriptRecord(message: Message, includeSubagents: boolean): TranscriptRecord {
     const inlineImages = parseSessionMediaMessageMeta(message.meta)?.inlineImages ?? [];
     const identity = {
-        ...(inlineImages.length ? { attachments: inlineImages.map(({ name, path }) => ({ name, path })) } : {}),
+        ...(inlineImages.length ? { attachments: inlineImages.map(image => ({ name: image.name, ...(image.status === 'unavailable' ? {} : { path: image.path }) })) } : {}),
         id: message.realID ?? message.id,
         createdAt: message.createdAt,
         ...(message.seq === undefined ? {} : { seq: message.seq }),
@@ -48,7 +48,7 @@ function transcriptRecord(message: Message, includeSubagents: boolean): Transcri
 
 function markdownBlock(record: TranscriptRecord): string {
     if (record.text !== undefined) {
-        const references = record.attachments?.map(({ name, path }) => `- ${JSON.stringify(name)} (${JSON.stringify(path)})`).join('\n');
+        const references = record.attachments?.map(({ name, path }) => `- ${JSON.stringify(name)}${path === undefined ? '' : ` (${JSON.stringify(path)})`}`).join('\n');
         return `## ${record.role === 'user' ? 'User' : record.thinking ? 'Assistant (thinking)' : 'Assistant'}\n\n${record.text}${references ? `\n\nAttachments\n${references}` : ''}`;
     }
     const body = JSON.stringify(record, null, 2);

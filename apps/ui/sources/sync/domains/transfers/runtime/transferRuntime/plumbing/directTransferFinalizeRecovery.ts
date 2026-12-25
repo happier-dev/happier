@@ -274,13 +274,14 @@ export function createDirectTransferFinalizeRecovery<TResponse>(params: Readonly
         const subscription = params.accountLifetime?.onRetire(() => retirement.abort());
         const cancellation = mergeAbortSignals([signal ?? undefined, retirement.signal]);
         try {
-            if (params.filesystemRootPath) {
+            if (params.filesystemRootPath || params.preparedCapabilityOnly) {
                 carrier = params.acquireCarrier ? await params.acquireCarrier({ operationId: params.uploadId,
                     signal: cancellation.signal }) : null;
                 cancellation.signal.throwIfAborted();
                 const endpoint = resolveDirectImportCarrierRequest({ endpointUrl: params.baseUrl, carrier });
                 const failed = await abortOwnedDirectImportSession({ machineId: params.machineId, serverId: params.serverId,
                     accountId: params.accountId, uploadId: params.uploadId, filesystemRootPath: params.filesystemRootPath,
+                    preparedCapabilityOnly: params.preparedCapabilityOnly,
                     preparedSession: { baseUrls: [endpoint.url], ...(endpoint.request ? { request: endpoint.request } : {}), carrierKind: endpoint.carrierKind },
                     timeoutMs: params.timeoutMs, signal: cancellation.signal });
                 return failed ? retainTransferFinalizeRecovery(createUnavailableResult({ reason: 'session_unavailable', error: failed.error }))
@@ -291,8 +292,6 @@ export function createDirectTransferFinalizeRecovery<TResponse>(params: Readonly
                 ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
                 ...(params.accountId ? { accountId: params.accountId } : {}),
                 uploadId: params.uploadId,
-                filesystemRootPath: params.filesystemRootPath,
-                preparedCapabilityOnly: params.preparedCapabilityOnly,
                 timeoutMs: params.timeoutMs ?? null,
                 signal: cancellation.signal,
             });

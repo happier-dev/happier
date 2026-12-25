@@ -12,12 +12,12 @@ import { useRoleEnginePresentation } from './useRoleEnginePresentation';
  * identity; a role that pins no engine runs on whichever agent starts it, so it carries the role's own
  * glyph instead (`HappierRoleMark`), never a generic person.
  */
-export function useRoleMark(): (
+export function useRoleMark(serverId?: string | null): (
   role: Pick<RoleArtifactV1, 'engine' | 'runsAs'>,
   size: number,
   roleId?: string,
 ) => React.ReactNode {
-  const presentEngine = useRoleEnginePresentation();
+  const presentEngine = useRoleEnginePresentation(serverId);
   const { theme } = useUnistyles();
   return React.useCallback(
     (role, size, roleId) => {

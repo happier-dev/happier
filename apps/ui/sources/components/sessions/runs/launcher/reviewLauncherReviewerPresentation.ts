@@ -87,7 +87,7 @@ export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: rea
     preferredTargetKey: string | null, inherited?: ReviewLauncherInheritedModel): ExecutionRunLauncherBackendChoice | null {
     const ready = choices.filter(choice => isFreshExecutionRunBackendChoice(choice)
         && choice.agentCatalogEntry?.capabilities?.sessions !== undefined && canReviewLauncherChoiceTakeRole(choice, role)
-        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId, roleId: role.id }, choice, inherited));
+        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId, roleId: role.roleId }, choice, inherited));
     const { agentTargetKey } = role;
     return (agentTargetKey ? ready.find(choice => choiceRunsAgent(choice, agentTargetKey))
         : ready.find(choice => choice.targetKey === preferredTargetKey) ?? ready[0]) ?? null;

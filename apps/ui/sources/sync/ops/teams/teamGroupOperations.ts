@@ -92,7 +92,7 @@ export async function listTeamGroupsBatch(params: Readonly<{
             signal: params.signal,
         });
         if (!result.ok) {
-            if (result.failure.status === 404) return null;
+            if (result.failure.httpStatus === 404) return null;
             for (const item of slice) outcomes.set(item.teamId, failed(result.failure));
             continue;
         }

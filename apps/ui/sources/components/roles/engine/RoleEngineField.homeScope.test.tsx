@@ -13,6 +13,7 @@ import {
     publishAppliedActiveServerSnapshot,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveRoleEngineTargetKey, useRoleEnginePresentation } from '../catalog/useRoleEnginePresentation';
+import { useRoleMark } from '../catalog/useRoleMark';
 import { useRoleRailItems } from '../rail/useRoleRailItems';
 import { RolesRailDetailView } from '../rail/RolesRailDetail';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -109,6 +110,15 @@ describe('role engine exact Home qualification', () => {
 
         expect(hook.getCurrent()(engine)).toEqual({ label: joinHappierFacts('stored-model', 'high'), choiceLabel: joinHappierFacts('stored-model', 'high'), icon: null, unavailable: true, pending: false });
         expect(hook.getCurrent()(undefined)).toEqual({ label: null, choiceLabel: null, icon: null, unavailable: false, pending: false });
+    });
+
+    it("does not draw a focused Account engine as the mark of a role on another Home", async () => {
+        const focused = await renderHook(() => useRoleMark());
+        const other = await renderHook(() => useRoleMark('another-home'));
+        const drawn = (mark: ReturnType<typeof useRoleMark>) =>
+            mark({ engine, runsAs: { kind: 'agent' } }, 16) as React.ReactElement<{ agentMark: React.ReactNode }>;
+        expect(drawn(focused.getCurrent()).props.agentMark).not.toBeNull();
+        expect(drawn(other.getCurrent()).props.agentMark).toBeNull();
     });
 
     it('names the agent a role without an engine runs on, with that agent\'s own mark', async () => {

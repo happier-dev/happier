@@ -4,7 +4,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import { ReviewReviewerSelectionV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams';
 import { t } from '@/text';
-import { presentReviewLauncherReviewer, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
+import { presentReviewLauncherReviewer, resolveReviewLauncherRoleChoice, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 it('presents the account choice for an engine without a runner or selectable models', () => {
@@ -110,6 +110,11 @@ it('says the Machine sign-in is missing only while the reviewer starts on the en
         // Only a Review of several reviewers starts it apart from the Session's account.
         expect(shown('named')).toBe(`${rolesStartApart ? signIn : 'Codex'} · GPT-6 · High`);
     }
+    // So a Role that names an engine offers no Agent that only the Session's account would have signed in.
+    const role = { roleId: 'named', name: 'Named', purpose: '' };
+    const apart = { ...session, connectedServices: codexAccount, engineRoles, rolesStartApart: true };
+    expect(resolveReviewLauncherRoleChoice(role, [codex!], null, apart)).toBeNull();
+    expect(resolveReviewLauncherRoleChoice({ ...role, roleId: 'unnamed' }, [codex!], null, apart)).toBe(codex);
     // The Agent's own default does not borrow the Session's account.
     expect(says({ ...reviewer, childSelection: 'agentDefault' }, codex,
         { ...session, connectedServices: codexAccount })).toBe(true);

@@ -1786,7 +1786,8 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
                 },
                 watchResource: async (request, options) => {
                     sourceWatches.push(options);
-                    return { subscriptionId: PluginUiResourceSubscriptionRequestV1Schema.parse(request.payload).subscriptionId };
+                    return { subscriptionId: PluginUiResourceSubscriptionRequestV1Schema.parse(request.payload).subscriptionId,
+                        digest: `sha256:${'a'.repeat(64)}`, initialActionResult: { findings: [] } };
                 },
             },
         });
@@ -1809,6 +1810,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         });
         expect(sourceWatches).toMatchObject([{ targetedOperation: retainedOperation,
             selectedActionInput: selected }]);
+        expect(sourceWatch.initialActionResult).toEqual({ findings: [] });
         await expect(adapter.api.watchResource(resource, () => undefined, {
             selectedActionInput: { operation, result: { ...selected, input: { repository: 'tampered' } } },
         })).rejects.toMatchObject({ code: 'invalid_payload' });
