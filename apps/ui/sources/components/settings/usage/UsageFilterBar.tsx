@@ -493,7 +493,7 @@ const styles = StyleSheet.create((theme) => ({
   bar: { gap: theme.space.s8, paddingVertical: theme.space.s4 },
   // The period at the start, the lens at the end; the period never shrinks under the lens.
   lens: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s10, rowGap: theme.space.s8 },
-  period: { flexShrink: 0 },
+  period: { flexShrink: 0, maxWidth: '100%' },
   chips: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -501,7 +501,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
   },
   segment: { flexShrink: 0 },
-  trailing: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, marginLeft: 'auto' },
+  // Narrower than the pair (200 % zoom beside a sidebar), Tokens/Cost takes the next line whole.
+  trailing: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s10, rowGap: theme.space.s8, maxWidth: '100%', marginLeft: 'auto' },
   swatch: { width: 8, height: 8, borderRadius: 2 },
   phone: { gap: theme.space.s10 },
   phoneControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 },
