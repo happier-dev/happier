@@ -676,7 +676,7 @@ jobs:
   voice-visual-mit-only:
     name: Voice visual assistance — MIT-only UI
     needs: [gate-prepare]
-    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_ui || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_ui) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

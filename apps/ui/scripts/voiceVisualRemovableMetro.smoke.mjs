@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { prepareSourceUiAssets } from './prepareSourceUiAssets.mjs';
 
 const require = createRequire(import.meta.url);
 const uiRoot = join(import.meta.dirname, '..');
 
-test('Metro bundles the optional Voice entry with its source package absent', async () => {
+test('Metro bundles the optional Voice entry with its source package absent', async (t) => {
+    // The entry imports generated modules, which a fresh checkout does not have.
+    const outputDir = await mkdtemp(join(tmpdir(), 'happier-voice-visual-'));
+    t.after(() => rm(outputDir, { recursive: true, force: true }));
+    await prepareSourceUiAssets({ uiPackageDir: uiRoot, outputDir, recordPath: join(outputDir, 'record.json') });
     process.env.CI = '1';
     process.env.HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS = '1';
     process.env.EXPO_NO_METRO_WORKSPACE_ROOT = '1';
