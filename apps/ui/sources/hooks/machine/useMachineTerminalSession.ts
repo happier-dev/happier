@@ -30,7 +30,7 @@ import {
     sanitizeTerminalTitle,
 } from '@/components/terminal/interaction/title';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     createMachineRpcTerminalStreamCarrier,
@@ -112,10 +112,12 @@ export function useMachineTerminalSession(params: Readonly<{
     const embeddedTerminalRendererId = params.readOnly
         ? `embedded-terminal-view:${rendererInstanceId}`
         : mutableTerminalRendererId;
-    const byteStreamEnabled = useFeatureEnabled(
+    const byteStreamDecision = useFeatureDecision(
         'terminal.transport.byteStream',
         params.serverId ? { scopeKind: 'spawn', serverId: params.serverId } : undefined,
     );
+    /** `null` until the Home has said whether it streams terminals. */
+    const byteStreamEnabled = byteStreamDecision && byteStreamDecision.state === 'enabled';
     const initialSurfaceState = React.useMemo(
         () => readTerminalSurfaceState(params.terminalKey) ?? createEmptyTerminalSurfaceState(),
         [params.terminalKey],
@@ -625,6 +627,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 return;
             }
 
+            // A Home that has not answered yet is waited for, like unknown presence above; it is not a failure.
+            if (byteStreamEnabled === null) return;
             if (!byteStreamEnabled) {
                 setStatus('error');
                 setError('terminal_byte_stream_unavailable');

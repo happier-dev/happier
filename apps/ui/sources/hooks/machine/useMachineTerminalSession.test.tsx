@@ -20,7 +20,7 @@ import { isRecoverableTerminalRpcError, resolveTerminalAutoRetryDelayMs, TERMINA
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -75,6 +75,7 @@ const streamReadSignals = vi.hoisted(() => [] as (AbortSignal | undefined)[]);
 let servedHomes: Awaited<ReturnType<typeof serveActionHomes>>;
 let homeIds: Readonly<{ primary: string; cancel: string; attach: string }>;
 let byteStreamEnabled = true;
+let heldFeatures: Promise<void> | null = null;
 let refusedTerminalOpen: Readonly<Record<string, unknown>> | null = null;
 let workerWorkspaceRefs: readonly WorkspaceRefV1[] = [];
 const queuedWriteResult = { status: 'queued' } satisfies EmbeddedTerminalWriteBytesResult;
@@ -253,6 +254,7 @@ describe('useMachineTerminalSession', () => {
     beforeEach(async () => {
         rendererBoundaryState.parsed = false;
         byteStreamEnabled = true;
+        heldFeatures = null;
         refusedTerminalOpen = null;
         workerWorkspaceRefs = [];
         const settings = {
@@ -288,9 +290,9 @@ describe('useMachineTerminalSession', () => {
                 : request.path === '/v1/account/project-rows/list'
                 ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: workerWorkspaceRefs }))
                 : request.path === '/v1/features' || request.path === '/v1/features/authenticated'
-                ? Response.json(createRootLayoutFeaturesResponse({ features: { terminal: {
+                ? (await heldFeatures, Response.json(createRootLayoutFeaturesResponse({ features: { terminal: {
                     embeddedPty: { enabled: true }, transport: { byteStream: { enabled: byteStreamEnabled } },
-                } } })) : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined),
+                } } }))) : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined),
         });
         homeIds = { primary: servedHomes.homes.primary!.id, cancel: servedHomes.homes.cancel!.id, attach: servedHomes.homes.attach!.id };
         relay = await createServedTerminalActionRelay({
@@ -3350,6 +3352,32 @@ describe('useMachineTerminalSession', () => {
         }));
 
         await hook.unmount();
+    });
+
+    it('waits for the Home to say whether it streams terminals instead of reporting a failure', async () => {
+        const answered = createDeferred<void>();
+        heldFeatures = answered.promise;
+        for (const serverId of Object.values(homeIds)) deleteServerFeaturesSnapshot({ serverId });
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const terminalRef = { current: { write: () => {}, clear: () => {} } };
+        const errors: (string | null)[] = [];
+        const hook = await renderHook(() => {
+            const session = useMachineTerminalSession({
+                machineId: 'machine-1', cwd: '/repo', terminalKey: 'session:stream-unanswered:terminal', terminalRef,
+            });
+            errors.push(session.error);
+            return session;
+        });
+        try {
+            await act(async () => hook.getCurrent().onReady(80, 24));
+            await flushHookEffects({ cycles: 2, turns: 1 });
+            expect(terminalOps.ensure).not.toHaveBeenCalled();
+            await act(async () => { answered.resolve(); });
+            await vi.waitFor(() => expect(terminalOps.ensure).toHaveBeenCalled());
+            expect(errors).not.toContain('terminal_byte_stream_unavailable');
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('reports an unavailable stream without opening a terminal when byte streaming is disabled', async () => {
