@@ -1,7 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
-import tweetnacl from 'tweetnacl';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1154,76 +1153,20 @@ describe('client Action reverse delivery', () => {
     });
 
     if (actionId === 'ui.current_context.read') {
-      it('refuses another Account’s read after the requester approves its replay', async () => {
-        const { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } =
-          await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+      it('refuses another Account’s read at once, without a question', async () => {
         const app = answeringApp();
-        const dispatch = createClientActionReverseDispatcher(() => app.client);
-        const replayContexts: ActionExecutorContext[] = [];
-        const artifactId = 'approve-screen-read';
-        const requestId = 'screen-read';
-        const serverIdentityId = 'stable-home';
-        const target = { kind: 'machine', machineId: 'alice-machine' } as const;
-        const source = { machineId: target.machineId, installationId: 'installation' };
-        const actionRequestAttributionV1 = attribution('bob');
-        const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } as const;
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-source', binding: {
-          serverIdentityId, accountId: 'alice', custodianAccountId: 'alice', ...source, actionId, requestId, target,
-          authentication: { kind: 'account', tokenEpoch: 0 },
-          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
-          sessionActionOrigin: { v: 1, caller: actionCaller, sourceTurnId: 'bob-turn', callerPermissionMode: 'yolo',
-            requestId, causalPermissionAuthority, actionRequestAttributionV1 },
-          sessionActionSource: source,
-        } });
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
-        let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+        const asked: unknown[] = [];
         const actionExecutor = createActionExecutor({
           ...createUnavailableActionTransportDeps(),
-          clientActionExecute: request => {
-            replayContexts.push(request.context);
-            return dispatch(request);
-          },
+          clientActionExecute: createClientActionReverseDispatcher(() => app.client),
           readActionsSettings: () => ActionsSettingsV1Schema.parse({
             v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
           }),
-          approvalsCreate: async ({ request }) => {
-            stored = ApprovalRequestV2Schema.parse(request);
-            return { artifactId };
-          },
-          approvalsGet: async () => stored,
-          approvalsUpdate: async ({ request }) => {
-            if (!stored) throw new Error('Missing approval');
-            const transition = decideApprovalRequestTransition(stored, request);
-            if (!transition.ok) return transition;
-            stored = ApprovalRequestV2Schema.parse(request);
-            return { ok: true };
-          },
-          isApprovalExecutionOriginCurrent: async () => true,
-          prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
+          approvalsCreate: async ({ request }) => { asked.push(request); return { artifactId: 'screen-read' }; },
         });
-        const opened = await actionExecutor.execute(actionId, input, { ...context, serverIdentityId, actionRequestId: requestId,
-          callerPermissionMode: 'yolo', causalPermissionAuthority,
-          sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'bob-turn', via: 'action' },
-          actionRequestAttributionV1, externalActionExecutionAuthorization: authorization, externalActionTarget: target,
-          signExternalActionApprovalInput: ({ authorization, ...args }) => signExternalActionApprovalInputV1({
-            ...args, authorizationToken: authorization.token, privateKey: key.secretKey,
-          }),
-        });
-        expect(opened).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
-        expect(stored).toMatchObject({ approval: { flow: 'deferred' }, requesterConfirmation: { requesterAccountId: 'bob' },
-          executionOriginV1: { caller: actionCaller, actionRequestAttributionV1 } });
-        expect(app.deliveries).toEqual([]);
-
-        const decision = await actionExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
-          surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },
-          serverId: 'home', serverIdentityId, runtimeAccountId: 'alice',
-          requesterApprovalDecision: { sessionId, actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' },
-            isCurrent: async () => true },
-        });
-        expect(replayContexts, JSON.stringify(decision)).toMatchObject([{
-          actionCaller, actionRequestAttributionV1,
-        }]);
-        expect(stored).toMatchObject({ status: 'failed', decision: { kind: 'approve', decidingAccountId: 'bob' }, execution: refusal });
+        expect(await actionExecutor.execute(actionId, input, { ...context, actionRequestId: 'screen-read',
+          actionRequestAttributionV1: attribution('bob') })).toMatchObject(refusal);
+        expect(asked).toEqual([]);
         expect(app.deliveries).toEqual([]);
       });
     }

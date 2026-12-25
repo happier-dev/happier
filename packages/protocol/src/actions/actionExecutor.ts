@@ -17,7 +17,7 @@ import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js'
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinitionV1.js';
-import { deriveActionActorV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -1447,6 +1447,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         import('./executor/types.js').WorkflowActionExecuteArgs<import('./workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>) ?? {};
     }
     return {};
+  }
+
+  /** A client Action this host carries out itself reaches no open App. */
+  function hasOwnClientActionPort(actionId: string): boolean {
+    return actionId === 'teams.credentials.usage.export' && deps.teamCredentialUsageExport !== undefined
+      || isMachineManagedInstallationActionIdV1(actionId) && deps.machineManagedInstallationRespond !== undefined
+      || isPluginCollectionSharingActionIdV1(actionId) && deps.pluginCollectionSharingAction !== undefined;
+  }
+
+  /** What delivery to the owner's open App would refuse, said before anyone is asked. */
+  function ownerAppRefusal(actionId: ActionId, input: unknown, ctx: ActionExecutorContext) {
+    const refusal = deps.clientActionExecute && !hasOwnClientActionPort(actionId) ? readOwnerAppRefusalV1(ctx) : null;
+    return refusal && resolveActionExecutionPlacementForInput(getActionSpec(actionId), input, ctx.actionCaller, ctx.surface ?? 'ui') === 'client'
+      ? refusal : null;
   }
 
   async function readDiscussionPublicationPolicy(actionId: string, input: unknown, ctx: ActionExecutorContext,
@@ -4116,6 +4130,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? classifyExecutionRunStartFailure(invalid, 'noRunCreated')
         : invalid;
     }
+    if (!existingAdmission) {
+      const asked = actionId === 'approval.request.create' ? readRecord(parsed.data) : undefined;
+      const askedId = asked ? ActionIdSchema.safeParse(asked.actionId).data : actionId;
+      // An Ask with input its Action can't take is refused where Asks are filed.
+      const effect = asked && askedId ? getActionSpec(askedId).inputSchema.safeParse(asked.actionArgs ?? {}) : parsed;
+      const refusal = askedId && effect.success ? ownerAppRefusal(askedId, effect.data, ctx) : null;
+      if (refusal) return refusal;
+    }
     if (missingSecretPaths.length > 0) {
       if (ctx.bypassApprovals) return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
       if (ctx.interactivePresentation === 'unavailable') {
@@ -6296,10 +6318,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       // A captured keyholder can execute this exact client Action locally.
       // Preserve generic reverse delivery only when that native port is absent.
-      const hasNativeClientEffect = actionId === 'teams.credentials.usage.export' && deps.teamCredentialUsageExport !== undefined
-        || actionId === TEAM_SETUP_RUN_ACTION_ID_V1 && !requesterAppReview && isPresentUserHostInvocation(ctx)
-        || isMachineManagedInstallationActionIdV1(actionId) && deps.machineManagedInstallationRespond !== undefined
-        || isPluginCollectionSharingActionIdV1(actionId) && deps.pluginCollectionSharingAction !== undefined;
+      const hasNativeClientEffect = hasOwnClientActionPort(actionId)
+        || actionId === TEAM_SETUP_RUN_ACTION_ID_V1 && !requesterAppReview && isPresentUserHostInvocation(ctx);
       if (admittedClientContext && deps.clientActionExecute && !existingAdmission?.clientExecutionContinued
         && !hasNativeClientEffect) {
         const context = admittedClientContext;

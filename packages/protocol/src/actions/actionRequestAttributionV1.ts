@@ -111,6 +111,16 @@ const OTHER_PERSON_ACCOUNT_ERROR_V1 = 'This reaches something that belongs to th
 const OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1 = 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.';
 const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.';
 
+const OTHER_PERSON_OWNER_APP_ERROR_V1 = 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request. An ordinary message in the Session is enough.';
+
+/** Work that acts in the owner's open App runs only for the owner. */
+export const OWNER_APP_REFUSAL_V1 = { ok: false as const, errorCode: 'client_not_available', error: OTHER_PERSON_OWNER_APP_ERROR_V1 };
+
+/** Another person's work reaches nothing in the executing Account's open App. */
+export function readOwnerAppRefusalV1(context: RequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPersonV1(context) ? OWNER_APP_REFUSAL_V1 : null;
+}
+
 /** Another person's work never reaches what belongs to the executing Account outside this Session. Nobody is asked: only its owner can send this. */
 export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
@@ -133,7 +143,8 @@ export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the comput
 /** Whether a failure says why another person's work stops here and whom to ask. Its code alone doesn't, so a view shows this sentence. */
 export function isOtherPersonRefusalErrorV1(error: unknown): error is string {
   return error === OTHER_PERSON_ACCOUNT_ERROR_V1 || error === OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1
-    || error === OTHER_PERSON_COMMIT_NAME_ERROR_V1 || error === OTHER_PERSON_MACHINE_REACH_ERROR_V1;
+    || error === OTHER_PERSON_COMMIT_NAME_ERROR_V1 || error === OTHER_PERSON_MACHINE_REACH_ERROR_V1
+    || error === OTHER_PERSON_OWNER_APP_ERROR_V1;
 }
 
 /** A commit for another person would carry the executing Account's name, unless theirs comes with the Action (`nameRequesterCommitV1`). */

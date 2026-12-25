@@ -227,6 +227,30 @@ describe('Actions that change what belongs to the executing Account', () => {
     }
   });
 
+  it.each([
+    ['appearance.themes.apply', { ref: { kind: 'artifact', id: 'shared-theme' }, mode: 'dark' }],
+    ['session.terminals.open', { scopeId: 'session', target: { kind: 'workspace_shell' } }],
+    ['workspace.tabs.open', {}], ['clipboard.write', { text: 'Copied' }],
+  ] as const)('%s: says at once that another person\'s work does not reach the owner\'s open App', async (actionId, input) => {
+    expect(getActionSpec(actionId).inputSchema.safeParse(input), actionId).toMatchObject({ success: true });
+    const run = async (id: ActionId, sent: unknown, context: ActionExecutorContext) => {
+      const { deps, reached } = recordingExecutor();
+      // This host has nothing to prepare for a review, so an Action goes on to its question or the App.
+      const result = await createActionExecutor(new Proxy(deps, { get: (ports, port) =>
+        port === 'prepareHostReviewedChildren' ? undefined : Reflect.get(ports, port) })).execute(id, sent, context);
+      return { result, askedOrDelivered: reached.filter(port => port === 'approvalsCreate' || port === 'clientActionExecute') };
+    };
+    const ask = { actionId, actionArgs: input, summary: 'Ask', createdBy: { surface: 'agent' } };
+    for (const [id, sent] of [[actionId, input], ['approval.request.create', ask]] as const) {
+      expect(await run(id, sent, turnOf('guest')), id).toMatchObject({ askedOrDelivered: [], result: { ok: false,
+        errorCode: 'client_not_available', error: expect.stringContaining('Ask the Session owner to send this request') } });
+    }
+    // Their own App is theirs, and the owner may ask for it or approve it.
+    expect((await run(actionId, input, turnOf('owner'))).askedOrDelivered).toHaveLength(1);
+    expect((await run(actionId, input, turnOf('guest', { runtimeAccountId: 'guest' }))).askedOrDelivered).toHaveLength(1);
+    expect((await run(actionId, input, turnOf('guest', answeredBy(actionId, 'owner')))).askedOrDelivered).toEqual(['clientActionExecute']);
+  });
+
   it('refuses a turn another person\'s follow woke, and keeps the owner\'s own unnamed work', async () => {
     const input = { v: 1, name: 'Team', requestKey: 'key' };
     /** What the daemon derives from Home's receipt; neither turn names a person. */
@@ -437,7 +461,6 @@ describe('Actions that change what belongs to the executing Account', () => {
       ['execution.run.list', sessionId => ({ sessionId })],
       ['session.board.item.upsert', sessionId => ({ sessionId: 'session', copySource: { sessionId, itemId: 'item' } })],
       ['session.continue_with_replay', sessionId => ({ directory: '/work', replay: { previousSessionId: sessionId } })],
-      ['session.open', sessionId => ({ sessionId })],
       ['session.open', sessionId => ({ sessionId, intent: 'resume' })],
     ];
 
@@ -452,6 +475,12 @@ describe('Actions that change what belongs to the executing Account', () => {
         expect(isRefusal(await sessionExecutor().executor.execute(actionId, input(own), turnOf('guest'))), own).toBe(false);
       }
       expect(isRefusal(await sessionExecutor().executor.execute(actionId, input('private'), turnOf('owner')))).toBe(false);
+    });
+
+    it('opens no Session in the owner\'s App, and says of another one that it is the owner\'s', async () => {
+      const open = async (sessionId: string) => await sessionExecutor().executor.execute('session.open', { sessionId }, turnOf('guest'));
+      expect(await open('private')).toMatchObject(refusal);
+      expect(await open('session')).toMatchObject({ ok: false, errorCode: 'client_not_available' });
     });
 
     it.each(['manager', 'siblings', 'followers', 'following', 'discussion:one',

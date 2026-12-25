@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { isUnapprovedWorkForAnotherPersonV1, readActionPrincipalAccountIdV1 as readActionPrincipalAccountId } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { OWNER_APP_REFUSAL_V1, readActionPrincipalAccountIdV1 as readActionPrincipalAccountId, readOwnerAppRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 export { readActionPrincipalAccountId };
 
@@ -7,15 +7,7 @@ type ClientActionRequesterContext = Pick<ActionExecutorContext,
   'externalActionExecutionAuthorization' | 'runtimeAccountId' | 'actionCaller' | 'actionRequestAttributionV1' | 'nativeRealtimeInput'>
   & Readonly<{ presentUserApproval?: Pick<NonNullable<ActionExecutorContext['presentUserApproval']>, 'decidingAccountId'> }>;
 
-const OWNER_TURN_ONLY = {
-  ok: false as const, errorCode: 'client_not_available',
-  error: 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
-};
-
-/** Another person's work reaches nothing in the Session owner's open App. */
-export function readContributorClientActionRefusal(context: ClientActionRequesterContext | undefined) {
-  return isUnapprovedWorkForAnotherPersonV1(context) ? OWNER_TURN_ONLY : null;
-}
+export { readOwnerAppRefusalV1 as readContributorClientActionRefusal };
 
 /**
  * An agent acts in a person's open App only on that person's own turn. In a shared Session a
@@ -30,5 +22,5 @@ export function readClientActionRequesterRefusal(context: ClientActionRequesterC
     ok: false as const, errorCode: 'client_not_available',
     error: 'Voice can\u2019t do this yet: the agent doesn\u2019t report whether the Session owner\u2019s speech started this turn, and this acts in their open Happier app. Ask the Session owner to type the request as a message in this Session.',
   };
-  return OWNER_TURN_ONLY;
+  return OWNER_APP_REFUSAL_V1;
 }
