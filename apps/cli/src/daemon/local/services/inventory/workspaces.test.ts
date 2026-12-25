@@ -10,9 +10,11 @@ import {
     readLocalServiceWorkspaceFacts,
     resolveLocalServiceWorkspaceFactsFromSessionMarkers,
 } from './workspaces';
-import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { configuration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { createLocalServicesDaemonRuntime } from '../runtime';
+import { discoverLocalServiceRunTargets } from '../launch/runTargets';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 
 afterEach(() => {
@@ -169,6 +171,44 @@ describe('readLocalServiceWorkspaceFacts', () => {
             expect(snapshot.targets.every(target => target.workspace?.serverId === portableRef.serverId)).toBe(true);
             expect(snapshot).not.toHaveProperty('sessionId');
         } finally { await runtime.stop(); await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('reads all Projects at once for a look at the services, and nothing again while no row changed', async () => {
+        const parent = await mkdtemp(join(tmpdir(), 'happier-project-reads-'));
+        const serverId = configuration.activeServerId;
+        const project = async (index: number) => {
+            const rootPath = join(parent, `project-${index}`);
+            await mkdir(join(rootPath, '.happier'), { recursive: true });
+            await writeFile(join(rootPath, '.happier/project.json'), JSON.stringify({ version: 1,
+                services: { [`web-${index}`]: { source: { kind: 'command', command: 'serve' } } } }));
+            return createPlainProjectAccountRefRow({ ...acceptedRef, id: `ref-${index}`, serverId, rootPath, projectKey: `project-${index}` });
+        };
+        const rows = await Promise.all(Array.from({ length: 16 }, (_, index) => project(index)));
+        const post = mockProjectAccountRowsHttpBoundary(rows);
+        const routes = () => post.mock.calls.map(([url, body]) => [url.slice(url.lastIndexOf('/')), body]);
+        const own = { ...input, serverId };
+        // What each new observation does: the accepted folders, then their declared services.
+        const look = async () => (await discoverLocalServiceRunTargets({ roots: [], includePackageScripts: false,
+            acceptedWorkspaceRefs: (await readLocalServiceWorkspaceFacts(own)).acceptedWorkspaceRefs,
+            projectDefinitionAccount: { account: { credentials }, serverHttpBaseUrl: input.serverBaseUrl } })).targets.length;
+        try {
+            // Before the daemon holds its Account's rows, each look asks once for the folders and once for their setups.
+            expect(await look()).toBe(16);
+            expect(routes().filter(([route]) => route === '/read')).toEqual([]);
+            expect(routes()).toContainEqual(['/list', { kinds: ['project-organization'], serverId }]);
+
+            // Afterwards the Account feed keeps those rows current: looking costs nothing.
+            await readProjectAccountRows({ credentials, publication: 'installed' });
+            post.mockClear();
+            expect(await look()).toBe(16);
+            expect(await look()).toBe(16);
+            expect(routes()).toEqual([]);
+
+            const added = await project(16);
+            rows.push(added);
+            await readProjectAccountRows({ credentials, publication: 'installed', changedKeys: [added.key] });
+            expect(await look()).toBe(17);
+        } finally { await rm(parent, { recursive: true, force: true }); }
     });
 
     it('reports a failed accepted-row read without reusing previously opened Project roots', async () => {

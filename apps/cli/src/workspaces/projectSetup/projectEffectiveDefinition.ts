@@ -1,6 +1,7 @@
 import { resolveProjectDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { readProjectManifest } from './projectManifestFile';
 import { readAcceptedProjectSetupForProject } from './projectAcceptedSetup';
@@ -12,6 +13,8 @@ export async function readProjectEffectiveDefinition(input: Readonly<{
     root: string; account: ProjectAccountRowsInput; serverHttpBaseUrl: string;
     project: Readonly<{ serverId: string; projectId: string }>; signal?: AbortSignal;
     acceptedSetup?: ProjectSetupReadV1;
+    /** The Project's organization row when its caller already read it, null when there is none. */
+    organization?: ProjectAccountOrganizationV1 | null;
     repositorySnapshot?: ProjectManifestInspectionSnapshot;
     pendingSharedSetup?: PendingProjectSharedSetupInput;
 }>) {

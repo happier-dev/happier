@@ -4,7 +4,8 @@ import type { MachineWorkspaceRefV1, WorkspaceAddressV1 } from '@happier-dev/pro
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
-import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readInstalledProjectAccountRowsSnapshot, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { inspectProjectDefinitions, inspectProjectDefinitionFiles, NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
@@ -102,6 +103,23 @@ export function findDeclaredPackageScript<T extends MachineWorkspaceRefV1>(input
     return null;
 }
 
+/** One look reads the setup rows of all its Projects together: from the rows the Account feed keeps current here, else in one list.
+ * A requester's own rows and a single Project keep their exact read. */
+async function readProjectOrganizations(account: LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'], workspaces: readonly MachineWorkspaceRefV1[]) {
+    if (!account || account.account.authorization || workspaces.length === 0) return null;
+    const projects = new Set(workspaces.map(({ serverId, projectKey }) => JSON.stringify([serverId, projectKey])));
+    const signal = account.signal ? { signal: account.signal } : {};
+    const rows = await runWithServerHttpBaseUrl(account.serverHttpBaseUrl, async () => (await Promise.all(
+        [...new Set(workspaces.map(({ serverId }) => serverId))].map(async serverId => {
+            const read = { ...account.account, serverId, ...signal };
+            const snapshot = await readInstalledProjectAccountRowsSnapshot(read)
+                ?? (projects.size > 1 ? await readProjectAccountRows({ ...read, selection: { kinds: ['project-organization'], serverId } }) : null);
+            return snapshot?.organizations.filter(({ key }) => key.serverId === serverId) ?? null;
+        }))));
+    if (rows.includes(null)) return null;
+    return new Map(rows.flatMap(row => row ?? []).map(({ key, value }) => [JSON.stringify([key.serverId, key.projectKey]), value]));
+}
+
 /** Launcher targets address a Machine checkout; the daemon's accepted census holds only Machine refs. */
 export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery>;
 export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery<LocalServiceRunTarget>>;
@@ -169,11 +187,14 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
     }));
     const definitionsByRoot = new Map(rootDefinitionEntries);
     const acceptedWorkspaceRefs = input.acceptedWorkspaceRefs ?? [];
+    const organizations = await readProjectOrganizations(input.projectDefinitionAccount,
+        acceptedWorkspaceRefs.filter(workspace => workspace.projectKey && !input.effectiveDefinitions?.has(workspace)));
     const effectiveByWorkspace = await Promise.all(acceptedWorkspaceRefs.map(async (workspace) => {
         const { manifest } = definitionsByRoot.get(workspace.rootPath)!;
         return input.effectiveDefinitions?.get(workspace) ?? (input.projectDefinitionAccount && workspace.projectKey
             ? (await readProjectEffectiveDefinition({ root: workspace.rootPath, ...input.projectDefinitionAccount,
-                project: { serverId: workspace.serverId, projectId: workspace.projectKey }, repositorySnapshot: manifest })).effectiveDefinition
+                project: { serverId: workspace.serverId, projectId: workspace.projectKey }, repositorySnapshot: manifest,
+                ...(organizations ? { organization: organizations.get(JSON.stringify([workspace.serverId, workspace.projectKey])) ?? null } : {}) })).effectiveDefinition
             : undefined);
     }));
     const declarations: LocalServiceDeclarationRunTarget[] = [];

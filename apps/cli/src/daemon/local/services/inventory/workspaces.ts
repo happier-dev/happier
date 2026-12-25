@@ -102,7 +102,7 @@ export function resolveLocalServiceWorkspaceFactsFromSessionMarkers(
     return mergeLocalServiceWorkspaceFacts(facts);
 }
 
-/** One fresh Account-row read supplies both scan roots and declaration provenance. */
+/** One Account-row read supplies both scan roots and declaration provenance; the rows the Account feed keeps current here need none. */
 export async function readLocalServiceWorkspaceFacts(input: Readonly<{
     credentials: StoredCredentials;
     serverId: string;
@@ -117,15 +117,14 @@ export async function readLocalServiceWorkspaceFacts(input: Readonly<{
     let acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] = [];
     const diagnostics: LocalServiceAcceptedWorkspaceReadDiagnostic[] = [];
     try {
-        const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
+        const { readInstalledProjectAccountRowsSnapshot, readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
         const selectedHomeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
         input.signal?.throwIfAborted();
-        const snapshot = await runWithServerHttpBaseUrl(input.account?.serverHttpBaseUrl ?? input.serverBaseUrl, () => readProjectAccountRows({
-            ...(input.account?.account ?? { credentials: input.credentials }),
-            serverId: input.serverId,
-            selection: { kinds: ['workspace-ref'], serverId: selectedHomeServerId },
-            ...(input.signal ? { signal: input.signal } : {}),
-        }));
+        const read = { ...(input.account?.account ?? { credentials: input.credentials }), serverId: input.serverId,
+            ...(input.signal ? { signal: input.signal } : {}) };
+        const snapshot = await runWithServerHttpBaseUrl(input.account?.serverHttpBaseUrl ?? input.serverBaseUrl, async () =>
+            await readInstalledProjectAccountRowsSnapshot(read)
+                ?? await readProjectAccountRows({ ...read, selection: { kinds: ['workspace-ref'], serverId: selectedHomeServerId } }));
         input.signal?.throwIfAborted();
         const homeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
         input.signal?.throwIfAborted();
