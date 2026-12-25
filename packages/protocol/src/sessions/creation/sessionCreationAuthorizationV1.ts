@@ -12,7 +12,7 @@ import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
-import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
@@ -202,6 +202,13 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
       credential: { kind: 'savedSecret', resourceId: parsed.resourceId, resourceRevision: reference.revision } });
   }
   return selected;
+}
+
+/** The same selection from a start as it was sent: `undefined` when it names no secret, `null` when one can't be received. */
+export function readSentStartSavedSecretSelectionV1(secretReferenceOverlay: unknown) {
+  if (secretReferenceOverlay === undefined) return undefined;
+  const overlay = SecretReferenceOverlayV1Schema.safeParse(secretReferenceOverlay);
+  return overlay.success ? readRestrictedSpawnSavedSecretSelectionV1(overlay.data) : null;
 }
 
 /**

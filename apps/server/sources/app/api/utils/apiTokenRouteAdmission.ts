@@ -60,7 +60,9 @@ export type RestrictedMachineSessionPlacement = Readonly<{
 
 export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "birth" | "session_key" }>
-    | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>
+    | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
+        /** A start by API key that names saved secrets, which the Home itself seals. */
+        apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
     | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
 
 type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
@@ -199,7 +201,7 @@ export async function admitRestrictedMachineActionRoute(
     // The birth writes this placement with the Session. A Machine the Session has left reads its key and secrets no more.
     const placement = session && readRetainedSessionMachineBinding(session);
     return sessionRoute === "session_key" || placement?.machineId !== machineId || placement.installationId !== installationId ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
-        installationId };
+        installationId, ...(binding.startSavedSecrets ? { apiTokenStart: binding } : {}) };
 }
 
 /** The signed start names one Run, which this computer must be running. An input nobody sent has no row; the route itself says so. */

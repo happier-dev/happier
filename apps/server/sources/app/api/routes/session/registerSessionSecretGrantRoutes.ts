@@ -6,6 +6,9 @@ import {
     SessionSecretGrantResultV1Schema,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
 
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from "@happier-dev/protocol/actions";
+
+import { publishApiTokenStartSecretsInTx } from "@/app/session/secretGrants/apiTokenStartSecrets";
 import {
     accessSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
@@ -40,6 +43,11 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);
+        const token = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+        const start = restricted?.kind === "selected_grants" ? restricted.apiTokenStart : undefined;
+        if (request.body.operation === "read" && start && typeof token === "string") {
+            await inTx(tx => publishApiTokenStartSecretsInTx(tx, { binding: start, token, sessionId: request.params.sessionId }));
+        }
         const value = request.body.operation === "read" ? await inReadSnapshot(access) : await inTx(access);
         return reply.code(value.ok ? 200 : value.error === "grant_invalid" ? 400
             : value.error === "machine_unavailable" ? 403 : 404).send(value);

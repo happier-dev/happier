@@ -1922,6 +1922,9 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
     startedByApiTokenId: z.optional(z.string().check(z.minLength(1))),
+    /** The saved secrets that start names. No device of the person follows it, so Home seals exactly these to the Machine. */
+    startSavedSecrets: z.optional(z.array(z.strictObject({ resourceId: DeploymentIdentifierV1Schema,
+      resourceRevision: z.number().check(z.int(), z.positive()) })).check(z.minLength(1))),
     /** Home admitted Full on both sides of this sealed start: it carries the person's sign-in for that Machine. */
     sealsRequesterSignIn: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
@@ -2023,6 +2026,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.homeMcp || !isOriginalAccountSessionSpawnCustodyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId)) {
     context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start without the person\'s sign-in names the API key behind it.' });
+  }
+  if (value.startSavedSecrets !== undefined && value.startedByApiTokenId === undefined) {
+    context.addIssue({ code: 'custom', path: ['startSavedSecrets'], message: 'Only a Session start by API key names the saved secrets Home seals.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'

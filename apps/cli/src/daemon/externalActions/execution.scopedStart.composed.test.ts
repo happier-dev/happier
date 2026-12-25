@@ -88,7 +88,9 @@ it.each([
   const byApiToken = surface === 'api';
   const byTerminal = byApiToken || 'terminal' in row;
   const received: unknown[] = [];
-  const launch: SessionLifecycleActionHandler = async (_request, context) => {
+  const launches: unknown[] = [];
+  const launch: SessionLifecycleActionHandler = async (request, context) => {
+    launches.push(request);
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
     received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) ?? 'no sealed part' : 'no admitted start');
     return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
@@ -193,10 +195,12 @@ it.each([
   const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
   const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target,
     // A key names the Machine only as the target Home signed.
-    input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget } : input });
+    input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, secretReferenceOverlay: { v: 1, bindings: {
+      API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
   const plainAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-plain-start', binding: {
     ...envelopeBinding, ...(byTerminal ? { authentication: { kind: 'terminal', tokenEpoch: 0 } } : {}),
-    ...(byApiToken ? { startedByApiTokenId: 'member-api-token' } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
+    ...(byApiToken ? { startedByApiTokenId: 'member-api-token',
+      startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
   const authorization = sealManagedControllerActionCodecV1({
@@ -257,6 +261,8 @@ it.each([
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
   expect(JSON.stringify(outcome)).toContain(launchBoundary);
+  // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.
+  if (byApiToken) expect(JSON.stringify(launches)).toContain('happier:shared-secret:v1:member-secret');
 
   // Their app follows a start they made on somebody else's computer until it ends. That is the only thing they may ask about here.
   const followed = starter === 'member' && await executeRequesterActionOperationV1({ actionId: 'action.operations.get',

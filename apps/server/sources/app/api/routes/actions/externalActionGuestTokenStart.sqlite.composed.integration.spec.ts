@@ -188,6 +188,81 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
     } finally { await j.app.close(); }
 });
 
+/** One saved secret as its person keeps it, in their plain Account. */
+const saveSecret = async (accountId: string, value: string) => {
+    const resourceId = randomUUID();
+    expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId, displayName: value, kind: 'token', encryptionMode: 'plain',
+        storedContent: { t: 'plain', v: { v: 1, name: value, kind: 'token', value } } }))).toMatchObject({ ok: true });
+    return resourceId;
+};
+const naming = (resourceId: string, revision = 1) => ({ secretReferenceOverlay: { v: 1, bindings: {
+    API_KEY: { ref: `happier:shared-secret:v1:${resourceId}`, revision } } } });
+
+it.each(['full', 'restricted'] as const)('gives a %s shared computer the saved secret a start by key names, and only while the key stands', async accessClass => {
+    const j = await createGuestJourney(accessClass);
+    try {
+        const seed = new Uint8Array(randomBytes(32));
+        const { installationId } = await db.machine.update({ where: { id: j.machineId }, data: {
+            installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(seed)).publicKey) } });
+        const homeId = await getOrCreateServerIdentityId();
+        const named = await saveSecret(j.guest.id, 'named-secret');
+        await saveSecret(j.guest.id, 'secret-nobody-named');
+        const key = await j.createKey();
+        const begin = async (input: Record<string, unknown>) => {
+            const answer = await j.start(key.token, input);
+            expect(answer.json(), answer.body).toMatchObject({ execution: { ok: true } });
+            const signed = j.signedStart();
+            const born = await j.bear(signed);
+            expect(born.statusCode, born.body).toBe(200);
+            return { signed, sessionId: String(born.json().session.id) };
+        };
+        const readValues = async ({ signed, sessionId }: Awaited<ReturnType<typeof begin>>) => {
+            const read = await j.readGrants(signed, sessionId);
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.body).not.toContain('named-secret');
+            const result = SessionSecretGrantResultV1Schema.parse(read.json());
+            return result.ok ? await Promise.all(result.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null, grant, sessionId,
+                machineId: j.machineId, installationId: installationId!, installationXWingSeed: seed, issuer: { homeId, accountId: j.guest.id } }))) : result;
+        };
+        const started = await begin(naming(named));
+        const secret = [{ kind: 'savedSecret', value: 'named-secret' }];
+        expect(await readValues(started)).toEqual(secret);
+        expect(await readValues(started)).toEqual(secret);
+        expect(await db.machineSecretGrant.count({ where: { sessionId: started.sessionId } })).toBe(1);
+
+        // Another start of the same key names nothing, and its proof opens no other Session.
+        const bare = await begin({});
+        expect(await readValues(bare)).toEqual([]);
+        expect((await j.readGrants(bare.signed, started.sessionId)).statusCode).toBe(403);
+        // What the Home signed can't be changed to name another secret.
+        const [head, , tail] = bare.signed.token.split('.');
+        const forged = { ...bare.signed, token: [head, started.signed.token.split('.')[1], tail].join('.') };
+        expect((await j.readGrants(forged, bare.sessionId)).statusCode).not.toBe(200);
+        expect(await db.machineSecretGrant.count({ where: { sessionId: bare.sessionId } })).toBe(0);
+
+        // Taken away between the start and the read: the key, then the computer.
+        const late = await begin(naming(named));
+        await db.accountApiToken.delete({ where: { id: key.tokenId } });
+        expect(await readValues(late)).toEqual([]);
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
+            principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
+        expect((await j.readGrants(started.signed, started.sessionId)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
+it("refuses a start by key at once when a saved secret it names isn't the person's own or has changed", async () => {
+    const j = await createGuestJourney('full');
+    try {
+        const key = await j.createKey();
+        const own = await saveSecret(j.guest.id, 'own-secret');
+        for (const input of [naming(await saveSecret(j.owner.id, 'owner-secret')), naming(own, 2), naming(randomUUID())]) {
+            const refused = await j.start(key.token, input);
+            expect(refused.json(), refused.body).toMatchObject({ execution: { ok: false, errorCode: 'invalid_parameters', error: expect.stringContaining('API_KEY') } });
+        }
+        expect(j.received).toEqual([]);
+    } finally { await j.app.close(); }
+});
+
 it.each(['full', 'restricted'] as const)('lets a %s shared computer put away a Session whose start failed there, and no other one', async accessClass => {
     const j = await createGuestJourney(accessClass);
     try {
@@ -338,7 +413,6 @@ it.each([
     // Only the person's own device can open these. The shared computer would have to look in its owner's settings.
     { name: 'a start with a Preset', input: { profileId: 'my-preset' }, names: 'profileId' },
     { name: 'a start with a Role', input: { roleId: 'my-role' }, names: 'roleId' },
-    { name: 'a start with a saved secret', input: { secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:my-secret', revision: 1 } } } }, names: 'secretReferenceOverlay' },
     { name: 'a start with a connected account', input: { connectedServices: { v: 2, bindingsByServiceId: {
         'happier.agent.codex/openai': { source: 'connected', selection: 'profile', profileId: 'my-account' } } } }, names: 'connectedServices' },
     { name: "a start with the person's own Provider", input: { modelSelection: { v: 1, updatedAt: 1, ref: {

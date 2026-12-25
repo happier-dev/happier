@@ -81,6 +81,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     machineSignInId?: string;
     /** The computer enrolled for one Workflow Run, admitted for a step Session of that Run it just started. */
     enrolledStepIssuer?: boolean;
+    /** The Home itself, for the saved secrets a start by the person's own API key names. */
+    apiTokenStartIssuer?: true;
     /** The issuer's own sign-in; a `pick` is admitted under it. */
     authentication?: SessionAccessAuthentication;
 }>,
@@ -89,7 +91,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const actorAccountId = actor.accountId;
     const issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
-        if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer) && actor.restrictedSpawnPublicationProof)) {
+        if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer) && actor.restrictedSpawnPublicationProof)) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
@@ -130,6 +132,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             if (placement && binding && start && 'authentication' in binding
                 && (binding.authentication.kind === 'account' && actor.presentUserIssuer
                     || actor.enrolledStepIssuer && binding.enrolledWorkflowRunStep !== undefined
+                    // A key taken back since the start hands out nothing more.
+                    || actor.apiTokenStartIssuer && binding.startedByApiTokenId !== undefined && await auth.verifyCurrentApiTokenPrincipal({
+                        accountId: actorAccountId, principalId: actorAccountId, credentialId: binding.startedByApiTokenId }, undefined, tx) !== null
                     || actor.machineSignInId !== undefined && claims.requesterSignInId === actor.machineSignInId
                         // The Home signs this codec for a `terminal` sign-in only on the Machine it was made for.
                         && (readExternalActionBindingAuthority(binding) === 'present_user'

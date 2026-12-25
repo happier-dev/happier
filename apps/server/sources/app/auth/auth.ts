@@ -1630,12 +1630,16 @@ class AuthModule {
             // for it; the key's id stays only to say who started the Session.
             const { principalId: _principalId, credentialId: startedByApiTokenId, grant: _grant, patSurface: _patSurface,
                 ...start } = supplied;
+            const { readSentStartSavedSecretSelectionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const savedSecrets = readSentStartSavedSecretSelectionV1(inputRecord?.secretReferenceOverlay);
             const { tokenEpoch, signInId } = await inTx(async tx => {
                 const { tokenEpoch } = await tx.account.findUniqueOrThrow({ where: { id: supplied.accountId }, select: { tokenEpoch: true } });
                 return { tokenEpoch, signInId: await ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId) };
             });
             return this.issueExternalActionExecutionAuthorization(ExternalActionExecutionAuthorizationBindingV1Schema.parse({
-                ...start, ...browserAdmission, startedByApiTokenId, authentication: { kind: 'terminal', tokenEpoch,
+                ...start, ...browserAdmission, startedByApiTokenId,
+                ...(savedSecrets?.length ? { startSavedSecrets: savedSecrets.map(({ credential: { resourceId, resourceRevision } }) => ({ resourceId, resourceRevision })) } : {}),
+                authentication: { kind: 'terminal', tokenEpoch,
                     ...(principal.authenticationEvidence ? { evidence: principal.authenticationEvidence } : {}) },
             }), bindingAdmission.deploymentReadArtifactIds, signInId);
         }

@@ -4,22 +4,24 @@ import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/ac
 import type { ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { isSessionModelRefSourceBound, SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { readSentStartSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
 import { admitHeadlessAction } from '@/app/api/routes/actions/headlessActionAdmission';
 import { readAutomationActionIndex } from '@/app/automations/automationSharedWorkflowSummaries';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { openStartSavedSecretsInTx } from '@/app/session/secretGrants/apiTokenStartSecrets';
 import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
 
 /** Choices the person's own device turns into an exact start. On somebody else's Machine nobody can open them. */
 const CHOICES_PREPARED_BY_THE_PERSON = ['profileId', 'roleId', 'crewId', 'crewRowId', 'keepRunningAsBot', 'multiProviderPoolId',
     'useOwnAccountForPurpose', 'connectedServicesAuthIntent', 'modelSelectionInput', 'spokenModelName',
 ] as const satisfies readonly (keyof SessionSpawnNewActionAuthoringInputV2)[];
 
-/** What the start would bring along: secrets, accounts or a Provider. Only the person's own device seals these to that Machine so far. */
-function readChoiceToBringAlong(start: ReadonlyMap<string, unknown>): 'secretReferenceOverlay' | 'connectedServices' | 'teamCredentialBindings' | 'modelSelection' | undefined {
-    if (start.get('secretReferenceOverlay') !== undefined) return 'secretReferenceOverlay';
+/** Accounts or a Provider the start would bring along. Only the person's own device seals these to that Machine so far. */
+function readChoiceToBringAlong(start: ReadonlyMap<string, unknown>): 'connectedServices' | 'teamCredentialBindings' | 'modelSelection' | undefined {
     const services = ConnectedServiceBindingsV2Schema.safeParse(start.get('connectedServices'));
     if (services.success && Object.values(services.data.bindingsByServiceId).some(({ source }) => source !== 'native')) return 'connectedServices';
     const teams = SessionTeamCredentialBindingIntentsV1Schema.safeParse(start.get('teamCredentialBindings'));
@@ -63,6 +65,17 @@ export async function readApiTokenGuestStartRefusal(input: Readonly<{
     if (broughtAlong) {
         return { ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
             error: `A start with an API key can’t bring ${broughtAlong} to this Machine yet. Choose it in the Happier app and start there.` };
+    }
+    const secrets = readSentStartSavedSecretSelectionV1(start.get('secretReferenceOverlay'));
+    const unavailable = secrets === null ? 'secretReferenceOverlay' : secrets && await inReadSnapshot(async tx => {
+        for (const { name, credential: { resourceId, resourceRevision } } of secrets) {
+            if (!await openStartSavedSecretsInTx(tx, principal.accountId, [{ resourceId, resourceRevision }])) return name;
+        }
+        return undefined;
+    });
+    if (unavailable) {
+        return { ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
+            error: `The saved secret for ${unavailable} isn’t available. Name one of your own saved secrets with the reference and revision that secrets.shared.list shows.` };
     }
     return readApiTokenGuestRulesRefusal({ principal, actionInput, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, surface: 'api',
         asksFirst: 'Starting a Session must be approved first, and an API key can’t ask for that on a Machine somebody else owns. Start it from the Happier app.' });
