@@ -11,6 +11,19 @@ import {
 } from './index.js';
 
 describe('relayAccess public entrypoint', () => {
+    it('offers a temporary name that sslip.io cannot read as an IPv6 address', () => {
+        const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({ eth0: [
+            { address: '93.184.216.34', family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '', cidr: '93.184.216.34/24' },
+        ] });
+        try {
+            const offer = readCaddyGeneratedAddressOffer();
+            const hostname = offer.status === 'available' ? offer.choices[0]!.hostname : '';
+            expect(hostname).toMatch(/^[a-z0-9]+\.93-184-216-34\.sslip\.io$/u);
+            // sslip.io answers a label of exactly 32 hexadecimal characters with that IPv6 address, which is a stranger's.
+            expect(hostname.split('.')[0]).not.toMatch(/^[a-f0-9]{32}$/u);
+        } finally { interfaces.mockRestore(); }
+    });
+
     it('exposes provider metadata and providers from the root export', () => {
         expect(relayAccessProviderIds).toEqual([
             'localOnly',

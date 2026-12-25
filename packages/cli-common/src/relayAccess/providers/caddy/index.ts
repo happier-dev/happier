@@ -23,7 +23,8 @@ function readCaddyIngressIpv4Candidates(): string[] {
 }
 
 const generatedSuffix = (address: string) => `.${address.replaceAll('.', '-')}.sslip.io`;
-const randomAddressLabel = () => randomUUID().replaceAll('-', '');
+// sslip.io reads a label of exactly 32 hexadecimal characters as an IPv6 address and answers with it as well.
+const randomAddressLabel = () => randomUUID().replaceAll('-', '').slice(0, 16);
 
 export function readCaddyGeneratedAddressOffer() {
     const candidates = readCaddyIngressIpv4Candidates();
