@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { accountSettingsParse, FeaturesResponseSchema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -26,9 +26,10 @@ const { spawnProcess } = vi.hoisted(() => ({
   }),
 }));
 // Capture the native process boundary while exercising real catalog/env/ACP logic.
-vi.mock('cross-spawn', async importOriginal => ({
-  ...await importOriginal<typeof import('cross-spawn')>(), default: spawnProcess,
+vi.mock('node:child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(), spawn: spawnProcess,
 }));
+const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
 
 const credentials = { token: 'configured-catalog-consumers', encryption: null } as const;
 const backendTarget = { kind: 'configuredAcpBackend', backendId: 'review-bot' } as const;

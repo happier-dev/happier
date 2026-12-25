@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 
 import { createFiniteUploadSender, createTransferManifestHash, startFiniteTransfer, TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createDirectPeerTransferApp } from './directPeerTransport';
@@ -435,9 +436,11 @@ describe('direct transfer import endpoints', () => {
         },
       });
       expect(open.statusCode).toBe(200);
-      const transferRoots = await readdir(join(tempDir, 'happier', 'file-transfers'));
+      // Each staging folder has an owner file beside it.
+      const transferRoots = (await readdir(getHappierTempRoot(tempDir), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name);
       expect(transferRoots).toHaveLength(1);
-      const transferTempRoot = join(tempDir, 'happier', 'file-transfers', transferRoots[0] ?? '');
+      const transferTempRoot = join(getHappierTempRoot(tempDir), transferRoots[0] ?? '');
       await expect(access(transferTempRoot)).resolves.toBeUndefined();
 
       await app.close();

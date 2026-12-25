@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -579,9 +580,11 @@ describe('createDirectTransferServerLifecycle', () => {
         sizeBytes: 4,
         overwrite: true,
       });
-      const transferRoots = await readdir(join(workingDirectory, 'happier', 'file-transfers'));
+      // Each staging folder has an owner file beside it.
+      const transferRoots = (await readdir(getHappierTempRoot(workingDirectory), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name);
       expect(transferRoots).toHaveLength(1);
-      transferTempRoot = join(workingDirectory, 'happier', 'file-transfers', transferRoots[0] ?? '');
+      transferTempRoot = join(getHappierTempRoot(workingDirectory), transferRoots[0] ?? '');
       const firstStagedUploadPath = join(transferTempRoot, `${first.uploadId}.upload`);
 
       expect(first.expiresAt).toBe(2_000);

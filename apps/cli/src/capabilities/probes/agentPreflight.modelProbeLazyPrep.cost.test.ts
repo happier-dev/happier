@@ -1,3 +1,4 @@
+import { createPreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -913,7 +914,7 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
                 }),
             };
 
-            const invokeWithProfileSecret = (input: Readonly<{ signal?: AbortSignal; currentOnly?: boolean }>) =>
+            const invokeWithProfileSecret = (input: Readonly<{ signal?: AbortSignal; currentOnly?: boolean; cleanupScope?: ReturnType<typeof createPreflightCatalogCleanupScope> }>) =>
                 runWithServerHttpBaseUrl(PREFLIGHT_SERVER_URL, () => invokeCliPreflightMethod(
                     agentId,
                     'probeModels',
@@ -949,6 +950,7 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
                         // The computer's own person: anybody else needs a vault sign-in of their own.
                         machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', role: 'manage' },
                         ...(input.signal ? { signal: input.signal } : {}),
+                        ...(input.cleanupScope ? { cleanupScope: input.cleanupScope } : {}),
                     },
                 ));
 
@@ -956,12 +958,18 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
             const c1 = new AbortController();
             const c2 = new AbortController();
             const p1 = invokeWithProfileSecret({ signal: c1.signal });
-            const p2 = invokeWithProfileSecret({ signal: c2.signal });
+            // A caller registers its cleanup as soon as it has joined the shared read.
+            const caller2Joined = Promise.withResolvers<void>();
+            const ownCleanup = createPreflightCatalogCleanupScope();
+            const caller2Cleanup = { ...ownCleanup,
+                retain: (cleanup: () => Promise<void>) => { caller2Joined.resolve(); return ownCleanup.retain(cleanup); } };
+            const p2 = invokeWithProfileSecret({ signal: c2.signal, cleanupScope: caller2Cleanup });
             const survivingReadSignal = await Promise.race([
                 secretReadStarted.promise,
                 p1.then(result => { throw new Error(`p1 settled before secret read started: ${JSON.stringify(result)}`); }),
             ]);
 
+            await caller2Joined.promise;
             c1.abort(new Error('profile-caller-1-cancelled'));
             await expect(p1).rejects.toThrow('profile-caller-1-cancelled');
             // Shared profile secret read MUST NOT be aborted by Caller 1 leaving while Caller 2 is still alive.

@@ -1,3 +1,4 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -207,6 +208,8 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   await writeStoredCredentialsForServerId(configuration.activeServerId, { token, encryption: null });
   const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
   if (!credentials) throw new Error('Missing stored snapshot Account credentials');
+  // The computer is registered at its Home, so a comment names the computer it was written on.
+  await updateMachineRegistration(() => ({ machineId: 'snapshot-machine' }));
   const installation = readOrCreateInstallationIdentitySync();
   // The daemon marks each runner it starts; a Review reads its comparison as that marker's Account.
   await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: sessionId,
@@ -312,7 +315,9 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   });
   const trackedSessions = new Map([[legacyPidSessionTrackingKey(launcherPid), tracked]]);
   setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
-    settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+    // Agents edit comments without asking; this person chose to be asked.
+    settings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
+      'reviews.comments.edit': { approvalRequiredSurfaces: ['agent', 'mcp'] } } } }), rawSettings: {}, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: fixture.providerCatalog } });
   // Supply the prepared Account policy through registration's existing port.
   // Role preparation stays real: the canonical loader consumes empty HTTP rows.
@@ -646,7 +651,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null, maxTurns: null } }), isExecutionRunsEnabled: () => true });
       const executor = createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"subagents.delegate.start": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "session.list": Object.keys(ActionSurfaceSchema.shape), "reviews.comments.edit": Object.keys(ActionSurfaceSchema.shape), "reviews.comments.create": Object.keys(ActionSurfaceSchema.shape), "review.walkthrough": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...runActionDeps,
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"subagents.delegate.start": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "session.list": Object.keys(ActionSurfaceSchema.shape), "reviews.comments.create": Object.keys(ActionSurfaceSchema.shape), "review.walkthrough": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...runActionDeps,
 
         executionRunStart: async (targetSessionId, request) => {
           expect(targetSessionId).toBe(sessionId);

@@ -573,6 +573,8 @@ describe('exact target worker status Action', () => {
       run: async () => { launched = true; return { kind: 'no_launch', result: { ok: true, result: null } }; } });
     await queued;
     await admission.notifyChanged();
+    // That notification can hand its pass to the next one; the load answers once the queue has settled.
+    await admission.load();
     // A current-memory recovery must not turn this read-only Action into the
     // queue's execution-notification owner.
     memory = { totalBytes: 100, availableBytes: 100 };

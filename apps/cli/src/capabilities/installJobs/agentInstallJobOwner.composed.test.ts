@@ -15,7 +15,6 @@ import type { AgentInstallJobUpdate } from '@happier-dev/protocol/daemon/agent-i
 import { PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { projectAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { PLUGIN_MANIFEST as devinManifest } from '@happier-dev/plugins-devin/manifest';
-import { PLUGIN_MANIFEST as kiroManifest } from '@happier-dev/plugins-kiro/manifest';
 import cliTestConfig from '../../../vitest.config';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import type { ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
@@ -141,6 +140,13 @@ function registryWith(runtimeSpec: AgentCliRuntimeDescriptor) {
   // descriptor owner as an installed plugin. No installer or job logic is mocked.
   return { agents: [{ id: runtimeSpec.id, runtimeSpec, pluginId: 'fixture.plugin' }], managedDependencies: [] };
 }
+
+/** An Agent a plugin declares with its own ACP command. */
+const acpAgentDeclaration = {
+  id: 'fixture-acp', title: 'Fixture ACP', primary: 'sessions',
+  runtime: { kind: 'acp', transport: { kind: 'stdio' }, definition: { mcp: { policy: 'pass_through' } } },
+  capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+} as const;
 
 test('admits the documented lowercase Oh My Pi name using its canonical runtime identity', async () => {
   const spec: AgentCliRuntimeDescriptor = { id: 'ohMyPi', title: 'Oh My Pi', binaryName: 'omp',
@@ -673,8 +679,7 @@ test.skipIf(process.platform === 'win32').each(['local', 'qualified', 'cross-plu
         }],
       },
     } satisfies ResolvedInstallableContribution;
-    const declaration = PluginManifestV2Schema.parse(kiroManifest).contributes.agents.find((agent) => agent.id === 'kiro');
-    if (!declaration || !('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Missing canonical ACP declaration fixture');
+    const declaration = acpAgentDeclaration;
     const rich = { provenance: 'external' as const, definition: declaration };
     owner = createAgentInstallJobOwner({
       readRegistry: () => ({
@@ -716,8 +721,7 @@ test('a declared unsupported dependency fails before the agent CLI acquires anyt
     manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
   };
   const releaseBoundary = vi.fn(async () => { throw new Error('No acquisition was authorized'); });
-  const declaration = PluginManifestV2Schema.parse(kiroManifest).contributes.agents.find((agent) => agent.id === 'kiro');
-  if (!declaration || !('runtime' in declaration) || declaration.runtime.kind !== 'acp') throw new Error('Missing canonical ACP declaration fixture');
+  const declaration = acpAgentDeclaration;
   owner = createAgentInstallJobOwner({
     readRegistry: () => ({
       agents: [{ ...registryWith(spec).agents[0], richDefinition: { provenance: 'external', definition: PluginAgentContributionV2Schema.parse({

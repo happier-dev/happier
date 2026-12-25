@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { Server } from 'socket.io';
@@ -59,10 +60,13 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
     accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 0,
     value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })),
   } });
-  const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+  const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   accountRoutes(server);
   artifactsRoutes(server);
+  // A saved plain http Home names itself before it receives a signed request.
+  server.get('/v1/features', async () => ({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES,
+    serverIdentity: { serverIdentityId: 'srv_seam' } } }));
   const sockets = new Server(server.server, { path: '/v1/updates' });
   sockets.use((socket, next) => {
     void (async () => {
@@ -92,7 +96,7 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
   reloadConfiguration();
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
     loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-  const machineClient = new ApiMachineClient(await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' }), { id: 'machine', encryptionMode: 'plain',
+  const machineClient = new ApiMachineClient(await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), { id: 'machine', encryptionMode: 'plain',
     metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
   const snapshot = getActiveAccountSettingsSnapshot();
   if (!snapshot) throw new Error('Requester snapshot missing');
@@ -150,7 +154,7 @@ it('scans, reads, adopts and installs through registered Actions and transfers w
       expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionId);
     }
     const reply = await manager.invokeLocal('skills.machine.install', { skillId: 'happier:happier', machineId: 'machine', agents: ['codex'] }, context);
-    expect(reply).toHaveProperty('receipts');
+    expect(reply, JSON.stringify(reply)).toHaveProperty('receipts');
     const installed = SkillMachineInstallResultV1Schema.parse(reply);
     expect(installed.receipts).toHaveLength(1);
     const path = installed.receipts[0]!.path;
