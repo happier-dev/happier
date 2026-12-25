@@ -26,6 +26,7 @@ import { buildAuthSafeStackStartSpec } from './buildAuthSafeStackStartSpec.mjs';
 import {
   resolveCliRuntimeLaunchProvenance,
 } from '../../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
+import { resolveStackRuntimeLaunchContext } from '../../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 
 function appendCauseText(baseMessage, cause) {
   const msg = String(baseMessage ?? '').trim();
