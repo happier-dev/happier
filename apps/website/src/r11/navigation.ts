@@ -160,7 +160,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'secrets', href: '/features/secrets', icon: 'key', label: 'Credentials and secrets', hint: 'Services, pools & sealed secrets' },
             { slug: 'plugins', href: '/features/plugins', icon: 'cube', label: 'Plugins, MCP & Code Mode', hint: 'MCP servers, skills & Code Mode' },
             { slug: 'extensibility', href: '/features/extensibility', icon: 'apps', label: 'Extensibility & Plugin SDK', hint: 'Build agents, UI and plugins' },
-            { slug: 'connect-your-assistant', href: '/features/connect-your-assistant', icon: 'agent', label: 'Connect your assistant', hint: 'ChatGPT, Claude or any MCP app' },
+            { slug: 'connect-your-assistant', href: '/features/connect-your-assistant', icon: 'plug', label: 'Connect your assistant', hint: 'ChatGPT, Claude or any MCP app' },
             { slug: 'cli-sdk', href: '/features/cli-sdk', icon: 'terminal', label: 'CLI, API & SDK', hint: 'Drive Happier from scripts' },
         ],
     },
