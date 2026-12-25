@@ -31,6 +31,8 @@ async function createSourceGeneratorFixture() {
       copy('apps/stack/bin');
       copy('apps/stack/scripts');
       copy('apps/cli/scripts');
+      copy('apps/ui/scripts');
+      copy('apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs');
       copy('apps/cli/src');
       copy('apps/cli/tsconfig.json');
       copy('apps/cli/tsconfig.runtime.json');
@@ -39,6 +41,7 @@ async function createSourceGeneratorFixture() {
         copy(`packages/${name}/src`);
       }
       copy('packages/brand/planet.mjs');
+      copy('packages/protocol/scripts/generate-embedded-feature-policies.mjs');
       // Development JS helpers are authored package files, not compiled output.
       cpSync(join(sourceRoot, 'packages/cli-common'), join(repoRoot, 'packages/cli-common'), {
         recursive: true, filter: (path) => !/(?:^|\/)(?:dist|node_modules)(?:\/|$)/u.test(path),
