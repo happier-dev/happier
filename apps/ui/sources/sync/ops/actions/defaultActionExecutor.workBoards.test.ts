@@ -23,6 +23,7 @@ import { createWorkBoardUiActionPort } from '@/components/boards/model/workBoard
 import { projectBoardMembership } from '@/components/boards/model/boardMembership';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 // Only HTTP, credentials and native UI modules are replaced; domain and encryption owners run.
@@ -53,6 +54,7 @@ describe('Board Actions through captured Home Artifacts', () => {
             const method = init?.method ?? 'GET';
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
             requests.push(`${method} ${url.pathname}`);
+            if (url.pathname.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { unrelated: 'x'.repeat(600_000) } }, version: 1 });

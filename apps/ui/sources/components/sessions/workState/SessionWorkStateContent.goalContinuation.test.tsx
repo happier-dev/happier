@@ -6,7 +6,7 @@ import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
 import { storage } from '@/sync/domains/state/storageStore';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -192,9 +192,10 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
     afterEach(() => { act(() => { for (const tree of renderedTrees.splice(0)) tree.unmount(); }); });
     beforeEach(async () => {
         const { getServerProfileById, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        await upsertAndActivateServer({ serverUrl: 'https://goal-home.test', scope: 'tab' });
         const profile = getServerProfileById(getActiveServerSnapshot().serverId);
         if (!profile) throw new Error('Expected the selected Home profile');
-        portableHome = profile.serverIdentityId ?? 'goal-home';
+        portableHome = profile.serverIdentityId ?? 'srv_goal_home';
         await setServerProfileIdentityForUrl(profile.serverUrl, portableHome);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         storage.setState({ profileScope: { serverId: getActiveServerSnapshot().serverId, accountId: `goal-reader-${++accountNumber}` },
