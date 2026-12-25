@@ -689,7 +689,11 @@ describe('useWorkflowRunNowController', () => {
       return { body: { runs: request?.machineId === 'machine-1' ? runs : [], acceptedEnvelopesByRunId: { [busy.id]: null }, keyCensusByRunId: {} } };
     } });
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
-    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
+    // A computer made without a setup is listed as the row itself.
+    const { preset: _preset, ...other } = { ...made[0]!.row, id: 'made-by-hand', enrolledMachineId: 'machine-9',
+      launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'By hand', choices: {} },
+      resource: { contributionRef: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, value: { id: 'by-hand' } } };
+    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [other, made[0]!.answer().body] } }) });
     list([busy]);
     await press(setup, 'starts');
     expect(hook.getCurrent().refusal).toMatchObject({ message: 'workflows.destination.now.presetBusy',

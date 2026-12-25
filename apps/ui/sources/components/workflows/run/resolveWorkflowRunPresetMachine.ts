@@ -1,5 +1,5 @@
 import { bindManagedRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
-import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -117,7 +117,7 @@ async function refuseFullPreset({ homeId, lifetime }: RunComputerPlace, presetId
     const listed = await createFrontDoorActionExecute()('machines.managed.list', { homeId },
         { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
     const read = listed.ok ? ManagedMachineActionOutputSchemasV1['machines.managed.list'].safeParse(listed.result) : null;
-    const machines = (read?.data?.machines ?? []).map(({ machine }) => machine).filter(machine => machine.preset?.id === presetId && machine.archivedAt === undefined);
+    const machines = (read?.data?.machines ?? []).map(unwrapManagedMachineReadV1).filter(machine => machine.preset?.id === presetId && machine.archivedAt === undefined);
     if (machines.some(machine => machine.homeCreation?.pending && !machine.enrolledMachineId)) refuse('computer_still_being_made');
     const busy = (run?: WorkflowPresetBusyDetails['run']): never => refuse('preset_limit_reached', { serverId: scope.serverId, ...(run ? { run } : {}) } satisfies WorkflowPresetBusyDetails);
     for (const { homeCreation, enrolledMachineId } of machines) {
@@ -127,7 +127,8 @@ async function refuseFullPreset({ homeId, lifetime }: RunComputerPlace, presetId
         // Why this press is refused is already known, so a list that can't be read only leaves the name out.
         const page = await listWorkflowRuns({ filter: buildWorkflowRunListFilter(`machine:${enrolledMachineId}`), limit: 1, accountLifetime: lifetime }).catch(() => null);
         const run = page?.runs[0];
-        if (run) busy({ id: run.id, title: page.metadataByRunId[run.id]?.title ?? t('workflows.run.untitled'), exists: true });
+        const metadata = run && page.metadataByRunId[run.id];
+        if (run) busy({ id: run.id, title: metadata?.kind === 'available' ? metadata.value.title : t('workflows.run.untitled'), exists: true });
     }
     return busy();
 }
