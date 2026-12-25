@@ -46,6 +46,7 @@ import { configuration } from '@/configuration';
 import { updateSettings } from '@/persistence';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/rpc/socket';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { tmpdir } from 'node:os';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -136,7 +137,7 @@ function plainSessionAdmission(token: string) {
 }
 
 /** Bob's plain Session as Home returns it; its owner metadata carries the approval profile. */
-function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
+function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string; path?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
   const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: plainSessionAdmission(token).credentials, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { ...createTestMetadata({ machineId, permissionMode: 'default' }), ...owner }, agentState: null });
   return { ...createSessionRecordFixture({ id: 'bob-session', share: null }), encryptionMode: 'plain',
@@ -2210,6 +2211,7 @@ describe('daemon Session Account authority', () => {
       resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
       allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    if (!machine.launch) throw new Error('Expected the authored launch');
     const input = ManagedMachineActionInputSchemasV1[actionId].parse(actionId === 'machines.provisioners.check'
       ? { homeId, controller, contribution: machine.launch.provider }
       : actionId === 'machines.managed.acquire' ? { enrollmentIdentity: { kind: 'existingUser', role: 'personal' }, selection: { kind: 'one-off', homeId, controller,
@@ -2529,7 +2531,8 @@ describe('daemon Session Account authority', () => {
         ...createCliActionDeps({ token: automationToken, credentials: { token: automationToken, encryption: null },
           serverId: 'bob-profile', serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
         notificationsNotifyMe: async (_input, context) => {
-          deliveredOrigins = [context.sessionActionOrigin?.sourceTurnId,
+          deliveredOrigins = ['sessionActionOrigin' in context
+              ? SessionActionRpcOriginV1Schema.parse(context.sessionActionOrigin).sourceTurnId : undefined,
             context.externalActionExecutionAuthorization?.binding.sessionActionOrigin?.sourceTurnId];
           const headers = await context.externalActionExecutionAuthorization?.requesterHttpProjection?.createRequestHeaders({
             effectActionId: operation.actionId, method: 'POST', path: '/v1/projects/account-rows/list', body: {},

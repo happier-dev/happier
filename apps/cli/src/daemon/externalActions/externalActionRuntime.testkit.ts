@@ -12,6 +12,8 @@ import { createTargetActionHostBindingResolver, createTargetActionHostPolicyReso
 import { buildTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
 import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import type { PluginActionsServiceSeed } from '@/plugins/runtime/invocation/services/actions';
 import { unexpectedProjectNativeAdapterResolution } from '@/plugins/testkit/unexpectedProjectNativeAdapterResolution';
@@ -215,11 +217,20 @@ export function createExternalActionRuntime(
     },
   });
 
+  const projectManagedServices = createManagedServicesOwner({
+    processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+    // These Actions start no managed service: its dependencies are the process boundary.
+    dependencies: () => { throw new Error('Unexpected managed dependency in the external Action fixture'); },
+    resolveScope: managedScope => managedScope,
+  });
   const runtime = {
     ...(actionOptions.executionTarget === 'account'
       ? { executionRealm: 'account' as const } : {}),
     claimReleaseLessDeclarations: async () => undefined,
+    startConfiguredActivation: async () => undefined,
+    projectManagedServices,
     contributes,
+    declarationContributes: contributes,
     generation: 1,
     targetActionInvocations,
     readPluginOccurrenceId: (currentPluginId: string) => currentPluginId === pluginId ? fixtureOccurrenceId : null,
@@ -251,7 +262,7 @@ export function createExternalActionRuntime(
     retireConsumers: () => {},
     retainPluginActivationComponent: () => null,
     retainPreparedActivationRegistryComponents: () => [],
-    dispose: async () => {},
+    dispose: async () => { await projectManagedServices.dispose(); },
   } satisfies ResolvedExecutablePluginRuntimeRegistry;
   return Object.assign(runtime, {
     manifest: plugin.manifest,

@@ -1,3 +1,4 @@
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentContribution } from '@happier-dev/plugin-sdk/agents';
 import type { AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -40,7 +41,7 @@ export function createAcpSessionRuntimeContextFixture(params: Readonly<{
   });
   const owners = createNativeAgentSessionHostServiceOwners({
     identity: { ...identity, occurrenceId }, runtimeRegistry: null,
-    agent: projectManifestAgentContribution({ definition: params.agent, pluginId: params.pluginId,
+    agent: projectManifestAgentContribution({ definition: PluginAgentContributionV2Schema.parse(params.agent), pluginId: params.pluginId,
       provenance: 'external', source: { kind: 'path' } }),
     backend: { id: params.agent.id, agentId: params.agent.id, provenance: 'external', source: { kind: 'path' },
       definition: { kindVersion: 1, id: params.agent.id, agentId: params.agent.id } },

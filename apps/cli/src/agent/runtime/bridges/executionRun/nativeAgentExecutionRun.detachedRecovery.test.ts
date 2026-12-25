@@ -899,11 +899,11 @@ it('publishes admitted detached Run Action discovery without granting hands-off 
         // Project native preparation; a sibling generic launch is not admitted.
         await expect(authorizePluginExecLaunchForHost(exec, {
             executable: { kind: 'systemTool', id: 'fixture.agent' }, cwd: repository.rootPath,
-        }, { signal: lifetime.signal, nativeLaunch: bound.context.executionRun.services.nativeLaunch }))
+        }, { signal: lifetime.signal, nativeLaunch: bound.context.executionRun.services.nativeLaunch, agentIsolation: null }))
             .rejects.toMatchObject({ code: 'plugin_exec_native_launch_unavailable' });
         await expect(authorizePluginExecLaunchForHost(exec, {
             executable: { kind: 'systemTool', id: 'fixture.agent' }, cwd: repository.rootPath,
-        }, { signal: lifetime.signal })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+        }, { signal: lifetime.signal, agentIsolation: null })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         directPlacementWithdrawn = false;
         // Runner/daemon RPC does not transfer endpoint custody. This optional
         // projection adds no RPC admission; native admission still owns refusal.

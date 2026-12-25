@@ -50,7 +50,8 @@ import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendAp
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey, type StoredCredentials } from '@/persistence';
 
-type SessionBirth = { tag: string; dataEncryptionKey: string; sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+type SessionBirth = { tag: string; dataEncryptionKey: string; sharedMetadata: { ciphertext: string };
+  ownerMetadata: Parameters<typeof createSessionRecordFixture>[0]['ownerMetadata'] };
 
 async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const app = fastify();

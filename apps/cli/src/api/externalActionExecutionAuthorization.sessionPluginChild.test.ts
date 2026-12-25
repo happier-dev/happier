@@ -1,8 +1,9 @@
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { deliverAdmittedExternalActionRoot } from './externalActionExecutionAuthorization';
 
@@ -11,9 +12,9 @@ const target = { kind: 'machine' as const, machineId: 'owner-machine' };
 const clientActionBinding = { pluginId: 'com.acme.design', pluginVersion: '1.2.3', contributionLocalId: 'read',
   occurrenceId: 'requester-account', sourceCustody: { kind: 'account_release' as const, pluginId: 'com.acme.design', version: '1.2.3',
     archiveDigestSha256: `sha256:${'a'.repeat(64)}` } };
-const envelope = { v: 1 as const, requestId: 'session-child', target,
+const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'session-child', target,
   input: { action: { pluginId: 'com.acme.design', localId: 'repo-read' }, input: { path: 'work.json' } },
-  pluginInvocation: { kind: 'clientPluginAction' as const, clientActionBinding } };
+  pluginInvocation: { kind: 'clientPluginAction', clientActionBinding } });
 const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
   sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'session-child' };
 // The requester's Session child on the owner's Machine, as Home signs it.
@@ -54,10 +55,15 @@ describe('deliverAdmittedExternalActionRoot for a Session plugin child', () => {
     const deliver = (seal?: boolean) => deliverAdmittedExternalActionRoot({ envelope, credentials, serverHttpBaseUrl: origin,
       isCurrent: async () => true,
       authorization: seal === undefined ? authorization : { ...authorization, requesterAccountProjection: {
+        accountId: 'requester', serverId: 'home', accountEncryptionMode: 'plain',
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }),
+        isCurrent: async () => true, readArtifact: async () => null,
         sealRequesterAccountContext: async (input) => {
           sealed.push(input.installationPublicKey);
+          const { binding } = input.authorization;
+          if (!('installationId' in binding) || !binding.installationId) throw new Error('Expected an installation-bound root');
           return { ...input.authorization, requesterAccountContext: { kind: 'installation_sealed_v1',
-            installationId: input.authorization.binding.installationId, ciphertext: 'sealed' } };
+            installationId: binding.installationId, ciphertext: 'sealed' } };
         },
       } } });
 
