@@ -397,13 +397,14 @@ export function TriageSourceWrites({
     </Row>
   );
 
+  const entry = children?.({ held, settle, controls });
+  if (!entry && !(renderControls && controls) && feedback === undefined) return null;
   return (
-    <>
-      {children?.({ held, settle, controls })}
+    <Stack gap="small">
+      {entry}
       {renderControls ? controls : null}
-      {notice}
-      {transportFailure === undefined ? null : <TriageSourceReadFailureDetails failures={[transportFailure]} />}
-    </>
+      {feedback}
+    </Stack>
   );
 }
 
