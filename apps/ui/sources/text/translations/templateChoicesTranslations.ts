@@ -13,7 +13,7 @@ export const templateChoicesTranslations: Record<'en' | 'ca' | 'de' | 'es' | 'fr
         connectBody: ({ names }: { names: string }) => `L’app que triïs rep ${names} en el proper desplegament.`, replaceTitle: 'Substitueix valors existents',
         replaceBody: 'Selecciona cada variable existent que vols substituir amb aquesta plantilla.',
         source: 'Font de la plantilla', sourceMapping: 'Mapatge de la plantilla', checkMapping: 'Comprova el mapatge' },
-    de: { generate: 'Generieren', savedSelected: 'Gespeichertes Geheimnis gewählt', volumes: 'Volumes', volumeName: 'Volume-Name',
+    de: { generate: 'Generieren', savedSelected: 'Gespeichertes Secret gewählt', volumes: 'Volumes', volumeName: 'Volume-Name',
         connect: 'App verbinden', connectNone: 'Keine', connectApp: 'App',
         connectBody: ({ names }: { names: string }) => `Die gewählte App erhält ${names} beim nächsten Deploy.`, replaceTitle: 'Vorhandene Werte ersetzen',
         replaceBody: 'Wähle jede vorhandene Variable, die diese Vorlage ersetzen soll.',

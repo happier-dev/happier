@@ -348,8 +348,8 @@ export function buildWorktreeNameStep(params: Readonly<{
             },
         ],
         footerHints: [
-            { id: 'enter', label: '↵', description: t('newSession.worktree.nameStep.hints.create') },
-            { id: 'esc', label: 'Esc', description: t('newSession.worktree.nameStep.hints.back') },
+            { id: 'enter', label: '↵', description: t('common.create') },
+            { id: 'esc', label: 'Esc', description: t('common.back') },
         ],
     };
 }
@@ -408,9 +408,9 @@ export function buildWorktreeReuseOrCreateStep(params: Readonly<{
             },
         ],
         footerHints: [
-            { id: 'navigate', label: '↑↓', description: t('newSession.worktree.hints.navigate') },
-            { id: 'enter', label: '↵', description: t('newSession.worktree.hints.select') },
-            { id: 'esc', label: 'Esc', description: t('newSession.worktree.nameStep.hints.back') },
+            { id: 'navigate', label: '↑↓', description: t('commandPalette.hints.move') },
+            { id: 'enter', label: '↵', description: t('agentInput.model.keyHintChoose') },
+            { id: 'esc', label: 'Esc', description: t('common.back') },
         ],
     };
 }
@@ -662,9 +662,9 @@ function buildCreateWorktreeStep(params: WorktreeCreationBuilderParams): Selecti
         inputPlaceholder: t('newSession.worktree.searchBranchPlaceholder'),
         sections,
         footerHints: [
-            { id: 'navigate', label: '↑↓', description: t('newSession.worktree.hints.navigate') },
-            { id: 'enter', label: '↵', description: t('newSession.worktree.hints.select') },
-            { id: 'esc', label: 'Esc', description: t('newSession.worktree.hints.back') },
+            { id: 'navigate', label: '↑↓', description: t('commandPalette.hints.move') },
+            { id: 'enter', label: '↵', description: t('agentInput.model.keyHintChoose') },
+            { id: 'esc', label: 'Esc', description: t('common.back') },
         ],
     };
 }
@@ -777,8 +777,8 @@ export function buildWorktreeSelectionListSteps(params: WorktreeSelectionListBui
         inputPlaceholder: t('newSession.worktree.searchPlaceholder'),
         sections,
         footerHints: [
-            { id: 'navigate', label: '↑↓', description: t('newSession.worktree.hints.navigate') },
-            { id: 'enter', label: '↵', description: t('newSession.worktree.hints.select') },
+            { id: 'navigate', label: '↑↓', description: t('commandPalette.hints.move') },
+            { id: 'enter', label: '↵', description: t('agentInput.model.keyHintChoose') },
         ],
     };
 }

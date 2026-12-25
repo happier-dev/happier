@@ -23,7 +23,7 @@ describe('resolveApprovalRequestTitle', () => {
             const actionArgs = { purpose: 'Build service access', delivery: { kind: 'session_commands', variable: 'BUILD_TOKEN' } };
             const storedTitle = buildApprovalPreviewSummary(spec, actionArgs);
             const result = resolveApprovalRequestTitle({ actionId: spec.id, actionArgs, storedTitle });
-            expect(result).toMatchObject({ title: 'Geheimnis anfordern', actionTitle: null });
+            expect(result).toMatchObject({ title: 'Secret anfordern', actionTitle: null });
         } finally {
             setPreferredLanguageFromSettings(language);
         }

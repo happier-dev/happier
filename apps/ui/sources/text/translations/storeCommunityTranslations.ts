@@ -697,7 +697,7 @@ const de: StoreCommunityTranslation = {
     subtitle: 'Geht an die Store-Moderation. Wer gemeldet hat, erfährt die Person nicht.',
     kinds: {
       abuse: { title: 'Spam oder Missbrauch', description: 'Irreführend, zur Werbung für etwas anderes veröffentlicht oder belästigend.' },
-      malware: { title: 'Schädlich oder unsicher', description: 'Malware, Schritte, die Geheimnisse stehlen, oder etwas Unsicheres.' },
+      malware: { title: 'Schädlich oder unsicher', description: 'Malware, Schritte, die Secrets stehlen, oder etwas Unsicheres.' },
       impersonation: { title: 'Identitätsmissbrauch', description: 'Gibt sich als andere Person, anderes Team oder Projekt aus.' },
       copyright_dmca: { title: 'Urheberrecht', description: 'Es kopiert dein Werk ohne Erlaubnis.' },
     },

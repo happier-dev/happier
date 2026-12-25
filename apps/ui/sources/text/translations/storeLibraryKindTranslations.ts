@@ -54,7 +54,7 @@ export const storeLibraryKindTranslations = {
         prompt: { title: 'Prompts', word: 'Prompt', description: 'Geschriebene Anweisungen zum Kopieren, Ändern und Wiederverwenden.', search: 'Prompts suchen' },
         promptBundle: { title: 'Prompt-Pakete', word: 'Prompt-Paket', description: 'Prompts, die zusammengehören.', search: 'Prompt-Pakete suchen' },
         role: { title: 'Rollen', word: 'Rolle', description: 'Was ein Agent gut kann und wie er arbeitet, bereit für eine Sitzung oder einen Workflow.', search: 'Rollen suchen' },
-        launchProfile: { title: 'Voreinstellungen', word: 'Voreinstellung', description: 'Gespeicherte Arten, eine Sitzung zu starten. Sie enthalten nie Geheimnisse anderer.', search: 'Voreinstellungen suchen' },
+        launchProfile: { title: 'Voreinstellungen', word: 'Voreinstellung', description: 'Gespeicherte Arten, eine Sitzung zu starten. Sie enthalten nie Secrets anderer.', search: 'Voreinstellungen suchen' },
         approvalProfile: { title: 'Freigabeprofile', word: 'Freigabeprofil', description: 'Regeln, was Agenten ohne Nachfrage dürfen. Du prüfst sie, bevor du sie nutzt.', search: 'Freigabeprofile suchen' },
         board: { title: 'Boards', word: 'Board', description: 'Fertige Layouts, um Aufgaben und Läufe im Blick zu behalten.', search: 'Boards suchen' },
         widget: { title: 'Widgets', word: 'Widget', description: 'Kleine Ansichten für deine Boards und Dashboards.', search: 'Widgets suchen' },

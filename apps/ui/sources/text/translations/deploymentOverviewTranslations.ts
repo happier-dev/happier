@@ -508,7 +508,7 @@ export const deploymentOverviewTranslations = {
     openOnMachine: ({ machine }) => `Auf ${machine} öffnen`,
     openOnMachineDetail: "Logs, Zustand und Steuerung",
     catalogUpdateTitle: "Eine neuere Version dieser App ist verfügbar",
-    catalogUpdateBody: "Prüfe die Änderungen; deine Anpassungen und Geheimnisreferenzen bleiben erhalten. Speichere das Update und deploye, wenn du bereit bist.",
+    catalogUpdateBody: "Prüfe die Änderungen; deine Anpassungen und Secret-Referenzen bleiben erhalten. Speichere das Update und deploye, wenn du bereit bist.",
     redeployImage: "Erneut bereitstellen",
     redeployImageHint: "Verwendet die aktuelle Definition und löst die Image-Tags erneut auf.",
     catalogImageBody: "Eine neue Bereitstellung kann ein neueres Image verwenden. Beim erneuten Bereitstellen dieser Version bleibt dieser Digest erhalten.",

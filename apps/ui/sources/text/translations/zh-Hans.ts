@@ -9227,8 +9227,6 @@ export const zhHans: TranslationStructure = {
       favoriteAdd: "添加到收藏",
       favoriteRemove: "从收藏中移除",
       hints: {
-        navigate: "导航",
-        commit: "确认路径",
         autocomplete: "自动补全",
         walkUp: "上一级",
       },
@@ -9292,21 +9290,12 @@ export const zhHans: TranslationStructure = {
         useSuggested: ({ name }: { name: string }) => `使用建议的名称：${name}`,
         createNamed: ({ name }: { name: string }) => `创建 worktree：${name}`,
         customHint: "或在上方输入名称以自定义 worktree",
-        hints: {
-          create: "创建",
-          back: "返回",
-        },
       },
       reuseOrCreate: {
         title: "分支已有 worktree",
         useExisting: "使用现有 worktree",
         createNew: "从此分支创建新 worktree",
         createNewSubtitle: "分叉为一个命名的新 worktree",
-      },
-      hints: {
-        navigate: "导航",
-        select: "选择",
-        back: "返回",
       },
     },
     resume: {

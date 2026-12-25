@@ -6,7 +6,7 @@
   "plugins.telemetry.capture.inDatabase": "Datenbank",
   "plugins.telemetry.capture.inDatabaseShare": "{share} in der Datenbank",
   "plugins.telemetry.capture.llmCalls": "LLM-Aufrufe",
-  "plugins.telemetry.capture.logMaskingIncomplete": "Logtexte können Geheimnisse enthalten.",
+  "plugins.telemetry.capture.logMaskingIncomplete": "Logtexte können Secrets enthalten.",
   "plugins.telemetry.capture.mean": "Durchschnitt",
   "plugins.telemetry.capture.model": "Modell",
   "plugins.telemetry.capture.noEndpoints": "Keine gruppierten Endpunkte. Anfragen ohne Routenvorlage erscheinen unter „Traces“.",

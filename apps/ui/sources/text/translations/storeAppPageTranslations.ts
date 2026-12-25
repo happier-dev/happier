@@ -281,9 +281,9 @@ const de: StoreAppPageTranslation = {
   keptBody: ({ count }) => (count === 1 ? 'Sichere es in seiner Umgebung, sobald sie läuft' : 'Sichere sie in ihrer Umgebung, sobald sie läuft'),
   secretsTitle: ({ count }) =>
     count === 1
-      ? 'Ein Geheimnis, für dich erzeugt und gespeichert'
-      : `${count} Geheimnisse, für dich erzeugt und gespeichert`,
-  secretsBody: 'Nie hier angezeigt; öffne sie unter Gespeicherte Geheimnisse',
+      ? 'Ein Secret, für dich erzeugt und gespeichert'
+      : `${count} Secrets, für dich erzeugt und gespeichert`,
+  secretsBody: 'Nie hier angezeigt; öffne sie unter Gespeicherte Secrets',
   firstRunTitle: 'Wer sie zuerst öffnet, legt den Admin an',
   firstRunBody:
     'Öffne sie direkt nach dem Start; ihre Seite erinnert dich, bis du es tust',

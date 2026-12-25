@@ -781,8 +781,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             addToPreset: "Zu einer Vorlage hinzufügen…",
             presetsUnreadable: "Deine Vorlagen konnten nicht gelesen werden",
             secretNamePlaceholder: "NPM_TOKEN",
-            secretPick: "Gespeichertes Geheimnis wählen",
-            secretPickEmpty: "Noch keine gespeicherten Geheimnisse. Füge eines unter Einstellungen → Geheimnisse hinzu.",
+            secretPick: "Gespeichertes Secret wählen",
+            secretPickEmpty: "Noch keine gespeicherten Secrets. Füge eines unter Einstellungen → Secrets hinzu.",
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `${machine} einrichten`,
             tab: {

@@ -39,8 +39,8 @@ export type CapabilityRowProps = Readonly<{
   checked?: boolean;
   /** Right action column (Add, Install, "In your library ✓"; on scope pages only, a `Switch`). */
   action?: React.ReactNode;
-  /** A quiet count at the end of the title line (an MCP server's tools). */
-  count?: number | null;
+  /** A quiet count at the end of the title line (an MCP server's "3 tools"). */
+  count?: number | string | null;
   /** A quiet explanation under the facts, on the row's text edge (Found: "this copy wins on <machine>"). */
   note?: React.ReactNode;
   /** A wide action leaves its column on a narrow row (a phone) and sits under the text instead. */

@@ -708,8 +708,8 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             emptyStateLabel: t(canBrowseMachine ? 'newSession.pathPicker.emptyNewFolder' : 'newSession.pathPicker.typedPathOnly'),
             sections,
             footerHints: [
-                { id: 'navigate', label: '↑↓', description: t('newSession.pathPicker.hints.navigate') },
-                { id: 'enter', label: '↵', description: t('newSession.pathPicker.hints.commit') },
+                { id: 'navigate', label: '↑↓', description: t('commandPalette.hints.move') },
+                { id: 'enter', label: '↵', description: t('agentInput.model.keyHintChoose') },
                 { id: 'tab', label: 'Tab', description: t('newSession.pathPicker.hints.autocomplete') },
                 { id: 'backspace', label: '⌫', description: t('newSession.pathPicker.hints.walkUp') },
             ],

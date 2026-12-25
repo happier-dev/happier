@@ -8043,8 +8043,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             favoriteAdd: '加入我的最愛',
             favoriteRemove: '從我的最愛移除',
             hints: {
-                navigate: '導覽',
-                commit: '確認路徑',
                 autocomplete: '自動完成',
                 walkUp: '上一層',
             },
@@ -8088,21 +8086,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 useSuggested: ({ name }: { name: string }) => `使用建議的名稱：${name}`,
                 createNamed: ({ name }: { name: string }) => `建立 worktree：${name}`,
                 customHint: '或在上方輸入名稱以自訂 worktree',
-                hints: {
-                    create: '建立',
-                    back: '返回',
-                },
             },
             reuseOrCreate: {
                 title: '分支已有 worktree',
                 useExisting: '使用現有的 worktree',
                 createNew: '從此分支建立新的 worktree',
                 createNewSubtitle: '分叉為一個命名的新 worktree',
-            },
-            hints: {
-                navigate: '導覽',
-                select: '選取',
-                back: '返回',
             },
         },
         resume: {

@@ -24,6 +24,6 @@
   "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Die Vorlage wird aus dem Workspace entfernt. Bestehende Instanzen behalten ihr Image. Wenn diese Instanzen gelöscht sind, wende dich an den Support von Agent37, um das Image endgültig löschen zu lassen.",
   "plugins.machineAgent37.text.openAgent37ApiKeys": "Agent37-API-Schlüssel öffnen",
   "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "Öffne API keys im [Agent37-Dashboard].",
-  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Wähle ein vorhandenes gespeichertes Geheimnis für den API-Schlüssel oder gib einen neuen Schlüssel ein.",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Wähle ein vorhandenes gespeichertes Secret für den API-Schlüssel oder gib einen neuen Schlüssel ein.",
   "plugins.machineAgent37.text.useAnAgent37ApiKey": "Verwende einen Agent37-API-Schlüssel."
 }

@@ -9838,8 +9838,6 @@ localTailscale: {
       favoriteAdd: "お気に入りに追加",
       favoriteRemove: "お気に入りから削除",
       hints: {
-        navigate: "移動",
-        commit: "パスを確定",
         autocomplete: "自動補完",
         walkUp: "1つ上の階層へ",
       },
@@ -9907,21 +9905,12 @@ localTailscale: {
         useSuggested: ({ name }: { name: string }) => `提案された名前を使う: ${name}`,
         createNamed: ({ name }: { name: string }) => `ワークツリーを作成: ${name}`,
         customHint: "または上に名前を入力してカスタムワークツリーを作成",
-        hints: {
-          create: "作成",
-          back: "戻る",
-        },
       },
       reuseOrCreate: {
         title: "ブランチには既にワークツリーがあります",
         useExisting: "既存のワークツリーを使う",
         createNew: "このブランチから新しいワークツリーを作成",
         createNewSubtitle: "分岐して名前付きの新しいワークツリーにする",
-      },
-      hints: {
-        navigate: "移動",
-        select: "選択",
-        back: "戻る",
       },
     },
     resume: {

@@ -39,6 +39,6 @@
   "plugins.machineMaritime.text.pausedSandboxDisk": "Festplatte der pausierten Sandbox",
   "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime-API-Schlüssel einrichten",
   "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Verwende einen einzigen API-Schlüssel mit dem Scope manage: Zum Löschen von Agent-Boxen ist manage nötig, deploy und computers reichen nicht aus.",
-  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Wähle ein vorhandenes gespeichertes Geheimnis für den API-Schlüssel oder gib einen neuen Schlüssel ein.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Wähle ein vorhandenes gespeichertes Secret für den API-Schlüssel oder gib einen neuen Schlüssel ein.",
   "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Maritime-API-Schlüssel beginnen mit mk_."
 }

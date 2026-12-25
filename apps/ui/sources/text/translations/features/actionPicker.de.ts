@@ -55,7 +55,7 @@ export const actionPicker = createActionPickerTranslations({
         machines: { connect: "Verbinden", manage: "Verwalten", access: "Zugriff" },
         homes: { homes: "Homes", teams: "Teams" },
         account: { account: "Konto", access: "Anmeldung und Zugriff", appSettings: "App-Einstellungen", plans: "Tarife" },
-        connections: { services: "Dienste", secrets: "Geheimnisse", mcp: "MCP-Server" },
+        connections: { services: "Dienste", secrets: "Secrets", mcp: "MCP-Server" },
         plugins: { management: "Plugins verwalten", development: "Plugins entwickeln" },
         browser: { control: "Steuerung", automation: "Automatisierung" },
         simulator: { simulator: "Simulator", computer: "Computernutzung" },

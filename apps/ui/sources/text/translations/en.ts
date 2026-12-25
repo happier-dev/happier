@@ -9960,10 +9960,8 @@ const enNewSession = {
     favoriteAdd: 'Add to favorites',
     favoriteRemove: 'Remove from favorites',
     hints: {
-      navigate: 'navigate',
-      commit: 'commit path',
-      autocomplete: 'autocomplete',
-      walkUp: 'go up one level',
+      autocomplete: 'Autocomplete',
+      walkUp: 'Go up one level',
     },
   },
   sessionType: {
@@ -10032,21 +10030,12 @@ const enNewSession = {
         `Use suggested name: ${name}`,
       createNamed: ({ name }: { name: string }) => `Create worktree: ${name}`,
       customHint: 'Or type a name above for a custom worktree',
-      hints: {
-        create: 'create',
-        back: 'back',
-      },
     },
     reuseOrCreate: {
       title: 'Branch already has a worktree',
       useExisting: 'Use existing worktree',
       createNew: 'Create new worktree from this branch',
       createNewSubtitle: 'Branch off into a new named worktree',
-    },
-    hints: {
-      navigate: 'navigate',
-      select: 'select',
-      back: 'back',
     },
   },
   resume: {

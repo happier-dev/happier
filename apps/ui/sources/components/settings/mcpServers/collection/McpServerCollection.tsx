@@ -163,7 +163,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                     extra: [row.server.transport === 'stdio' ? t('capabilities.mcp.local') : t('capabilities.mcp.remote')],
                 }}
                 status={status}
-                count={toolCount ?? null}
+                count={toolCount === undefined ? null : t('capabilities.facts.toolCount', { count: toolCount, shown: String(toolCount) })}
                 density={rail ? 'rail' : 'page'}
                 selected={rail ? selected : undefined}
                 onPress={() => navigate(mcpServerRoute(row.server.id))}

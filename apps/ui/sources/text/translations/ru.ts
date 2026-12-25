@@ -9259,10 +9259,8 @@ export const ru: TranslationStructure = {
       favoriteAdd: "Добавить в избранное",
       favoriteRemove: "Удалить из избранного",
       hints: {
-        navigate: "навигация",
-        commit: "подтвердить путь",
-        autocomplete: "автодополнение",
-        walkUp: "на уровень выше",
+        autocomplete: "Автодополнение",
+        walkUp: "На уровень выше",
       },
     },
     sessionType: {
@@ -9327,21 +9325,12 @@ export const ru: TranslationStructure = {
         useSuggested: ({ name }: { name: string }) => `Использовать предложенное имя: ${name}`,
         createNamed: ({ name }: { name: string }) => `Создать worktree: ${name}`,
         customHint: "Или введите имя выше для своего worktree",
-        hints: {
-          create: "создать",
-          back: "назад",
-        },
       },
       reuseOrCreate: {
         title: "У ветки уже есть worktree",
         useExisting: "Использовать существующий worktree",
         createNew: "Создать новый worktree из этой ветки",
         createNewSubtitle: "Ответвить в новый worktree с именем",
-      },
-      hints: {
-        navigate: "навигация",
-        select: "выбрать",
-        back: "назад",
       },
     },
     resume: {

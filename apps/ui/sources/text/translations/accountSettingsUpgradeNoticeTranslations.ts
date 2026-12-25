@@ -26,7 +26,7 @@ export const accountSettingsUpgradeNoticeTranslations: Record<SupportedLanguage,
 export const retainedAccountSettingsSecretUnavailableTranslations: Record<SupportedLanguage, string> = {
     en: 'This item uses a Saved Secret that is missing or could not be opened.',
     ca: 'Aquest element utilitza un secret desat que falta o que no s’ha pogut obrir.',
-    de: 'Dieses Element verwendet ein gespeichertes Geheimnis, das fehlt oder nicht geöffnet werden konnte.',
+    de: 'Dieses Element verwendet ein gespeichertes Secret, das fehlt oder nicht geöffnet werden konnte.',
     es: 'Este elemento usa un secreto guardado que falta o que no se pudo abrir.',
     fr: 'Cet élément utilise un secret enregistré qui manque ou n’a pas pu être ouvert.',
     it: 'Questo elemento usa un segreto salvato che manca o che non è stato possibile aprire.',
