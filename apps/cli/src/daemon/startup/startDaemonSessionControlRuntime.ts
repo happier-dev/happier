@@ -2431,6 +2431,7 @@ export async function startDaemonSessionControlRuntime(
             getActiveAccountSettingsSnapshot();
           await dispatchConnectedServiceAccountSwitchNotificationAsync({
             settings: settingsSnapshot?.settings ?? null,
+            operationContext: accountContext?.bootstrap.savedSecretOperationContext,
             settingsSecretsReadKeys:
               settingsSnapshot?.settingsSecretsReadKeys ?? [],
             expoPushSender: accountApi.push(),

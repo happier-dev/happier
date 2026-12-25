@@ -4,6 +4,7 @@ import type {
 
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
 import type { ActivityNotificationEvent } from '@/notifications/activity/activityNotificationEvent';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { ExpoPushActivityNotificationSender } from '@/notifications/activity/sendExpoPushActivityNotification';
 import type { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
@@ -65,6 +66,8 @@ function resolveUsagePercent(input: Readonly<{
 
 export async function dispatchConnectedServiceAccountSwitchNotificationAsync(params: Readonly<{
   settings: AccountSettings | null | undefined;
+  /** The person the Session belongs to, when that isn't this computer's Account: their channels, read as them. */
+  operationContext?: SavedSecretOperationContextV1;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore;
@@ -109,6 +112,7 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
   };
   await dispatchActivityNotificationAsync({
     settings: params.settings,
+    operationContext: params.operationContext,
     settingsSecretsReadKeys: params.settingsSecretsReadKeys,
     expoPushSender: params.expoPushSender,
     event: baseEvent,
