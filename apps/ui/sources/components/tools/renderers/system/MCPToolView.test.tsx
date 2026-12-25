@@ -412,7 +412,8 @@ describe('MCPToolView', () => {
     it('says why a Session could not start when the failure names the cause', async () => {
         const message = 'This Agent can’t be limited to reading files. Choose another Agent.';
         const text = JSON.stringify(projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false,
-            launchError: { kind: 'launch_error', code: 'role_policy_unenforceable', message } }));
+            launchError: { kind: 'launch_error', code: 'role_policy_unenforceable', message, failureCause: { retryable: false, phase: 'client_start',
+                failureReason: 'unclassified_provider_error', actionCause: { phase: 'session.launch.client_start', errorClass: 'Error', errorCode: null, httpStatus: null } } } }));
         const tool = makeToolCall({
             name: 'mcp__happier__action_execute',
             state: 'error',

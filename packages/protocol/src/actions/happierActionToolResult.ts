@@ -145,13 +145,19 @@ export type HappierActionToolFailure = Readonly<{
     message: string | null;
 }>;
 
-function readFailureCause(details: unknown): string | null {
+/** Why a Session didn't start: the launch error's own code, unless it only repeats the refusal's code. */
+function readLaunchCause(refusal: Readonly<Record<string, unknown>>, code: string): string | null {
+    const launch = isRecord(refusal.launchError) && typeof refusal.launchError.code === 'string' ? refusal.launchError.code.trim() : '';
+    return launch && launch.toLowerCase() !== code.toLowerCase() ? launch : null;
+}
+
+function readFailureCause(details: unknown, code: string): string | null {
     if (!isRecord(details)) return null;
     for (const key of ['cause', 'reason'] as const) {
         const value = details[key];
         if (typeof value === 'string' && value.trim()) return value.trim();
     }
-    return null;
+    return readLaunchCause(details, code);
 }
 
 /**
@@ -183,13 +189,12 @@ export function readHappierActionToolFailure(toolName: string, input: unknown, r
                 outcome: presentation.outcome, message: presentation.message, messageTrust: presentation.messageTrust };
             const failureCause = readActionFailureCauseV1(candidate.failureCause);
             return { code: candidate.errorCode.trim(),
-                cause: readFailureCause(candidate.details) ?? ('kind' in failureCause ? null : failureCause.errorCode),
+                cause: readFailureCause(candidate.details, candidate.errorCode.trim()) ?? ('kind' in failureCause ? null : failureCause.errorCode),
                 message: readFailureMessage(candidate.error) };
         }
         if (candidate.type === 'error' && typeof candidate.code === 'string' && candidate.code.trim()) {
-            const launch = isRecord(candidate.launchError) && typeof candidate.launchError.code === 'string' && candidate.launchError.code.trim()
-                ? candidate.launchError.code.trim() : null;
-            return { code: launch ?? candidate.code.trim(), cause: null, message: null };
+            const code = candidate.code.trim();
+            return { code: readLaunchCause(candidate, code) ?? code, cause: null, message: null };
         }
     }
     return null;

@@ -101,6 +101,21 @@ describe('readHappierActionToolFailure', () => {
     });
   });
 
+  it.each([
+    ['role_policy_unenforceable', null], ['agent_cli_missing', 'ENOENT'],
+  ])('reads the launch cause a refused Session start carries in its details (%s)', (launchCode, errorCode) => {
+    const actionCause = { phase: 'session.launch.client_start', errorClass: 'Error', errorCode, httpStatus: null };
+    const message = 'This Agent can’t be used here. Choose another Agent.';
+    const result = mcpTextResult({ errorCode: 'spawn_failed', error: message, requestId: 'r1',
+      details: { type: 'error', code: 'spawn_failed', retryable: false, sessionId: 's2',
+        launchError: { kind: 'launch_error', code: launchCode, message,
+          failureCause: { actionCause, retryable: false, phase: 'client_start', failureReason: 'unclassified_provider_error' } } },
+      failureCause: actionCause });
+    expect(readHappierActionToolFailure('mcp__happier__action_execute', input, result)).toEqual({
+      code: 'spawn_failed', cause: launchCode, message,
+    });
+  });
+
   it('does not read a pending acceptance or a successful result as a failure', () => {
     expect(readHappierActionToolFailure('mcp__happier__action_execute', input,
       mcpTextResult({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }))).toBeNull();
