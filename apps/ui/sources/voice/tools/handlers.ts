@@ -76,6 +76,7 @@ import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voice
 import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
 import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -522,27 +523,45 @@ export function createVoiceToolHandlers(
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
       const share = held.computer;
       const runComputer = (id: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>>, refresh = false) => {
+        const recordingStart = id === COMPUTER_RECORDING_ACTION_IDS_V1.start;
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
           parentActionId: actionId, childActionId: id, parentRequestId: requestId, position: 0,
-        }) : requestId ?? (id === COMPUTER_RECORDING_ACTION_IDS_V1.start ? randomUUID() : undefined);
+        }) : requestId ?? (recordingStart ? randomUUID() : undefined);
         const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval, onAnswered = () => {}) =>
           feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
             const result = await executeSpokenAction(invocationExecute, id, boundOperands, {
               surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
               defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, ...(ask ? {} : { signal }),
+              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, ...(ask && recordingStart ? {} : { signal }),
             }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
             if (!ask || !share || !actionRequestId) return result;
             // A start that was sent is always followed to its answer: a call that ended meanwhile still has a recording to stop.
-            const { settleAskedAction } = await import('@/voice/visual/voiceWaitingRequest');
-            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask, onAnswered });
-            if (started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
+            const [{ settleAskedAction }, { readSpokenApprovalQuestion }] = await Promise.all([
+              import('@/voice/visual/voiceWaitingRequest'), import('@/voice/context/spokenApprovalQuestion')]);
+            const { settings } = storage.getState();
+            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask, onAnswered,
+              ...(!recordingStart && ctx?.turnOrigin === 'person' && selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, reading) =>
+                readSpokenApprovalQuestion({ artifactId, account: reading, input: operands, prefs: readVoicePrivacySettings(settings) }) } : {}) });
+            if (recordingStart && started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
             return started;
           }, callSignal, share, refresh);
-        return id === COMPUTER_RECORDING_ACTION_IDS_V1.start && share
+        // How input ended, for the card. Taken back, it is no failure to show.
+        const settleInput = (result: ActionExecuteResult) => {
+          const sent = result.ok && id === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
+          if (share && sent?.success) feature.publishComputerControlResult(share, { ok: true, value: sent.data });
+          else if (share && !result.ok && id === COMPUTER_INPUT_ACTION_ID) {
+            feature.publishComputerControlResult(share, { ok: false, code: result.errorCode, actionFailure: result });
+          }
+          return result;
+        };
+        // The person may be asked first. The picture after a step belongs to that step, and ending a recording asks nobody.
+        return share && actionRequestId && !refresh && id !== COMPUTER_RECORDING_ACTION_IDS_V1.stop
           ? feature.waitingRequests.follow({ actionId: id, input: operands, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-            subject: share.signal, cardKey: id, run: ({ signal, ask, onSending }) => run(signal, ask, onSending) })
-          : run(ctx?.signal);
+            subject: share.signal, cardKey: id, run: async ({ signal, ask, isWanted, onSending }) => {
+              const result = await run(signal, ask, onSending);
+              return result.ok || isWanted() ? settleInput(result) : result;
+            } })
+          : run(ctx?.signal).then(settleInput);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
       const recording = stopsRecording ? feature.readComputerRecording() : null;
@@ -552,10 +571,6 @@ export function createVoiceToolHandlers(
       const result = await runComputer(actionId, recording ? { recordingId: recording.recordingId } : input ?? {});
       if (stopsRecording && share && result.ok) feature.followComputerRecording(share, result.result);
       const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
-      if (held.computer && actionId === COMPUTER_INPUT_ACTION_ID) {
-        if (settlement?.success) feature.publishComputerControlResult(held.computer, { ok: true, value: settlement.data });
-        else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
-      }
       const refusedInput = actionId !== COMPUTER_INPUT_ACTION_ID ? null
         : !result.ok ? result.errorCode : settlement?.success && settlement.data.status === 'failed' ? settlement.data.code : null;
       if (refusedInput && !COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS.has(refusedInput)) {

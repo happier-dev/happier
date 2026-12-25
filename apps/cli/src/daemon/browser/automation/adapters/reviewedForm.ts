@@ -2,6 +2,7 @@ import type { BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automa
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
+import { SYNTHESIZE_SELECTOR } from '../../context/cdp/snapshotEvaluators';
 import { synthesizeLocatorElementsExpression } from '../locators';
 
 /**
@@ -15,11 +16,22 @@ const PAGE = `
   const shown = element => element.isConnected && element.getClientRects().length > 0;
   const isSensitive = ${browserContextSensitiveElementPredicate};
   const sendsForm = control => (control instanceof HTMLButtonElement || control instanceof HTMLInputElement)
-    && control.type === 'submit' && !!control.form;
+    && (control.type === 'submit' || control.type === 'image') && !!control.form;
   const isSubmit = control => sendsForm(control) && control.isConnected && !control.matches(':disabled') && shown(control);
   // A field may be named "elements"; the form's own tree lists the controls instead of the form.
   const controlsOf = form => Array.from(Node.prototype.getRootNode.call(form).querySelectorAll('input,select,textarea')).filter(field => field.form === form
     && !field.matches(':disabled') && !['hidden', 'submit', 'button', 'reset', 'image'].includes(field.type));
+  const sendButton = form => Array.from(Node.prototype.getRootNode.call(form).querySelectorAll('button,input')).find(control => control.form === form && sendsForm(control));
+  // Enter in a field presses the form's first send button. Without one it sends a form with a single line to fill.
+  const enterSends = field => {
+    if (!(field instanceof HTMLInputElement) || !field.form || ['submit', 'button', 'reset', 'image', 'file', 'color'].includes(field.type)) return null;
+    const button = sendButton(field.form);
+    if (button) return button.matches(':disabled') ? null : shown(button) ? button : field;
+    return controlsOf(field.form).filter(other => other instanceof HTMLInputElement
+      && !['checkbox', 'radio', 'range', 'color', 'file'].includes(other.type)).length <= 1 ? field : null;
+  };
+  // A field stands for its form only where no send button is on screen.
+  const mayReview = control => isSubmit(control) || shown(control) && enterSends(control) === control;
   const describedIds = field => ['aria-errormessage', 'aria-describedby'].flatMap(name => (attribute(field, name) ?? '').split(/\\s+/)).filter(Boolean);
   const labelOf = field => {
     const labels = Array.from(field.labels ?? []).map(label => {
@@ -40,10 +52,12 @@ const PAGE = `
     return field.value;
   };
   const readForm = control => {
-    const action = new URL(attribute(control, 'formaction') || attribute(control.form, 'action') || location.href, document.baseURI);
+    const button = sendsForm(control) ? control : sendButton(control.form);
+    const action = new URL(button && attribute(button, 'formaction') || attribute(control.form, 'action') || location.href, document.baseURI);
     return {
       destination: /^https?:$/.test(action.protocol) ? action.origin + action.pathname : action.protocol,
-      control: text(attribute(control, 'aria-label')) || text(control instanceof HTMLInputElement ? control.value : control.textContent),
+      control: !button ? labelOf(control) : text(attribute(button, 'aria-label'))
+        || text(button instanceof HTMLInputElement ? button.value || button.alt : button.textContent),
       fields: controlsOf(control.form).filter(field => field.type !== 'radio' || field.checked)
         .map(field => ({ label: labelOf(field), value: valueOf(field) })),
     };
@@ -64,7 +78,28 @@ export function readReviewedFormExpression(locator: ParsedLocator): string {
     ${PAGE}
     const controls = ${locate(locator)};
     if (controls.length !== 1) return 'selector_not_found';
-    return isSubmit(controls[0]) ? readForm(controls[0]) : sendsForm(controls[0]) ? 'policy_denied' : 'unsupported_action';
+    return mayReview(controls[0]) ? readForm(controls[0]) : sendsForm(controls[0]) ? 'policy_denied' : 'unsupported_action';
+  })()`;
+}
+
+/**
+ * What a tap at this point, or Enter or Space on the focused element, would send: its form and what sends it. `false`
+ * when it sends none. Only the page's own form controls tell: a script behind another button, or a page embedded in
+ * this one, does not.
+ */
+export function readSentFormExpression(step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): string {
+  const find = typeof step === 'string' ? 'root.activeElement' : `root.elementFromPoint(${step.x}, ${step.y})`;
+  return `(() => {
+    ${PAGE}
+    ${SYNTHESIZE_SELECTOR}
+    const find = root => ${find};
+    let hit = find(document);
+    while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);
+    if (!hit) return false;
+    const control = ${typeof step === 'string'
+      ? `isSubmit(hit) ? hit : ${step === 'Enter' ? 'enterSends(hit)' : 'null'}`
+      : `[hit.closest('button,input'), hit.closest('label')?.control].find(isSubmit)`};
+    return control ? { form: readForm(control), locator: synth(control) } : false;
   })()`;
 }
 
@@ -87,10 +122,11 @@ export function reviewedClickExpression(
     const controls = ${locate(parseLocator(locator))};
     if (controls.length !== 1) return 'selector_not_found';
     const [control] = controls;
-    if (!isSubmit(control)) return 'policy_denied';
+    if (!mayReview(control)) return 'policy_denied';
     ${check}
     ${'form' in reviewed ? 'globalThis.happierReviewedForm = { form: control.form, seen: [...fieldErrors(control.form), ...notices()] };' : ''}
-    HTMLElement.prototype.click.call(control);
+    if (isSubmit(control)) HTMLElement.prototype.click.call(control);
+    else HTMLFormElement.prototype.requestSubmit.call(control.form, sendButton(control.form));
     return 'activated';
   })()`;
 }

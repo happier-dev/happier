@@ -19,7 +19,7 @@ import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
 import { BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationViewRef } from '../owners';
-import { readReviewedFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
+import { readReviewedFormExpression, readSentFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
 import {
   synthesizeLocatorElementExpression,
   synthesizeLocatorElementsExpression,
@@ -784,6 +784,20 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return readPoint(value);
     };
 
+    /**
+     * With `payload.reviewForm`, a tap or key that would send a form is not delivered: its form comes back for the
+     * person's review, and `reviewedClick` sends it. Null when the step sends none.
+     */
+    const stopBeforeSending = async (step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): Promise<BrowserAutomationCdpInputResult | null> => {
+      if (command.payload.reviewForm !== true) return null;
+      const contextId = await reviewedWorld(handle, effectScope);
+      if (contextId === null) return { ok: false, errorCode: 'view_closed' };
+      const sent = evaluateValue(await read(readSentFormExpression(step), false, contextId));
+      if (sent === false) return null;
+      const review = BrowserInteractionResultV1Schema.safeParse({ kind: 'form', ...record(sent) });
+      return { ok: false, errorCode: 'policy_denied', ...(review.success ? { interactionResult: review.data } : {}) };
+    };
+
     // Arrow const (not a hoisted `function` declaration) so the narrowed non-null `handle` const is
     // preserved inside the closure; a hoisted declaration is lifted above the `if (!handle)` guard
     // and loses the narrowing.
@@ -797,6 +811,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
       const modifiers = Array.isArray(command.payload.modifiers) ? { modifiers: mask } : {};
       const button = command.payload.button === 'right' || command.payload.button === 'middle' ? command.payload.button : 'left';
+      const stopped = button === 'left' ? await stopBeforeSending(point) : null;
+      if (stopped) return stopped;
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
       for (let clickCount = 1; clickCount <= (command.payload.clickCount === 2 ? 2 : 1); clickCount += 1) {
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button, clickCount, ...modifiers });
@@ -809,8 +825,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const click = record(command.payload.reviewedClick);
       const field = record(click?.field);
       const form = click?.form === undefined ? null : BrowserReviewedFormV1Schema.safeParse(click.form);
-      if (Object.keys(command.payload).length !== 1 || typeof click?.locator !== 'string' || !click.locator.trim()
-        || typeof field?.locator !== 'string' || !field.locator.trim() || typeof field.value !== 'string' || form?.success === false) {
+      const filled = typeof field?.locator === 'string' && field.locator.trim() && typeof field.value === 'string'
+        ? { field: { locator: field.locator, value: field.value } } : null;
+      const reviewed = form ? form.success ? { form: form.data } : null : filled;
+      if (Object.keys(command.payload).length !== 1 || typeof click?.locator !== 'string' || !click.locator.trim() || !reviewed) {
         return { ok: false, errorCode: 'policy_denied' };
       }
       const contextId = await reviewedWorld(handle, effectScope);
@@ -819,10 +837,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       }
       if (contextId === null) return { ok: false, errorCode: 'view_closed' };
       // Check and activate in the same document turn. A later navigation invalidates the CDP world.
-      const result = evaluateValue(await read(reviewedClickExpression(click.locator, form ? { form: form.data }
-        : { field: { locator: field.locator, value: field.value } }), true, contextId));
+      const result = evaluateValue(await read(reviewedClickExpression(click.locator, reviewed), true, contextId));
       if (result === 'activated') {
-        return form ? observeReviewedOutcome(handle, click.locator, form.data, { ...effectScope, signal: command.signal }) : { ok: true };
+        return 'form' in reviewed ? observeReviewedOutcome(handle, click.locator, reviewed.form, { ...effectScope, signal: command.signal }) : { ok: true };
       }
       if (result === 'selector_not_found' || result === 'policy_denied') return { ok: false, errorCode: result };
       return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain' };
@@ -948,6 +965,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           // CDP needs the character on keyDown to run the keypress/default-action
           // path (Enter activation/submission and Space activation/editing).
           const text = mask & ~8 ? '' : key === 'Enter' ? '\r' : key.length === 1 ? key : '';
+          const stopped = text === '\r' ? await stopBeforeSending('Enter') : text === ' ' ? await stopBeforeSending('Space') : null;
+          if (stopped) return stopped;
           await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
           await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
           return { ok: true };

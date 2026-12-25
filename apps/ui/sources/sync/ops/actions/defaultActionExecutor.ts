@@ -1175,8 +1175,11 @@ function deferActionPort<T>(create: () => T): () => T {
     // and isn't asked again. Its payload still says that the agent acts, which keeps the Machine's input rules and record for it.
     const admittedByShare = shareConsentGranted === true && surface === 'voice' && voiceActionTransport === 'mounted_client'
       && !defaultSessionId && (!actionCaller || actionCaller.kind === 'host');
+    // The share covers the step but not sending a form with it. A step the person approved by itself never comes this way.
+    const input = admittedByShare && (args.actionId === 'browser.automation.tap' || args.actionId === 'browser.automation.press')
+      ? { ...readRecord(args.input), payload: { ...readRecord(readRecord(args.input).payload), reviewForm: true } } : args.input;
     const result = await executeOriginalAccountMachineAction({ account: accountContext, actionId: args.actionId,
-      requestId: args.context.actionRequestId ?? randomUUID(), machineId: target.machineId, machineTarget: target, input: args.input,
+      requestId: args.context.actionRequestId ?? randomUUID(), machineId: target.machineId, machineTarget: target, input,
       actionCaller,
       authority: admittedByShare ? 'present_user' : authority, signal: args.context.signal });
     return result.ok ? result.result : result;

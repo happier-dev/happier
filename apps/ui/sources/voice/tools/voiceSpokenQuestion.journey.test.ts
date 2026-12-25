@@ -25,6 +25,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createGitSessionRpcHarness, git, initBareRemote, initRepo } from '@/sync/ops/__tests__/gitRepoHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readVoiceHostText } from '@/voice/session/types';
 
 const gitOnMachine = vi.hoisted(() => ({ folder: '' }));
@@ -36,7 +37,7 @@ vi.mock('@/sync/ops/scm/machineScm', async importOriginal => ({ ...await importO
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
-const { createVoiceToolHandlers } = await import('./handlers');
+const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('./handlers');
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
@@ -49,6 +50,7 @@ const { createDefaultActionExecutor } = await import('@/sync/ops/actions/default
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { storage } = await import('@/sync/domains/state/storage');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { registerVoiceGlancePresentation } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
 const { VOICE_RUNTIME_CONFIG_DEFAULTS } = await import('../runtime/voiceRuntimeConfigDefaults');
 const { t } = await import('@/text');
@@ -57,6 +59,7 @@ const initial = storage.getState();
 const SESSION = 'blue-notes';
 const MACHINE = 'desk-machine';
 const SETTING = 'voiceConversations.minSpeechMs';
+const SCREEN = { sourceId: 'shared-display', target: { kind: 'display', displayId: 'primary' }, provider: 'cua' } as const;
 const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: 'connecting', mode: 'idle', canStop: true } as const;
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
@@ -86,6 +89,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     // The Session's Machine runs the real Action executor, which owns the Ask of what runs there.
     const account = await captureLazyActionAccountContext(serverId);
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
+    const sharedTarget = { provider: SCREEN.provider, sourceId: SCREEN.sourceId, selectedTarget: SCREEN.target, consentGranted: true,
+        approvalDisplay: { machineDisplayName: 'Desk', requiresTargetSelection: false } };
+    const computerInput = vi.fn<(input: unknown) => unknown>(() => ({ ...SCREEN, status: 'dispatched' }));
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
         approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
             (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
@@ -97,6 +103,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         },
         approvalsUpdate: ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({ artifactId, request, expectedStatus, read,
             write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis, undefined, { savedBy: null }) }),
+        runtimeActionExecute: async ({ actionId, input }) => actionId === 'computer.target.get' ? sharedTarget : computerInput(input),
         // The Machine took the start and nothing says yet whether the Session is there.
         sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }),
         scmActionExecute: async ({ actionId, input, context }) => {
@@ -105,7 +112,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
         },
     }));
-    for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'approval.request.decide'] as const) {
+    for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'computer.input', 'approval.request.decide'] as const) {
         await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId,
             machine: { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } },
             async execute(input, { requestId, invocation }) {
@@ -117,6 +124,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 return answered.ok ? answered.result : answered;
             } });
     }
+    await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId: 'computer.target.get',
+        execute: () => sharedTarget });
     const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
     const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: 'plain', metadata,
         viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }) });
@@ -157,6 +166,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
     let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
     let continued = () => {};
+    let ledger: VoiceSpokenDecisionLedger;
     const controller: ReturnType<typeof createVoiceConversationController> = createVoiceConversationController({
         adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'asks',
             turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
@@ -166,7 +176,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         createConnection: async () => createSdkHandleConnection({ driver: {
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {}, clientRequestsResponses: true,
-        createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
+        createToolBarrier: ({ decisionLedger }) => (ledger = decisionLedger, createRealtimeToolBarrierForVoiceHandlers({
             handlers: createVoiceToolHandlers({ playHostText: async request => speaksExactWords ? await exactWords.play(request)
                 : { status: 'unavailable', code: 'host_text_playback_unavailable' },
                 resolveSessionId: () => currentSessionId, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
@@ -176,7 +186,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
                 await controller.sendClientControl({}, { turnOrigin, continuation: true, personTurnSeq });
                 continued();
-            } }),
+            } })),
     });
     expect(await controller.start({ controlSessionId: 'asks' })).toEqual({ status: 'connected' });
     let reply = 0;
@@ -185,6 +195,20 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     return {
         serverId, told, readBacks, requests,
         waiting: () => feature.waitingRequests.read(),
+        computerInput,
+        /** The person shares their screen with "See and use", and Voice has a picture of it. */
+        async sharesScreen() {
+            if (!feature.available) throw new Error('Expected the installed visual feature');
+            const share = await feature.reviewComputerShare({ source: { machineId: MACHINE, target: SCREEN.target, provider: SCREEN.provider }, processingDestination: 'Voice', access: 'use' },
+                { sourceId: SCREEN.sourceId, signal: new AbortController().signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
+            if (!('marks' in share)) throw new Error('Expected the shared screen');
+            feature.presentComputerCapture(share, { ok: true, result: { ...SCREEN, status: 'captured', captureId: 'picture', frame: { mimeType: 'image/png', base64: 'CQ==' },
+                geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1, originX: 0, originY: 0, crop: { x: 0, y: 0, width: 1, height: 1 } } } });
+            deliver({ type: 'input_transcript_finished' });
+            await new Promise(resolve => setTimeout(resolve, 0));
+            await admitVoiceVisualTurn(ledger, ledger.currentPersonTurnSeq(), scope);
+            return { inputResult: () => feature.readComputerControlResult(share), stop: () => feature.controlSharedWork('stop') };
+        },
         saved: () => version - 1,
         /** The Home takes its time with a save. */
         saveWaitsFor: (until: Promise<void>) => { saving = until; },
@@ -255,6 +279,32 @@ describe('What Voice asks aloud before it does something', () => {
         resetVoiceAdapterRegistryForTests();
         storage.setState(initial, true);
         await home.reset();
+    });
+
+    it.each(['a spoken yes', 'Stop'] as const)('lets %s settle a step on the shared screen where the person chose Ask', async end => {
+        call = await startCall({}, null, { asksFirst: 'computer.input' });
+        const screen = await call.sharesScreen();
+        const asked = await call.calls('action_execute', { actionId: 'computer.input', input: { captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 } } });
+        const { artifactId, voiceApprovalGuidance } = asked.output.result;
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
+        expect(call.computerInput).not.toHaveBeenCalled();
+        if (end === 'Stop') {
+            expect(call.waiting()).toMatchObject([{ artifactId, actionId: 'computer.input' }]);
+            await screen.stop();
+            await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'canceled' }]));
+            expect(call.computerInput).not.toHaveBeenCalled();
+        } else {
+            expect(voiceApprovalGuidance).toBe('spoken_decision');
+            await call.reads();
+            call.personSpeaks();
+            await says(artifactId);
+            expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+            expect(call.computerInput).toHaveBeenCalledOnce();
+            // The Home tells every device that the request changed.
+            publishHomeAccountChange(call.serverId, [artifactId]);
+            await vi.waitFor(() => expect(screen.inputResult()).toMatchObject({ ok: true, value: { status: 'dispatched' } }));
+        }
+        expect(call.waiting()).toEqual([]);
     });
 
     it('says what a new Session is, where it runs and its first message', async () => {

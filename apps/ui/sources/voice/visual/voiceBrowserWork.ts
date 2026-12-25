@@ -38,7 +38,8 @@ export type VoiceBrowserWorkState = Readonly<{
 export type VoiceBrowserActionResult = ActionExecuteResult & VoiceApprovalAsk;
 type BrowserCall = (actionId: string, payload: Readonly<Record<string, unknown>>) => Promise<ActionExecuteResult>;
 type Submit = Readonly<{
-    proposal: Readonly<{ locator: string; field: Readonly<{ locator: string; value: string }> }>;
+    /** What sends the form. A click Voice proposes also names a field it filled. */
+    proposal: Readonly<{ locator: string; field?: Readonly<{ locator: string; value: string }> }>;
     call: BrowserCall;
 }>;
 
@@ -76,8 +77,7 @@ const NOT_A_FORM = { ok: false, errorCode: 'unsupported_action', error: 'unsuppo
 const PAGE_CHANGED: ReadonlySet<string> = new Set(['policy_denied', 'selector_not_found']);
 
 function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV1 | undefined {
-    if (!result.ok) return undefined;
-    const parsed = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+    const parsed = BrowserAutomationActionResultV1Schema.safeParse(result.ok ? result.result : result.details);
     return parsed.success ? parsed.data.interactionResult : undefined;
 }
 
@@ -334,7 +334,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
             /** False once the step was taken back, so its end is no failure to show. */
             isWanted(): boolean;
-        }>, run: (onAsked: (artifactId: string) => void, onAnswered: () => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+        }>, run: (onAsked: (artifactId: string) => void, onAnswered: () => void) => Promise<ActionExecuteResult>): Promise<VoiceBrowserActionResult> {
             if (!await mayProceed(input.signal)) return cancelled;
             enter(input.selection, input.call);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
@@ -349,6 +349,12 @@ export function createVoiceBrowserWork(host: Readonly<{
                 update({ ...running, status: 'asked', approval: { artifactId, selection: input.selection } });
                 host.present();
             }, () => update({ ...running })).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            const stopped = result.ok ? undefined : readInteraction(result);
+            if (stopped?.kind === 'form' && stopped.locator && input.isWanted() && state?.phase === 'working' && state.steps.includes(shown)) {
+                // The page did nothing: this step would send the form, so the person reviews that instead.
+                patch({ steps: state.steps.filter(entry => entry !== shown) });
+                return ask({ proposal: { locator: stopped.locator }, call: input.call }, stopped.form, false, true);
+            }
             update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && input.isWanted() ? { messages: describeFailure(result) } : {});
             return result;
         },

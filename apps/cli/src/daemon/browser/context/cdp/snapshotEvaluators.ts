@@ -24,15 +24,8 @@ function nonEmptyString(value: unknown): string | undefined {
     return trimmed;
 }
 
-/**
- * Interactive-element evaluator: a structural list of actionable/landmark elements as
- * `{ role, name, selector, rect }`. The synthesized selector prefers a unique `#id`, then a
- * `[data-testid]`, else a short `:nth-of-type` ancestor path — a resilient locator an agent can act
- * on without coordinates. `name` is the visible accessible label (metadata), never field values;
- * `rect` is layout geometry only. Executable selectors are always returned whole.
- */
-export function interactiveElementsExpression(): string {
-    return `(() => {
+/** Page statements that declare `synth(el)`: a selector only this element matches, or '' without one. */
+export const SYNTHESIZE_SELECTOR = `
     const cssEsc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s);
     const isUnique = (s) => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
     const synth = (el) => {
@@ -56,7 +49,18 @@ export function interactiveElementsExpression(): string {
         }
         return '';
       } catch { return ''; }
-    };
+    };`;
+
+/**
+ * Interactive-element evaluator: a structural list of actionable/landmark elements as
+ * `{ role, name, selector, rect }`. The synthesized selector prefers a unique `#id`, then a
+ * `[data-testid]`, else a short `:nth-of-type` ancestor path — a resilient locator an agent can act
+ * on without coordinates. `name` is the visible accessible label (metadata), never field values;
+ * `rect` is layout geometry only. Executable selectors are always returned whole.
+ */
+export function interactiveElementsExpression(): string {
+    return `(() => {
+    ${SYNTHESIZE_SELECTOR}
     const out = [];
     const sel = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
     const nodes = document.querySelectorAll(sel);

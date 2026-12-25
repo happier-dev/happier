@@ -388,7 +388,7 @@ export async function registerVoiceVisualFeature(
             }
             const { timeoutMs } = operands;
             const call = (id: string, payload: Readonly<Record<string, unknown>>) => runAutomation(id, randomUUID(),
-                { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, id === actionId && binding.kind === 'click' ? send : execute);
+                { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, readBrowserVoiceActionBindingV1(id)?.kind === 'click' ? send : execute);
             if (binding.kind !== 'click') {
                 return waitingRequests.follow({
                     actionId: binding.id, input: operands, signal, stopSignal, subject: selection.signal,

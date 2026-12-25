@@ -31,7 +31,7 @@ export type BrowserAutomationCdpInputInput = BrowserAutomationViewRef & BrowserA
 
 export type BrowserAutomationCdpInputResult =
   | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1 }>
-  | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'stopped' | 'uncertain' }>;
+  | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'stopped' | 'uncertain'; interactionResult?: BrowserInteractionResultV1 }>;
 
 /**
  * The CDP boundary the automation adapter drives. Navigation maps onto the existing
@@ -227,6 +227,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
             trustedInput,
             errorCode: inputResult.errorCode ?? 'runtime_unavailable',
             ...(inputResult.interruptionCompletion ? { interruptionCompletion: inputResult.interruptionCompletion } : {}),
+            ...(inputResult.interactionResult ? { interactionResult: inputResult.interactionResult } : {}),
           };
         }
         return {

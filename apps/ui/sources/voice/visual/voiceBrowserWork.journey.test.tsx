@@ -106,6 +106,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         runtimeActionExecute: ({ input, context }) => machineEffect(input, context.signal ?? undefined, context),
     }));
     for (const actionId of ['browser.automation.setValue', 'browser.automation.select', 'browser.automation.press', 'browser.automation.tap',
+        'browser.automation.type', 'browser.automation.drag', 'browser.automation.scroll', 'browser.automation.navigate',
         'browser.automation.queryElements', 'browser.automation.click', 'browser.automation.semanticSnapshot', 'browser.view.open'] as const) {
         const onMachine = async (input: unknown, request: Readonly<{ requestId?: string; signal?: AbortSignal | null; requestHeaders: Headers }>) => {
             const settled = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_mail', runtimeAccountId: accountId,
@@ -518,7 +519,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
 
     it('follows a link to its page in the shared tab and works on there, and names an element only the way it is told to', async () => {
-        const { page, tool, heard, work } = draft;
+        const { page, tool, work } = draft;
         const perform = (actionId: string, payload: Readonly<Record<string, unknown>> = {}) => tool('action_execute', { actionId, input: { payload } });
         document.body.innerHTML = '<a href="https://mail.example.test/new">New request</a>';
         const look = await perform('browser.automation.semanticSnapshot');
@@ -530,24 +531,15 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(JSON.stringify(guessed.errorDetails)).toContain('role=link[name=');
         expect(work.read()).toBeNull();
 
-        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
-        try {
-            await perform('browser.automation.tap', { locator: 'role=link[name="New request"]' });
-            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
-            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
-            await vi.waitFor(() => expect(heard).toHaveLength(1));
-            expect(heard[0]!.text).toContain('"status":"succeeded"');
-            // The page is there only after the tap has long been answered.
-            await page.commitPage('https://mail.example.test/new', '<label>Reason <input id="reason"></label>');
+        expect(await perform('browser.automation.tap', { locator: 'role=link[name="New request"]' })).toMatchObject({ status: 'success' });
+        // The page is there only after the tap has long been answered.
+        await page.commitPage('https://mail.example.test/new', '<label>Reason <input id="reason"></label>');
 
-            const next = await perform('browser.automation.semanticSnapshot');
-            expect(next).toMatchObject({ status: 'success' });
-            expect(next.output.result.resultSummary.elements).toEqual([expect.objectContaining({ role: 'textbox', name: 'Reason' })]);
-            expect(await perform('browser.automation.setValue', { locator: 'role=textbox[name="Reason"]', value: 'Holiday' })).toMatchObject({ status: 'success' });
-            expect(value('#reason')).toBe('Holiday');
-        } finally {
-            await card.unmount();
-        }
+        const next = await perform('browser.automation.semanticSnapshot');
+        expect(next).toMatchObject({ status: 'success' });
+        expect(next.output.result.resultSummary.elements).toEqual([expect.objectContaining({ role: 'textbox', name: 'Reason' })]);
+        expect(await perform('browser.automation.setValue', { locator: 'role=textbox[name="Reason"]', value: 'Holiday' })).toMatchObject({ status: 'success' });
+        expect(value('#reason')).toBe('Holiday');
     });
 
     it('needs one tap when Voice may not approve requests, and never sends twice', async () => {
@@ -587,8 +579,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await draft.call('browser.automation.setValue', { payload: { locator: '#to', value: 'nora@example.test' } }, 'synthetic'))
             .toMatchObject({ ok: true });
         expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('nora@example.test');
-        void draft.call('browser.automation.press', { payload: { key: 'Enter' } }, 'synthetic');
-        await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId: 'browser.automation.press', status: 'asked' }));
+        expect(await draft.call('browser.automation.press', { payload: { locator: '#to', key: 'Enter' } }, 'synthetic')).toMatchObject({ kind: 'approval_request_created' });
+        expect(draft.work.read()).toMatchObject({ phase: 'review' });
         expect(draft.sent).toEqual([]);
     });
 
@@ -740,16 +732,84 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(did).toEqual([['setValue', 'agent'], ['setValue', 'agent'], ['setValue', 'agent'], ['queryElements', 'agent'], ['click', 'agent']]);
     });
 
-    it('still asks for a key, a tap and another tab', async () => {
-        for (const [actionId, input] of [
-            ['browser.automation.press', { payload: { key: 'Enter' } }],
-            ['browser.automation.tap', { payload: { locator: '#send' } }],
-            ['browser.view.open', { url: 'https://mail.example.test/other' }],
-        ] as const) {
-            void draft.call(actionId, input);
-            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1), actionId).toMatchObject({ actionId, status: 'asked' }));
+    /** One step of each kind that sends nothing. */
+    const STEPS = [
+        ['browser.automation.setValue', { payload: { locator: '#to', value: 'nora@example.test' } }],
+        ['browser.automation.tap', { payload: { locator: '#more' } }],
+        ['browser.automation.type', { payload: { locator: '#subject', text: 'Kickoff' } }],
+        ['browser.automation.press', { payload: { locator: '#subject', key: 'Tab' } }],
+        ['browser.automation.drag', { payload: { from: '#to', to: '#subject' } }],
+        ['browser.automation.scroll', { payload: { deltaY: 100 } }],
+        ['browser.automation.navigate', { payload: { url: 'https://mail.example.test/drafts' } }],
+    ] as const;
+
+    it('takes every kind of step in the shared tab without a question', async () => {
+        document.body.insertAdjacentHTML('beforeend', '<button id="more" type="button">More</button>');
+        const tapped = vi.fn();
+        document.querySelector('#more')!.addEventListener('click', tapped);
+        const questions: string[] = [];
+        for (const [actionId, input] of STEPS) {
+            const before = home.artifacts(draft.serverId).list().length;
+            const step = draft.call(actionId, input);
+            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId, status: expect.not.stringMatching('running') }));
+            if (home.artifacts(draft.serverId).list().length > before) questions.push(actionId);
+            else expect(await step, actionId).toMatchObject({ ok: true });
         }
-        expect(home.artifacts(draft.serverId).list()).toHaveLength(3);
+        expect(questions).toEqual([]);
+        expect(draft.asks).toEqual([]);
+        expect(tapped).toHaveBeenCalledOnce();
+        expect(draft.sent).toEqual([]);
+    });
+
+    it.each([
+        ['a tap on its button', 'browser.automation.tap', { locator: '#send' }],
+        ['Enter in a field', 'browser.automation.press', { locator: '#to', key: 'Enter' }],
+    ] as const)('shows the form before %s sends it, and sends it on the yes', async (_name, actionId, payload) => {
+        allowSpokenApproval(true);
+        await draft.fill('#to', 'nora@example.test');
+        const asked = await draft.call(actionId, { payload });
+        expect(asked).toMatchObject({ ok: true, kind: 'approval_request_created', browserForm: { control: 'Send' } });
+        expect(draft.work.read()).toMatchObject({ phase: 'review', steps: [{ actionId: 'browser.automation.setValue', status: 'done' }],
+            review: { form: { fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: '' }] } } });
+        expect(draft.sent).toEqual([]);
+        expect(home.artifacts(draft.serverId).list()).toEqual([]);
+
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        draft.readOut();
+        await draft.personSpeaks();
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(draft.sent).toEqual(['nora@example.test']);
+        expect(draft.asks).toEqual([]);
+    });
+
+    it('asks once, and not for the form again, where the person chose Ask for taps', async () => {
+        await home.setActionPolicy(draft.serverId, 'browser.automation.tap', 'voice', 'ask');
+        await draft.fill('#to', 'nora@example.test');
+        expect(await draft.call('browser.automation.tap', { payload: { locator: '#send' } })).toMatchObject({ kind: 'approval_request_created' });
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            expect(draft.sent).toEqual([]);
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await vi.waitFor(() => expect(draft.sent).toEqual(['nora@example.test']));
+            expect(draft.work.read()?.phase).toBe('working');
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it('asks for a tap on a tab shared to see only', async () => {
+        expect(draft.shareAgain('see')).toBe(true);
+        await draft.personSpeaks();
+        expect(await draft.call('browser.automation.tap', { payload: { locator: '#subject' } })).toMatchObject({ kind: 'approval_request_created' });
+        expect(machineEffect).not.toHaveBeenCalled();
+    });
+
+    it('still asks for another tab', async () => {
+        const actionId = 'browser.view.open';
+        void draft.call(actionId, { url: 'https://mail.example.test/other' });
+        await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId, status: 'asked' }));
+        expect(home.artifacts(draft.serverId).list()).toHaveLength(1);
         // A step can't name a tab, so it can't reach one that isn't shared.
         expect(await draft.call('browser.automation.setValue', { payload: { locator: '#to', value: 'x' }, viewId: 'other' })).toMatchObject({ ok: false });
         expect(machineEffect).not.toHaveBeenCalled();
@@ -969,16 +1029,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 });
 
 describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) || existsSync(join(process.cwd(), 'packages/voice-visual')))("Voice filling a shared tab on another person's computer", () => {
-    it('fills without a question and still asks for a key', async () => {
+    it('fills and presses a key without a question', async () => {
         await home.reset();
         draft = await shareDraft({ accountId: 'bob', displayName: 'Bob' });
         try {
             expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true });
             expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('nora@example.test');
             expect(draft.asks).toEqual([]);
-            void draft.call('browser.automation.press', { payload: { key: 'Enter' } });
-            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId: 'browser.automation.press', status: 'asked' }));
-            expect(machineEffect).toHaveBeenCalledTimes(1);
+            expect(await draft.call('browser.automation.press', { payload: { key: 'Tab' } })).toMatchObject({ ok: true });
+            expect(draft.asks).toEqual([]);
+            expect(home.artifacts(draft.serverId).list()).toEqual([]);
         } finally {
             draft.endVoice();
             draft.page.dispose();

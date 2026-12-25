@@ -69,6 +69,59 @@ describe('reviewed submit on a managed page', () => {
     await expect(execute('queryElements', { locator: '#send', form: true })).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
   });
 
+  describe('a step that is to stop where it would send a form', () => {
+    const step = async (actionKind: 'tap' | 'press', payload: Record<string, unknown>, html = DRAFT) => {
+      let sent = 0;
+      const { execute } = await draftPage(() => {});
+      document.body.innerHTML = `${html}<button id="more" type="button"><b>More</b></button>`;
+      let used = 0;
+      document.querySelector('#more')!.addEventListener('click', () => { used += 1; });
+      document.querySelector('form')!.addEventListener('submit', event => { event.preventDefault(); sent += 1; });
+      document.querySelector<HTMLInputElement>('input[type="email"]')?.setAttribute('value', 'nora@example.test');
+      const result = await execute(actionKind, { ...payload, reviewForm: true });
+      return { result, execute, sent: () => sent, used: () => used };
+    };
+    const search = '<form action="https://mail.example.test/find"><label>Search <input id="query"></label></form>';
+
+    it.each([
+      ['a tap on the button', 'tap', { locator: '#send' }, DRAFT, '#send'],
+      ['a tap on what the button holds', 'tap', { locator: '#label' }, DRAFT.replace('>Send<', '><span id="label">Send</span><'), '#send'],
+      ['a picture that sends', 'tap', { locator: '#send' }, DRAFT.replace('<button id="send">Send</button>', '<input id="send" type="image" alt="Send">'), '#send'],
+      ['Enter in a field', 'press', { key: 'Enter', locator: '#subject' }, DRAFT, '#send'],
+      ['Enter on the button', 'press', { key: 'Enter', locator: '#send' }, DRAFT, '#send'],
+      ['Space on the button', 'press', { key: ' ', locator: '#send' }, DRAFT, '#send'],
+      ['Enter where the button is hidden', 'press', { key: 'Enter', locator: '#subject' }, DRAFT.replace('id="send"', 'id="send" hidden'), '#subject'],
+      ['Enter in a form without a button', 'press', { key: 'Enter', locator: '#query' }, search, '#query'],
+    ] as const)('reads the form for %s, and the approved review sends it', async (_name, kind, payload, html, locator) => {
+      const { result, execute, sent } = await step(kind, payload, html);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'policy_denied', interactionResult: { kind: 'form', locator } });
+      expect(sent()).toBe(0);
+      const form = result.interactionResult?.kind === 'form' ? result.interactionResult.form : null;
+      expect(form?.control).toBe(html === search ? 'Search' : 'Send');
+      await expect(execute('click', { reviewedClick: { locator, form } }, 50)).resolves.toMatchObject({ status: 'succeeded' });
+      expect(sent()).toBe(1);
+    });
+
+    it.each([
+      ['another button', 'tap', { locator: '#more' }],
+      ['the send button with the right mouse button', 'tap', { locator: '#send', button: 'right' }],
+      ['another key', 'press', { key: 'Tab', locator: '#subject' }],
+      ['Enter in a text of several lines', 'press', { key: 'Enter', locator: 'textarea' }],
+      ['Enter on another button', 'press', { key: 'Enter', locator: '#more' }],
+    ] as const)('just does %s', async (_name, kind, payload) => {
+      const { result, used } = await step(kind, payload);
+      expect(result).toMatchObject({ status: 'succeeded' });
+      expect(result.interactionResult).toBeUndefined();
+      expect(used()).toBe(payload.locator === '#more' ? 1 : 0);
+    });
+
+    it('sends as before when nobody asked it to stop', async () => {
+      const { execute, sent } = await step('tap', { locator: '#more' });
+      await expect(execute('tap', { locator: '#send' })).resolves.toMatchObject({ status: 'succeeded' });
+      expect(sent()).toBe(1);
+    });
+  });
+
   it('refuses a changed draft or destination, then reports a form error, a corrected send and silence for what they are', async () => {
     const sent: string[] = [];
     let respond: () => void = () => {};

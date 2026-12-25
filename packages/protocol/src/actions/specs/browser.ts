@@ -757,7 +757,13 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.bridge.captureToTarget': { agentDefault: 'egress' },
     'browser.profile.logins.import': { agentDefault: 'authority' },
     'browser.view.openDevtools': { agentDefault: 'authority' },
-    // Steps that stay in the page's draft. A click or key can send, so those keep their review.
+    // Every step in the shared tab. A tap or key that would send a form is stopped before it and gets the form's review
+    // (`payload.reviewForm`); the click is that review's own send. Another tab is not part of the share.
+    'browser.automation.navigate': { shareConsent: true },
+    'browser.automation.tap': { shareConsent: true },
+    'browser.automation.type': { shareConsent: true },
+    'browser.automation.press': { shareConsent: true },
+    'browser.automation.drag': { shareConsent: true },
     'browser.automation.setValue': { shareConsent: true },
     'browser.automation.select': { shareConsent: true },
     'browser.automation.focus': { shareConsent: true },

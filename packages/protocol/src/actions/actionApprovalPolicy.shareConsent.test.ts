@@ -48,8 +48,17 @@ it('cannot be claimed by a call from outside the App', () => {
   expect(ExternalActionRequesterInvocationV1Schema.safeParse({ ...invocation, shareConsentGranted: true }).success).toBe(false);
 });
 
-describe('page steps a shared tab does not cover', () => {
-  it.each(['click', 'tap', 'press', 'type', 'drag', 'navigate'] as const)('asks for %s, which can send or leave the page', step => {
-    expect(asks(`browser.automation.${step}`, { shareConsentGranted: true })).toBe(true);
+describe('steps in a tab the person shared with "See and use"', () => {
+  it.each(['tap', 'press', 'type', 'drag', 'navigate', 'scroll'] as const)('runs %s without another question, unless the person chose Ask', step => {
+    const actionId = `browser.automation.${step}` as const;
+    expect(asks(actionId, { shareConsentGranted: true })).toBe(false);
+    expect(asks(actionId)).toBe(true);
+    expect(asks(actionId, { shareConsentGranted: true, settings: normalizeActionsSettingsV1({ v: 1,
+      actions: { [actionId]: { approvalRequiredSurfaces: ['voice'] } } }) })).toBe(true);
+  });
+
+  it('does not cover the click that sends a reviewed form, or another tab', () => {
+    expect(asks('browser.automation.click', { shareConsentGranted: true })).toBe(true);
+    expect(asks('browser.view.open', { shareConsentGranted: true })).toBe(true);
   });
 });

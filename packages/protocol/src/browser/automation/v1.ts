@@ -349,7 +349,8 @@ export const BrowserInteractionResultV1Schema = lazyZodSchema(() => z.discrimina
     dataBase64: BrowserUploadFileV1Schema.shape.dataBase64,
     eof: z.boolean(),
   }),
-  z.strictObject({ kind: z.literal('form'), form: BrowserReviewedFormV1Schema }),
+  /** `locator` names what sends the form, when a tap or a key was stopped before it (`payload.reviewForm`). */
+  z.strictObject({ kind: z.literal('form'), form: BrowserReviewedFormV1Schema, locator: z.optional(z.string()) }),
   z.strictObject({
     kind: z.literal('submission'),
     /** What the page showed after a reviewed click: the form gone or emptied, a form error, or neither. */

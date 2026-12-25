@@ -15,11 +15,24 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  * the controller, page binding, input adapter, redaction and result envelope are the production path.
  */
 export async function createReviewedFormPage() {
-  // jsdom has no layout: a connected element that is not inside a hidden one is on screen.
+  type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void;
+    form?: { requestSubmit(): void } | null; tagName: string };
+  // jsdom has no layout: a connected element that is not inside a hidden one is on screen, each at a place of its own.
   const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } };
-    document: { body: { innerHTML: string } } };
-  page.Element.prototype.getClientRects = function (this: { isConnected: boolean; closest(selector: string): unknown }) {
-    return this.isConnected && !this.closest('[hidden]') ? [{ left: 0, top: 0, width: 1, height: 1 }] : [];
+    document: { body: { innerHTML: string }; activeElement: PageElement | null; elementFromPoint: unknown; querySelectorAll(selector: string): ArrayLike<PageElement> } };
+  const elements = () => Array.from(page.document.querySelectorAll('*'));
+  page.Element.prototype.getClientRects = function (this: PageElement) {
+    return this.isConnected && !this.closest('[hidden]') ? [{ left: elements().indexOf(this) * 10, top: 0, width: 10, height: 10 }] : [];
+  };
+  const elementFromPoint = (x: number): PageElement | null => elements()[Math.floor(x / 10)] ?? null;
+  page.document.elementFromPoint = elementFromPoint;
+  /** What Chromium does with delivered input: a click activates what is under it, Enter in a field sends its form. */
+  const deliver = (params: Record<string, unknown> = {}) => {
+    if (params.type === 'mouseReleased') elementFromPoint(Number(params.x))?.click();
+    if (params.type !== 'keyDown' || params.text !== '\r') return;
+    const focused = page.document.activeElement;
+    if (focused?.tagName === 'INPUT') focused.form?.requestSubmit();
+    else focused?.click();
   };
   page.Element.prototype.scrollIntoView = () => {};
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
@@ -29,6 +42,7 @@ export async function createReviewedFormPage() {
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async sendJson(message) {
       const { id, method, params } = message as { id: number; method: string; params?: Record<string, unknown> };
+      if (method.startsWith('Input.')) deliver(params);
       const result = method === 'Target.createTarget' ? { targetId: 'target' }
         : method === 'Target.attachToTarget' ? { sessionId: 'cdp' }
         : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
