@@ -138,7 +138,11 @@ admitting the member. Seat requests await billing-owner approval by default; a
 provider failure leaves the request pending. The billing owner can reopen the
 request to retry confirmation or reject it. Polar invoices an added seat for the
 rest of the current period immediately, whatever proration setting the
-organization uses. A refused payment returns the request to approval. In 0.3 development, removing,
+organization uses. A refused payment returns the request to approval. When a Team is
+already set to end and the Home runs out of places during the charge, Polar credits the
+seat but sends no further bill. The server log then holds an error with the Team, the
+subscription and the approximate amount in the currency's smallest unit; refund that
+seat's order in Polar. In 0.3 development, removing,
 suspending, or demoting a paid member schedules the billed seat decrease for
 the next billing period. The daily billing worker retries failed decreases.
 The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.

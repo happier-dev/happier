@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
@@ -11,6 +11,7 @@ import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMe
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { logger } from "@/utils/logging/log";
 
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { isPolarOrderOfCustomer, provePolarCustomer } from "./polarCheckoutReceipt";
@@ -1328,6 +1329,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             polar.interleaveNextUnitChange(async () => {
                 await post("/v1/teams/members/add", owner, { v: 1, teamId, accountId: guest, role: "guest", historyAccess: "from_membership" });
             });
+            const errors = vi.spyOn(logger, "error");
+            onTestFinished(() => errors.mockRestore());
 
             expect((await approve(teamId, owner, requestId)).json()).toEqual({ error: "team_member_limit_reached" });
             await vi.waitFor(() => expect(polar.live(teamId)).toMatchObject({ units: 2, cancelAtPeriodEnd: true }), { timeout: 10_000 });
@@ -1339,6 +1342,10 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const charged = polar.charges(teamId).slice(1).reduce((sum, charge) => sum + charge.amount, 0);
             expect(charged).toBeGreaterThan(0);
             expect(Math.abs(charged + polar.owedOnNextBill(teamId))).toBeLessThanOrEqual(1);
+            // No later bill uses that credit, so the operator has to learn what to refund.
+            const logged = errors.mock.calls.map(([fields]) => fields as { teamId?: string; creditMinor?: number }).filter(fields => fields.creditMinor !== undefined);
+            expect(logged).toEqual([expect.objectContaining({ teamId, subscriptionId: polar.live(teamId).id, currency: "usd" })]);
+            expect(Math.abs(logged[0]!.creditMinor! - charged)).toBeLessThanOrEqual(1);
         });
 
         it("lets a Team that was set to end still end when the owner declines during the charge", async () => {

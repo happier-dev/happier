@@ -1,6 +1,7 @@
 import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
+import { selectTeamSeatPrice } from "@/app/plans/teamSeatPrice";
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
 import { assertTeamSeatRequestCanJoinInTx, finalizeConfirmedTeamSeatRequestInTx, TeamSeatAdmissionRefusedError } from "@/app/teams/memberships/membershipService";
@@ -85,12 +86,21 @@ const readAdmissionRefusalReason = (error: Error) =>
 
 /** Polar changes no units of a plan that is set to end, so the seat goes back first. False when somebody else joined: that keeps the plan. */
 async function releaseSeatOfEndingTeam(
-    polar: Pick<PolarTeamClient, "changeTeamSubscriptionUnits">, paid: Readonly<{ id: string; units: number }>, teamId: string,
+    polar: Pick<PolarTeamClient, "changeTeamSubscriptionUnits">, paid: PolarUnitSubscription & Readonly<{ units: number }>, teamId: string,
+    chargedUnits: number, offer: NonNullable<ReturnType<typeof readHostedTeamOffer>>,
 ): Promise<boolean> {
     if (resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId)) > paid.units) return false;
-    await polar.changeTeamSubscriptionUnits(paid.id, paid.units, "prorate").catch(() => {
+    try {
+        await polar.changeTeamSubscriptionUnits(paid.id, paid.units, "prorate");
+    } catch {
         log({ module: "billing", level: "error", teamId, subscriptionId: paid.id }, "A seat nobody took stays charged until the Team's plan ends");
-    });
+        return true;
+    }
+    const price = selectTeamSeatPrice(offer);
+    const remaining = readRemainingPolarPeriodShare(paid, new Date());
+    const creditMinor = price && remaining !== null ? Math.round((chargedUnits - paid.units) * price.amountMinor * remaining) : null;
+    log({ module: "billing", level: "error", teamId, subscriptionId: paid.id, creditMinor, currency: price?.currency },
+        "A seat nobody took was credited, but the Team's plan ends without another bill: refund it at Polar");
     return true;
 }
 
@@ -221,7 +231,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     } catch (error) {
         if (error instanceof TeamSeatTakenError) return await confirmPendingTeamSeatRequest({ ...input, mayRenew: keepsPlan });
         if (error instanceof Error && error.message.startsWith("team_seat_request_")) {
-            const endsWithoutSeat = keepsPlan && await releaseSeatOfEndingTeam(input.polar, current, input.teamId);
+            const endsWithoutSeat = keepsPlan && await releaseSeatOfEndingTeam(input.polar, current, input.teamId, confirmedUnits, offer);
             return await returnTeamSeatRequestToApproval(request, readAdmissionRefusalReason(error), endsWithoutSeat ? { paidSeats: current.units, env: input.env } : undefined);
         }
         throw error;
