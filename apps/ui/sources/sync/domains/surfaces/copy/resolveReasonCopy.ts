@@ -315,7 +315,7 @@ const HOME_QUICK_TUNNEL_REASON_KEYS = {
 /** The same server refusal has one sentence in a disabled control and an Action failure. */
 export function resolveLocalServicePublicPreviewPolicyReasonText(reasonCode: string): string | null {
     if (!Object.hasOwn(PUBLIC_PREVIEW_POLICY_REASON_KEYS, reasonCode)) return null;
-    return t(PUBLIC_PREVIEW_POLICY_REASON_KEYS[reasonCode as keyof typeof PUBLIC_PREVIEW_POLICY_REASON_KEYS]);
+    return t(PUBLIC_PREVIEW_POLICY_REASON_KEYS[reasonCode as keyof typeof PUBLIC_PREVIEW_POLICY_REASON_KEYS], {});
 }
 
 const LOCAL_SERVICE_ACTION_KEYS = {
@@ -639,6 +639,7 @@ type StreamPlayerMessageKey =
 
 type PluginRuntimeMessageKey =
     | 'errors.authenticationFailed'
+    | 'errors.permissionDenied'
     | 'errors.pluginArchiveAuthorshipRequired'
     | 'pluginRuntime.localArtifactFailure'
     | 'pluginRuntime.localArtifactLoadFailure'

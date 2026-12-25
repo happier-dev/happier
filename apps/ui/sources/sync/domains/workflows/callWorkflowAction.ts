@@ -109,7 +109,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     }
     if (!result.ok) {
         const failure = WorkflowActionFailureV1Schema.safeParse(result);
-        const requestId = result.requestId ?? actionRequestId;
+        const requestId = result.requestId ?? actionRequestId ?? undefined;
         if (resolvesOptions && requestId !== undefined) {
             const stage = result.failureCause?.phase ?? 'input_options';
             log.log(`[Plugin Action] refusal ${JSON.stringify({ requestId, code: result.errorCode, stage })}`);

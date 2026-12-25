@@ -140,7 +140,7 @@ export async function listWorkflowRuns(params: Readonly<{
         ]),
     );
     return { runs: result.runs, metadataByRunId, nextCursor: result.nextCursor,
-        ...(result.projection === undefined ? {} : { projection: result.projection }),
+        ...(result.projection === 'membership' ? { projection: result.projection } : {}),
         ...(result.supportsAnotherRoundByRunId ? { supportsAnotherRoundByRunId: result.supportsAnotherRoundByRunId } : {}),
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
         ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),

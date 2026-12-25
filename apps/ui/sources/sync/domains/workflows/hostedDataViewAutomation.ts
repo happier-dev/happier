@@ -143,7 +143,7 @@ async function requestViewConsent(
     const label = [sourceLabel];
     if (schedule) {
         label.push(formatTriggerSummary({ kind: 'schedule', schedule }));
-        if (schedule.kind === 'cron') label.push(schedule.timezone);
+        if (schedule.kind === 'cron' && schedule.timezone) label.push(schedule.timezone);
     }
     if (series?.kind === 'alert') label.push(t('workflows.bi.hostedAlertRearmReview', { seasonality: t(metricSeriesSeasonalityLabels[series.seasonality]) }));
     if (series?.kind === 'digest') label.push(t('workflows.bi.hostedDigestRearmReview'));

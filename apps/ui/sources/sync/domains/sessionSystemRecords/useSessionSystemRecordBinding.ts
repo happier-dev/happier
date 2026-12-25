@@ -132,7 +132,7 @@ function createBoardFact<T extends BoardFact>(select: (count: number) => T) {
                     const parsed = SessionBoardLayoutV1StoredSchema.safeParse(value);
                     return parsed.success ? { status: 'ready', value: parsed.data } : { status: 'malformed' };
                 } }).then(opened => {
-                    if (opened.status === 'ready') placedItemCounts.set(record, countSessionBoardPlacedItemsV1(opened.value));
+                    if (opened.status === 'ready') placedItemCounts.set(record, countSessionBoardPlacedItemsV1(opened.value ?? null));
                     if (observed === revision) publish(readHeld(options) ?? null);
                 });
             };

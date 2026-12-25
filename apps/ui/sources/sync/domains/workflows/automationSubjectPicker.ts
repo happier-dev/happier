@@ -21,7 +21,8 @@ import { WorkflowActionError } from './workflowActionError';
 
 export type DatabaseSubjectPickerLocation = Readonly<{
     scope: DatabaseTargetsListInputV1['scope'];
-    machineId: string;
+    /** Null while the environment is placed on the Home and no computer controls it. */
+    machineId: string | null;
 }>;
 
 export type AutomationSubjectPickerOption = Readonly<{

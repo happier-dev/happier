@@ -361,7 +361,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
         const now = Date.now();
         const current = needsPurposeCatalog && !purposeCatalogReady ? { values: {}, fields: purposePaths.map(path => ({ path,
             status: 'unavailable' as const, reasonCode: 'connected_account_purpose_catalog_unavailable' })) }
-            : boundProfile?.id === boundViewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
+            : boundProfile && boundProfile.id === boundViewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
             profile: boundProfile, purposeBindings: boundPurposeBindings, resources: boundResolutionResources, now,
             readAuthentication: service => boundConnectedAccountProjection?.kind === 'ready'
                 ? boundConnectedAccountProjection.descriptors.find(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service)

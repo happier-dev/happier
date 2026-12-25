@@ -30,7 +30,7 @@ function readRuntimeLocalMachineId(metadata: RuntimeLocalMetadataShape): unknown
 }
 
 export function preserveSessionRuntimeLocalMetadata(
-    previousMetadata: Metadata | null | undefined,
+    previousMetadata: RuntimeLocalMetadataShape | null | undefined,
     nextMetadata: Metadata | null | undefined,
 ): Metadata | null;
 export function preserveSessionRuntimeLocalMetadata<T extends RuntimeLocalMetadataShape>(

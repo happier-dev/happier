@@ -233,7 +233,7 @@ export function listWorkflowDraftDifferences(
     settings: !pluginJsonValuesEqual(settingsOf(local), settingsOf(current)),
     blocks,
     ...(bundle ? { automations: automationDifferences(bundle.automations.local, bundle.automations.current),
-      members: bundle.members.flatMap(member => {
+      members: bundle.members.flatMap((member): NonNullable<WorkflowDraftDifferences['members']> => {
         const label = member.local?.title ?? member.current?.title ?? '';
         if (!member.local || !member.current) return [{ key: member.key, definitionId: member.definitionId, label,
           kind: member.local ? 'onlyLocal' as const : 'onlyCurrent' as const }];

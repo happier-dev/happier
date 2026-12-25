@@ -82,11 +82,13 @@ export function buildWorkflowPlanReviewSeed(params: Readonly<{
         const documentDraft = setWorkflowStepText(draft, step.id, plan.document);
         definition = WorkflowDefinitionV1Schema.parse(buildWorkflowDefinitionCandidate(documentDraft));
     }
+    const { workspaceTarget, executionTarget } = params.acceptedContext;
+    if (workspaceTarget === null || executionTarget === null) throw new Error('workflow_run_has_no_machine_placement');
     return {
         name: workflowDefinitionPromptTitle(definition) ?? '',
-        project: params.acceptedContext.workspaceTarget.project,
+        project: workspaceTarget.project,
         definition,
-        executionTarget: params.acceptedContext.executionTarget,
+        executionTarget,
         inputs: {},
         sourceRunId: params.run.id,
     };

@@ -105,7 +105,8 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
         brokerRefusal('broker_scope_mismatch');
     }
     const projection = resolveHostedDatabaseViewDeliveryProjectionV1(view, series?.kind);
-    let query;
+    let query: Pick<SavedDatabaseQueryReadResultV1, 'connectionRef' | 'contentDigest'> & Readonly<{
+        sql: string; parameters: DatabaseReceipt['definition']['parameters'] }>;
     if (savedQuery) {
         const { ownerAccountId, rowId, revision, connectionRef, sql, parameters, status, contentDigest } = savedQuery;
         if (receipt || status !== 'verified' || sql === undefined || !exactMatch({ ownerAccountId, rowId, revision }, target.savedQuery)) {
@@ -122,12 +123,13 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
         const { statement, connectionRef, parameters } = receipt.definition;
         query = { sql: statement.sql, connectionRef, parameters: [...parameters], contentDigest: receipt.contentDigest };
     }
-    const { sql, connectionRef, parameters, contentDigest } = query;
+    const { sql, connectionRef, contentDigest } = query;
+    const parameters = [...query.parameters];
     if (!exactMatch(connectionRef, target.connectionRef) || contentDigest !== target.queryContentDigest
         || computeSavedDatabaseQueryContentDigestV1({ sql, connectionRef, parameters }) !== contentDigest) {
         brokerRefusal('broker_scope_mismatch');
     }
-    const bound = bindSavedDatabaseQueryParametersV1({ parameters: view.parameters ?? [] }, query);
+    const bound = bindSavedDatabaseQueryParametersV1({ parameters: view.parameters ?? [] }, { ...query, parameters });
     if (receipt && !exactMatch(receipt.definition.statement, bound.statement)) brokerRefusal('broker_scope_mismatch');
     return { kind: 'database_query', engine: target.engine, connectionRef, savedQuery: target.savedQuery,
         contentDigest: computePrivateBrokerDataViewSourceDigestV1({ ...bound, parameters, ...projection }) };
@@ -331,7 +333,7 @@ export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, 
         let cursor: string | null = null;
         do {
             // Disarming must reach every Automation of the Artifact; an unreadable one refuses rather than staying armed.
-            const page = requireEveryAutomationRow(await listAutomationDefinitions(account.credentials,
+            const page: Awaited<ReturnType<typeof listAutomationDefinitions>> = requireEveryAutomationRow(await listAutomationDefinitions(account.credentials,
                 { hostedDataViewArtifactId: artifactId, ...(cursor ? { cursor } : {}) }, account));
             account.assertCurrent();
             signal?.throwIfAborted();

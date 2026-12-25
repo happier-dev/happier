@@ -71,9 +71,9 @@ export function createWorkflowEditorDraft(params: Readonly<{
   });
 }
 
-const lastRootStepResult = (draft: WorkflowEditorDraft) => {
+const lastRootStepResult = (draft: WorkflowEditorDraft): Parameters<typeof setWorkflowFinalOutput>[1] | null => {
   const last = findLast(draft.blocks, (block) => block.kind === 'step');
-  return last === undefined ? null : { kind: 'result', producer: { blockId: last.id, scope: { kind: 'current' } }, path: [] } as const;
+  return last === undefined ? null : { kind: 'result', producer: { blockId: last.id, scope: { kind: 'current' } }, path: [] };
 };
 
 /**

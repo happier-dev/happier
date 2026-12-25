@@ -7,7 +7,8 @@ import { ACCOUNT_BACKEND_SETTING_ANALYTICS } from './accountBackendSettingDefini
 import { ACCOUNT_PERMISSION_SETTING_ANALYTICS } from './accountPermissionSettingDefinitions';
 import { ACCOUNT_VOICE_SETTING_ANALYTICS } from './accountVoiceSettingAnalytics';
 
-const runtimeSerializers: Readonly<Partial<Record<AccountSettingKey, SettingAnalyticsMetadata['serializeCurrentProperties']>>> = {
+const settingDefinitions: Readonly<Record<string, SettingDefinition>> = ACCOUNT_SETTING_DEFINITIONS;
+const runtimeSerializers: Readonly<Record<string, SettingAnalyticsMetadata['serializeCurrentProperties']>> = {
     ...ACCOUNT_BACKEND_SETTING_ANALYTICS,
     ...ACCOUNT_PERMISSION_SETTING_ANALYTICS,
     ...ACCOUNT_VOICE_SETTING_ANALYTICS,
@@ -15,7 +16,7 @@ const runtimeSerializers: Readonly<Partial<Record<AccountSettingKey, SettingAnal
 
 export const ACCOUNT_SETTING_ANALYTICS: Readonly<Partial<Record<AccountSettingKey, SettingAnalyticsMetadata>>> =
     Object.fromEntries(ACCOUNT_SETTING_KEYS.flatMap(key => {
-        const metadata = (ACCOUNT_SETTING_DEFINITIONS[key] as SettingDefinition).analytics;
+        const metadata = settingDefinitions[key]?.analytics;
         if (!metadata) return [];
         const serializer = runtimeSerializers[key];
         return [[key, serializer ? { ...metadata, serializeCurrentProperties: serializer } : metadata]];
