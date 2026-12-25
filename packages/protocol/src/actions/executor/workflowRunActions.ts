@@ -44,6 +44,7 @@ import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_I
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
+import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -2106,7 +2107,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const requesterAccount = callerAuthorization?.requesterAccountProjection;
       const requesterAccountId = callerBinding ? readAuthenticatedActionRequesterAccountIdV1(callerBinding) : null;
       const directPersonSurface = args.context.surface === 'ui'
-        ? args.context.authority === 'present_user' && callerBinding && 'authentication' in callerBinding
+        ? isHomeKeptRunStartV1(callerBinding) || args.context.authority === 'present_user' && callerBinding && 'authentication' in callerBinding
           && callerBinding.authentication.kind === 'account'
         : args.context.surface === 'cli' && !args.context.sessionInputSource
           && !args.context.causalPermissionAuthority && !args.context.rpcSessionAuthorization;

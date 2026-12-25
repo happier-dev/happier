@@ -2,7 +2,7 @@ import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedM
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -996,9 +996,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
   const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding : apiTokenPrincipal;
+  const keptRunStart = executionAuthorization?.success === true && isHomeKeptRunStartV1(executionAuthorization.data.binding);
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
       : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
+        // Pressed in the App, only sent by the new computer.
+        : keptRunStart ? 'ui'
         : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
   const placementContext = { actionCaller: sessionActionOrigin?.caller ?? invocation?.caller, surface: actionSurface };
   const reconciliation = reconcileExternalActionTarget({
@@ -1018,8 +1021,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   // Home alone can't run a plugin or read this Machine's history for somebody else while its own Account is encrypted:
   // that takes the key's own signature, which a call doesn't carry yet. A start is the person's own work here, like one
-  // from their app: the owner's share record admitted it with the call.
-  if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
+  // from their app: the owner's share record admitted it with the call. A press the Home kept is only its word as well.
+  if (guestApiToken || keptRunStart || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
     let ownerIsPlain = false;
     if (input.admitPlainOwnAccount && input.currentAccountId) {
       try {
@@ -1032,7 +1035,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!ownerIsPlain) {
       return prepare({ v: 1, actionId: actionId.data, ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: { ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false,
-          error: 'The owner of this Machine uses an encrypted Account, so an API key can only start Sessions here. Use the Happier app or CLI for this.' } });
+          error: keptRunStart ? 'This computer holds the keys of an encrypted Account, so it does not start a Run that only the Home says you pressed for. Start it again in the Happier app.'
+            : 'The owner of this Machine uses an encrypted Account, so an API key can only start Sessions here. Use the Happier app or CLI for this.' } });
     }
   }
   const selectedProviderConnection = invocation?.selectedProviderConnection;

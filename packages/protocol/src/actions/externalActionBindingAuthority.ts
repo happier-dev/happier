@@ -1,5 +1,5 @@
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
@@ -109,6 +109,16 @@ export function isOriginalSessionInputAccountActionCustody(binding: ExternalActi
 export function isProtectedForeignApiTokenSessionSendV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return 'credentialId' in binding
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOriginalSessionInputAccountActionCustody(binding);
+}
+
+/**
+ * A person pressed for this Run in their App, and their Home kept it until its cloud computer was there. The Home signs
+ * this start only to that computer and only when it is exactly the kept one, so it carries that press. Never for an
+ * encrypted Account: there the Home's word alone is no press.
+ */
+export function isHomeKeptRunStartV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined): boolean {
+  return binding?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && 'authentication' in binding && binding.accountEncryptionMode === 'plain'
+    && binding.accountId === binding.custodianAccountId && binding.managedContinuation !== undefined && !binding.managedContinuation.controller;
 }
 
 /** A root the Account signed for one of its own Sessions, as a Runner of that Session receives it. */

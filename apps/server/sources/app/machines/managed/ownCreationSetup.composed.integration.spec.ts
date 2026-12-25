@@ -15,6 +15,8 @@ import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/mac
 import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ManagedAdmissionOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -44,6 +46,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { ApiMachineClient, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
 import { registerMachineSessionRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.sessions';
 import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
+import { admitCliReportedAccountMode } from '../../../../../cli/src/api/client/accountModeAdmission';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createAgentIsolationEffectsBoundary } from '../../../../../cli/src/daemon/agentIsolation/agentIsolationEffects.testkit';
@@ -133,11 +136,21 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        /** The same press with another sign-in than the person's App. */
+        pressWith(token: string): Promise<number>;
+        /** The computer names its creation for this start. */
+        authorizeRun(start: unknown, changes?: Readonly<{ token?: string }>): Promise<number>;
         /** The computer as its creator's list shows it. */
         listed(): Promise<unknown>;
+        /** Saves a Workflow for this person, or a newer version of it. */
+        saveWorkflow(definitionId: string, definition: object, edited?: true): Promise<void>;
+        /** The Agent of this Run asks for an Action of its own. */
+        askAsAgentOf(runId: string, actionId: ActionId, input: unknown): Promise<unknown>;
     }>) => Promise<void>, options: Readonly<{ server?: true;
         /** The person pressed in their App, with this Start; without, a Run needs the computer. */
         press?: object;
+        /** The person signed in on the computer again, with their password or recovery key. */
+        accountSignIn?: true;
         /** The computer has no Claude yet: called when its installer runs. */
         install?: () => void;
         /** Stands in for the Agent process, with what setup left behind. */
@@ -146,7 +159,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         await withConfiguredDaemonTestHome({ prefix: 'happier-own-creation-setup-guest-' }, async ({ homeDir }) => {
             const marker = join(homeDir, 'setup-marker');
             const pressed = options.press && await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' },
-                setup: { scripts: [{ body: script(marker), affects: 'none' }] } });
+                // Somebody who signs in again does it on a computer that is long set up.
+                ...(options.accountSignIn ? {} : { setup: { scripts: [{ body: script(marker), affects: 'none' }] } }) });
             const account = pressed?.account ?? await db.account.create({ data: { encryptionMode: 'plain' } });
             const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
             enableSchemaValidation(app);
@@ -186,14 +200,17 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                             launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} } } } } });
                 if (saved) expect(saved.statusCode, saved.body).toBe(200);
                 const requestId = randomUUID();
-                const press = async (requestId: string, presetPolicy?: object) => {
+                const requestPress = async (requestId: string, token: string, presetPolicy?: object) => {
                     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId }, select: { revision: true } });
                     const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
                     const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, agentStart: options.press } };
-                    const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit',
-                        headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' })}` },
+                    return await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit',
+                        headers: { authorization: `Bearer ${token}` },
                         payload: { input, requestId, continuationPresent: true, originalActionEnvelope, ...(presetPolicy ? { presetPolicy } : {}),
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) } });
+                };
+                const press = async (requestId: string, presetPolicy?: object) => {
+                    const response = await requestPress(requestId, await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }), presetPolicy);
                     expect(response.statusCode, response.body).toBe(200);
                     return ManagedAdmissionOutputV1Schema.parse(response.json());
                 };
@@ -222,7 +239,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         installationXWingPk: Buffer.alloc(1216, 7).toString('base64url') } }));
                 if (enrolled.nativeRegistration?.kind !== 'hosted-plain') throw new Error('Expected the plain guest sign-in');
                 // The sign-in its Home gave this computer, as the daemon reads it back from its store.
-                const { token } = enrolled.nativeRegistration;
+                const token = options.accountSignIn ? await signInAgain(account.id, enrolled.enrolledMachineId) : enrolled.nativeRegistration.token;
                 const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
                 const metadata = { host: 'guest', platform: 'linux' as const, happyCliVersion: 'test', homeDir, happyHomeDir: homeDir };
                 // The guest daemon's first connection publishes these.
@@ -270,6 +287,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         await ensureSessionMachineAccessKeyBinding({ serverUrl: serverHttpBaseUrl, token, machineId, sessionId: born.data.session.id, sessionCreatedByCaller: true });
                         return born.data.session.id;
                     };
+                    let ownExecutor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
                     const startDaemon = () => {
                         const client = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata, metadataVersion: 0,
                             daemonState: { status: 'running' }, daemonStateVersion: 0 }, undefined, { resolveCurrentServerIdentityId: () => homeId });
@@ -308,6 +326,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 machineSetupApply: request => createMachineSetupAction(setup)({ ...request, input: request.input.targets[0]! }) },
                             receivingMachineSetupPlan: { machineId, plan: createMachineSetupPlanAction(setup) },
                         }, { runActionOperation: request => client.runActionOperation(request) }).executor;
+                        ownExecutor = executor;
                         receive = request => executeExternalAction({ ...request, currentMachineId: machineId, currentAccountId: account.id,
                             currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverHttpBaseUrl,
                             currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -319,6 +338,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => account.id,
                                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
                                 createExecutor: () => executor, ...(signal ? { signal } : {}) }),
+                            admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
                             signal: new AbortController().signal,
                             machineAdmission: { actorAccountId: account.id, custodianAccountId: account.id, machineId,
                                 installationId: installation.installationId, role: 'manage', encryptionMode: 'plain' } });
@@ -389,6 +409,21 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                     headers: { authorization: `Bearer ${token}` } });
                                 return read.json().machines[0].machine;
                             },
+                            saveWorkflow: async (definitionId, definition, edited) => {
+                                expect(await ownExecutor.execute(edited ? 'workflow.definition.update' : 'workflow.definition.create', { definitionId, definition, metadata: { title: 'Nightly tidy' },
+                                    ...(edited ? { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } : {}) }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                                    serverId: configuration.activeServerId, serverIdentityId: homeId, runtimeAccountId: account.id })).toMatchObject({ ok: true });
+                            },
+                            askAsAgentOf: async (runId, actionId, input) => {
+                                // What the Run saved about who pressed goes with its prompt into its Agent's Session.
+                                const { workflowAcceptedSnapshotEnvelope } = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                                const starter = JSON.parse(String(workflowAcceptedSnapshotEnvelope)).v.content.origin.authenticatedStarterV1;
+                                const sessionId = await bear({ sessionCreationTag: randomUUID() });
+                                return await ownExecutor.execute(actionId, input, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                                    actionRequestAttributionV1: materializeActionRequestAttributionV1({ ...starter, persona: { serverId: homeId, sessionId }, origin: null }),
+                                    defaultSessionId: sessionId, defaultSessionMachineId: machineId, serverId: configuration.activeServerId, serverIdentityId: homeId,
+                                    runtimeAccountId: account.id, actionRequestId: randomUUID() });
+                            },
                             startAnother: () => bear({ sessionCreationTag: randomUUID() }),
                             homeCreation: async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).homeCreation,
                              isolationAtWork: () => isolationAtWork, rootEffects: native.mutations, accountId: account.id, managedId: admitted.machine.id, machineId,
@@ -423,6 +458,15 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                                 : { ...target, targets: [{ ...target, sources, desiredRevision: 0, recipePlans: [], exclusions: [] }] } } } });
                                 return response.statusCode;
                             },
+                            pressWith: async token => (await requestPress(randomUUID(), token)).statusCode,
+                            authorizeRun: async (start, changes = {}) => {
+                                const { input, project } = bindManagedRunStartV1(ManagedAcquireRunStartV1Schema.parse(start), { homeId, managedId: admitted.machine.id, machineId });
+                                const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start'),
+                                    headers: { authorization: `Bearer ${changes.token ?? token}` },
+                                    payload: { v: 1, machineId, managedContinuation: continuation,
+                                        envelope: { v: 1, requestId, target: { kind: 'machine', machineId, project }, input } } });
+                                return response.statusCode;
+                            },
                             readMarker: () => readFile(marker, 'utf8'),
                             // The person's Inbox also gets the ordinary notice of the computer's sign-in.
                             requests: () => db.artifact.findMany({ where: { accountId: account.id, kind: { not: { endsWith: ':account_notice.v1' } } }, select: { id: true } }),
@@ -436,6 +480,11 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         });
     }
 
+    const signInAgain = async (accountId: string, machineId: string) => {
+        const { id } = await db.accountSignIn.create({ data: { accountId, kind: 'account' } });
+        await db.machine.update({ where: { id: machineId }, data: { signInId: id } });
+        return await auth.createToken(accountId, { session: id }, { signIn: { existing: id }, kind: 'account', authority: 'present_user' });
+    };
     /** Another computer of a person, with its own sign-in. */
     const signIn = async (accountId: string) => {
         const { session } = await db.accountSignIn.create({ data: { accountId, kind: 'terminal' } }).then(row => ({ session: row.id }));
@@ -593,6 +642,97 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             await guest.restart();
             await guest.finishPress();
             expect(await runsOf(guest.accountId)).toEqual(once);
+        }, { press: run });
+    }, 120_000);
+
+    const commandRun = (command = 'echo tidy') => {
+        const run = pressedRun();
+        return { ...run, workflowRun: { ...run.workflowRun, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'action', id: 'tidy', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: command } } }] } } } };
+    };
+    const askFor = async (accountId: string, actionId: string) => await db.account.update({ where: { id: accountId }, data: { settings: JSON.stringify({ t: 'plain',
+        v: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli', 'mcp', 'api', 'ui', 'session_agent', 'voice'] } } } } }) } });
+
+    it.each(['the App', 'a Session', 'the App for a computer that slept', 'the App for a computer they signed in on again'])('starts a pressed Run with a command step from %s without asking about that step again', async from => {
+        const originSessionId = from === 'a Session' ? randomUUID() : undefined;
+        const run = { ...commandRun(), ...(originSessionId ? { originSessionId } : {}) };
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            if (originSessionId) await db.session.create({ data: { id: originSessionId, accountId: guest.accountId, tag: randomUUID(), encryptionMode: 'plain',
+                metadata: JSON.stringify({ path: tmpdir(), host: 'cloud', machineId: guest.machineId }) } });
+            // Its sleep and its wake each changed what is wanted of it.
+            if (from.endsWith('slept')) await db.managedMachine.update({ where: { id: guest.managedId }, data: { intentRevision: { increment: 2 } } });
+            await guest.finishPress();
+            expect(await guest.requests()).toEqual([]);
+            expect(await guest.homeCreation()).toEqual({});
+            const started = await db.automationRun.findMany({ where: { accountId: guest.accountId }, select: { id: true, workflowAcceptedSnapshotEnvelope: true } });
+            expect(started.map(({ id }) => id)).toEqual([run.workflowRun.runId]);
+            // The Run knows whose press it was, so its own step doesn't ask later either.
+            expect(JSON.parse(String(started[0]!.workflowAcceptedSnapshotEnvelope))).toMatchObject({ v: { content: { origin: {
+                authenticatedStarterV1: { requester: { accountId: guest.accountId } }, actionPolicy: { surface: 'ui' } } } } });
+        }, { press: run, ...(from.endsWith('again') ? { accountSignIn: true } : {}) });
+    }, 120_000);
+
+    it.each(['their page', 'the list of Workflows'])('never runs a version saved after the person pressed on %s', async from => {
+        const definitionId = randomUUID();
+        const run = commandRun('echo pressed');
+        const definition = run.workflowRun.source.definition;
+        const source = from === 'their page' ? { ...run.workflowRun.source, sourceArtifactId: definitionId }
+            : { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } };
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await guest.saveWorkflow(definitionId, definition);
+            await guest.saveWorkflow(definitionId, commandRun('echo edited').workflowRun.source.definition, true);
+            await guest.finishPress();
+            // The list sends only which version it was; the person reads that it is no longer the saved one.
+            expect(await guest.homeCreation()).toEqual(from === 'their page' ? {} : { errorCode: 'currentness_conflict' });
+            const started = await db.automationRun.findMany({ where: { accountId: guest.accountId }, select: { workflowAcceptedSnapshotEnvelope: true } });
+            expect(started.map(row => /echo (pressed|edited)/u.exec(String(row.workflowAcceptedSnapshotEnvelope))?.[1])).toEqual(from === 'their page' ? ['pressed'] : []);
+            expect(await guest.requests()).toEqual([{ id: definitionId }]);
+        }, { press: { ...run, workflowRun: { ...run.workflowRun, source } } });
+    }, 120_000);
+
+    it('still asks when the Agent of the kept Run wants a dangerous Action of its own', async () => {
+        const run = pressedRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await guest.finishPress();
+            expect(await runsOf(guest.accountId)).toHaveLength(1);
+            expect(await guest.requests()).toEqual([]);
+            expect(await guest.askAsAgentOf(run.workflowRun.runId, 'machines.command.run', { command: 'echo tidy' }))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(await guest.requests()).toHaveLength(1);
+        }, { press: run });
+    }, 120_000);
+
+    it('still asks about a step the person set to Ask first', async () => {
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await askFor(guest.accountId, 'machines.command.run');
+            await guest.finishPress();
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            expect(await guest.requests()).toHaveLength(1);
+            expect(await guest.homeCreation()).toMatchObject({ errorCode: 'approval_required' });
+        }, { press: commandRun() });
+    }, 120_000);
+
+    it('takes the press only for exactly what was pressed, on its own computer and while it is owed', async () => {
+        const run = commandRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            const sibling = await signIn(guest.accountId);
+            // A Start is only kept for a person in their App, never for a sign-in without one.
+            expect(await guest.pressWith(sibling.token)).toBe(403);
+            const changed = { ...run, workflowRun: { ...run.workflowRun, source: commandRun('echo something else').workflowRun.source } };
+            expect(await guest.authorizeRun(run, { token: sibling.token })).toBe(403);
+            // Nor with the person's password or recovery key on that other computer.
+            expect(await guest.authorizeRun(run, { token: await signInAgain(guest.accountId, sibling.machineId) })).toBe(403);
+            expect(await guest.authorizeRun(changed)).toBe(409);
+            expect(await guest.authorizeRun({ ...run, directory: '/' })).toBe(409);
+            expect(await guest.authorizeRun(run)).toBe(200);
+            await guest.finishPress();
+            expect(await guest.homeCreation()).toEqual({});
+            expect(await guest.authorizeRun(run)).toBe(409);
         }, { press: run });
     }, 120_000);
 

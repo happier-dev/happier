@@ -6,7 +6,22 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { bindManagedRunStartV1, projectManagedAgentStartActionInputV1, readManagedAcquireRunStartV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { finishOwnCreationSetup } from './managedCreationSetup';
+
+/** The Home keeps a Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
+async function refuseEncryptedAccount({ credentials, serverHttpBaseUrl, signal }: HomeCreationHost): Promise<ActionExecuteFailure | null> {
+  const errorCode = 'account_mode_downgrade_unverified';
+  try {
+    const { mode } = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl, signal });
+    return mode === 'plain' ? null : { ok: false, errorCode, error: errorCode };
+  } catch (error) {
+    if (error instanceof CliAccountModeDowngradeUnverifiedError) return { ok: false, errorCode: error.code, error: error.message };
+    throw error;
+  }
+}
 
 type HomeCreationHost = Pick<Parameters<typeof finishOwnCreationSetup>[0], 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'homeId' | 'machineId' | 'signal'>;
 
@@ -32,11 +47,15 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
   let failure = await input.finishSetup(requestId);
   signal.throwIfAborted();
   const runStart = readManagedAcquireRunStartV1(agentStart);
+  if (!failure && runStart) failure = await refuseEncryptedAccount(input);
   if (!failure && runStart) {
     const { input: start, project } = bindManagedRunStartV1(runStart, { homeId, managedId, machineId });
     const { originSessionId } = runStart;
+    // Naming its creation lets the Home sign this start as the one the person pressed for in their App, so it asks nothing twice.
+    const { intentRevision } = await readManagedMachine({ credentials, serverHttpBaseUrl, homeId, managedId, signal });
     const started = await dispatchOriginalAccountAction({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId, input: start,
       ...(originSessionId ? { invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'account_automation', defaultSessionId: originSessionId } } : {}),
+      managedContinuation: { managedId, creationRequestId: requestId, expectedIntentRevision: intentRevision },
       target: { kind: 'machine', machineId, project }, credentials, serverHttpBaseUrl, serverIdentityId: homeId,
       authority: 'account_automation', isCurrent, signal });
     // An approval the person's settings ask for is not a Run yet; the App they pressed in can still start it itself.

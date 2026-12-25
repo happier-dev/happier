@@ -38,6 +38,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { isApiTokenSessionInputTargetV1, isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isExternalActionInvocationTransportFrameV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
@@ -119,7 +120,7 @@ import { endsMachineProcessesActionV1 } from '@happier-dev/protocol/actions/spec
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/automationRunAdmissionService';
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
-import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, readPlainPresetEnrollmentIdentity, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readHeldRunStart, readManagedMachineInTx, sameManagedInput, readManagedController, readPlainPresetEnrollmentIdentity, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { isDirectMachineSignIn, isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
@@ -653,14 +654,23 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
     const administrator = actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1;
     const isolation = actionId === MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1 || actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1;
     const setupAction = actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action;
+    // The Run a person pressed for in their App and the Home kept: its computer starts exactly that one, for as long as it is owed.
+    const ownRunStart = !parent.actionId && actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+    const keptRun = ownRunStart && acquisition.homeCreation?.pending ? readHeldRunStart(acquisition.homeCreation.agentStart) : undefined;
     const digest = policyChild ? parent.requestEnvelopeDigest
-        : setupAction ? creationSetup?.requestEnvelopeDigest : acquisition.continuation?.requestEnvelopeDigest;
+        : setupAction || ownRunStart ? creationSetup?.requestEnvelopeDigest : acquisition.continuation?.requestEnvelopeDigest;
     if (row.custodianAccountId !== parent.custodianAccountId || readManagedEnrollmentAccountId(row) !== parent.accountId
         || row.enrolledMachineId !== body.machineId || !hasBoundManagedLifecycle(row) || row.desired === 'delete'
         || digest !== parent.requestEnvelopeDigest
         || (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1) && creationSetup?.state !== undefined
             && !['succeeded', 'skipped'].includes(creationSetup.state)
         || setupAction && !creationSetup?.runnable) throw new ManagedMachineError('request_conflict');
+    if (ownRunStart) {
+        const start = keptRun && bindManagedRunStartV1(keptRun, { homeId: row.homeId, managedId: row.id, machineId: body.machineId });
+        if (!start || body.envelope.v !== 1 || body.envelope.requestId !== parent.requestId || !sameManagedInput(body.envelope.input, start.input)
+            || body.envelope.target?.kind !== 'machine' || !sameManagedInput(body.envelope.target.project, start.project))
+            throw new ManagedMachineError('request_conflict');
+    }
     if (parent.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
         const original = acquisition.continuation?.workflowRoot;
         if (!original || original.binding.accountId !== parent.accountId || original.binding.requestId !== parent.requestId) {
@@ -746,7 +756,8 @@ async function readManagedGuestContinuation(
         // A computer its Home created has no controller, so its own sign-in finishes that creation.
         const ownCreation = isMachineCliSignIn(request) && request.authMachineId === body.machineId;
         const ownCreationSetup = ownCreation
-            && (actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action);
+            && (actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 || actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action
+                || actionId === WORKFLOW_RUN_START_ACTION_ID_V1);
         if ((!isolationCreation && !portablePresentUser && !ownCreationSetup) || !originalPrincipal || !('authentication' in originalPrincipal)
             || body.sessionActionOrigin || body.sessionActionSource || body.workflowActionOrigin || body.installationProof
             || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId) return null;
@@ -812,6 +823,8 @@ async function readManagedGuestContinuation(
         const retained = await readManagedMachineInTx(tx, { homeId: root.serverIdentityId,
             managedId: continuation.managedId });
         const controller = readManagedController(retained);
+        // Without one, only the computer's own sign-in continues a Run, and only the one the Home kept for it.
+        if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !controller) return null;
         // The sealed request already names who manages the computer; the row below must agree.
         const managedContinuation = body.envelope.managedCreationCodec ? projectManagedCreationContinuationV1(root, continuation)
             : { ...continuation, ...(controller ? { controller } : {}), acquireRequestEnvelopeDigest: root.requestEnvelopeDigest };

@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ManagedAcquireAgentStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { ManagedAcquireAgentStartV1Schema, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ManagedHomeCreationInputV1Schema, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
@@ -72,4 +72,30 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
     organizationPlacement: { sectionId: 'folder-1', tagIds: ['tag-1'] }, initialInput: { text: 'Tidy the README' },
     executionTarget: { serverId: homeId, machineId }, managedCreation: { homeId, managedId: 'managed-1' },
   })]);
+});
+
+it('starts no kept Run when this computer holds the keys of an encrypted Account, whatever the Home says', async () => {
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 1,
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+  const keptRun = ManagedAcquireRunStartV1Schema.parse({ directory: '/work', workflowRun: { runId: '3f0c5b1e-6a0d-4c3e-9d53-1f0a3a7f2b11', source: { kind: 'inline', definition: {
+    version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'pause', document: { text: 'Pause', references: [], attachments: [] }, result: { kind: 'text' } }] } } } });
+  const settled: unknown[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    throw new Error(`Unexpected read: ${path}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    // Any other request would be the start.
+    expect(new URL(String(url)).pathname).toBe('/v1/machines/managed/home-creation');
+    const asked = ManagedHomeCreationInputV1Schema.parse(body);
+    if (asked.settled) settled.push(asked.settled);
+    return { status: 200, data: ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
+      : { managedId: 'managed-1', requestId: 'press-1', agentStart: keptRun } }) };
+  });
+
+  await finishHomeCreation({ credentials: { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+    serverHttpBaseUrl: 'https://home.example', homeId, machineId, isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
+
+  expect(settled).toEqual([{ requestId: 'press-1', errorCode: 'account_mode_downgrade_unverified' }]);
 });

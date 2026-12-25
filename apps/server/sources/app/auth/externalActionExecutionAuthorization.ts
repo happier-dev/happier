@@ -64,7 +64,7 @@ import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machi
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
-import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -814,7 +814,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         // owner authorizes access to the exact resource under the original Account.
         return selectInstalledCarrierInTx();
     }
-    if (native?.managedContinuation && input.actionId === native.actionId && input.actorAccountId === native.accountId
+    if (native?.managedContinuation && !isHomeKeptRunStartV1(native) && input.actionId === native.actionId && input.actorAccountId === native.accountId
         && input.machineId === native.machineId) {
         const admitted = input.managedCreationAdmission ? readSelectedManagedCreationChildAdmission(input.managedCreationAdmission, native)
             : (await readAdmittedManagedCreationChildInTx(reader, native))?.machineAdmission;
@@ -1563,7 +1563,8 @@ async function readCurrentExternalActionPrincipal(
         const account = await reader.account.findUnique({ where: { id: binding.accountId }, select: { encryptionMode: true } });
         return account?.encryptionMode === binding.accountEncryptionMode;
     };
-    if (binding.managedContinuation) {
+    // A kept Run is the computer's own start, checked like any other of its sign-in: it outlives the creation it names.
+    if (binding.managedContinuation && !isHomeKeptRunStartV1(binding)) {
         if (!await hasCurrentAccountMode()) return null;
         return await readAdmittedManagedCreationChildInTx(reader, binding) ? projectAcceptedDeploymentPrincipal(binding) : null;
     }
@@ -1844,7 +1845,7 @@ export async function hasCurrentExternalActionSessionSource(binding: ExternalAct
     const nativeReleaseSourceCurrent = await readNativeCredentialReleaseSourceCurrentInTx(db, binding);
     if (nativeReleaseSourceCurrent !== null) return nativeReleaseSourceCurrent;
     if (binding.handoffAdmission) return hasAdmittedExternalActionHandoffScope(binding);
-    if (binding.managedContinuation) return Boolean(await readAdmittedManagedCreationChildInTx(db, binding));
+    if (binding.managedContinuation && !isHomeKeptRunStartV1(binding)) return Boolean(await readAdmittedManagedCreationChildInTx(db, binding));
     if (retainedCreationAdmission === undefined
         ? await hasAdmittedManagedCreationRootInTx(db, binding) : retainedCreationAdmission) return true;
     return !binding.sessionActionOrigin || Boolean(binding.sessionActionSource
