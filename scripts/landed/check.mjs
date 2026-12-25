@@ -453,7 +453,7 @@ const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', 
 /** What the time went into: each compiler run, what was left for preparing and waiting, how full the worker was. */
 function took({ seconds, projects = [], load, processors }) {
   const rest = seconds - projects.reduce((sum, one) => sum + Number(/ (\d+) s$/u.exec(one)?.[1] ?? 0), 0);
-  return [...projects, ...rest > 60 ? [`preparing and waiting ${rest} s`] : [], ...load ? [`load ${load} on ${processors} processors`] : []].join(', ');
+  return [...projects, ...projects.length && rest > 60 ? [`preparing and waiting ${rest} s`] : [], ...load ? [`load ${load} on ${processors} processors`] : []].join(', ');
 }
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
