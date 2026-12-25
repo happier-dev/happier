@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "Wähle ein aktuelles Ziel aus, bevor du es erneut versuchst.",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "Diese Unterhaltung wird verknüpft",
   "plugins.channels.surface.bindingCreatePairingProposal": "Jemand hat den Code gesendet",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "Absender",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "Code und Link",
   "plugins.channels.surface.bindingCreateEndpointFallback": "Unterhaltung",
   "plugins.channels.surface.bindingCreatePairingFinalize": "Unterhaltung verknüpfen",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "Sende den Code an deinen Bot",

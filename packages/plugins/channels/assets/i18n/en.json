@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "Choose a current target before trying again.",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "Linking this conversation",
   "plugins.channels.surface.bindingCreatePairingProposal": "Someone sent the code",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "Sender",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "Code and link",
   "plugins.channels.surface.bindingCreateEndpointFallback": "Conversation",
   "plugins.channels.surface.bindingCreatePairingFinalize": "Link conversation",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "Send the code to your bot",

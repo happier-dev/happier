@@ -5758,7 +5758,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
               'This is who sent the code in a private message. Link it only if it is the person you expect.',
             )}
         />
-        <ItemGroup surface="sheet" accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingProposalDetails', 'Sender')}>
+        <ItemGroup title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}>
           <Item
             title={props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by')}
             subtitle={proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
@@ -5873,7 +5873,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
           )}
         />
         {remaining}
-        <ItemGroup surface="sheet" accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code')}>
+        <ItemGroup title={props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code')}>
           {copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
             command,
@@ -5949,7 +5949,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
             <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
           </Stack>
         )}
-        <ItemGroup surface="sheet" accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code')}>
+        <ItemGroup title={props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link')}>
           {copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
             command,

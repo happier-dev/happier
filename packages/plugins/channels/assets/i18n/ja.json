@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "もう一度試す前に現在のターゲットを選択してください。",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "この会話をリンクしています",
   "plugins.channels.surface.bindingCreatePairingProposal": "コードが送られてきました",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "送信者",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "コードとリンク",
   "plugins.channels.surface.bindingCreateEndpointFallback": "会話",
   "plugins.channels.surface.bindingCreatePairingFinalize": "会話をリンク",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "ボットにコードを送る",

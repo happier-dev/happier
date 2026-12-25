@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "在重試之前選擇一個當前目標。",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "正在連結此對話",
   "plugins.channels.surface.bindingCreatePairingProposal": "有人傳送了配對碼",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "傳送者",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "配對碼與連結",
   "plugins.channels.surface.bindingCreateEndpointFallback": "會話",
   "plugins.channels.surface.bindingCreatePairingFinalize": "連結對話",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "把配對碼傳給你的機器人",

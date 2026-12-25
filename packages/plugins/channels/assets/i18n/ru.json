@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "Выберите текущий целевой объект перед попыткой снова.",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "Привязываем эту беседу",
   "plugins.channels.surface.bindingCreatePairingProposal": "Кто-то отправил код",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "Отправитель",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "Код и ссылка",
   "plugins.channels.surface.bindingCreateEndpointFallback": "Разговор",
   "plugins.channels.surface.bindingCreatePairingFinalize": "Привязать беседу",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "Отправьте код своему боту",

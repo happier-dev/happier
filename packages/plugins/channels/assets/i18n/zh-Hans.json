@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "在重试之前选择当前目标。",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "正在关联此对话",
   "plugins.channels.surface.bindingCreatePairingProposal": "有人发送了配对码",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "发送者",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "配对码和链接",
   "plugins.channels.surface.bindingCreateEndpointFallback": "对话",
   "plugins.channels.surface.bindingCreatePairingFinalize": "关联对话",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "把配对码发给你的机器人",

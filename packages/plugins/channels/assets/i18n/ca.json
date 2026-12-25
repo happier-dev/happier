@@ -147,7 +147,7 @@
   "plugins.channels.surface.bindingCreateTargetNotVerifiedDescription": "Selecciona una targeta actual abans de intentar-ho de nou.",
   "plugins.channels.surface.bindingCreatePairingFinalizing": "S’està vinculant aquesta conversa",
   "plugins.channels.surface.bindingCreatePairingProposal": "Algú ha enviat el codi",
-  "plugins.channels.surface.bindingCreatePairingProposalDetails": "Remitent",
+  "plugins.channels.surface.bindingCreatePairingCodeAndLink": "Codi i enllaç",
   "plugins.channels.surface.bindingCreateEndpointFallback": "Conversa",
   "plugins.channels.surface.bindingCreatePairingFinalize": "Vincula la conversa",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle": "Envia el codi al teu bot",
