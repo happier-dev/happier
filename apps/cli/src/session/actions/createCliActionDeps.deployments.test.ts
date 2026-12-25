@@ -143,6 +143,57 @@ it('presents the accepted Setup Run when requesting Home authority for its catal
   });
 });
 
+it('asks Home for the preview Environment\'s own controller when the Workflow Run works on another computer', async () => {
+  const serverId = 'srv_deployment_home';
+  const accountId = 'deployment-account';
+  const publisher = 'workflow-publisher';
+  const controllerMachineId = 'preview-controller';
+  const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
+  const reference = { templateEnvironmentId: 'template', runtimeTargetLinkId: 'template-runtime', pullRequestId: '17' };
+  vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+    expect(new URL(String(url)).pathname).toBe('/v1/deployments/environments');
+    return { status: 200, data: { ok: true, coverage: 'complete', nextCursor: null, items: [createDeploymentEnvironmentHeaderV1({
+      id: 'retained', serverId, projectSourceId: 'source', purpose: 'preview', controllerMachineId,
+      previewTemplateEnvironmentId: reference.templateEnvironmentId, previewTargetLinkId: reference.runtimeTargetLinkId,
+      previewPullRequestId: reference.pullRequestId, previewRepositoryId: 'repository' })] } };
+  });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(new URL(url).pathname).toBe(`/v1/machines/${controllerMachineId}`);
+    return { status: 200, data: { machine: { id: controllerMachineId, kind: 'persistent', active: true,
+      installationId: 'preview-installation', storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
+  });
+  const send = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+  const executor = createCliActionExecutorFromCredentials({
+    credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null },
+    serverId, serverIdentityId: serverId, serverApiUrl: 'https://deployment-home.test', machineId: publisher,
+    pluginActionExecutionOwner: 'current_process',
+    externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+    externalActionMachineInstallationId: 'workflow-installation',
+    machineActionDirectTargetTransport: { machineId: publisher, invoke: async () => { throw new Error('Home must admit the preview first'); } },
+  });
+  const actionId = 'deployments.environments.create';
+  const result = await executor.execute(actionId, { mode: 'apply', serverId, projectSourceId: 'source', requestKey: 'create-preview',
+    name: 'pr-17', protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+    preview: { ...reference, expectedTemplateRevision: 1, headSha: 'a'.repeat(40), provenance: { v: 1, ...reference, repository,
+      headRepository: { ...repository, repository: 'contributor/app' }, pullRequestNumber: 17,
+      author: { id: 'contributor', login: 'contributor' } } } }, {
+    surface: 'agent', authority: 'account_automation', actionRequestId: 'workflow-run:preview',
+    executionRunWorkflowRunId: 'workflow-run', executionRunTargetMachineId: publisher,
+    externalActionTarget: { kind: 'machine', machineId: publisher },
+    actionCaller: { kind: 'workflowRun', runId: 'workflow-run',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+  });
+  expect(send, JSON.stringify(result)).toHaveBeenCalledTimes(1);
+  const [url, body] = send.mock.calls[0]!;
+  expect(new URL(url).pathname).toBe(`/v1/actions/${actionId}/execution-authorization`);
+  expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body)).toMatchObject({ machineId: publisher,
+    envelope: { target: { kind: 'machine', machineId: controllerMachineId } } });
+});
+
 it.each([
   ['deployments.backups.verify', 'verify'],
   ['deployments.backups.restore', 'prepare'],
@@ -234,6 +285,7 @@ it.each([
     const execution = await executor.execute(actionId, input, {
       surface: 'agent', authority: 'account_automation', actionRequestId: 'backup-invocation',
       executionRunWorkflowRunId: 'workflow-run', executionRunTargetMachineId: 'workflow-publisher',
+      externalActionTarget: { kind: 'machine', machineId: 'workflow-publisher' },
       actionCaller: { kind: 'workflowRun', runId: 'workflow-run',
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
     });

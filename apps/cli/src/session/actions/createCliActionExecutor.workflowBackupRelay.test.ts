@@ -145,6 +145,7 @@ const workflowContext: ActionExecutorContext = {
   actionRequestId: 'workflow-run/backup-leaf/0',
   executionRunWorkflowRunId: 'workflow-run',
   executionRunTargetMachineId: 'workflow-publisher',
+  externalActionTarget: { kind: 'machine', machineId: 'workflow-publisher' },
   actionCaller: {
     kind: 'workflowRun',
     runId: 'workflow-run',

@@ -1234,6 +1234,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     return isManagedWorkspaceRefV2(selected.workspace) ? executionRunActionFailure('workspace_ref_unavailable')
       : { ok: true, machineId: selected.workspace.machineId };
   };
+  // A Workflow step carries its Run's workspace here. The Action's own input names the receiver when it is explicit.
+  const readExplicitDeploymentTarget = (context: ActionExecutorContext) =>
+    context.actionCaller?.kind === 'workflowRun' ? undefined : context.externalActionTarget;
   const dispatchOriginalDeploymentRoot = async (
     actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'], input: unknown, context: ActionExecutorContext,
     readMachine: () => ReturnType<typeof resolveDeploymentTemplateExecutionMachineIdV1>,
@@ -1280,7 +1283,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     context: ActionExecutorContext,
   ) => {
     if (!isSameActionHomeId(input.serverId)) return executionRunActionFailure('server_scope_mismatch');
-    const target = context.externalActionTarget;
+    const target = readExplicitDeploymentTarget(context);
     // The explicit envelope must agree with the backup's installed Machine.
     if (target) {
       const resolved = resolveExternalActionMachineTarget({ actionId, rawInput: input, target, ownerMachineId: input.machineId, context });
@@ -1642,10 +1645,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope ?? deploymentStorageDeps.resolveEnvironmentApprovalScope,
     deploymentTelemetrySet: params.deploymentTelemetrySet ?? (async (input, context) => {
       const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+      const explicitTarget = readExplicitDeploymentTarget(context);
       const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, () =>
         resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
-          ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
-            ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
+          ...(explicitTarget?.kind === 'machine' ? { explicitMachineId: explicitTarget.machineId } : {}),
           readEnvironmentController: async request => {
             const loaded = await deploymentStorage('deployments.environments.get', request, context);
             if (isActionExecuteFailure(loaded)) return loaded;
@@ -1926,7 +1929,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             });
             if (!selected.ok) return selected;
             const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
-              target: context.externalActionTarget, ownerMachineId: selected.machineId, context });
+              target: readExplicitDeploymentTarget(context), ownerMachineId: selected.machineId, context });
             return target.kind === 'rejected' ? target.execution : selected;
           });
           if (!execution.ok) return execution;
@@ -1939,7 +1942,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const controllerMachineId = authored.data.controllerMachineId;
           const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => {
             const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
-              target: context.externalActionTarget, ownerMachineId: controllerMachineId, context });
+              target: readExplicitDeploymentTarget(context), ownerMachineId: controllerMachineId, context });
             return target.kind === 'rejected' ? target.execution : { ok: true, machineId: controllerMachineId };
           });
           if (!execution.ok) return execution;
@@ -2038,12 +2041,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return deploymentStorage(actionId, input, context);
       }
       let opened: ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse> | undefined;
+      const explicitTarget = readExplicitDeploymentTarget(context);
       const selected = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
-        // An installed Workflow root carries its Run workspace here. The
-        // deployment Action's own input names the receiver when it is explicit.
-        ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
-          && actionId !== DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
-          ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
+        ...(explicitTarget?.kind === 'machine' && actionId !== DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
+          ? { explicitMachineId: explicitTarget.machineId } : {}),
         readEnvironmentController: async request => {
           const loaded = await deploymentStorage('deployments.environments.get', request, context);
           if (isActionExecuteFailure(loaded)) return loaded;
