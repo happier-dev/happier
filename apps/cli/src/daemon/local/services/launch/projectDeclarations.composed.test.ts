@@ -488,10 +488,11 @@ describe('accepted Project Service declaration starter', () => {
     });
 
     it.skipIf(process.platform === 'win32').each([
-        { name: 'a code', command: 'exit 3', exitCode: 3 },
-        { name: 'a code and a reason', command: 'echo "No database here" >&2; exit 3', exitCode: 3, lastStderrLine: 'No database here' },
-        { name: 'nothing at all', command: 'exit 0', exitCode: 0 },
-    ])('fails a service whose shell ends at once with $name, and offers it again', async ({ command, exitCode, lastStderrLine }) => {
+        { name: 'a code', command: 'exit 3', exitCode: 3, output: 'The command ended with code 3 and printed nothing.' },
+        { name: 'a code and a reason', command: 'echo "No database here" >&2; exit 3', exitCode: 3, lastStderrLine: 'No database here',
+            output: 'No database here' },
+        { name: 'nothing at all', command: 'exit 0', exitCode: 0, output: 'The command ended with code 0 and printed nothing.' },
+    ])('fails a service whose shell ends at once with $name, and offers it again', async ({ command, exitCode, lastStderrLine, output }) => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_553,
             source: { kind: 'command', command } } } }));
@@ -504,7 +505,10 @@ describe('accepted Project Service declaration starter', () => {
         const [failed] = h.owner.listProjectServices();
         const feed = createLocalServiceLauncherFeed({ machineId: h.workspace.machineId, projectManagedServices: h.owner,
             inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
-        expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        const { targets } = await feed.getSnapshot();
+        expect(targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        // What the App shows as the service's output is always a sentence or what it printed, never a bare code.
+        expect(new Set(targets[0]!.diagnostics?.map(diagnostic => diagnostic.message?.trim()))).toEqual(new Set([output]));
         expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failed! },
             terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
     });

@@ -1343,14 +1343,18 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             // The process owner already retained bounded stdout/stderr for its terminal
             // result. Project that same output; do not install another stream collector.
             const observed = result.termination.observed;
-            return sanitizeExecDiagnosticText([
+            const printed = sanitizeExecDiagnosticText([
                 observed.kind === 'failed' ? observed.diagnostic.message : '',
                 Buffer.from(result.stdout).toString('utf8'),
                 Buffer.from(result.stderr).toString('utf8'),
             ].filter(Boolean).join('\n'), MAX_MANAGED_SERVICE_DIAGNOSTICS_BYTES, {
                 redactedValues: [...launchRedactedValues, ...(spec.mode.kind === 'managedSpawn'
                     ? readManagedServiceProcessCredentialRedactionValues(spec.mode.credential) : [])],
-            }) || undefined;
+            });
+            if (printed.trim() || scope.kind !== 'project') return printed || undefined;
+            // A person's own command that printed nothing: say how it ended, or its record holds only a code.
+            return observed.kind === 'exit' ? `The command ended with code ${observed.exitCode} and printed nothing.`
+                : observed.kind === 'signal' ? `The command was ended by ${observed.signal} and printed nothing.` : undefined;
         }
         let programLeftInBackground = false;
         function retainProjectEstablishmentFailure(): void {
