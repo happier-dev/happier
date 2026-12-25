@@ -66,7 +66,7 @@ export type AddFlowsTranslation = Readonly<{
     certificateFilesNeeded: string;
     certificateFilesGuide: string;
     anotherTerminalAction: string;
-    machineWatching: (params: Readonly<{ subject: string; }>) => string;
+    machineWatching: (params: Readonly<{ subject: string; home: string; }>) => string;
     subjectThisComputer: string;
     subjectAnotherComputer: string;
     machineNotSeeingTitle: (params: Readonly<{ subject: string; }>) => string;
@@ -229,7 +229,7 @@ export const addFlowsTranslationsEnglish = { en: {
         certificateFilesNeeded: 'If this Home asks for a certificate, the new computer needs certificate files:',
         certificateFilesGuide: 'Read the guide',
         anotherTerminalAction: 'Use a terminal command instead',
-        machineWatching: ({ subject }) => `Watching for ${subject} on `,
+        machineWatching: ({ subject, home }) => `Watching for ${subject} on ${home}…`,
         subjectThisComputer: 'this machine',
         subjectAnotherComputer: 'the machine',
         machineNotSeeingTitle: ({ subject }) => `Not seeing ${subject} yet?`,

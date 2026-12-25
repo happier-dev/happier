@@ -132,7 +132,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unknown: "Die neue Größe konnte nicht bestätigt werden. Prüfe den Rechner vor einem weiteren Versuch.",
         },
         add: {
-            createPath: "Eine erstellen",
+            createPath: "Einen erstellen",
             connect: "Verbinden",
             create: "Erstellen",
             onThisMac: "Auf diesem Mac",
@@ -657,7 +657,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         lastUsedNever: "Nie",
         inUseMachines: ({ count }: { count: number }) => count === 1 ? `1 Rechner` : `${count} Rechner`,
         use: "Vorlage verwenden",
-        createOne: "Eine erstellen",
+        createOne: "Einen erstellen",
         saveAs: "Als Vorlage speichern",
         archived: "Diese Vorlage ist archiviert. Ihre Rechner bleiben unverändert.",
         conflict: "Diese Vorlage hat sich geändert. Prüfe die neueste Auswahl, bevor du speicherst oder erstellst.",

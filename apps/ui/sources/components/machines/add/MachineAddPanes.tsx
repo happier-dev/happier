@@ -130,7 +130,7 @@ export const MachineWatchLine = React.memo(function MachineWatchLine(props: Read
             <View style={styles.watchCopy}>
                 <View style={styles.watchTitleRow}>
                     <Text style={styles.watchText}>
-                        {`${t('addFlows.machineWatching', { subject: props.subject })}${props.homeName}…`}
+                        {t('addFlows.machineWatching', { subject: props.subject, home: props.homeName })}
                     </Text>
                     {props.startedAtMs !== null ? <Elapsed sinceMs={props.startedAtMs} /> : null}
                 </View>

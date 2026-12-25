@@ -19,13 +19,13 @@ describe('the composer while the guard stops a session (plan 50 G3)', () => {
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopping', stopAt: 10_000, rule: 'idle_sessions' }, sessionActive: true, messageStartsSession: true, resuming: false, nowMs: 10_000 })).toBeNull();
     });
 
-    it('says a stopped session wakes on the next message, and that it is waking once one is sent', () => {
+    it('says why a session stopped, that a message wakes it in the field only, and that it is waking once one is sent', () => {
         const stopped = resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'idle_sessions', freedBytes: 1 }, sessionActive: false, messageStartsSession: true, resuming: false, nowMs: 9 });
-        expect(stopped).toEqual({ kind: 'stopped', text: 'Stopped to free memory · your next message wakes it', placeholder: 'Message to wake this session…' });
+        expect(stopped).toEqual({ kind: 'stopped', text: 'Stopped to free memory', placeholder: 'Message to wake this session…' });
         // The guard's word replaces the generic inactive line.
-        expect(resolveSessionViewConnectionStatus({ ...status, guard: { state: stopped, ...inks } })).toMatchObject({ text: 'Stopped to free memory · your next message wakes it', dotColor: 'quiet' });
+        expect(resolveSessionViewConnectionStatus({ ...status, guard: { state: stopped, ...inks } })).toMatchObject({ text: 'Stopped to free memory', dotColor: 'quiet' });
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'ceiling' }, sessionActive: false, messageStartsSession: true, resuming: false, nowMs: 9 }))
-            .toMatchObject({ text: 'Stopped at its memory ceiling · your next message wakes it' });
+            .toMatchObject({ text: 'Stopped at its memory ceiling' });
         expect(resolveSessionGuardComposerState({ guard: { kind: 'stopped', at: 5, rule: 'memory_guard' }, sessionActive: false, messageStartsSession: true, resuming: true, nowMs: 9 }))
             .toEqual({ kind: 'waking', text: 'Waking · picks up where it stopped' });
         // Working again, the ordinary status speaks.
