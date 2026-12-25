@@ -1079,6 +1079,8 @@
 | `./agents` | `AuthoredAgentCapabilitySurfaceV2` | type | any |
 | `./agents` | `AuthoredAgentSessionCapabilitiesV2` | type | any |
 | `./agents` | `AuthoredAgentSessionOpenRouteV2` | type | any |
+| `./agents` | `CLAUDE_CLOUD_SWITCH_ENV_KEYS` | value | any |
+| `./agents` | `CLAUDE_CLOUD_SWITCH_NAME` | value | any |
 | `./agents` | `CLAUDE_REMOTE_DEBUG_CATEGORIES` | value | any |
 | `./agents` | `CLAUDE_SETTING_SOURCES_V2` | value | any |
 | `./agents` | `CLAUDE_UNIFIED_TERMINAL_HOSTS` | value | any |

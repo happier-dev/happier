@@ -75,6 +75,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/account/settings/rolesV1',
     '@happier-dev/protocol/account/settings/rolesV1Migration',
     '@happier-dev/protocol/account/settings/savedSecretCatalogV1',
+    '@happier-dev/protocol/account/settings/savedSecretComputerV1',
     '@happier-dev/protocol/account/settings/savedSecretMutationOwner',
     '@happier-dev/protocol/account/settings/savedSecretPasskeyImportV1',
     '@happier-dev/protocol/account/settings/savedSecretPasskeySourceV1',
