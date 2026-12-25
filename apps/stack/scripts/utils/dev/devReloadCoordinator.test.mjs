@@ -1878,6 +1878,38 @@ test('only the committed serving ref switches Server and daemon while Metro keep
   } finally { await onChange.watcher.close(); }
 });
 
+test('a serving revision whose start failed is refused at once when the previous one answers again, and retried when none does', async () => {
+  for (const serviceRestored of [true, false]) {
+    const calls = [];
+    const started = [];
+    const refused = [];
+    const scheduled = [];
+    const serving = descriptor({ id: 'serving-ref', target: 'server', signature: 'good' });
+    const onChange = startCoordinator({
+      descriptors: [],
+      executors: [executor('server', calls, { async restart({ sourceRevision }) {
+        started.push(sourceRevision.rev);
+        throw Object.assign(new Error('the Server ended'), { reloadRetryAfterMs: 25, serverRestartFailure: { serviceRestored } });
+      } })],
+      calls,
+      coordinatorOptions: { servingRevision: { descriptor: serving, initial: { server: 'good' },
+        onRefused: async ({ loaded, head }) => { refused.push([loaded, head]); } } },
+      coordinatorBoundary: {
+        setTimeoutImpl(callback) { scheduled.push(callback); return { unref() {} }; },
+        clearTimeoutImpl() {},
+      },
+    });
+    try {
+      serving.set('bad');
+      await onChange({ eventType: 'change', filename: null });
+      assert.deepEqual(refused, serviceRestored ? [['good', 'bad']] : []);
+      for (const callback of scheduled) await callback();
+      assert.deepEqual(started, serviceRestored ? ['bad'] : ['bad', 'bad']);
+      assert.deepEqual(refused, [['good', 'bad']], 'told once');
+    } finally { await onChange.watcher.close(); }
+  }
+});
+
 test('a pathless no-delta observation does not supersede an active forced reload', async () => {
   const calls = [];
   const server = descriptor({ id: 'server:app', target: 'server' });

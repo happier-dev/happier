@@ -734,7 +734,9 @@ export function startDevReloadCoordinator(
         retryEpisodeState = 'immediate';
         pending = true;
       }
-      const retryScheduled = retryImmediately || scheduleRetry(error);
+      // The previous revision answers again: a second try only makes a second outage.
+      const refusedForGood = tracksServingRef(target) && error?.serverRestartFailure?.serviceRestored === true;
+      const retryScheduled = retryImmediately || (!refusedForGood && scheduleRetry(error));
       if (retryScheduled) {
         if (!retryImmediately) retryEpisodeState = 'scheduled';
         forcedTargets.add(target);
