@@ -59,7 +59,7 @@ const KILO_TEST_ENVIRONMENT = { repository: { repo: 'test/fixture', branch: 'mai
 type StartHomeSession = NonNullable<NonNullable<Parameters<typeof home.createSession>[1]>['start']>;
 
 function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
-    caseName?: 'retry before input' | 'wrong Pending target' | 'own CLI',
+    caseName?: 'retry before input' | 'wrong Pending target' | 'own CLI' | 'no permission named',
 ): StartHomeSession {
     return async ({ accountId, machineId, serverIdentityId, serverHttpBaseUrl, otherMachineId, credentials, machineCredentials,
         bindMachineSocket, registerStartedPublisher, invokeSignedStart }) => {
@@ -183,7 +183,7 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
                     directory: { kind: 'managed' }, memoryEnabled: false, initialInput: { text },
                     sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
                     configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
-                        permissionIntent: { value: permissionMode, updatedAtMs: 1 }, options: {},
+                        permissionIntent: { value: caseName === 'no permission named' ? null : permissionMode, updatedAtMs: 1 }, options: {},
                         providerEnvironment: { selection: KILO_TEST_ENVIRONMENT } },
                 });
                 const executor = createActionExecutor(createCliActionDeps(depsParams));
@@ -268,6 +268,7 @@ it.each([
     { permissionMode: 'default', sender: 'owner with sealed Start retry' },
     { permissionMode: 'default', sender: 'owner with sealed Start from CLI' },
     { permissionMode: 'default', sender: 'owner with sealed Start target controls' },
+    { permissionMode: 'default', sender: 'owner naming no permission at Start' },
     { permissionMode: 'default', sender: 'owner with publisher restart' },
     { permissionMode: 'default', sender: 'owner with lost claim acknowledgement' },
     { permissionMode: 'default', sender: 'owner with lost publisher' },
@@ -283,7 +284,8 @@ it.each([
     const sealedStart = sender === 'owner with sealed Start from CLI' ? 'terminal' : sender.startsWith('owner with sealed Start');
     const startCase = sender === 'owner with sealed Start retry' ? 'retry before input'
         : sender === 'owner with sealed Start target controls' ? 'wrong Pending target'
-        : sender === 'owner with sealed Start from CLI' ? 'own CLI' : undefined;
+        : sender === 'owner with sealed Start from CLI' ? 'own CLI'
+        : sender === 'owner naming no permission at Start' ? 'no permission named' : undefined;
     const fixture = await home.createSession(text, {
         ...(sealedStart ? { sealedStart } : {}),
         ...(usesComposedStart ? { start: startCloudSession(permissionMode, text, startCase) } : { metadata: { permissionMode } }),

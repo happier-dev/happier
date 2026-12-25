@@ -105,9 +105,11 @@ read to show personal or organization billing from its effective Kilo CLI profil
 The controller reports the payer kind and keeps account identifiers private.
 
 The shared Cloud Send guard accepts an admitted Default input when the Session
-creation record has an explicit Default choice and the native Pending receipt
+creation record names Default and the native Pending receipt
 proves that the Session owner is sending the input directly. An exact rejoin
-keeps the original row's proof. A combined prompt drops it. The guard returns
+keeps the original row's proof. A combined prompt drops it. A Start on a
+Machine that names no permission records Default after the owner's saved and managed
+defaults were read and none applies; when they can't be read it records nothing. The guard returns
 the existing typed refusal before vendor dispatch for a stricter ceiling,
 mediated approval requirements, or a Machine policy that excludes YOLO.
 

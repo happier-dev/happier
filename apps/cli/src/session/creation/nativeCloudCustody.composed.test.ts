@@ -67,7 +67,6 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
   const serverHttpBaseUrl = `http://127.0.0.1:${address.port}`;
   const machineId = 'enrolled-managed-controller';
   const executionTarget = { serverId, machineId };
-  const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
   const kiloCloudServiceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.kilo', localId: 'kilo-cloud' });
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } };
   const exactTeamModel = { v: 2 as const, updatedAt: 1, ref: {
@@ -85,8 +84,12 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
     saved?: Readonly<{ computer?: string; cloud?: string; cloudPool?: string }>;
     named?: string;
     throughPreset?: boolean;
+    /** The person's saved permission choice for this Agent. */
+    savedPermission?: 'read-only';
   } = {}) => {
-    const { saved, named, throughPreset } = options;
+    const { saved, named, throughPreset, savedPermission } = options;
+    const settings = accountSettingsParse({ memoryUpkeepInNewBots: false, ...(savedPermission
+      ? { sessionDefaultPermissionModeByTargetKey: { [buildBackendTargetKeyV2(agentTarget)]: savedPermission } } : {}) });
     let launchedAccount: unknown;
     const service = { pluginId: `happier.agent.${agentId}`, localId: account?.service ?? 'none' };
     const serviceKey = buildQualifiedPluginContributionKey(service);
@@ -144,6 +147,8 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
             } else {
               expect(request.runtimeDescriptorV1?.agent).toMatchObject({ source: 'cloud', ...environment });
             }
+            // Every start here names no permission. A cloud start then records Default, never in place of a saved choice.
+            expect(request.permissionMode).toBe(savedPermission ?? (local ? undefined : 'default'));
             if (useExactTeamModel) expect(request.modelSelection).toEqual(exactTeamModel);
             if (expectedCloudProfile) {
               expect(ConnectedServiceBindingsV2Schema.parse(request.connectedServices).bindingsByServiceId[kiloCloudServiceKey]).toEqual({
@@ -259,6 +264,8 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       }
       const owned = await run(custodianAccountId);
       assert.deepEqual(owned.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(owned));
+      const restricted = await run(custodianAccountId, { savedPermission: 'read-only' });
+      assert.deepEqual(restricted.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(restricted));
       if (agentId === 'codex') {
         const outdated = await run(custodianAccountId, { cloudCliNeedsUpdate: true });
         expect(outdated.result).toMatchObject({ type: 'error', code: 'agent_cli_not_ready',

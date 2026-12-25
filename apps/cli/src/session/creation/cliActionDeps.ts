@@ -1282,7 +1282,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const resolvedModelSelection = modelSelection;
       // A caller's permission limit is checked against Default when the start names no mode. The start and its record
       // name it, so no saved choice fills in another one, now or when the Session is started again.
-      const resolvedPermissionMode = permissionMode ?? (callerInputConstraints?.permissionModes ? 'default' as const : undefined);
+      // A cloud start is recorded the same way, once this person's saved choices were read and hold none: the Agent
+      // follows its own cloud policy only for a Default that the start names.
+      const startsCloudOnDefault = runtimeDescriptorV1?.agent.source === 'cloud'
+        && defaultsContext !== null && defaultsContext.source !== 'none' && !defaults.unavailableDefaults;
+      const resolvedPermissionMode = permissionMode
+        ?? (callerInputConstraints?.permissionModes || startsCloudOnDefault ? 'default' as const : undefined);
       const resolvedAgentModeId = agentModeId
         ?? configurationSnapshot?.mode.value
         ?? undefined;
