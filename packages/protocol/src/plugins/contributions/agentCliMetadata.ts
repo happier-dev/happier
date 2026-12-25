@@ -281,6 +281,8 @@ export const PluginAgentCliMetadataSchema = lazyZodSchema(() => z.strictObject({
   displayName: z.optional(NonEmptyStringSchema),
   commandPolicy: z.optional(z.strictObject({
     daemonAutostartDefault: z.optional(z.literal('preferLocalTui')),
+    /** Flags typed after `happier <agent>` that the Agent's own session command reads. */
+    sessionFlags: z.optional(z.array(NonEmptyStringSchema)),
   })),
   executable: PluginAgentCliExecutableMetadataSchema,
   install: PluginAgentCliInstallMetadataSchema,

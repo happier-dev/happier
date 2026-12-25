@@ -89,6 +89,7 @@ function projectManifestAgentCatalogEntry(params: Readonly<{
     const cliSessionCommand = projectAgentCliSessionCommandCatalogEntry({
         agentId: params.agentId,
         ...(params.sessionRuntimeId ? { cliSessionCommand: { sessionRuntimeId: params.sessionRuntimeId } } : {}),
+        ...(params.cli?.commandPolicy?.sessionFlags ? { sessionFlags: params.cli.commandPolicy.sessionFlags } : {}),
     });
     const staticCatalog = projectManifestAgentStaticCatalogEntry({
         definition: params.definition,

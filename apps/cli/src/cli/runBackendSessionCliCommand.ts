@@ -136,6 +136,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
   /** Optional Profile, account-settings, and Connected Services catalog owner. */
   agentIdForAccountSettings?: AgentId;
   loadAccountSettings?: boolean;
+  agentSessionFlags?: readonly string[];
   directoryFlags?: readonly string[];
   forwardModelFlag?: boolean;
   forwardResumeFlag?: boolean;
@@ -210,7 +211,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         ?? params.agentIdForDeprecatedAliases;
       const parsed = partitionProviderSessionArgs({
         args: params.context.args,
-        providerSubcommand: cliArgumentAgentId,
+        providerSubcommand: cliArgumentAgentId ?? params.runtimeAuthorityAgentId,
+        agentSessionFlags: params.agentSessionFlags,
         directoryFlags: params.directoryFlags,
         forwardModelFlag: params.forwardModelFlag,
         forwardResumeFlag: params.forwardResumeFlag,
@@ -271,6 +273,11 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
       const startedBy = resolved.startedBy ?? 'terminal';
+      if (startedBy !== 'daemon' && parsed.unsupportedOptions.length > 0) {
+        throw new Error(`Nothing was started. Happier can't use ${[...new Set(parsed.unsupportedOptions)].join(', ')} here${
+          parsed.unsupportedOptions.some(option => option === '--resume' || option === '-r') ? ' (resume needs the id of a conversation)' : ''
+        }. Type text that starts with a dash after --, and see happier --help for the options.`);
+      }
       await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
       const commandExtraOptions = params.resolveExtraOptions ? params.resolveExtraOptions(params.context.args, parsed) : ({} as Extra);
       const bootstrapPath = startedBy === 'daemon'
@@ -519,7 +526,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             creationKey: attemptId,
             executionTarget,
             directory: { kind: 'path', path: directoryIntent }, agentTarget: selectedAgentTarget,
-            agentArgs: parsed.providerArgs,
+            ...(parsed.agentSessionFlags.length > 0 ? { agentArgs: [...parsed.agentSessionFlags] } : {}),
+            ...(parsed.typedText ? { initialInput: { text: parsed.typedText } } : {}),
             ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
             ...(parsed.secretReferenceOverlay ? { secretReferenceOverlay: parsed.secretReferenceOverlay } : {}),
             ...(authoredSelection ? { modelSelection: authoredSelection } : {}),
@@ -1107,6 +1115,13 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
         ...(sessionStart?.daemonAdmitted ? { admittedMachineId: sessionStart.machineId } : {}),
       };
+      const typedForSessionId = startedBy === 'daemon' ? undefined : foreground.birth?.sessionId ?? normalizedExistingSessionId;
+      if (parsed.typedText && typedForSessionId) {
+        await (await import('./sendTypedSessionInput')).sendTypedSessionInput({
+          credentials, sessionId: typedForSessionId, text: parsed.typedText,
+          ...(params.context.signal ? { signal: params.context.signal } : {}),
+        });
+      }
       if (foregroundAdmissionClaim) {
         await sessionHostBridge.runSessionCommand(
           backendId,

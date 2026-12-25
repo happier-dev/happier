@@ -76,7 +76,7 @@ describe('native Agent CLI/auth metadata', () => {
   it('admits the existing local-TUI command policy without admitting arbitrary dispatch policy', () => {
     const cli = {
       ...validCliMetadata(),
-      commandPolicy: { daemonAutostartDefault: 'preferLocalTui' },
+      commandPolicy: { daemonAutostartDefault: 'preferLocalTui', sessionFlags: ['-c', '--continue'] },
     };
     expect(PluginAgentContributionV2Schema.parse(nativeAgent(cli)).cli).toEqual(cli);
     expect(PluginAgentContributionV2Schema.safeParse(nativeAgent({

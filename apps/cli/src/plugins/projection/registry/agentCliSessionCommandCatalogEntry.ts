@@ -109,6 +109,8 @@ export function normalizeAgentCliSessionCommandOptions(
 export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
     agentId: CatalogAgentId;
     cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
+    /** The manifest's own list; the terminal has no Agent runtime to ask. */
+    sessionFlags?: readonly string[];
     isCurrent?: () => boolean;
     /** Exact Agent Settings projection supplied by the runtime owner. */
     resolvePluginSettings?: () => Promise<AgentCliSessionCommandPluginSettingsV1 | null>;
@@ -149,6 +151,7 @@ export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
             resolveSessionRuntimePreferences,
             {},
             isCurrent,
+            params.sessionFlags,
         ),
         ...(resolveSessionRuntimePreferences ? { resolveSessionRuntimePreferences } : {}),
     });
@@ -163,6 +166,7 @@ export function createCliSessionCommandHandler(
     resolveSessionRuntimePreferences: NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']> | null,
     deps: CliSessionCommandHandlerDeps = {},
     isCurrent: () => boolean = () => true,
+    sessionFlags?: readonly string[],
 ) {
     return async () => {
         if (!isCurrent()) return async () => undefined;
@@ -197,6 +201,7 @@ export function createCliSessionCommandHandler(
             await runBackendSessionCliCommand({
                 context,
                 resolveSessionRuntimePreferences,
+                ...(sessionFlags ? { agentSessionFlags: sessionFlags } : {}),
                 backendIdForSessionRuntime: cliSessionCommand.sessionRuntimeId,
                 runtimeAuthorityAgentId: identity.runtimeAuthorityAgentId,
                 isExplicitCliSubcommand: context.args[0] === identity.cliSubcommand,

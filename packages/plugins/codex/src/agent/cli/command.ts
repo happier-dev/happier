@@ -4,13 +4,11 @@ export type CodexHostStartingMode = 'local' | 'remote';
 export type CodexCliSessionExtraOptions = Readonly<{
   startingMode?: CodexHostStartingMode;
   directory?: string;
-  codexArgs?: readonly string[];
 }>;
 
 export type CodexCliSessionParsedArgs = Readonly<{
   startingMode?: string;
   directory?: string;
-  agentArgs: readonly string[];
 }>;
 
 export type CodexCliSessionExtraOptionsResult =
@@ -57,7 +55,6 @@ export function resolveCodexCliSessionExtraOptions(
         ? { startingMode: codexRuntimeModeToHostStartingMode(startingRuntimeMode) }
         : {}),
       ...(parsed.directory ? { directory: parsed.directory } : {}),
-      ...(parsed.agentArgs.length > 0 ? { codexArgs: [...parsed.agentArgs] } : {}),
     },
   };
 }

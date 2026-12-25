@@ -65,6 +65,12 @@ export interface ProviderSessionArgPartitionResult {
   readonly startingMode: string | undefined;
   readonly directory: string | undefined;
   readonly providerArgs: string[];
+  /** What a person typed beside the options: the Session's first message. */
+  readonly typedText: string | undefined;
+  /** Options neither Happier nor the Agent's Session start reads. */
+  readonly unsupportedOptions: readonly string[];
+  /** Options typed here that the Agent's own Session start reads. */
+  readonly agentSessionFlags: readonly string[];
   readonly helpRequested: boolean;
   readonly versionRequested: boolean;
   readonly versionFlag: string | undefined;
@@ -73,6 +79,8 @@ export interface ProviderSessionArgPartitionResult {
 export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: AgentId | string | null;
+  /** Declared in the Agent's manifest (`cli.commandPolicy.sessionFlags`). */
+  readonly agentSessionFlags?: readonly string[];
   readonly directoryFlags?: readonly string[];
   readonly forwardModelFlag?: boolean;
   readonly forwardResumeFlag?: boolean;
@@ -117,6 +125,9 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
 }
 
 const HELP_FLAGS = new Set(['-h', '--help']);
+// A real terminal starts an Agent from its manifest, before any plugin runtime can add to these.
+const DEFAULT_DIRECTORY_FLAGS = ['-C', '--cd'] as const;
+const DEFAULT_YOLO_FLAGS = ['--dangerously-skip-permissions'] as const;
 const DEFAULT_VERSION_FLAGS = ['-v', '--version'] as const;
 
 const PERMISSION_MODE_EXAMPLES = [
@@ -194,7 +205,8 @@ export function partitionProviderSessionArgs(
     opts.providerSubcommand && opts.args[0] && areSameAgentRoutingIdentity(opts.args[0], opts.providerSubcommand)
       ? opts.args.slice(1)
       : [...opts.args];
-  const directoryFlags = new Set(opts.directoryFlags ?? []);
+  const directoryFlags = new Set<string>(opts.directoryFlags ?? DEFAULT_DIRECTORY_FLAGS);
+  const yoloFlags = new Set<string>(opts.yoloProviderArgs ?? DEFAULT_YOLO_FLAGS);
   const versionFlags = new Set(opts.versionFlags ?? DEFAULT_VERSION_FLAGS);
   const isClaude = areSameAgentRoutingIdentity(opts.providerSubcommand ?? DEFAULT_AGENT_ID, 'claude');
 
@@ -227,11 +239,15 @@ export function partitionProviderSessionArgs(
   let helpRequested = false;
   let versionFlag: string | undefined;
   const providerArgs: string[] = [];
+  const typedWords: string[] = [];
+  const unsupportedOptions: string[] = [];
+  const agentSessionFlags: string[] = [];
 
   for (let i = 0; i < input.length; i += 1) {
     const arg = input[i];
-    if (isClaude && arg === '--') {
+    if (arg === '--') {
       providerArgs.push(...input.slice(i));
+      typedWords.push(...input.slice(i + 1));
       break;
     }
     const equals = splitEqualsFlag(arg);
@@ -256,6 +272,12 @@ export function partitionProviderSessionArgs(
 
     if (arg === '--auto') {
       permissionMode = parsePermissionModeAlias('auto')!;
+      continue;
+    }
+
+    if (yoloFlags.has(arg)) {
+      permissionMode = 'yolo';
+      providerArgs.push(arg);
       continue;
     }
 
@@ -447,6 +469,7 @@ export function partitionProviderSessionArgs(
       const hasValue = typeof raw === 'string' && !raw.startsWith('-');
       if (!equalsValue && hasValue) i += 1;
       resume = equalsValue !== undefined ? readOpaqueIdentifierValue(raw) : readOpaqueIdentifierFlagValue(raw);
+      if (resume === undefined) unsupportedOptions.push(flag);
       if (opts.forwardResumeFlag) {
         if (equalsValue !== undefined) {
           providerArgs.push(arg);
@@ -629,7 +652,15 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    const operandCount = isClaude ? countClaudeCliOptionValues(input, i) : 0;
+    if (opts.agentSessionFlags?.includes(arg)) {
+      agentSessionFlags.push(arg);
+      providerArgs.push(arg);
+      continue;
+    }
+
+    const operandCount = isClaude ? countClaudeCliOptionValues(input, i, 'terminalPositionalPrompt') : 0;
+    if (arg.startsWith('-')) unsupportedOptions.push(flag);
+    else typedWords.push(arg);
     providerArgs.push(...input.slice(i, i + operandCount + 1));
     i += operandCount;
   }
@@ -726,6 +757,9 @@ export function partitionProviderSessionArgs(
     startingMode,
     directory,
     providerArgs,
+    typedText: normalizeOptionalValue(typedWords.join(' ')),
+    unsupportedOptions,
+    agentSessionFlags,
     helpRequested,
     versionRequested: typeof versionFlag === 'string',
     versionFlag,

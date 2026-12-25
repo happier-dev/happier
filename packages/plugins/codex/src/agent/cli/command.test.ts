@@ -21,7 +21,6 @@ describe('Codex CLI command policy', () => {
       resolveCodexCliSessionExtraOptions({
         startingMode: 'terminal',
         directory: '/tmp/codex',
-        agentArgs: [],
       }),
     ).toEqual({
       ok: true,
@@ -34,13 +33,11 @@ describe('Codex CLI command policy', () => {
     expect(
       resolveCodexCliSessionExtraOptions({
         startingMode: 'remote',
-        agentArgs: ['exec', '--sandbox', 'workspace-write'],
       }),
     ).toEqual({
       ok: true,
       options: {
         startingMode: 'remote',
-        codexArgs: ['exec', '--sandbox', 'workspace-write'],
       },
     });
   });
@@ -49,7 +46,6 @@ describe('Codex CLI command policy', () => {
     expect(
       resolveCodexCliSessionExtraOptions({
         startingMode: 'nope',
-        agentArgs: [],
       }),
     ).toEqual({
       ok: false,

@@ -76,6 +76,8 @@ type ForegroundAuthorityCase = Readonly<{
   /** The admitted Session belongs to somebody else than this computer's owner. */
   anotherPersons?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
+  /** What the person typed after the Agent's name. */
+  typed?: 'text' | 'unknown-option';
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
 }>;
@@ -88,6 +90,8 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'directly' },
     { prior: undefined, definitionId: undefined, missingCli: false, nativeForkPolicy: 'sandbox' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: true },
+    { prior: undefined, definitionId: undefined, missingCli: false, typed: 'text' },
+    { prior: undefined, definitionId: undefined, missingCli: false, typed: 'unknown-option' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'approval' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'missing-cli' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },
@@ -116,7 +120,7 @@ describe('foreground CLI runner authority scope', () => {
     }))),
   ];
   it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel }) => {
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -160,6 +164,7 @@ describe('foreground CLI runner authority scope', () => {
     const boundaryErrors: unknown[] = [];
     let policySpawnInput: unknown;
     let policySpawnTarget: unknown;
+    const sentMessages: unknown[] = [];
     const freshDirectory = policyHandoff === 'fresh-directory';
     const memberTerminal = policyHandoff === 'member-terminal' || policyHandoff === 'member-attach';
     const nativeHome = join(home, 'agent-home');
@@ -315,6 +320,13 @@ describe('foreground CLI runner authority scope', () => {
           expect(['input', 'detach']).toContain(op);
           return respond(200, { ok: true });
         }
+        if (typed && path === '/v2/sessions/foreground-fixture-session') return respond(200, { session: createSessionRecordFixture({
+          id: 'foreground-fixture-session', encryptionMode: 'plain',
+          metadata: JSON.stringify({ path: directory, startedBy: 'terminal' }) }) });
+        if (typed && path === '/v2/sessions/foreground-fixture-session/pending' && request.method === 'POST') {
+          sentMessages.push(JSON.parse(text));
+          return respond(500, { error: 'end-of-fixture' });
+        }
         if (attachHandoff && path.startsWith('/v2/sessions/cforegroundpolicysession01')) {
           return respond(200, { session: createSessionRecordFixture({
             id: 'cforegroundpolicysession01', active: true, encryptionMode: 'plain',
@@ -460,7 +472,7 @@ describe('foreground CLI runner authority scope', () => {
         } finally { terminal.dispose(); }
         return;
       }
-      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : policyHandoff ? ['--native-flag', 'native value'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
+      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : typed ? [...(typed === 'text' ? [] : ['--native-flag']), 'say', 'hello'] : policyHandoff ? ['say hello'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
         backendIdForSessionRuntime: agentId, runtimeAuthorityAgentId: agentId,
         ...(fileStoreAgent ? { agentIdForAccountSettings: agentId } : {}),
         ...(agentTarget || admittedPermission ? { resolveExtraOptions: () => ({
@@ -484,7 +496,7 @@ describe('foreground CLI runner authority scope', () => {
       if (attachHandoff) {
         expect(processExit).not.toHaveBeenCalled();
         expect(policySpawnInput).toMatchObject({ executionTarget: { machineId: memberTerminal ? 'signed-pty-machine' : 'policy-machine' },
-          directory: { kind: 'path' }, agentArgs: ['--native-flag', 'native value'] });
+          directory: { kind: 'path' }, initialInput: { text: 'say hello' } });
         expect(requests.filter(path => path === '/actions/root/execute')).toHaveLength(1);
         expect(requests).toContain('/session-agent-terminal');
         expect(requests).not.toContain('/v1/sessions');
@@ -492,11 +504,22 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (memberTerminal) {
         expect(policySpawnInput).toMatchObject({ executionTarget: { serverId: 'foreground-fixture', machineId: 'signed-pty-machine' },
-          directory: { kind: 'path', path: directory }, agentArgs: ['--native-flag', 'native value'] });
+          directory: { kind: 'path', path: directory }, initialInput: { text: 'say hello' } });
         expect(policySpawnTarget).toEqual({ kind: 'machine', machineId: 'signed-pty-machine' });
         expect(requests).not.toContain(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH);
         expect(requests).not.toContain('/v1/sessions');
         expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('policy-fixture-refusal');
+        return;
+      }
+      if (typed === 'unknown-option') {
+        expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('--native-flag');
+        expect(requests).not.toContain(FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH);
+        return;
+      }
+      if (typed) {
+        expect(sentMessages, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toHaveLength(1);
+        expect(JSON.stringify(sentMessages[0])).toContain('say hello');
+        expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Your message was not sent');
         return;
       }
       if (nativeForkPolicy === 'sandbox') {
@@ -508,7 +531,7 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (policyHandoff) {
         expect(policySpawnInput, JSON.stringify(vi.mocked(console.error).mock.calls)).toMatchObject({ executionTarget: { machineId: 'policy-machine' },
-          directory: { kind: 'path' }, agentArgs: ['--native-flag', 'native value'] });
+          directory: { kind: 'path' }, initialInput: { text: 'say hello' } });
         expect(requests).not.toContain('/v1/sessions');
         expect(authorizations).toHaveLength(0);
         if (policyHandoff === 'missing-cli') {

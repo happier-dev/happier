@@ -904,7 +904,7 @@ describe('runBackendSessionCliCommand', () => {
 
     await runBackendSessionCliCommand({
       context: {
-        args: ['codex', 'exec', '--model', 'gpt-5.1-codex-max', '--sandbox', 'workspace-write'],
+        args: ['codex', '--model', 'gpt-5.1-codex-max'],
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
@@ -924,7 +924,7 @@ describe('runBackendSessionCliCommand', () => {
           modelId: 'gpt-5.1-codex-max',
         },
       }),
-      providerArgsFromParsed: ['exec', '--model', 'gpt-5.1-codex-max', '--sandbox', 'workspace-write'],
+      providerArgsFromParsed: ['--model', 'gpt-5.1-codex-max'],
     }));
   });
 

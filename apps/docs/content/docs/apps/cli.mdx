@@ -1452,6 +1452,20 @@ happier codex --profile openai
 
 For the full guide, see [Features → Profiles](/agents/profiles).
 
+## Start with a first message
+
+Text typed after the Agent's name becomes the first message of the new Session:
+
+```bash
+happier claude "Explain the failing test"
+happier codex --model <model-id> "Add a changelog entry"
+```
+
+`--resume <id>`, `--model`, `--permission-mode` and Happier's other options work
+beside the text. An option Happier can't use, such as Claude Code's
+`--system-prompt`, is refused by name and nothing starts. Put `--` before text
+that begins with a dash.
+
 ## Happier tools
 
 The CLI also exposes the unified **Happier tools** surface directly.

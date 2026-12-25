@@ -1659,6 +1659,10 @@ and installed Agents. Codex declares its existing direct-terminal default here:
 an unset daemon-autostart preference stays disabled in a TTY, while an explicit
 preference, a daemon-started invocation, or malformed start-origin arguments keep
 their existing admission behavior.
+`sessionFlags` names the options an Agent's own `buildSessionOptions` reads, such
+as Pi's `--continue`. The terminal builds the command from the manifest, before
+any plugin runtime is loaded, and refuses an option that neither Happier nor this
+list knows.
 
 In the development daemon inventory, `installed` records an admitted native
 runtime or a runnable CLI established by the launch resolver. Optional version

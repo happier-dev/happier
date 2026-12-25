@@ -12,9 +12,13 @@ export async function handleConfiguredAcpCatalogCliCommand(context: CommandConte
     throw new Error(CONFIGURED_ACP_CATALOG_USAGE);
   }
 
+  // This command's own words; what is left belongs to the Session.
+  const args = context.args.slice(context.args[0] === 'acp-catalog' ? 1 : 0);
+  args.splice(args.indexOf('--backend'), 2);
   const selection = resolveConfiguredAcpAgentSelection(backendId);
   await runBackendSessionCliCommand({
-    context,
+    context: { ...context, args },
+    isExplicitCliSubcommand: false,
     resolveSessionRuntimePreferences: null,
     backendIdForSessionRuntime: selection.runtimeRoutingAgentId,
     runtimeAuthorityAgentId: selection.runtimeAuthorityAgentId,

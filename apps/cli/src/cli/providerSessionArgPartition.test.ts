@@ -204,6 +204,21 @@ describe('partitionProviderSessionArgs', () => {
     expect(genericVersion.providerArgs).toEqual(['-V']);
   });
 
+  it.each([
+    { agent: 'claude', args: ['do', 'this'], typedText: 'do this', unsupportedOptions: [] },
+    { agent: 'claude', args: ['--model', 'model-a', 'do this', '--resume', 'vendor-1'], typedText: 'do this', unsupportedOptions: [] },
+    { agent: 'claude', args: ['--system-prompt', 'Be brief', 'do this'], typedText: 'do this', unsupportedOptions: ['--system-prompt'] },
+    { agent: 'claude', args: ['--allowedTools', 'Read', 'do this'], typedText: 'do this', unsupportedOptions: ['--allowedTools'] },
+    { agent: 'claude', args: ['--dangerously-skip-permissions', 'do this'], typedText: 'do this', unsupportedOptions: [], permissionMode: 'yolo' },
+    { agent: 'codex', args: ['--sandbox=read-only', 'do this'], typedText: 'do this', unsupportedOptions: ['--sandbox'] },
+    { agent: 'opencode', args: ['--', '--yolo', 'is text here'], typedText: '--yolo is text here', unsupportedOptions: [] },
+    { agent: 'codex', args: ['--resume'], typedText: undefined, unsupportedOptions: ['--resume'] },
+    { agent: 'codex', args: [], typedText: undefined, unsupportedOptions: [] },
+  ])('says what a person typed for $agent and which options nobody reads: $args', ({ agent, args, permissionMode, ...expected }) => {
+    expect(partitionProviderSessionArgs({ args: [agent, ...args], providerSubcommand: agent, forwardModelFlag: true,
+    })).toMatchObject({ ...expected, permissionMode });
+  });
+
   it('maps --yolo to provider-specific arguments without leaking it as a Happier flag', () => {
     expect(partitionProviderSessionArgs({
       args: ['claude', '--yolo'],
