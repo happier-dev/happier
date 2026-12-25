@@ -211,6 +211,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         && 'message' in args.authoredInput
         && (allowsForgeEvidence || args.authoredInput.forgeEvidence === undefined)
         && supportsAccountPendingForSessionInput({ ...args.authoredInput,
+          // The Home is a guest's only way to the Session, and it can't wait: the answer arrives there like any other.
+          ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
           ...(takesFiles && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });

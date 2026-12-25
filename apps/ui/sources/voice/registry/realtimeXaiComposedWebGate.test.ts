@@ -464,20 +464,24 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         event_id: 'heard', item_id: 'heard-item', transcript: 'my own private question' }) });
       await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(0));
       expect(call.messages.map(message => message.path)).toEqual([`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`]);
-      const useTool = async (name: string, input: Readonly<Record<string, unknown>>) => {
-        socket.emit('message', { data: JSON.stringify({ type: 'response.created', event_id: `${name}-created`,
-          response: { id: `${name}-response`, status: 'in_progress' } }) });
-        socket.emit('message', { data: JSON.stringify({ type: 'response.function_call_arguments.done', event_id: `${name}-arguments`,
-          response_id: `${name}-response`, call_id: name, name, arguments: JSON.stringify(input) }) });
-        socket.emit('message', { data: JSON.stringify({ type: 'response.done', event_id: `${name}-done`,
-          response: { id: `${name}-response`, status: 'completed' } }) });
-        const answer = () => socket.sent.map(value => JSON.parse(value)).find(event => event.item?.call_id === name)?.item.output;
+      const useTool = async (name: string, input: Readonly<Record<string, unknown>>, id = name) => {
+        socket.emit('message', { data: JSON.stringify({ type: 'response.created', event_id: `${id}-created`,
+          response: { id: `${id}-response`, status: 'in_progress' } }) });
+        socket.emit('message', { data: JSON.stringify({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`,
+          response_id: `${id}-response`, call_id: id, name, arguments: JSON.stringify(input) }) });
+        socket.emit('message', { data: JSON.stringify({ type: 'response.done', event_id: `${id}-done`,
+          response: { id: `${id}-response`, status: 'completed' } }) });
+        const answer = () => socket.sent.map(value => JSON.parse(value)).find(event => event.item?.call_id === id)?.item.output;
         await waitForTestEvent(FakeWebSocket.subscribe, () => expect(answer()).toBeDefined());
         return JSON.parse(answer());
       };
       const { address } = call;
-      await useTool('sendSessionMessage', { message: 'Add a test' });
+      const { localId: _first, ...sent } = await useTool('sendSessionMessage', { message: 'Add a test' });
       expect(storage.getState().sessionPending[address.sessionId]?.messages).toEqual([expect.objectContaining({ text: 'Add a test' })]);
+      // Asking for the answer too sends the same way.
+      expect(await useTool('sendSessionMessage', { message: 'Check the van', reply: 'wait' }, 'send-and-wait'))
+        .toEqual({ ...sent, ok: true, localId: expect.any(String) });
+      expect(storage.getState().sessionPending[address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test', 'Check the van']);
       expect(await useTool('getSessionActivity', { sessionId: address.sessionId })).toMatchObject({ ok: true, active: true });
       expect(await useTool('getSessionRecentMessages', { sessionId: address.sessionId })).toMatchObject({ ok: true });
       expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ address, title: 'Fix the login page' }] });
