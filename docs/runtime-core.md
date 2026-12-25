@@ -5314,7 +5314,8 @@ stream receives its native committed fact, the writer finalizes that channel's e
 row under its generated localId, including an already durable checkpoint, with the
 authoritative text and `happierStreamSegmentV1.sourceMessageId`. Assistant and reasoning
 segments remain independent; later outputs in the turn start new segments. Cancellation
-retains the interrupted checkpoint. Named streams use the same finalizer under their
+retains the interrupted checkpoint. When the Agent then commits the cut-off text outside the turn, that
+row takes its source identity, so a later replay of the native record adds no second copy. Named streams use the same finalizer under their
 native localId, including Session-scoped and sidechain output. A final snapshot replaces
 the text even when empty, publishes terminal segment metadata, drains live publication
 before durable admission, and retains unresolved custody for retry. Durable admission
