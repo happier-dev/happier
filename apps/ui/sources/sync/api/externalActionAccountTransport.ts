@@ -1059,7 +1059,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         // That Machine can't open this Account. An encrypted start seals its Roles further below.
         if (!encryptedRestrictedSpawn && spawnInput.roleId) startingRole = await readUiRequesterRoles(account, params.signal, spawnInput.roleId);
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
+        const plainBotMemory = !encryptedRestrictedSpawn && spawnInput.identity?.bot?.kind === 'bot' && spawnInput.memoryEnabled === undefined
+            ? (await account.readSettings()).memoryUseInNewBots : undefined;
         const published = { observeSessionCommit: true as const,
+            ...(plainBotMemory === undefined ? {} : { memoryEnabled: plainBotMemory }),
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
             ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}) };
         spawnInput = { ...spawnInput, ...published };
@@ -1399,7 +1402,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true });
                     const contentRoot = ownerMaterial.contentRoot;
                     if (!contentRoot) return failure('requester_account_material_unavailable');
-                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...spawnInput, directory: spawnInput.directory }),
+                    if (spawnInput.identity?.bot?.kind === 'bot' && spawnInput.memoryEnabled === undefined
+                        && !params.movesSession && !params.copiesSession) {
+                        requesterSettings ??= await account.readSettings();
+                    }
+                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, {
+                        ...spawnInput, directory: spawnInput.directory, ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
+                    }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),
                         ...params.copiesSession?.ownerMetadata } });

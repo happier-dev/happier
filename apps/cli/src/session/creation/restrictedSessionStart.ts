@@ -187,5 +187,6 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return pool?.activeConnectedAccountId ?? null;
     },
   });
-  return prepared.ok ? { ...prepared, readRequesterRoles } : prepared;
+  return prepared.ok ? { ...prepared, readRequesterRoles,
+    readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
 }

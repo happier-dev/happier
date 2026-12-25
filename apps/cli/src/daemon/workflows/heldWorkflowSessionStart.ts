@@ -183,7 +183,9 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
     const { directory } = sessionInput;
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
-    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, { ...sessionInput, directory }) });
+    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, {
+      ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
+    }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
     const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: { ...owner.ownerMetadata, sessionId },

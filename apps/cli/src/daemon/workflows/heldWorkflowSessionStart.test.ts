@@ -210,10 +210,12 @@ async function createFixture(homeNames: keyof typeof secrets,
     origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
-    connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1) => {
+    connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1,
+    botStart?: { memoryEnabled?: boolean }) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
-      agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}) }));
+      agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
+      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -437,6 +439,24 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.births).toHaveLength(0);
       const allowed = saved({});
       await expect(f.prepare(allowed).then(started => runStartup(f, started, allowed))).resolves.toBeDefined();
+    });
+  });
+
+  it.each([undefined, true])('uses the guest memory choice at a Bot step with explicit choice %s', async memoryEnabled => {
+    await withGuestRun('guest', async f => {
+      const held = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth,
+        launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({ memoryUseInNewBots: false })) } });
+      const first = await f.launch(await f.prepare(held, undefined, undefined, undefined, undefined,
+        memoryEnabled === undefined ? {} : { memoryEnabled }));
+      expect(first.ok).toBe(true);
+      if (!first.ok) throw new Error('Expected the Bot Session');
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
+      const sessionDataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
+      expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: first.session.sessionId, sessionDataKey,
+        ownerMetadata: birth.ownerMetadata })).toMatchObject({ work: { memoryEnabled: memoryEnabled ?? false } });
     });
   });
 

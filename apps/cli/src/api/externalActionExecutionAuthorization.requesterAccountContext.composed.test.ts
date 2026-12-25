@@ -1926,6 +1926,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   restrictedProviderTarget?: boolean;
   onProviderRequest?(method: string | undefined, authenticatedRequester: boolean): void;
   requesterSettingsCiphertext?: string;
+  requesterPlainBotMemory?: boolean;
   /** Home relays the client's own sealed carrier to an installed receiver. */
   deliverInstallationAction?: (request: z.infer<typeof ExternalActionExecutionAuthorizationRequestV1Schema>) => ReturnType<typeof executeExternalAction>;
   /** Serve the full published Machine row (versioned metadata and daemon state) an own-Account reader opens. */
@@ -2062,8 +2063,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         : { status: 'present', revision: 1, content: options.requesterProviderCatalog });
     }
     if (request.url === '/v2/account/settings') {
-      const content = options.requesterSettingsCiphertext && request.headers.authorization === `Bearer ${token(options.authenticationKind)}`
-        ? { t: 'encrypted', c: options.requesterSettingsCiphertext } : null;
+      const content = request.headers.authorization === `Bearer ${token(options.authenticationKind)}`
+        ? options.requesterSettingsCiphertext ? { t: 'encrypted', c: options.requesterSettingsCiphertext }
+          : options.requesterPlainBotMemory === undefined ? null
+            : { t: 'plain', v: { memoryUseInNewBots: options.requesterPlainBotMemory } }
+        : null;
       return respond({ content, version: 0 });
     }
     if (request.url === '/v2/account/settings/history') return respond(AccountSettingsV2HistoryListResponseSchema.parse({ snapshots: [] }));
@@ -3132,7 +3136,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true,
-      omitMachineAccessClass: classification === 'unclassified', publishedMachineContent: true,
+      omitMachineAccessClass: classification === 'unclassified', publishedMachineContent: true, requesterPlainBotMemory: false,
       // The person chose Restricted for this computer of their own.
       ...(classification === 'own computer' ? { custodianAccountId: 'bob', machineRole: 'manage' as const } : {}),
       operationRefused: classification === 'refused' });
@@ -3140,6 +3144,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
       input: { creationKey: 'foreign-placed-session', executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
         directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default', roleId: 'reviewer',
+        identity: { bot: { kind: 'bot' } }, ...(classification === 'own computer' ? { memoryEnabled: true } : {}),
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         // A caller that asked for the accepted receipt (the app's composer does) joins it itself.
         ...(classification === 'observed' ? { observeSessionCommit: true } : {}) },
@@ -3164,7 +3169,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(events).toEqual([...published, 'requester-operation-authorized', 'requester-operation-read']);
     }
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
-    expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ observeSessionCommit: true });
+    expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ observeSessionCommit: true, memoryEnabled: classification === 'own computer' });
     // The start brings the Role it names, readable. This Home has no changes to read, and the start says so.
     expect(delivered.envelope.v === 1 && delivered.envelope.startingRole).toEqual(
       { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [] }, leftOut: [] });
@@ -3397,6 +3402,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'Bot with explicit memory On', triggerSelection: [beforeAction], teamPick: undefined, memoryEnabled: true },
     { selection: 'chosen Role', triggerSelection: [beforeAction], teamPick: undefined, roleId: 'reviewer' },
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'own Pool', triggerSelection: [beforeAction], teamPick: undefined, ownPool: true },
@@ -3432,7 +3438,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: { type: 'contentRoot', contentRoot },
-      payload: { actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+      payload: { memoryUseInNewBots: false, actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
         'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } });
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -3494,6 +3500,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      identity: { bot: { kind: 'bot' } }, ...('memoryEnabled' in row ? { memoryEnabled: row.memoryEnabled } : {}),
       // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
@@ -3537,6 +3544,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    expect(sealedStart?.ownerMetadata).toMatchObject({ work: { memoryEnabled: 'memoryEnabled' in row } });
     // This person's Agent there follows their own Off and Ask choices from its first turn.
     expect(sentChoices).toMatchObject({ settings: { actions: { 'session.archive': { disabledSurfaces: ['agent'] },
       'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });

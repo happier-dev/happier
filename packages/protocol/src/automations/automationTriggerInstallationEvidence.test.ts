@@ -78,7 +78,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     bindingFingerprint: recipient.bindingFingerprint };
   const material = {
     v: 1 as const, scope, definition: { inlineDefinition: definition, workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' as const } },
-    launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+    launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({ memoryUseInNewBots: false })),
     runKeyCensus: { ownerAccountId: scope.accountId,
       ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
       ownerWriteRecipient },
@@ -111,6 +111,8 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
     requesterBinding,
   };
+  await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, use: async ({ material: opened }) =>
+    opened.launchFacts.memoryUseInNewBots })).resolves.toBe(false);
   const occurrenceEvidence = {
     v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'repository-event' },
     sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: 'delivery-1',

@@ -50,7 +50,8 @@ import { openAutomationRunTriggerEvidenceForInstallationV1,
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 
 type LaunchSettings = Pick<AccountSettings,
-  'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'>;
+  'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'
+> & Partial<Pick<AccountSettings, 'memoryUseInNewBots'>>;
 type ArmedStartSettings = LaunchSettings & Pick<AccountSettings, 'actionsSettingsV1'>;
 
 function requireCompleteSettingsObject<T extends z.ZodMiniObject>(schema: T) {
@@ -65,6 +66,7 @@ export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.st
   policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
   workDepthLimit: z.number().check(z.int(), z.nonnegative()),
   allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
+  memoryUseInNewBots: z.optional(z.boolean()),
   /**
    * All of the person's Off and Ask choices, because an Agent or code in the Workflow can use any Action, and one without a
    * row here counts as never changed. Without them the computer runs none of its Action steps.
@@ -77,7 +79,8 @@ export type WorkflowMaterializationLaunchFacts = z.infer<typeof WorkflowMaterial
 
 export function projectWorkflowMaterializationLaunchFacts(settings: LaunchSettings): WorkflowMaterializationLaunchFacts {
   return { policy: settings.sessionAgentSpawnPolicyV1, workDepthLimit: settings.workDepthLimit,
-    allowLists: settings.sessionAgentStartAllowListsV1 };
+    allowLists: settings.sessionAgentStartAllowListsV1,
+    ...(settings.memoryUseInNewBots === false ? { memoryUseInNewBots: false } : {}) };
 }
 
 /** Every built-in Action the Workflow of a sealed start has as a step, also inside another Workflow. */

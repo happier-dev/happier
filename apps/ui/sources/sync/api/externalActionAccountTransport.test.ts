@@ -1228,6 +1228,7 @@ describe('captured Account Action response decoding', () => {
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
                 .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
                     runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
+                    ...(composer ? { work: { memoryEnabled: fullAccess } } : {}),
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
                     ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}) } });
             expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
@@ -1316,17 +1317,17 @@ describe('captured Account Action response decoding', () => {
         } });
         // The person's own Codex sign-in, picked right after a page load: the app has listed the plugin and not opened it yet.
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
-        if (ownAccount) {
-            await installOwnCodexAccount(captured);
-            // This person changed their reviewer. The Home of the other rows doesn't answer for Roles, which the start says.
-            await answerChangedReviewer(requesterSecret);
+        if (ownAccount || composer) {
+            if (ownAccount) await installOwnCodexAccount(captured);
             const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
             homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
-                    payload: { scmGitIdentity: ownGitName, actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+                    payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
                         'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } }) } } });
+            // This person changed their reviewer. The Home of the other rows doesn't answer for Roles, which the start says.
+            if (ownAccount) await answerChangedReviewer(requesterSecret);
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
@@ -1356,6 +1357,8 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    ...(composer ? { identity: { bot: { kind: 'bot' } } } : {}),
+                    ...(fullAccess ? { memoryEnabled: true } : {}),
                     // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
                     configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
                         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
@@ -1410,6 +1413,8 @@ describe('captured Account Action response decoding', () => {
     it.each(['another person\'s', 'their own'] as const)('lends a plain Account\'s picked sign-in, and no other, to its Session on %s Restricted Machine', async whose => {
         if (!account) throw new Error('Expected captured Account');
         const guest = account;
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7,
+            content: { t: 'plain', v: { memoryUseInNewBots: false } } } });
         await installOwnCodexAccount(guest, 'plain');
         const target = { machineId: 'machine-1', installationId: 'installation-1' };
         const sessionId = 'plain-restricted-session';
@@ -1446,7 +1451,8 @@ describe('captured Account Action response decoding', () => {
             account: guest, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId: target.machineId,
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId: target.machineId },
-                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default', identity: { bot: { kind: 'bot' } },
+                ...(requestId === 'own-account-picked' ? { memoryEnabled: true } : {}),
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 ...(connectedServices ? { connectedServices } : {}), ...(roleId ? { roleId } : {}),
             })),
@@ -1468,6 +1474,10 @@ describe('captured Account Action response decoding', () => {
             payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } }]];
         await expect(run('own-account-picked', ownCodex.selection)).resolves.toMatchObject({ ok: true, result: { sessionId } });
         expect(await lastGrants()).toEqual(lent);
+        expect(homes.requestsFor(actionPath).slice(0, 2).map(({ input }) =>
+            ExternalActionExecutionAuthorizationRequestV1Schema.parse(input).envelope)).toMatchObject([
+            { input: { memoryEnabled: false } }, { input: { memoryEnabled: true } },
+        ]);
 
         // Before the stopped Session continues, the sign-in the Home says it has is read and lent again.
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
