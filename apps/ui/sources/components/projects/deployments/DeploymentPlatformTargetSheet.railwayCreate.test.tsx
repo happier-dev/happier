@@ -103,13 +103,13 @@ const json = (value: unknown) => ({
 const page = { hasNextPage: false, endCursor: null };
 
 /**
- * The person starts from New, creates a Railway project from the project picker, and finishes on New: the created
- * project and its environment are selected and Create and link stays the next step. A just-created project has no
- * services, so Existing on that project says what follows instead of a silent empty Service field.
+ * The person creates a Railway project from the project picker of Existing. A just-created project has no services,
+ * so Existing says what follows instead of a silent empty Service field, and New then carries the created project
+ * and its environment. New's own "New Project…" is proven in DeploymentPlatformTargetSheet.test.
  */
-it.each(['new', 'existing'] as const)(
-  'finishes the %s path after creating a Railway project from the picker',
-  async (path) => {
+it(
+  'finishes the existing path after creating a Railway project from the picker',
+  async () => {
     const accountId = 'railway-create-owner';
     const projectSourceId = 'orders-source';
     const account = {
@@ -125,7 +125,7 @@ it.each(['new', 'existing'] as const)(
     };
     const serverId = await homes.addHome({
       name: 'Railway create',
-      serverUrl: `https://railway-create-${path}.test`,
+      serverUrl: 'https://railway-create.test',
       serverIdentityId: `srv_${'c'.repeat(32)}`,
       accountId,
       currentAccount: true,
@@ -476,7 +476,6 @@ it.each(['new', 'existing'] as const)(
       });
 
       const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-      let existingLead: unknown;
       try {
         await act(async () =>
           showDeploymentPlatformTargetSheet({
@@ -511,8 +510,6 @@ it.each(['new', 'existing'] as const)(
               (node) =>
                 node.props.testID === 'project-deployments.platform.mode',
             )!;
-        if (path === 'new')
-          await act(async () => mode().props.onChange('create'));
         const projectRow = () =>
           screen.root
             .findAllByType(ActionInputFields)
@@ -537,16 +534,31 @@ it.each(['new', 'existing'] as const)(
             )?.status,
           ).toBe('ready'),
         );
+        // The only Project and its Environment are chosen for the person first; their answers redraw the rows.
+        await waitForHomeGovernance(() =>
+          expect(
+            screen.root
+              .findAllByType('Pressable' as never)
+              .map((node) => String(node.props.accessibilityLabel ?? '')),
+          ).toEqual(
+            expect.arrayContaining([
+              expect.stringMatching(/^Project: Warehouse orders/),
+              expect.stringMatching(/^Environment: production/),
+            ]),
+          ),
+        );
         await pressTestInstanceAsync(trigger());
-        const createChoice = screen.root
+        const createChoice = () => screen.root
           .findAllByType('Pressable' as never)
           .find((node) =>
             String(node.props.accessibilityLabel ?? '').startsWith(
               'Create Railway project',
             ),
           );
-        expect(createChoice, screen.getTextContent()).toBeDefined();
-        await pressTestInstanceAsync(createChoice);
+        await waitForHomeGovernance(() =>
+          expect(createChoice()).toBeDefined(),
+        );
+        await pressTestInstanceAsync(createChoice());
         const form = () =>
           screen.root
             .findAllByType(ActionInputFields)
@@ -583,28 +595,26 @@ it.each(['new', 'existing'] as const)(
           ).toBe('orders-project');
         });
 
-        if (path === 'existing') {
-          // Existing on a project with no services settles empty, with no error card and no Retry, and its next step
-          // beside the empty line leads to New.
-          const service = () => screen.root.findAllByType(ActionInputFields)
-            .find((node) => node.props.fields[0]?.path === 'providerEnvironment');
-          await waitForHomeGovernance(async () => {
-            await act(async () => {});
-            expect(service()?.props.resolveFieldOptions.state?.(service()!.props.fields[0]), screen.getTextContent())
-              .toMatchObject({ status: 'ready', options: [] });
-            expect(screen.findByTestId('project-deployments.platform.createNew'), screen.getTextContent()).not.toBeNull();
-          });
-          expect(mode().props.value).toBe('existing');
-          expect(screen.root.findAllByType(SurfaceStateCard)
-            .filter((card) => card.props.testID === 'project-deployments.platform.choicesFailed')).toEqual([]);
-          expect(screen.findByTestId('project-deployments.platform.check')?.props.disabled).toBe(true);
-          // An empty choice with a next step draws no dead field box: it says it is empty and offers the step.
-          expect(screen.root.findAllByType('Pressable' as never)
-            .filter((node) => String(node.props.accessibilityLabel ?? '').startsWith('Service'))).toEqual([]);
-          existingLead = screen.findByTestId('project-deployments.platform.lead')?.props.children;
-          expect(existingLead).toEqual(expect.any(String));
-          await screen.pressByTestIdAsync('project-deployments.platform.createNew');
-        }
+        // Existing on a project with no services settles empty, with no error card and no Retry, and its next step
+        // beside the empty line leads to New.
+        const service = () => screen.root.findAllByType(ActionInputFields)
+          .find((node) => node.props.fields[0]?.path === 'providerEnvironment');
+        await waitForHomeGovernance(async () => {
+          await act(async () => {});
+          expect(service()?.props.resolveFieldOptions.state?.(service()!.props.fields[0]), screen.getTextContent())
+            .toMatchObject({ status: 'ready', options: [] });
+          expect(screen.findByTestId('project-deployments.platform.createNew'), screen.getTextContent()).not.toBeNull();
+        });
+        expect(mode().props.value).toBe('existing');
+        expect(screen.root.findAllByType(SurfaceStateCard)
+          .filter((card) => card.props.testID === 'project-deployments.platform.choicesFailed')).toEqual([]);
+        expect(screen.findByTestId('project-deployments.platform.check')?.props.disabled).toBe(true);
+        // An empty choice with a next step draws no dead field box: it says it is empty and offers the step.
+        expect(screen.root.findAllByType('Pressable' as never)
+          .filter((node) => String(node.props.accessibilityLabel ?? '').startsWith('Service'))).toEqual([]);
+        const existingLead = screen.findByTestId('project-deployments.platform.lead')?.props.children;
+        expect(existingLead).toEqual(expect.any(String));
+        await screen.pressByTestIdAsync('project-deployments.platform.createNew');
         // New carries the created project and its environment: Create and link is the next step, nothing re-chosen.
         await waitForHomeGovernance(async () => {
           await act(async () => {});
@@ -621,7 +631,7 @@ it.each(['new', 'existing'] as const)(
         // The sheet's lead says what this mode does: New creates at the provider, so it no longer claims nothing changes there.
         const newLead = screen.findByTestId('project-deployments.platform.lead')?.props.children;
         expect(newLead).toEqual(expect.any(String));
-        if (existingLead !== undefined) expect(newLead).not.toBe(existingLead);
+        expect(newLead).not.toBe(existingLead);
         expect(creates).toHaveLength(1);
       } finally {
         await screen.unmount();
