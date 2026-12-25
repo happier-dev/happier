@@ -2364,6 +2364,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     isHiddenSystemSessionSession,
     externalControlFooter,
     footerYieldsToGuardStop,
+    footerSideQuestion,
     externalTranscriptSnapshotNotice,
     hasComposerInput,
     startFailureNotice,
@@ -2714,7 +2715,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                       controlSwitchTo={controlSwitchTo}
                       onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
                       externalControl={externalControlFooter}
-                  />
+                  >
+                      {footerSideQuestion}
+                  </SessionChatFooter>
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}

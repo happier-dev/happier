@@ -249,6 +249,7 @@ const featureEnabledState = vi.hoisted(() => ({
   providers: false,
   voice: false,
   'agents.goals': false,
+  'execution.runs': false,
   'files.reviewComments': false,
   'attachments.uploads': false,
   'sessions.usageLimitRecovery': false,
@@ -588,9 +589,15 @@ vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
   useFeatureEnabled: (featureId: string) => featureEnabledState[featureId as keyof typeof featureEnabledState] ?? false,
 }));
-vi.mock('@/components/sessions/model/inactiveSessionUi', () => ({
-  getInactiveSessionUiState: () => ({ noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true }),
-}));
+vi.mock('@/components/sessions/model/inactiveSessionUi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/model/inactiveSessionUi')>();
+  return {
+    getInactiveSessionUiState: (input: Parameters<typeof actual.getInactiveSessionUiState>[0]) =>
+      featureEnabledState['execution.runs']
+        ? actual.getInactiveSessionUiState(input)
+        : { noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true },
+  };
+});
 vi.mock('@/voice/session/voiceSession', () => ({
   useVoiceSessionSnapshot: () => ({ status: 'disconnected' }),
   voiceSessionManager: {},
@@ -688,6 +695,12 @@ vi.mock('@/components/sessions/agentInput', () => {
             onScroll: () => {},
           })
         : null,
+      featureEnabledState['execution.runs'] ? React.createElement(SessionInstrumentStrip, {
+        collapseWhenEmpty: true,
+        statusBadges: props.statusBadges,
+        activeStatusBadgeKey: props.activeStatusBadgeKey,
+        onActiveStatusBadgeKeyChange: props.onActiveStatusBadgeKeyChange,
+      }) : null,
     ),
   };
 });
@@ -1022,6 +1035,7 @@ await loadSyncSingletonForTests();
 // boundaries are configured, so every consumer sees the same text module.
 // Its widget/workflow graph imports AgentInput too; finish that mock before loading it.
 const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+const { SessionInstrumentStrip } = await import('@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip');
 const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
 const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
 const { settingsDefaults, settingsParse } = await import('@/sync/domains/settings/settings');
@@ -1816,10 +1830,10 @@ describe('SessionView (direct sessions)', () => {
             : { kind: 'direct', shareId: `share-${session.id}` }],
           capabilities: session.access!.capabilities,
         },
-        responsibleAccountId: null,
-        responsibleAccount: null,
+        responsibleAccountId: session.responsibleAccountId ?? null,
+        responsibleAccount: session.responsibleAccount ?? null,
         share: null,
-        archivedAt: null,
+        archivedAt: session.archivedAt ?? null,
         dataEncryptionKey: null,
         pendingCount: session.pendingCount ?? 0,
         pendingVersion: session.pendingVersion ?? 2,
@@ -2396,6 +2410,7 @@ describe('SessionView (direct sessions)', () => {
     chatHeaderPropsSpy.mockReset();
     voiceSurfacePropsSpy.mockReset();
     renderRealAgentInputPermissionSurfaceState.current = false;
+    featureEnabledState['execution.runs'] = false;
     featureEnabledState.providers = false;
     featureEnabledState.voice = false;
     featureEnabledState['agents.goals'] = false;
@@ -3218,6 +3233,48 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
     expect(findStaleRunnerStatusBadge(screen)).toBeUndefined();
   });
+
+  it.each(['running', 'stopped', 'unknown resume', 'archived'] as const)(
+    'opens one private question entry for a reader of a %s Session',
+    async (state) => {
+      featureEnabledState['execution.runs'] = true;
+      const ownerAccountId = 'side-question-owner';
+      expect(canonicalDraftScope.accountId).not.toBe(ownerAccountId);
+      const ownerMetadata = { machineId: 'owner-computer', path: '/project', host: 'owner.test' };
+      const stoppedMetadata = writeSessionExplicitStopV1ToMetadata(
+        ownerMetadata,
+        { v: 1, cause: 'explicit_stop', requestId: 'owner-stop', requestedAtMs: 1000 },
+      );
+      storageState.sessions.s1 = createSessionFixture({
+        ...storageState.sessions.s1,
+        active: state === 'running',
+        presence: state === 'running' ? 'online' : 1000,
+        archivedAt: state === 'archived' ? 1000 : null,
+        accessLevel: 'view',
+        access: createSessionAccessFixture('view'),
+        responsibleAccountId: ownerAccountId,
+        responsibleAccount: { kind: 'account', accountId: ownerAccountId, firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+        metadata: state === 'unknown resume' ? null : state === 'running' ? ownerMetadata : stoppedMetadata,
+      });
+
+      const screen = await renderSessionViewAndSettle();
+      const loaded = storage.getState().sessions.s1;
+      expect(loaded).toMatchObject({
+        active: state === 'running',
+        archivedAt: state === 'archived' ? 1000 : null,
+        responsibleAccountId: ownerAccountId,
+        access: { capabilities: { submitAgentInput: false } },
+      });
+      if (state === 'unknown resume') expect(readSessionOwnerMetadataView(loaded)).toBeNull();
+      expect(Boolean(findAgentInput(screen))).toBe(state === 'running');
+      expect(screen.findAllHostsByTestId('session-side-question-entry')).toHaveLength(1);
+      await pressTestInstanceAsync(screen.findByTestId('session-side-question-entry'));
+      await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId('session-side-question-ask-input')).not.toBeNull();
+      });
+      expect(screen.findAllHostsByTestId('session-side-question-chip')).toHaveLength(1);
+    },
+  );
 
   it('says why Send is off when the person may only view, since kept text hides the placeholder that says so', async () => {
     storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'view', access: createSessionAccessFixture('view') };

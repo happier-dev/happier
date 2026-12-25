@@ -48,6 +48,7 @@ export type ChatFooterExternalControlState = Readonly<{
 type ChatFooterNotice = Readonly<{ title: string; body: string }>;
 
 interface ChatFooterProps {
+    children?: React.ReactNode;
     controlledByUser?: boolean;
     localControl?: SessionLocalControlState | null;
     permissionsInUiWhileLocal?: boolean;
@@ -289,6 +290,7 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
+            {props.children}
         </View>
     );
 });
@@ -300,6 +302,7 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
  */
 export const SessionChatFooter = React.memo((props: {
     sessionId: string;
+    children?: React.ReactNode;
     bottomNotice?: Readonly<{ title: string; body: string }> | null;
     controlledByUserOverride?: boolean;
     controlSwitchTo?: 'remote' | null;
@@ -319,7 +322,9 @@ export const SessionChatFooter = React.memo((props: {
             controlSwitchTo={props.controlSwitchTo ?? null}
             onRequestSwitchToRemote={props.onRequestSwitchToRemote}
             externalControl={props.externalControl ?? null}
-        />
+        >
+            {props.children}
+        </ChatFooter>
     );
 });
 

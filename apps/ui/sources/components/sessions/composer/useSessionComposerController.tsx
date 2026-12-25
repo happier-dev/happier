@@ -55,7 +55,7 @@ import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/
 import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
+import { SessionInstrumentStrip, type SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
 import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatusBadgeLabelSegment } from "@/components/sessions/agentInput/agentInputContracts";
 import { projectAgentInputAttachmentRowItems } from "@/components/sessions/agentInput/agentInputContracts";
 import { AttachmentFilePicker } from "@/components/sessions/attachments/AttachmentFilePicker";
@@ -1409,6 +1409,8 @@ export function useSessionComposerController({
         ? (controlMachineTarget?.machineId ?? machineId ?? null)
         : null;
     const canWriteSideQuestionAnswer = hasSessionAgentInputAccess(session);
+    const sideQuestionEntryScope = !canWriteSideQuestionAnswer && embedded === null && executionRunsEnabled
+        ? sessionAccountScope : null;
     const sideQuestionBadge = React.useMemo(() => sideQuestion ? buildSideQuestionStatusBadge(sideQuestion, ({ anchorRef, rowRef, onRequestClose }) => (
         <React.Suspense fallback={null}>
             <SideQuestionSurface
@@ -1422,10 +1424,10 @@ export function useSessionComposerController({
                 onRequestClose={onRequestClose}
             />
         </React.Suspense>
-    )) : !canWriteSideQuestionAnswer && embedded === null && executionRunsEnabled && sessionAccountScope
+    )) : sideQuestionEntryScope
         // Without a message field there is no place to type `/btw`, so a reader gets the question itself.
-        ? buildSideQuestionEntryBadge(() => openSessionSideQuestionFromComposer({ scope: sessionAccountScope, sessionId }))
-        : null, [canWriteSideQuestionAnswer, embedded, executionRunsEnabled, sessionAccountScope, sessionId, sessionRouteServerId,
+        ? buildSideQuestionEntryBadge(() => openSessionSideQuestionFromComposer({ scope: sideQuestionEntryScope, sessionId }))
+        : null, [canWriteSideQuestionAnswer, sideQuestionEntryScope, sessionId, sessionRouteServerId,
         sideQuestion, sideQuestionRefusalMachineId]);
     const resumeActions = useMountedActionExecution(sessionAccountScope ?? sessionRouteServerId, { executorOptions: actionExecutorOptions });
     // Reference search has no Account data, but it is still daemon work scoped to
@@ -7249,6 +7251,16 @@ export function useSessionComposerController({
             machineId={agentCatalogMachineId} modelId={routingHintModelId} serverId={sessionRouteServerId ?? undefined} accountScope={sessionAccountScope} />
         : undefined, [currentSessionAgentCatalogEntry, boundConnectedServices, agentCatalogMachineId, routingHintModelId, sessionRouteServerId, sessionAccountScope]);
     const hasComposerInput = shouldShowInput && draftsAdmitted;
+    const placeSideQuestionInFooter = !hasComposerInput && ownsComposerSeat && !isEncryptedSessionLocked && sideQuestionEntryScope !== null;
+    const sideQuestionOpen = sideQuestion?.open === true;
+    const footerSideQuestion = React.useMemo(() => placeSideQuestionInFooter && sideQuestionBadge ? (
+        <SessionInstrumentStrip
+            collapseWhenEmpty
+            statusBadges={[sideQuestionBadge]}
+            activeStatusBadgeKey={sideQuestionOpen ? SIDE_QUESTION_STATUS_BADGE_KEY : null}
+            onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
+        />
+    ) : null, [placeSideQuestionInFooter, sideQuestionBadge, sideQuestionOpen, changeActiveStatusBadgeKey]);
     const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
         && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (
         <ComposerAuxiliaryFrame>
@@ -9644,6 +9656,7 @@ export function useSessionComposerController({
         executeRecoveryAction,
         externalControlFooter,
         footerYieldsToGuardStop,
+        footerSideQuestion,
         externalTranscriptSnapshotNotice: hasComposerInput ? null : externalTranscriptSnapshotNotice,
         hasComposerInput,
         startFailureNotice,

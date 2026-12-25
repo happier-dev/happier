@@ -106,11 +106,13 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     expect(machineMethods).not.toContain('voice-session:execution.run.ensureOrStart');
 });
 
-it("asks about another person's Session on the reader's own computer, with their ready Agent", async () => {
+it("asks about another person's stopped Session on the reader's own computer, with their ready Agent", async () => {
     await loadSyncSingletonForTests();
     const serverId = await homes.addHome({ name: 'Shared question', serverUrl: 'https://shared-question.test',
         serverIdentityId: 'srv_shared_question', accountId: 'requester', currentAccount: true });
-    const { ownerMetadata: _private, ...shared } = createPlainSessionCurrentProjectionRecordFixture({ id: 'their-session', active: true,
+    const { ownerMetadata: _private, ...shared } = createPlainSessionCurrentProjectionRecordFixture({ id: 'their-session', active: false,
+        responsibleAccountId: 'owner',
+        responsibleAccount: { kind: 'account', accountId: 'owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
         metadata: { machineId: 'their-computer', path: '/repo', host: 'their.test', homeDir: '/home/their' } });
     homes.answer(serverId, '/v2/sessions/their-session', { body: { session: { ...shared,
         share: { accessLevel: 'view', canApprovePermissions: false },
@@ -124,7 +126,11 @@ it("asks about another person's Session on the reader's own computer, with their
         execute(input) { reads.push(input);
             return { items: [], source: 'dynamic', llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Small' } }; } });
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'my-computer', actionId: 'execution.run.start', tokenEpoch: 0,
-        execute(input) { starts.push(input); return { runId: 'mine', callId: 'call', sidechainId: 'side' }; } });
+        execute(input, context) {
+            expect(context.authorization.binding).toMatchObject({ accountId: 'requester', machineId: 'my-computer' });
+            starts.push(input);
+            return { runId: 'mine', callId: 'call', sidechainId: 'side' };
+        } });
     const { storage } = await import('@/sync/domains/state/storage');
     const online = { active: true, activeAt: Date.now(), activity: { value: { active: true, activeAt: Date.now() }, answered: true } };
     const mine = createMachineFixture({ ...online, id: 'my-computer' });
@@ -139,7 +145,11 @@ it("asks about another person's Session on the reader's own computer, with their
     // The Session's owner chose nothing here: the reader's computer picks among its own ready Agents.
     expect(reads).toEqual([expect.objectContaining({ purpose: 'llm_task_runner', task: 'side_question', choice: { v: 1, mode: 'auto' } })]);
     expect(starts).toEqual([expect.objectContaining({ sessionId: null, intent: 'side_question', instructions: 'What changed?',
+        modelSelection: runner.modelSelection,
         replay: expect.objectContaining({ kind: 'side_question.v1', sessionId: 'their-session' }) })]);
+    expect(machineMethods.filter(method => method.startsWith('their-computer:') || method.startsWith('their-session:'))).toEqual([]);
+    expect(homes.requests.filter(request => request.method !== 'GET' && /^\/v[12]\/sessions\/their-session(?:[/?]|$)/.test(request.path)))
+        .toEqual([]);
 
     // Another person's computer never holds the reader's keys: it can answer about a plain Session only.
     const { chooseSharedSessionQuestionMachine } = await import('./sharedSessionSideQuestion');
