@@ -1,4 +1,4 @@
-import { createElement as h, useState, type ReactElement } from 'react';
+import { createElement as h, useEffect, useState, type ReactElement } from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, isHealthCheckLoopbackRefusedV1 } from '@happier-dev/plugin-sdk';
 import { Banner, Stack, Text, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { EMPTY, K, KINDS, checkFieldParts, configFor, heartbeatFields, probeFields, readCheckDraft, readSavedCheckDraft, type Check, type Draft } from './healthCheckFields.js';
@@ -28,7 +28,8 @@ function refusesLoopback(draft: Draft): boolean {
 
 /**
  * The same check fields Health setup shows, for a check the Home runs with no Machine behind it. It holds what is typed
- * and hands each edit to the host, which owns the save; `null` while the address is one the Home cannot reach.
+ * and hands each edit to the host, which owns the save; `null` while the address is one the Home cannot reach. What
+ * the person brought along from a Machine's form counts as typed, so it is handed over as the form opens.
  */
 export function HomeHealthCheckFields(props: Readonly<{
     /** What the person already typed for a Machine, when they moved the form here. */
@@ -48,11 +49,12 @@ export function HomeHealthCheckFields(props: Readonly<{
         return carried && !carried.contributedKind && HOME_KINDS.has(carried.kind) ? { ...carried, keyword: '' } : EMPTY;
     });
     const draft = confirmed(typed);
+    const report = (next: Draft) => props.onChange(refusesLoopback(next) ? null : toCheck(next, props.savedCheck));
+    useEffect(() => { if (props.initialDraft !== undefined && typed !== EMPTY) report(draft); }, []);
     const set = (patch: Partial<Draft>) => {
         const typedNext = { ...typed, ...patch };
         setTyped(typedNext);
-        const next = confirmed(typedNext);
-        props.onChange(refusesLoopback(next) ? null : toCheck(next, props.savedCheck));
+        report(confirmed(typedNext));
     };
     const refusal = refusesLoopback(draft) ? h(Banner, { key: 'loopback', tone: 'warning', testID: 'health-setup-loopback-refused',
         title: t(`${K}.loopback.refused.title`, 'This address means the Machine running the check'),

@@ -233,6 +233,23 @@ describe('Add check while every computer is off', () => {
     }
   });
 
+  it('takes over the address typed for a computer, without typing it again', async () => {
+    const { showHomeCheckSheet } = await import('./HomeCheckSheet');
+    const view = await openMonitoring();
+    try {
+      await act(async () => { showHomeCheckSheet({ lifetime: captureActiveServerAccountScopeLifetime()!,
+        initialDraft: { kind: 'http', endpoint: ENDPOINT } }); });
+      await view.call('home-check.then', 'onSelect', 'notifyMe');
+      expect(view.node('health-setup-endpoint', 'onChange')?.props.value).toBe(ENDPOINT);
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.placements, view.status()).toHaveLength(1));
+      expect(view.placements[0]).toMatchObject({ definition: { kind: 'http', target: { endpoint: ENDPOINT } } });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
   it('starts its Run on a cloud computer for a person who has no computer at all', async () => {
     const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
     const view = await openMonitoring({ machines: [] });
