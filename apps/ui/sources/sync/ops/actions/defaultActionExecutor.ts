@@ -44,7 +44,7 @@ import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1 } from '@h
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionArchiveActionInputV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionArchiveOperationCurrent, resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
-import { isTransientConnectivityError, readServerUnreachableFetchCode, readServerUnreachableModuleLoadCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableFetchCode, readServerUnreachableModuleLoadCode, SERVER_UNREACHABLE_ERROR_CODE, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
@@ -3771,8 +3771,17 @@ function deferActionPort<T>(create: () => T): () => T {
       try {
         if ((actionId === 'action.operations.list' || actionId === 'action.operations.get') && 'managed' in input && input.managed) {
           if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-          const execution = await executeManagedMachineNativeAction({ account: accountContext, actionId, input, context,
-            ...(signal ? { signal } : {}) });
+          const observe = (observeSignal: AbortSignal | undefined) => executeManagedMachineNativeAction({ account: accountContext,
+            actionId, input, context, ...(observeSignal ? { signal: observeSignal } : {}) });
+          // The work goes on without this app: a lost connection interrupts the wait, and the reconnected Home is asked again.
+          const execution = 'waitForTerminal' in input && input.waitForTerminal
+            ? await accountContext.withReconnectableReadRequest(signal, async (_request, readSignal) => {
+              const read = await observe(readSignal);
+              if (!read.ok && read.errorCode === SERVER_UNREACHABLE_ERROR_CODE && !read.failureCause?.httpStatus) {
+                throw new ServerReachabilityOfflineError(read.error);
+              }
+              return read;
+            }) : await observe(signal);
           return execution.ok ? execution.result : execution;
         }
         if (accountContext && isRequesterOperationActionIdV1(actionId) && (!context.actionCaller || context.actionCaller.kind === 'host')) {

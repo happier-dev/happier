@@ -406,6 +406,45 @@ it('settles an accepted operation wait when its Account retires before Home reco
     }
 });
 
+it('goes on waiting for a computer another machine makes after a Home connection drop', async () => {
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { ManagedMachineFullV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const captured = account!;
+    const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+    const homeId = binding.serverIdentityId;
+    const controller = { machineId: 'team-controller', installationId: 'team-installation' };
+    const operationId = 'accepted-creation';
+    const provider = { pluginId: 'custom.compute', localId: 'vm' };
+    const machine = ManagedMachineFullV1Schema.parse({ id: 'being-made', homeId, custodianAccountId: captured.accountId, controller,
+        launch: { provider, schemaVersion: 1, name: 'E2B', choices: {} },
+        allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+        resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-guest' } },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    homes.answer(serverId, 'POST /v1/machines/managed/actions/get', { body: machine });
+    const settled = { kind: 'found', operation: { version: 1, revision: 1, operationId, actionId: 'machines.managed.acquire',
+        scope: { accountId: captured.accountId, machineId: controller.machineId }, state: 'succeeded', title: 'E2B',
+        createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported' } };
+    const execute = vi.fn(() => settled);
+    await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId, tokenEpoch: 0,
+        requesterInvocation: 'optional', execute });
+    let interrupted = false;
+    setRuntimeFetch((input, init) => {
+        if (!interrupted && String(input) === `${captured.endpointUrl}/v1/actions/${actionId}`) {
+            interrupted = true;
+            return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return homes.request(input, init);
+    });
+
+    const result = await createDefaultActionExecutor().execute(actionId,
+        { serverId: homeId, machineId: controller.machineId, operationId, managed: { homeId, managedId: machine.id }, waitForTerminal: true },
+        { serverId, expectedAccountId: captured.accountId, surface: 'ui', authority: 'present_user' });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'found', operation: { operationId, state: 'succeeded' } } });
+    expect(interrupted).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(1);
+});
+
 it('settles the Team Setup wait with the parent review under installed Ask policy', async () => {
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { TEAM_SETUP_RUN_ACTION_ID_V1, TEAM_SETUP_RUN_CHILD_ACTION_IDS_V1: child } =
