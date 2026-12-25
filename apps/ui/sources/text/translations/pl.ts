@@ -18475,6 +18475,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Uwierzytelnianie agenta odzyskane",
     connectedServiceRuntimeAuthRecoveryCancelled: "Przerwano przywracanie logowania agenta",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Przerwano oczekiwanie na reset limitu użycia",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Oczekiwanie związane z limitem użycia dobiegło końca, praca trwa dalej",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "Agent znów działa",
     connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Wszystkie konta w tej puli są wyczerpane. Gdy któreś znów będzie mieć środki, wyślij wiadomość ponownie.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Wszystkie konta w tej puli są wyczerpane. Pierwsze będzie znów dostępne od ${time}.`,

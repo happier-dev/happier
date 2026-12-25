@@ -17624,6 +17624,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Autenticació de l’agent recuperada',
         connectedServiceRuntimeAuthRecoveryCancelled: "S’ha deixat d’intentar recuperar l’inici de sessió de l’agent",
         connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "S’ha deixat d’esperar el restabliment del límit d’ús",
+        connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "L’espera pel límit d’ús ha acabat, es continua",
+        connectedServiceRuntimeAuthRecoveryWorkingAgain: "L’agent torna a funcionar",
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
         connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Tots els comptes d’aquest pool estan esgotats. Quan un torni a tenir crèdit, torna a enviar el missatge.",
         connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Tots els comptes d’aquest pool estan esgotats. El primer es podrà tornar a fer servir a partir del ${time}.`,

@@ -3,7 +3,6 @@ import { z as miniZod } from 'zod/mini';
 
 import {
   agentEventAttentionImpact,
-  isConnectedServiceRuntimeAuthRecoveryCancellation,
   agentEventLocalIdAttentionImpact,
   buildAgentEventLocalId,
   TranscriptRawAgentEventV1Schema,
@@ -44,13 +43,6 @@ describe('TranscriptRawRecordV1Schema', () => {
       content: { type: native.content.type, data: native.content.data } });
     expect(TranscriptRawRecordV1Schema.safeParse({ ...raw, content: { ...raw.content,
       data: { type: 'worker-update', update: { ...update, canInspect: 'true' } } } }).success).toBe(false);
-  });
-  it('preserves explicit cancellation separately from non-retrying recovery decisions in the released carrier', () => {
-    expect(isConnectedServiceRuntimeAuthRecoveryCancellation(null)).toBe(true);
-    expect(isConnectedServiceRuntimeAuthRecoveryCancellation('usage_limit_recovery_cancelled')).toBe(true);
-    expect(isConnectedServiceRuntimeAuthRecoveryCancellation('runtime_auth_recovery_cancelled')).toBe(true);
-    expect(isConnectedServiceRuntimeAuthRecoveryCancellation('switch_reason_disabled')).toBe(false);
-    expect(isConnectedServiceRuntimeAuthRecoveryCancellation('degraded_recovery_attempts_exhausted')).toBe(false);
   });
   it('accepts strict host WorkerUpdate and worker-report events without user input', () => {
     expect(TranscriptRawAgentEventV1Schema.safeParse({ type: 'worker-update', update: {

@@ -868,6 +868,19 @@ function endShownWait(intent: RuntimeAuthRecoveryIntent, shown: RuntimeAuthRecov
     ? withRuntimeAuthWaitPresentation(intent) : intent;
 }
 
+/** What a recovery was about, for the history of the Session. Older entries and other faults carry no cause. */
+function readRecoveryCause(kind: ConnectedServiceRuntimeFailureClassification['kind']): 'usage_limit_recovery' | 'sign_in_recovery' | null {
+  if (kind === 'usage_limit') return 'usage_limit_recovery';
+  return mapRuntimeFailureKindToDaemonWorkErrorKind(kind) === 'auth_failed' ? 'sign_in_recovery' : null;
+}
+
+function readRecoveredReason(intent: RuntimeAuthRecoveryIntent): string {
+  const cause = readRecoveryCause(intent.classification.kind);
+  // Only a limit the Session was seen waiting for has an end to tell; otherwise the account change is the news.
+  const told = cause === 'usage_limit_recovery' ? intent.lastSettledTransition === 'scheduled' : cause !== null;
+  return told ? `${cause}_succeeded` : 'provider_outcome_proven';
+}
+
 function buildReconnectRequiredUxDiagnostic(classification: ConnectedServiceRuntimeFailureClassification): ConnectedServiceUxDiagnosticV1 {
   return buildConnectedServiceUxDiagnostic({
     code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
@@ -1092,7 +1105,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         lastError: next.lastError,
       }),
       markCancelled: (intent) => ({
-        ...settleVisibleTransition(intent, intent.lastSettledTransition === 'recovered' ? 'recovered' : 'terminal', intent.terminalReason ?? 'runtime_auth_recovery_cancelled'),
+        ...settleVisibleTransition(intent, intent.lastSettledTransition === 'recovered' ? 'recovered' : 'terminal', intent.terminalReason
+          ?? `${readRecoveryCause(intent.classification.kind) ?? 'runtime_auth_recovery'}_cancelled`),
         status: intent.lastSettledTransition === 'recovered' ? 'recovered' : 'cancelled',
         nextRetryAtMs: null,
         terminalAtMs: deps.nowMs(),
@@ -1166,7 +1180,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           if (disposition?.kind === 'provider_outcome_proven') {
             return {
               status: 'success' as const,
-              intent: settleVisibleTransition(intent, 'recovered', 'provider_outcome_proven'),
+              intent: settleVisibleTransition(intent, 'recovered', readRecoveredReason(intent)),
             };
           }
           const supersededReason = readRuntimeAuthRecoverySupersededReason(result);
@@ -1938,7 +1952,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           nextRetryAtMs: null,
           terminalAtMs: this.#nowMs(),
           terminalReason: 'provider_outcome_proven',
-        }, 'recovered', 'provider_outcome_proven');
+        }, 'recovered', readRecoveredReason(current));
         return { intent: recovered, result: recovered };
       },
     });
@@ -2159,7 +2173,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           nextRetryAtMs: null,
           terminalAtMs: this.#nowMs(),
           terminalReason: 'provider_outcome_proven',
-        }, 'recovered', 'provider_outcome_proven');
+        }, 'recovered', readRecoveredReason(current));
         return { intent: next, result: next };
       },
     });

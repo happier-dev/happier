@@ -18933,6 +18933,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "エージェント認証が復旧しました",
     connectedServiceRuntimeAuthRecoveryCancelled: "エージェントのサインインの復旧を中止しました",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "使用上限のリセットの待機を中止しました",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "使用上限の待機が終わり、続行しています",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "エージェントは再び動作しています",
     connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "このプールのアカウントはすべて使い切られています。いずれかの残高が戻ったら、もう一度メッセージを送信してください。",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `このプールのアカウントはすべて使い切られています。最初のアカウントは ${time} から再び使えます。`,

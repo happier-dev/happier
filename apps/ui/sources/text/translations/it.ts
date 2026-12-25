@@ -19030,6 +19030,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Autenticazione agente recuperata",
     connectedServiceRuntimeAuthRecoveryCancelled: "Il ripristino dell’accesso dell’agente è stato interrotto",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "L’attesa del ripristino del limite di utilizzo è stata interrotta",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "L’attesa per il limite di utilizzo è finita, si continua",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "L’agente funziona di nuovo",
     connectedServiceRuntimeAuthRecoveryStopped: "Ripristino del provider interrotto; nessun nuovo tentativo automatico",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Tutti gli account di questo pool sono esauriti. Quando uno avrà di nuovo credito, invia di nuovo il messaggio.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Tutti gli account di questo pool sono esauriti. Il primo sarà di nuovo utilizzabile dal ${time}.`,

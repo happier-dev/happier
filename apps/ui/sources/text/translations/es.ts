@@ -18649,6 +18649,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Autenticación del agente recuperada",
     connectedServiceRuntimeAuthRecoveryCancelled: "Se dejó de intentar recuperar el inicio de sesión del agente",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Se dejó de esperar el restablecimiento del límite de uso",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "La espera por el límite de uso ha terminado, se continúa",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "El agente vuelve a funcionar",
     connectedServiceRuntimeAuthRecoveryStopped: "La recuperación del proveedor se detuvo; no se reintentará automáticamente",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Todas las cuentas de este pool están agotadas. Cuando una vuelva a tener crédito, envía tu mensaje de nuevo.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Todas las cuentas de este pool están agotadas. La primera se podrá usar de nuevo a partir del ${time}.`,

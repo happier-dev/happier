@@ -21097,6 +21097,8 @@ const enMessage = {
     'Agent authentication recovered',
   connectedServiceRuntimeAuthRecoveryCancelled: "Stopped trying to restore the Agent’s sign-in",
   connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Stopped waiting for the usage limit to reset",
+  connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "The wait for the usage limit is over, continuing",
+  connectedServiceRuntimeAuthRecoveryWorkingAgain: "The Agent is working again",
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
   connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Every account in this pool is used up. Once one has credit again, send your message again.",
   connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Every account in this pool is used up. The first can be used again from ${time}.`,

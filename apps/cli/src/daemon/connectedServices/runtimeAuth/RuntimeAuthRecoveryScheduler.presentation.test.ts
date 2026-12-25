@@ -3,7 +3,44 @@ import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 
 import { DaemonSessionMutationAdmissionError } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { readRuntimeAuthRecoveryTranscriptLine } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryVisibleEventDelivery } from './RuntimeAuthRecoveryScheduler';
+
+/** What the history of the Session is told, in the order it is written. */
+async function readHistory(kind: 'usage_limit' | 'auth_expired' | 'temporary_throttle', end: 'proven' | 'stopped', waits: boolean) {
+  const sessionId = 'history-session';
+  const classification = { kind, serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture', groupId: null, resetsAtMs: 5_000,
+    planType: null, rateLimits: null, source: 'structured_provider_error' } as const;
+  const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, recover: async () => ({ status: 'not_classified' }) });
+  try {
+    const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: 'history-report', sessionId, switchesThisTurn: 0, classification });
+    if (waits) await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId, profileId: 'fixture', groupId: null,
+      expectedAttemptId: attemptId, result: { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] },
+      classificationFailureKind: kind, classificationResetsAtMs: 5_000 });
+    if (end === 'proven') await scheduler.markSucceededByKey({ sessionId, serviceId: classification.serviceId, profileId: 'fixture', groupId: null });
+    else await scheduler.cancel({ sessionId });
+    return scheduler.readForSession(sessionId)[0].pendingVisibleEvents?.flatMap(({ transition, transcriptEvent }) => {
+      const line = readRuntimeAuthRecoveryTranscriptLine({ transition, transcriptEvent, recoveryIntent: { classification } });
+      return line ? [[line.status, line.reason]] : [];
+    });
+  } finally {
+    scheduler.dispose();
+  }
+}
+
+it.each([
+  ['usage_limit', 'proven', true, ['recovered', 'usage_limit_recovery_succeeded']],
+  ['auth_expired', 'proven', false, ['recovered', 'sign_in_recovery_succeeded']],
+  ['temporary_throttle', 'proven', false, ['recovered', 'provider_outcome_proven']],
+  ['usage_limit', 'stopped', true, ['cancelled', 'usage_limit_recovery_cancelled']],
+  ['auth_expired', 'stopped', false, ['cancelled', 'sign_in_recovery_cancelled']],
+] as const)('after %s, a recovery that is %s tells the history its cause', async (kind, end, waits, last) => {
+  expect((await readHistory(kind, end, waits))?.at(-1)).toEqual(last);
+});
+
+it('says nothing about a wait when another account took over at once', async () => {
+  expect(await readHistory('usage_limit', 'proven', false)).toEqual([]);
+});
 
 describe('runtime-auth background presentation admission', () => {
   it('parks an unavailable receiver without polling and delivers retained custody after an explicit wake', async () => {

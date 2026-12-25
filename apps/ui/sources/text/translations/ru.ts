@@ -18564,6 +18564,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Аутентификация агента восстановлена",
     connectedServiceRuntimeAuthRecoveryCancelled: "Восстановление входа агента остановлено",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Ожидание сброса лимита использования остановлено",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Ожидание из-за лимита использования закончилось, работа продолжается",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "Агент снова работает",
     connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Все аккаунты в этом пуле исчерпаны. Когда на одном из них снова появятся средства, отправьте сообщение ещё раз.",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Все аккаунты в этом пуле исчерпаны. Первый снова станет доступен с ${time}.`,

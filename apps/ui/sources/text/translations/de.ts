@@ -18802,6 +18802,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Agent-Authentifizierung wiederhergestellt',
         connectedServiceRuntimeAuthRecoveryCancelled: "Die Anmeldung des Agents wird nicht weiter wiederhergestellt",
         connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Es wird nicht mehr auf das Zurücksetzen des Nutzungslimits gewartet",
+        connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "Das Warten auf das Nutzungslimit ist vorbei, es geht weiter",
+        connectedServiceRuntimeAuthRecoveryWorkingAgain: "Der Agent arbeitet wieder",
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
         connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Jedes Konto in diesem Pool ist aufgebraucht. Sobald eines wieder Guthaben hat, sende deine Nachricht noch einmal.",
         connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Jedes Konto in diesem Pool ist aufgebraucht. Das erste ist ab ${time} wieder nutzbar.`,

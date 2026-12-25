@@ -33,13 +33,14 @@ export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly
   return buildAgentEventLocalId('connected-service-runtime-auth-recovery', [attemptDigest, input.transition]);
 }
 
-/** Only a sign-in that was broken has recovered. After a used-up allowance the account change is the news. */
+/** After a used-up allowance the end of a wait is told; without a wait the account change is the news. */
 export function readRuntimeAuthRecoveryTranscriptLine(delivery: Readonly<{
   transition: string;
   transcriptEvent: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1;
   recoveryIntent: Readonly<{ classification: Pick<ConnectedServiceRuntimeFailureClassification, 'kind'> }>;
 }>): ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 | null {
   return delivery.transition === 'recovered' && isConnectedServiceAuthGroupLimiterFailureKind(delivery.recoveryIntent.classification.kind)
+    && delivery.transcriptEvent.reason !== 'usage_limit_recovery_succeeded'
     ? null : delivery.transcriptEvent;
 }
 

@@ -15575,6 +15575,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: '代理程式驗證已復原',
         connectedServiceRuntimeAuthRecoveryCancelled: "已停止復原代理程式的登入",
         connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "已停止等待使用限制重設",
+        connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "使用限制的等待已結束，正在繼續",
+        connectedServiceRuntimeAuthRecoveryWorkingAgain: "代理程式已恢復運作",
         connectedServiceRuntimeAuthRecoveryStopped: '供應商復原已停止；不會自動重試',
         connectedServiceRuntimeAuthRecoveryPoolUsedUp: "此帳號池中的所有帳號都已用盡。等其中一個恢復額度後，請重新傳送訊息。",
         connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `此帳號池中的所有帳號都已用盡。最早可在 ${time} 再次使用其中一個。`,

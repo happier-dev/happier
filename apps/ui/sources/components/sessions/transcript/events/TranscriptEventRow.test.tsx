@@ -108,11 +108,17 @@ describe('TranscriptEventRow', () => {
     });
     it.each([
         { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting for the usage limit to reset' },
-        { reason: 'runtime_auth_recovery_cancelled', text: 'Stopped trying to restore the Agent’s sign-in' },
-        { reason: undefined, text: 'Stopped trying to restore the Agent’s sign-in' },
-    ])('names what was no longer waited for (%j)', async ({ reason, text }) => {
+        { reason: 'sign_in_recovery_cancelled', text: 'Stopped trying to restore the Agent’s sign-in' },
+        // Written before the cause was kept: true after a limit and after a sign-in.
+        { reason: 'runtime_auth_recovery_cancelled', text: 'Provider recovery stopped; it will not retry automatically' },
+        { reason: undefined, text: 'Provider recovery stopped; it will not retry automatically' },
+        { status: 'recovered', reason: 'usage_limit_recovery_succeeded', text: 'The wait for the usage limit is over, continuing' },
+        { status: 'recovered', reason: 'sign_in_recovery_succeeded', text: 'Agent authentication recovered' },
+        { status: 'recovered', reason: 'provider_outcome_proven', text: 'The Agent is working again' },
+        { status: 'recovered', reason: undefined, text: 'The Agent is working again' },
+    ] as const)('names what a recovery was about when it ended (%j)', async ({ reason, text, ...ended }) => {
         const screen = await renderScreen(<TranscriptEventRow event={{
-            type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+            type: 'connected-service-runtime-auth-recovery', status: 'status' in ended ? ended.status : 'cancelled', terminal: true,
             serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', ...(reason ? { reason } : {}),
         }} />);
         expect(screen.getTextContent()).toContain(text);

@@ -18309,6 +18309,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "智能体身份验证已恢复",
     connectedServiceRuntimeAuthRecoveryCancelled: "已停止恢复智能体的登录",
     connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "已停止等待使用限制重置",
+    connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "使用限制的等待已结束，正在继续",
+    connectedServiceRuntimeAuthRecoveryWorkingAgain: "智能体已恢复工作",
     connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
     connectedServiceRuntimeAuthRecoveryPoolUsedUp: "此账号池中的所有账号都已用尽。等其中一个恢复额度后，请重新发送消息。",
     connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `此账号池中的所有账号都已用尽。最早可在 ${time} 再次使用其中一个。`,

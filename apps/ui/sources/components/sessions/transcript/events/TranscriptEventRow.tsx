@@ -11,7 +11,6 @@ import {
     type SessionOpenUrlActionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 
@@ -359,7 +358,10 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
         case 'dead_lettered':
             return t('connectedServices.diagnostics.status.recovery_dead_lettered');
         case 'recovered':
-            return t('message.connectedServiceRuntimeAuthRecoveryRecovered');
+            if (event.reason === 'usage_limit_recovery_succeeded') return t('message.connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver');
+            return event.reason === 'sign_in_recovery_succeeded'
+                ? t('message.connectedServiceRuntimeAuthRecoveryRecovered')
+                : t('message.connectedServiceRuntimeAuthRecoveryWorkingAgain');
         case 'cancelled':
             if (event.reason === 'pool_used_up') {
                 return event.nextRetryAtMs
@@ -367,7 +369,7 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
                     : t('message.connectedServiceRuntimeAuthRecoveryPoolUsedUp');
             }
             if (event.reason === 'usage_limit_recovery_cancelled') return t('message.connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped');
-            return isConnectedServiceRuntimeAuthRecoveryCancellation(event.reason)
+            return event.reason === 'sign_in_recovery_cancelled'
                 ? t('message.connectedServiceRuntimeAuthRecoveryCancelled')
                 : t('message.connectedServiceRuntimeAuthRecoveryStopped');
     }
