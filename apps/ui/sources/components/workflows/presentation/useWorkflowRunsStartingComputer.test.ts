@@ -90,6 +90,18 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await push(row({ ...known, desired: 'stop', homeCreation: { errorCode: 'creation_canceled', run } }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toEqual([]));
 
+        // The Home found out that it was deleted at the provider and recorded that. Nobody may have had the page open, so it stays until the person removes it.
+        const gone = { ...known, desired: 'delete' as const, allocation: 'confirmed-absent' as const, homeCreation: { errorCode: 'resource_absent', run },
+            observation: { availability: 'absent' as const, observedAt: 2 } };
+        await push(row(gone));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ runId: RUN_ID, state: 'failed', line: t('managedPower.resourceAbsent'), route: waiting.route }]));
+        expect(all.getCurrent()[0]!.cancel).toBeUndefined();
+        await push(row({ ...gone, archivedAt: 3 }));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toEqual([]));
+        // One the person deletes needs no word.
+        await push(row({ ...known, desired: 'delete' }));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toEqual([]));
+
         // Its computer has not reported yet that it is done, but the Run is there and speaks for itself.
         await push(row({ enrolledMachineId: 'guest', allocation: 'bound',
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } }));

@@ -1097,6 +1097,24 @@ describe('a Run started by hand while the preset\'s own computer sleeps', () => 
         } finally { await worker.stop(); await ssh.close(); }
     }, 90_000);
 
+    it('keeps why for the person when the provider no longer has it, and gives the next press a new one', async () => {
+        const { web, ssh, worker, id, run, byHand, creation, computers, preset, press } = await openAsleep();
+        try {
+            web.servers.clear();
+            await byHand();
+            await vi.waitFor(async () => { expect(await creation()).toEqual({ errorCode: 'resource_absent', run: expect.objectContaining({ runId: run }) }); }, { timeout: 15_000 });
+            await worker.settled();
+            const gone = (await computers()).find(row => row.id === id)!;
+            expect(gone).toMatchObject({ allocation: 'confirmed-absent', archivedAt: null });
+            expect(await press({ reuse: true, run: randomUUID() })).toMatchObject({ status: 200, body: { machine: { id: expect.not.stringMatching(id), homeCreation: { pending: true } } } });
+            // The person takes the old one off their list.
+            await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+                action: 'machines.managed.retire', requestId: randomUUID(),
+                input: { homeId, managedId: id, expectedIntentRevision: gone.intentRevision, manualResponsibility: true } } });
+            expect((await computers()).find(row => row.id === id)!.archivedAt).not.toBeNull();
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
     it('tells the person when it is on again and nothing is heard from it', async () => {
         vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 60 * 60_000 });
         onTestFinished(() => { vi.useRealTimers(); });

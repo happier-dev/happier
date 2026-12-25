@@ -37,7 +37,8 @@ export type WorkflowRunStartingComputer = Readonly<{
 function readStartingRun(machine: ManagedMachineReadSnapshotV1) {
     const creation = machine.homeCreation;
     if (!creation?.run || !creation.pending && !creation.errorCode || machine.archivedAt !== undefined || machine.cleanup
-        || machine.creationState !== 'active' || machine.desired === 'delete' || creation.errorCode === 'creation_canceled') return null;
+        // The Home records one that its provider no longer has like a deleted one. Whoever waits for the Run still has to hear it.
+        || machine.creationState !== 'active' || machine.desired === 'delete' && creation.errorCode !== 'resource_absent' || creation.errorCode === 'creation_canceled') return null;
     return { ...creation.run, errorCode: creation.pending ? undefined : creation.errorCode };
 }
 

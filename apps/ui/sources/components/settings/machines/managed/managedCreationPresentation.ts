@@ -57,6 +57,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homeFilesMissing');
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
     if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
+    if (error.code === 'resource_absent') return t('managedPower.resourceAbsent');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
     if (error.code === 'daemon_not_running') return t('machineDetailPage.recovery.daemonDown');
     if (error.code === 'computer_still_being_made') return t('managedMachines.creation.stillBeingMade');
