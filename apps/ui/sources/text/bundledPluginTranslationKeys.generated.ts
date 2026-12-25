@@ -4046,6 +4046,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.itWasSavedApproveThe'
     | 'plugins.design.ui.itWasSavedButNot'
     | 'plugins.design.ui.itWasSavedButThe'
+    | 'plugins.design.ui.itWillBelongToTheTeam'
     | 'plugins.design.ui.items'
     | 'plugins.design.ui.jpegQuality'
     | 'plugins.design.ui.judge'
@@ -4600,7 +4601,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.saving'
     | 'plugins.design.ui.savingCopy'
     | 'plugins.design.ui.savingImage'
-    | 'plugins.design.ui.savingLetsTheTeamUseIt'
     | 'plugins.design.ui.sayWhatToChange'
     | 'plugins.design.ui.scale'
     | 'plugins.design.ui.screen'
@@ -15745,6 +15745,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.itWasSavedApproveThe",
   "plugins.design.ui.itWasSavedButNot",
   "plugins.design.ui.itWasSavedButThe",
+  "plugins.design.ui.itWillBelongToTheTeam",
   "plugins.design.ui.items",
   "plugins.design.ui.jpegQuality",
   "plugins.design.ui.judge",
@@ -16299,7 +16300,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.saving",
   "plugins.design.ui.savingCopy",
   "plugins.design.ui.savingImage",
-  "plugins.design.ui.savingLetsTheTeamUseIt",
   "plugins.design.ui.sayWhatToChange",
   "plugins.design.ui.scale",
   "plugins.design.ui.screen",
