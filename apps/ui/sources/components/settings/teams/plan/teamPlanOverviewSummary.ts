@@ -40,7 +40,7 @@ export function teamNextBill(seats: TeamSeatsV1, seated: number, locale: string)
 export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): string {
   if (seats.paidSeats === 0) {
     return t('teams.billing.overviewFree', {
-      count: Math.min(seats.activeMemberCount, seats.freeSeats),
+      count: seats.activeMemberCount,
       max: seats.freeSeats,
     });
   }

@@ -7,6 +7,7 @@ import { act } from 'react-test-renderer';
 import {
   accountDisplayProfileFixture,
   collectRenderedTestIds,
+  homePlansFixture,
   renderScreen,
   standardCleanup,
   teamCapabilitiesFixture,
@@ -195,6 +196,21 @@ describe('Team › Seats', () => {
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-with-team'));
     expect(ids(screen)).not.toContain('team-seats-guests');
     expect(ids(screen)).not.toContain('team-seats-auto-approve-row');
+    await screen.unmount();
+  });
+
+  it('says when the paid plan ended, how long its history limits stay, and counts everyone who is still here', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const endedAt = Date.now() - 86_400_000;
+    harness.answer(serverId, '/v1/plans', { body: homePlansFixture() });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, freeSeats: 1, activeMemberCount: 2, activeGuestCount: 1, pendingRequests: [],
+      billingActions: { ...billingActions, cancellationAvailable: false, periodEndsAt: new Date(endedAt).toISOString() } }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+
+    await vi.waitFor(() => expect(screen.findByTestId('team-seats-ended')?.props.children).toBe(
+      `teams.billing.planEnded(date=${formatPlanDate(endedAt)},until=${formatPlanDate(endedAt + 90 * 86_400_000)})`));
+    expect(screen.getTextContent()).toContain('teams.billing.freeHeadlineDetail(count=2,max=1)');
+    expect(ids(screen)).toEqual(expect.arrayContaining(['team-seats-person:account-nora', 'team-seats-person:account-eva']));
     await screen.unmount();
   });
 

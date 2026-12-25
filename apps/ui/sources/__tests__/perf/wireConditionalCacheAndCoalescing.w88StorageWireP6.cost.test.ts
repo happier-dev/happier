@@ -137,6 +137,7 @@ function makeGroup(idx: number) {
 function makeHomePlansPayload() {
   return {
     baseLimits: { ...HAPPIER_CLOUD_PLANS_CATALOG_V1.free.limits },
+    graceDays: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.graceDays,
     plans: [...HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans],
   };
 }

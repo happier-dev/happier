@@ -43,6 +43,8 @@ describe('Team plan overview summaries', () => {
 
   it('counts people against the free places on Team Free', () => {
     expect(teamSeatsOverviewSummary(seats(0, 2), 'en')).toBe('Team Free · 2 of 3 people');
+    // After a paid plan ends everyone stays, so more people can be here than Team Free admits.
+    expect(teamSeatsOverviewSummary(seats(0, 6), 'en')).toBe('Team Free · 6 people, 3 included');
   });
 
   it('names the meter nearest its limit once it passes 80%, else only when the month resets', () => {

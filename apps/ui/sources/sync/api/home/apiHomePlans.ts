@@ -18,11 +18,13 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 /**
- * What this client reads of a Home's public `GET /v1/plans`: the limits everyone has there without a plan, and the
- * plans that Home has configured, each with its own limits and prices, in the Home's order.
+ * What this client reads of a Home's public `GET /v1/plans`: the limits everyone has there without a plan, how
+ * many days an ended plan's history limits stay, and the plans that Home has configured, each with its own limits and
+ * prices, in the Home's order.
  */
 const HomePlansSchema = z.object({
   baseLimits: AccountLimitsV1Schema,
+  graceDays: z.int().check(z.minimum(0)),
   plans: z.array(PlanDefinitionV1Schema),
 });
 export type HomePlans = z.infer<typeof HomePlansSchema>;

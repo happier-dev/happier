@@ -7,7 +7,7 @@ import type {
   TeamSeatsV1,
 } from '@happier-dev/protocol/teams';
 
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { formatMinorAmount, formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
@@ -26,6 +26,7 @@ import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { useHomePlans } from '../../home/billing/useHomeBillingReads';
 import { TeamSection, TeamSectionPageHeader, type TeamSectionRenderHeader } from '../TeamSection';
 import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
@@ -42,6 +43,7 @@ import {
 import { shownTeamSeatPrice, teamNextBill, teamSeatedCount } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
+const DAY_MS = 86_400_000;
 const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
 
 /**
@@ -104,13 +106,14 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
   const seatPrice = price
     ? formatMinorAmount(price.amountMinor, price.currency, locale)
     : null;
-  const seated = rows.filter((membership) => membership.role !== 'guest');
   const guests = rows.filter(
     (membership) =>
       membership.role === 'guest' && membership.status === 'active',
   );
   const review = { context, seats: value, onDecided: seats.reload };
   const teamFree = value.paidSeats === 0;
+  // On Team Free a guest takes a place like everyone, so the list is everyone the count says.
+  const seated = rows.filter((membership) => teamFree ? membership.role !== 'guest' || membership.status === 'active' : membership.role !== 'guest');
   const allAwaitOwnerApproval = value.pendingRequests.every((request) => request.status === 'pending_approval');
   const person = (membership: TeamMembershipV1) =>
     resolveAccountDisplayName({
@@ -376,9 +379,12 @@ function SeatsSummary(
     seats === null
       ? 0
       : teamFree
-        ? Math.min(seats.activeMemberCount, seats.freeSeats)
+        ? seats.activeMemberCount
         : Math.min(teamSeatedCount(seats), seats.paidSeats);
   const price = shownTeamSeatPrice(seats);
+  const endedAt = teamFree && seats.billingActions?.periodEndsAt ? Date.parse(seats.billingActions.periodEndsAt) : null;
+  const graceDays = useHomePlans(props.context.scope, endedAt !== null)?.graceDays;
+  const historyUntil = endedAt !== null && graceDays ? endedAt + graceDays * DAY_MS : null;
   const headline =
     seats === null
       ? ''
@@ -428,6 +434,11 @@ function SeatsSummary(
         {sub ? (
           <Text variant="body" style={styles.secondary} testID="team-seats-sub">
             {sub}
+          </Text>
+        ) : null}
+        {endedAt !== null && (historyUntil === null || historyUntil > Date.now()) ? (
+          <Text variant="body" style={styles.secondary} testID="team-seats-ended">
+            {t('teams.billing.planEnded', { date: formatPlanDate(endedAt), until: historyUntil === null ? null : formatPlanDate(historyUntil) })}
           </Text>
         ) : null}
         <View style={styles.blocks} testID="team-seats-blocks">
