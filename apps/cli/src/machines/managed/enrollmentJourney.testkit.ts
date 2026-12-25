@@ -366,8 +366,13 @@ lines.close(); process.stdin.destroy();\n`);
                 return authored;
             }]));
     }
+    // The guest is a process on this computer. A cloud computer's Full sign-in needs a person, whom this journey doesn't have.
+    const localManifest = nativeFixture({ privateNative: true, credentialPurposes: [], supportedIntents: ['start', 'stop', 'delete'] }).manifest;
+    const localGuest = { ...localManifest, contributes: { ...localManifest.contributes,
+        machineProvisioners: localManifest.contributes.machineProvisioners.map(provisioner => ({ ...provisioner,
+            billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const } })) } };
     const native = nativeFixture({ privateNative: true, credentialPurposes: [], supportedIntents: ['start', 'stop', 'delete'],
-        fixtureManifest: authorManifest ?? ports.native?.manifest, actionHandlers: authorHandlers, nativeRoleResults: nativeResults,
+        fixtureManifest: authorManifest ?? ports.native?.manifest ?? localGuest, actionHandlers: authorHandlers, nativeRoleResults: nativeResults,
         onNativeRole: async (role, body, context) => {
             const result = ports.native?.execute
                 ? await ports.native.execute(role, body, context, async () => { await executeNativeRole(role, body, context); })
