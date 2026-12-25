@@ -1032,11 +1032,12 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
     const secret = new Uint8Array(32).fill(23);
     const contentRoot = deriveAccountContentRootV2(secret);
     const publicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
-    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [
-      { v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
-        role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
     const machineGrant = { v: 1 as const, connectionId: 'pc_saved', machineId: 'alice-machine',
       connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [
+      { v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+      machineGrants: name === 'switching off' ? [machineGrant] : [] });
     const enabled = { status: 'success', action: 'setEnabled', connection: DaemonProviderConnectionViewV1Schema.parse({ connectionId: 'pc_saved',
       contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Requester connection', providerName: 'DeepSeek', icon: null, role: 'named',
       displayNameMode: 'custom', sourceStatus: 'available', probeCapability: 'catalog', manualModelPolicy: 'allowed', compatibility: [],
@@ -1056,7 +1057,7 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
       ownExecution: { ok: true, result: actionId === 'providers.connections.enabled.set' ? { ...enabled, machineGrant } : action.result },
       onProviderCatalogWrite: body => { writes.push(body); },
     });
-    // The `actions invoke` command, with its `--machine-id`, sends a switch-off to that computer too.
+    // As the `actions invoke` command with its `--machine-id`.
     const command = name === 'switching off';
     const executor = createCliActionExecutorFromCredentials({ serverId: 'home', ...(command ? { externalActionClient: true } : {}), serverApiUrl: target.url, serverIdentityId: homeIdentityId,
       credentials: { token: token(), credentialProvenance: 'stored_session', encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
@@ -1067,17 +1068,25 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
     const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
       ...(command ? { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const } : {}),
       serverId: 'home', serverIdentityId: homeIdentityId, actionRequestId: 'request-1' });
+    const savedCatalog = () => {
+      expect(writes).toHaveLength(1);
+      const { content } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
+      return openProviderConnectionsContentV1({ mode, content, material: mode === 'plain' ? null : { type: 'contentRoot', contentRoot } });
+    };
+    if (name === 'switching off') {
+      // The friend's computer holds neither the guest's Provider list nor their Settings, so it is not asked.
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
+      expect(target.readReceived()).toBeUndefined();
+      expect(savedCatalog()).toMatchObject({ status: 'opened', catalog: { connections: [{ id: 'pc_saved' }], machineGrants: [] } });
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: actionId === 'providers.connections.enabled.set' ? enabled : action.result });
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     // The friend's computer runs it for the guest, never as its own person.
     expect(delivered.executionAuthorization.binding).toMatchObject({ actionId, accountId: 'bob', custodianAccountId: 'alice', admittedMachineRole: 'use' });
-    // A computer that answers a switch-off with a grant must not turn the Provider on again.
     if (name !== 'enabling') return expect(writes).toEqual([]);
     // The computer resolved the grant. The guest's own terminal saves it, in the guest's own catalog.
-    expect(writes).toHaveLength(1);
-    const { content } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
-    expect(openProviderConnectionsContentV1({ mode, content, material: mode === 'plain' ? null : { type: 'contentRoot', contentRoot } }))
-      .toMatchObject({ status: 'opened', catalog: { connections: [{ id: 'pc_saved' }], machineGrants: [machineGrant] } });
+    expect(savedCatalog()).toMatchObject({ status: 'opened', catalog: { connections: [{ id: 'pc_saved' }], machineGrants: [machineGrant] } });
   });
 });
 

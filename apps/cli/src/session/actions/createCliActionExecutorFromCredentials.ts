@@ -10,6 +10,7 @@ import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executo
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
@@ -1879,6 +1880,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const placement = resolveOriginalAccountActionPlacement(spec, admittedInput, context);
       if (!placement.ok) return { context, invocation: createOneShotPatInvocation(async () => placement) };
       const executionPlacement = placement.placement;
+      // The person's Account keeps this change to their own connection. A selected computer that may be
+      // somebody else's holds neither that connection nor their Settings, so it is only named in the input.
+      if (originalCliCaller && !requireDaemonIngress && executionPlacement === 'account'
+        && isProviderActionIdV1(actionId) && requesterProviderConnectionReaderV1(actionId)
+        && hasStoredSessionCredentialProvenance(credentials)) return { context };
       // A certificate chosen at this terminal must keep its review and proof in that process.
       if (originalCliCaller && !requireDaemonIngress && !params.machineId && !context.externalActionTarget
         && params.presentUserActionConfirmation && params.accountIdentityConnectAction
