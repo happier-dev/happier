@@ -1026,6 +1026,42 @@ describe('detectCliSnapshotOnDaemonPath', () => {
     expect(stateFor(true)).toBe(guestState);
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    // A model provider of the person's own. A guest's start there still needs a credential of their own.
+    [false, 'ready', { status: 'unknown', required: false }, 'unknown'],
+    [true, 'needsSignIn', { status: 'signedOut' }, 'needsSignIn'],
+  ] as const)('takes Codex\'s own answer whether its model provider needs an OpenAI sign-in (%s)', async (requiresOpenaiAuth, ownerState, ownerSignIn, guestState) => {
+    // Answers as Codex 0.180.0 does without an auth.json.
+    const script = join(workDir, 'codex.cjs');
+    writeFileSync(script, `
+      if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0); }
+      if (process.argv[2] === 'login') { console.error('Not logged in'); process.exit(1); }
+      if (process.argv[2] !== 'app-server') process.exit(2);
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method } = JSON.parse(line);
+        if (id === undefined) return;
+        const result = method === 'account/read' ? { account: null, requiresOpenaiAuth: ${requiresOpenaiAuth} } : { userAgent: 'codex' };
+        process.stdout.write(JSON.stringify({ id, result }) + '\\n');
+      });
+    `);
+    setEnv('HAPPIER_CODEX_PATH', makeExecutableShim({ dir: workDir, name: 'codex-own-provider', stdout: `exec '${process.execPath}' '${script}' "$@"` }));
+    nativeRuntime ??= await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController });
+
+    const snapshot = await detectCliSnapshotOnDaemonPath({ includeLoginStatus: true, requestedCliNames: ['codex'], bypassCache: true });
+    const itemFor = (askedByGuest: boolean) => {
+      const data = buildCliCapabilityData({
+        request: { id: 'cli.codex', params: { includeLoginStatus: true } }, entry: snapshot.clis.codex, askedByGuest,
+      });
+      return projectMachineAgentsDetectResponse({
+        agents: [{ agentId: 'codex', title: 'Codex' }],
+        response: { protocolVersion: 1, results: { 'cli.codex': { ok: true, data } } },
+      }).items[0]!;
+    };
+    expect(itemFor(false).signIn).toMatchObject(ownerSignIn);
+    expect(resolveMachineAgentExecutionStateV1(itemFor(false))).toBe(ownerState);
+    expect(resolveMachineAgentExecutionStateV1(itemFor(true))).toBe(guestState);
+  });
+
   it('detects Kilo from the canonical `kilo` binary', async () => {
     const binDir = join(workDir, 'bin');
     mkdirSync(binDir, { recursive: true });

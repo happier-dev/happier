@@ -48,6 +48,7 @@ export function normalizeCliAuthStatusDraft(value: unknown): CliAuthStatusDraft 
     ...(record.accountLabel !== undefined ? { accountLabel: record.accountLabel } : {}),
     ...(record.reason !== undefined ? { reason: record.reason } : {}),
     ...(record.source !== undefined ? { source: record.source } : {}),
+    ...(record.signInRequired === false ? { signInRequired: false as const } : {}),
     ...(cloudSupport?.success ? { cloudSupport: cloudSupport.data } : {}),
     ...(cloudPayerScope.success ? { cloudPayerScope: cloudPayerScope.data } : {}),
   };

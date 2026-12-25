@@ -8,7 +8,7 @@ import { resolveNativeAgentCliAuthPaths } from './resolveNativeAgentCliAuthPaths
 import type { CliAuthStatus } from './types';
 
 type Probe = Parameters<typeof detectNativeAgentCliAuthStatus>[0];
-type HeldStatus = Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport' | 'cloudPayerScope' | 'checkedAt'>;
+type HeldStatus = Pick<CliAuthStatus, 'state' | 'reason' | 'signInRequired' | 'cloudSupport' | 'cloudPayerScope' | 'checkedAt'>;
 
 /**
  * The daemon's held "Agent signed in" fact (P03 S4).
@@ -46,6 +46,7 @@ const activeAuthBySlot = new Map<string, Set<Readonly<{
 function projectHeldStatus(status: CliAuthStatus): HeldStatus {
   return { state: status.state, checkedAt: status.checkedAt,
     ...(status.reason ? { reason: status.reason } : {}),
+    ...(status.signInRequired === false ? { signInRequired: false } : {}),
     ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}),
     ...(status.cloudPayerScope ? { cloudPayerScope: status.cloudPayerScope } : {}) };
 }

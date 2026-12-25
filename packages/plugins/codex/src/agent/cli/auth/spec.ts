@@ -1,5 +1,7 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentCliAuthContributionV1, AgentCliAuthStatusV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { buildCodexAppServerBaseArgs, initializeCodexAppServerClient } from '../../runtime/appServer/connection.js';
 import { codexCloudExecHelpSupportsSavedEnvironments } from '../cloudExecOptions.js';
 
 export const CODEX_CLI_AUTH_STATUS_ARGS = ['login', 'status'] as const;
@@ -36,9 +38,31 @@ export function resolveCodexCliAuthStatus(params: Readonly<{
   };
 }
 
+/**
+ * `codex login status` knows OpenAI sign-ins only. Whether the model provider in use needs one is
+ * Codex's own answer, read from its app-server without a request to that provider.
+ */
+async function codexNeedsOpenAiSignIn(
+  withDeclaredJsonRpcClient: Parameters<AgentCliAuthContributionV1['detectAuthStatus']>[0]['withDeclaredJsonRpcClient'],
+): Promise<boolean> {
+  if (!withDeclaredJsonRpcClient) return true;
+  try {
+    return await withDeclaredJsonRpcClient({
+      toolId: 'codex-cli', args: buildCodexAppServerBaseArgs(false), timeoutMs: DEFAULT_CODEX_CLI_AUTH_PROBE_TIMEOUT_MS,
+    }, async (client) => {
+      await initializeCodexAppServerClient(client);
+      const answer = await client.request('account/read', { refreshToken: false });
+      return !isRecord(answer) || answer.requiresOpenaiAuth !== false;
+    });
+  } catch {
+    // Codex's signed-out answer stands when this one can't be read.
+    return true;
+  }
+}
 
 export async function detectCodexCliAuthStatus({
   runDeclaredSystemToolCommand,
+  withDeclaredJsonRpcClient,
   sessionSource,
 }: Parameters<AgentCliAuthContributionV1['detectAuthStatus']>[0]): Promise<AgentCliAuthStatusV1> {
   const run = (args: readonly string[]) => runDeclaredSystemToolCommand({
@@ -47,7 +71,9 @@ export async function detectCodexCliAuthStatus({
     timeoutMs: DEFAULT_CODEX_CLI_AUTH_PROBE_TIMEOUT_MS,
   });
   if (sessionSource !== 'cloud') {
-    return resolveCodexCliAuthStatus({ commandStatus: await run(CODEX_CLI_AUTH_STATUS_ARGS) });
+    const status = resolveCodexCliAuthStatus({ commandStatus: await run(CODEX_CLI_AUTH_STATUS_ARGS) });
+    return status.state !== 'logged_out' || await codexNeedsOpenAiSignIn(withDeclaredJsonRpcClient)
+      ? status : { state: 'unknown', signInRequired: false, source: 'command' };
   }
   const [login, help] = await Promise.all([run(CODEX_CLI_AUTH_STATUS_ARGS), run(['exec', '--help'])]);
   // Codex 0.175.0 writes the native login product to stderr. API keys and

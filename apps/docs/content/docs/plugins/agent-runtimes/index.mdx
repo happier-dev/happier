@@ -129,6 +129,12 @@ If the Agent answers without any sign-in, for example with free models, set
 `cliAuth.worksWithoutSignIn: true`. Happier then shows it as ready once it is
 installed and offers connecting an account as a choice.
 
+If that depends on the person's own configuration, let `detectAuthStatus` return
+`{ state: 'unknown', signInRequired: false }` when no sign-in is needed. Where the
+CLI answers this only over JSON-RPC, the callback can use
+`withDeclaredJsonRpcClient` with a declared system tool; an older Happier may not
+provide it.
+
 If versions of the CLI need different sign-in arguments, add
 `cliAuth.resolveLoginArgs`. It receives the declared `auth.loginLaunches`
 arguments and the same command service, and returns the arguments to use. When

@@ -338,6 +338,12 @@ export type AgentCliAuthStatusV1 = Readonly<{
   accountLabel?: string | null;
   reason?: 'missing_credentials' | 'expired' | 'cli_missing' | 'probe_failed' | 'timeout' | 'unsupported' | 'interactive_blocked' | 'not_configured' | null;
   source?: 'env' | 'file' | 'command' | 'mixed' | null;
+  /**
+   * The Agent, as this person has set it up, answers without any sign-in, for example with a model
+   * provider of their own. Report it with `unknown`: `logged_out` refuses the launch. For an Agent
+   * that never needs a sign-in, declare `worksWithoutSignIn` instead.
+   */
+  signInRequired?: false;
   /** Qualification of the installed executable when Cloud was requested. */
   cloudSupport?: AgentCloudSupportV1;
   /** Effective payer for the selected Cloud executable and its admitted native profile. */
@@ -378,6 +384,11 @@ export type AgentCliAuthContributionV1 = Readonly<{
       args: readonly string[];
       timeoutMs?: number;
     }>): Promise<AgentCliAuthCommandResultV1>;
+    /** Asks the declared tool over JSON-RPC (one message a line) and stops it afterwards. An older host doesn't provide it. */
+    withDeclaredJsonRpcClient?<TResult>(
+      input: Readonly<{ toolId: string; args: readonly string[]; timeoutMs?: number }>,
+      inspect: (client: AgentPreflightJsonRpcRequestClientV1, signal: AbortSignal) => Promise<TResult> | TResult,
+    ): Promise<TResult>;
   }>): Promise<AgentCliAuthStatusV1> | AgentCliAuthStatusV1;
   /**
    * The arguments the installed version of the CLI needs for a declared `auth.loginLaunches` entry.

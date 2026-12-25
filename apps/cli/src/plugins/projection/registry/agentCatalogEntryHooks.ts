@@ -24,6 +24,7 @@ import type {
     AgentPreflightSessionControlsCommandResultV1,
     AgentPreflightSessionControlsCommandV1,
     AgentPreflightSessionControlsContributionV1,
+    AgentPreflightJsonRpcRequestClientV1,
     AgentPreflightSessionControlsProbeContextV1,
     AgentPreflightSessionControlsProbeInputV1,
     AgentProviderCliAttachDeclarationV1,
@@ -708,12 +709,15 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
         cwd?: string;
         timeoutMs?: number;
         nativeExecution?: CliAuthNativeExecution;
-    }>): Parameters<AgentCliAuthContributionV1['detectAuthStatus']>[0]['runDeclaredSystemToolCommand'] => {
+    }>): Required<Pick<Parameters<AgentCliAuthContributionV1['detectAuthStatus']>[0],
+        'runDeclaredSystemToolCommand' | 'withDeclaredJsonRpcClient'>> => {
         const executableEnvironment = Object.freeze(Object.fromEntries(
             Object.entries(processEnv).filter(
                 (entry): entry is [string, string] => typeof entry[1] === 'string',
             ),
         ));
+        const signal = AbortSignal.any([...(nativeExecution ? [nativeExecution.signal] : []),
+            ...(params.retirementSignal ? [params.retirementSignal] : [])]);
         const systemToolExec = createProviderScopedStableExecService({
             ...((nativeExecution?.agentIsolation ?? params.agentIsolation)
                 ? { agentIsolation: nativeExecution?.agentIsolation ?? params.agentIsolation } : {}),
@@ -723,8 +727,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
             agentId: params.agentId,
             runtimeSpec: params.runtimeSpec,
             agentCliSystemTool: params.agentCliSystemTool,
-            signal: nativeExecution ? AbortSignal.any([nativeExecution.signal,
-                ...(params.retirementSignal ? [params.retirementSignal] : [])]) : params.retirementSignal,
+            signal,
             isOccurrenceCurrent: params.isCurrent,
         });
         const unavailable = () => ({
@@ -733,22 +736,41 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
             stderr: '',
             exitCode: null,
         });
-        return async ({ toolId, args, timeoutMs }) => {
-            try {
-                const execution = await systemToolExec.run({
+        return {
+            async runDeclaredSystemToolCommand({ toolId, args, timeoutMs }) {
+                try {
+                    const execution = await systemToolExec.run({
+                        executable: { kind: 'systemTool', id: toolId },
+                        args: [...args],
+                        env: executableEnvironment,
+                        timeoutMs: timeoutMs ?? probeTimeoutMs,
+                    });
+                    const result = readPreflightCommandResult(execution);
+                    return params.isCurrent() ? {
+                        ...result,
+                        ok: result.ok && execution.termination.requestedBy.kind === 'none',
+                    } : unavailable();
+                } catch {
+                    return unavailable();
+                }
+            },
+            withDeclaredJsonRpcClient: async ({ toolId, args, timeoutMs }, inspect) => await inspectWithJsonRpcClient({
+                exec: systemToolExec,
+                launch: {
                     executable: { kind: 'systemTool', id: toolId },
                     args: [...args],
+                    cwd: { root: 'workspace', relativePath: '' },
                     env: executableEnvironment,
-                    timeoutMs: timeoutMs ?? probeTimeoutMs,
-                });
-                const result = readPreflightCommandResult(execution);
-                return params.isCurrent() ? {
-                    ...result,
-                    ok: result.ok && execution.termination.requestedBy.kind === 'none',
-                } : unavailable();
-            } catch {
-                return unavailable();
-            }
+                    maxStderrBytes: PREFLIGHT_COMMAND_OUTPUT_MAX_BYTES,
+                },
+                requestTimeoutMs: timeoutMs ?? probeTimeoutMs,
+                signal,
+                assertCurrent() { if (!params.isCurrent()) throw new Error('Agent sign-in inspection is no longer current'); },
+                onCleanupError(error) {
+                    logger.warnLocalFile('[agent-auth] JSON-RPC cleanup failed', { agentId: params.agentId,
+                        code: isPluginError(error) ? error.data.code : 'action_failed' });
+                },
+            }, inspect),
         };
     };
     const resolveLoginArgs = params.cliAuth.resolveLoginArgs;
@@ -775,7 +797,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                 try {
                     const status = await params.cliAuth.detectAuthStatus({
                         ...(sessionSource ? { sessionSource } : {}),
-                        runDeclaredSystemToolCommand: createCommandRunner({ processEnv, cwd, timeoutMs, nativeExecution }),
+                        ...createCommandRunner({ processEnv, cwd, timeoutMs, nativeExecution }),
                     });
                     return params.isCurrent()
                         ? status
@@ -785,7 +807,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                 }
             },
             ...(resolveLoginArgs ? { resolveLoginArgs: async ({ args, processEnv, cwd }) =>
-                await resolveLoginArgs({ args, runDeclaredSystemToolCommand: createCommandRunner({ processEnv, cwd }) }),
+                await resolveLoginArgs({ args, runDeclaredSystemToolCommand: createCommandRunner({ processEnv, cwd }).runDeclaredSystemToolCommand }),
             } satisfies Pick<CliAuthSpec, 'resolveLoginArgs'> : {}),
     });
     return Object.freeze({ getCliAuthSpec: async () => authSpec });
@@ -1271,8 +1293,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     if (command.toolId === undefined && (preferredPath !== undefined || !params.managedExecutableRefs?.some((ref) => isDeepStrictEqual(ref, executable)))) {
                         throw new Error('Agent preflight managed executable is not declared');
                     }
-                    const handle = await exec.clients.spawn({
-                        kind: 'jsonRpc',
+                    return await inspectWithJsonRpcClient({
+                        exec,
                         launch: {
                             executable,
                             args,
@@ -1281,50 +1303,25 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                             env,
                             maxStderrBytes: PREFLIGHT_COMMAND_OUTPUT_MAX_BYTES,
                         },
-                        framing: 'jsonLines',
-                        maxFrameBytes: PREFLIGHT_JSON_RPC_MAX_FRAME_BYTES,
                         requestTimeoutMs: probeParams.timeoutMs,
-                    }, { signal });
-                    let disposal: Promise<void> | undefined;
-                    const dispose = () => disposal ??= disposePluginProtocolClientGracefullyForHost(handle, async () => {
-                        await handle.process.closeStdin();
-                        await handle.wait();
-                    }).catch((error: unknown) => {
-                        const failure = isPluginError(error) ? error.data : undefined;
-                        if (probeParams.probeKind !== 'models'
-                            && !(probeParams.probeKind === 'resume_reachability' && failure?.code === 'plugin_exec_termination_incomplete')) {
-                            throw error;
-                        }
-                        // Exec owns process settlement. Preserve the inspection's own result or rejection.
-                        logger.warnLocalFile('[agent-preflight] JSON-RPC cleanup failed', {
-                            agentId: params.agentId,
-                            phase: 'process_cleanup',
-                            code: failure?.code ?? 'action_failed',
-                            retryable: failure?.retryable ?? false,
-                        });
-                    });
-                    const releaseCleanup = await probeParams.cleanupScope?.retain(dispose);
-                    try {
-                        const client = Object.freeze({
-                            onNotification: handle.client.onNotification.bind(handle.client),
-                            onRequest: handle.client.onRequest.bind(handle.client),
-                            request: async (method: string, requestParams?: JsonValue): Promise<JsonValue> => (
-                                await handle.client.request(method, requestParams, { signal })
-                            ),
-                            notify: async (method: string, notificationParams?: JsonValue): Promise<void> => {
-                                if (notificationParams === undefined) {
-                                    await handle.client.notify(method);
-                                    return;
-                                }
-                                await handle.client.notify(method, notificationParams);
-                            },
-                        });
-                        const result = await inspect(client, signal);
-                        assertCurrent();
-                        return result;
-                    } finally {
-                        try { await dispose(); } finally { releaseCleanup?.(); }
-                    }
+                        signal,
+                        assertCurrent,
+                        retainCleanup: dispose => probeParams.cleanupScope?.retain(dispose),
+                        onCleanupError(error) {
+                            const failure = isPluginError(error) ? error.data : undefined;
+                            if (probeParams.probeKind !== 'models'
+                                && !(probeParams.probeKind === 'resume_reachability' && failure?.code === 'plugin_exec_termination_incomplete')) {
+                                throw error;
+                            }
+                            // Exec owns process settlement. Preserve the inspection's own result or rejection.
+                            logger.warnLocalFile('[agent-preflight] JSON-RPC cleanup failed', {
+                                agentId: params.agentId,
+                                phase: 'process_cleanup',
+                                code: failure?.code ?? 'action_failed',
+                                retryable: failure?.retryable ?? false,
+                            });
+                        },
+                    }, inspect);
                 }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
             };
         const resolveDeclaredSystemTool: AgentPreflightSessionControlsProbeContextV1['resolveDeclaredSystemTool'] = async (request) => {
@@ -1705,6 +1702,53 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 : {}),
         }),
     });
+}
+
+/** One declared JSON-RPC process for the length of an inspection; Exec settles its exit before the result returns. */
+async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
+    exec: ExecService;
+    launch: Parameters<ExecService['clients']['spawn']>[0]['launch'];
+    requestTimeoutMs?: number;
+    signal: AbortSignal;
+    assertCurrent(): void;
+    retainCleanup?(dispose: () => Promise<void>): Promise<() => void> | undefined;
+    onCleanupError(error: unknown): void;
+}>, inspect: (client: AgentPreflightJsonRpcRequestClientV1, signal: AbortSignal) => Promise<TResult> | TResult): Promise<TResult> {
+    const { signal } = params;
+    const handle = await params.exec.clients.spawn({
+        kind: 'jsonRpc',
+        launch: params.launch,
+        framing: 'jsonLines',
+        maxFrameBytes: PREFLIGHT_JSON_RPC_MAX_FRAME_BYTES,
+        requestTimeoutMs: params.requestTimeoutMs,
+    }, { signal });
+    let disposal: Promise<void> | undefined;
+    const dispose = () => disposal ??= disposePluginProtocolClientGracefullyForHost(handle, async () => {
+        await handle.process.closeStdin();
+        await handle.wait();
+    }).catch(params.onCleanupError);
+    const releaseCleanup = await params.retainCleanup?.(dispose);
+    try {
+        const client = Object.freeze({
+            onNotification: handle.client.onNotification.bind(handle.client),
+            onRequest: handle.client.onRequest.bind(handle.client),
+            request: async (method: string, requestParams?: JsonValue): Promise<JsonValue> => (
+                await handle.client.request(method, requestParams, { signal })
+            ),
+            notify: async (method: string, notificationParams?: JsonValue): Promise<void> => {
+                if (notificationParams === undefined) {
+                    await handle.client.notify(method);
+                    return;
+                }
+                await handle.client.notify(method, notificationParams);
+            },
+        });
+        const result = await inspect(client, signal);
+        params.assertCurrent();
+        return result;
+    } finally {
+        try { await dispose(); } finally { releaseCleanup?.(); }
+    }
 }
 
 function createProviderScopedStableExecService(params: Readonly<{

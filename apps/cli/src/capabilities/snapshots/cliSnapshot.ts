@@ -758,7 +758,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 signIn: {
                     status: signInStatus,
                     loginSupport: setupFacts.signIn.loginSupport,
-                    ...(declaredAuth?.worksWithoutSignIn ? { required: false } : {}),
+                    ...(declaredAuth?.worksWithoutSignIn || authStatus?.signInRequired === false ? { required: false } : {}),
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
                 ...(observedLocalCredentials ? { observesLocalCredentials: true as const } : {}),

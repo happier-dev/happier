@@ -777,6 +777,34 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     }
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    ['answers without an OpenAI sign-in', `{ account: null, requiresOpenaiAuth: false }`, { ok: true }],
+    ['needs an OpenAI sign-in', `{ account: null, requiresOpenaiAuth: true }`, { ok: false, errorCode: 'agent_signed_out' }],
+    ['does not say', `null`, { ok: false, errorCode: 'agent_signed_out' }],
+  ] as const)('starts signed-out Codex only when its own model provider %s', async (_case, answer, expected) => {
+    const home = await createTempDir('happier-spawn-codex-own-provider-', tmpdir());
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    onTestFinished(async () => { await fixture.dispose(); await removeTempDir(home); });
+    const script = join(home, 'codex.cjs');
+    await writeFile(script, `
+      if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0); }
+      if (process.argv[2] !== 'app-server') process.exit(1);
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method } = JSON.parse(line);
+        if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: method === 'account/read' ? ${answer} : {} }) + '\\n');
+      });
+    `);
+    const cli = writeExecutableShimSync({ dir: home, fileName: 'codex', contents: `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n` });
+    await expect(resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry,
+      options: { directory: home, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
+      profileEnvironmentVariables: {}, daemonSpawnHooks: null, connectedServiceAuth: null,
+      processEnv: { PATH: '', HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'codex-home'),
+        HAPPIER_HOME_DIR: fixture.happyHomeDir, HAPPIER_CODEX_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    })).resolves.toMatchObject(expected);
+  });
+
   it('preserves the missing Agent identity through daemon child preparation', async () => {
     const home = await createTempDir('happier-spawn-prepared-preconditions-', tmpdir());
     const launchResourceScope = createProviderLaunchResourceScope();

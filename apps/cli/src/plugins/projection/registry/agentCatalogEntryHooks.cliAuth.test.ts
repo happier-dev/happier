@@ -263,7 +263,7 @@ process.stdout.write(JSON.stringify({ loggedIn })); process.exitCode = loggedIn 
           scope: { executables: [{ kind: 'systemTool', id: 'auth-fixture' }] },
         }], optional: [] },
         cliAuth: { detectAuthStatus: async (context) => {
-          expect(Object.keys(context)).toEqual(['runDeclaredSystemToolCommand']);
+          expect(Object.keys(context)).toEqual(['runDeclaredSystemToolCommand', 'withDeclaredJsonRpcClient']);
           const output = await context.runDeclaredSystemToolCommand({
             toolId: 'auth-fixture', args: ['-e',
               "process.stdout.write(process.env.HAPPIER_AUTH_COMMAND_SELECTED && !process.env.HAPPIER_AUTH_COMMAND_AMBIENT ? 'logged_in' : 'logged_out')"],

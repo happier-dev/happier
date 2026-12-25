@@ -1673,6 +1673,11 @@ An Agent that answers without any sign-in declares `cliAuth.worksWithoutSignIn`.
 daemon then sends `signIn.required: false`, so the installed Agent counts as ready and setup
 offers an account as a choice. It says nothing about a guest: only an Agent whose launch
 needs no credential of theirs keeps it for them. OpenCode and Kilo declare it.
+When it depends on how the person set the Agent up, `detectAuthStatus` answers
+`{ state: 'unknown', signInRequired: false }` instead, with the same effect; `logged_out`
+still refuses the launch. Codex reads this from its own `account/read`
+(`requiresOpenaiAuth`) through `withDeclaredJsonRpcClient`, the callback's JSON-RPC access to
+the same declared tools. No model provider list exists in Happier.
 `observesLocalCredentials` is a different fact: the status can't be known for certain, but a
 sign-in may still be needed.
 
