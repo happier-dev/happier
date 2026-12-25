@@ -3495,7 +3495,7 @@ async function acceptIngressControlResponseCustody(input: Readonly<{
  * nothing about this Account's pairing state.
  */
 const PAIRING_CONTROL_RESPONSE_TEXT =
-  'Pairing request received. Finish it in Happier to connect this conversation.';
+  'Code received. Finish linking this conversation in Happier.';
 
 /** Pairing response identity belongs to the existing outward custody owner. */
 function pairingControlResponse(input: Readonly<{

@@ -456,7 +456,7 @@ function PluginUiPrivateTargetBrandMark(props: PluginUiPrivateTargetBrandMarkInp
 
 /**
  * Thin plugin-surface adapter over the incumbent app QR renderer. Encoding,
- * error correction, quiet zone, theme colors, and the platform renderer
+ * error correction, theme colors, and the platform renderer
  * (Skia on native, SVG on web) stay with `@/components/qr`; the adapter owns
  * only the theme projection.
  */
@@ -467,6 +467,9 @@ function PluginUiPrivateQRCode(props: Readonly<{ data: string; size: number; tes
             <QRCode
                 data={props.data}
                 size={props.size}
+                // The code sits on the page's own surface, which is its quiet zone: its edge lines up with the text.
+                quietZone={false}
+                bleed={1}
                 foregroundColor={theme.colors.text.primary}
                 backgroundColor={theme.colors.surface.base}
             />

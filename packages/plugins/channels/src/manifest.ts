@@ -722,7 +722,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
         readsAccountContent: true,
-        title: { key: 'plugins.channels.actions.connection.pairing-read-v1', fallback: 'Read conversation pairing' },
+        title: { key: 'plugins.channels.actions.connection.pairing-read-v1', fallback: 'See who sent a code' },
         description: 'Reads the exact live challenge and authenticated proposal within the current Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         dangerLevel: 'safe',
@@ -732,16 +732,16 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.createConversationPairingChallenge', fallback: 'Create conversation pairing challenge' },
+        title: { key: 'plugins.channels.text.createConversationPairingChallenge', fallback: 'Create a code to link a chat' },
         description: 'Creates a short-lived pairing challenge for a conversation connection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: { key: 'plugins.channels.text.createConversationPairingChallengeQuestion', fallback: 'Create conversation pairing challenge?' },
-          body: { key: 'plugins.channels.text.thisCreatesAShortLivedPairingChallenge', fallback: 'This creates a short-lived pairing challenge for the selected connection.' },
-          confirmLabel: { key: 'plugins.channels.text.createChallenge', fallback: 'Create challenge' },
+          title: { key: 'plugins.channels.text.createConversationPairingChallengeQuestion', fallback: 'Create a code to link a chat?' },
+          body: { key: 'plugins.channels.text.thisCreatesAShortLivedPairingChallenge', fallback: 'Whoever sends the code to the bot is shown to you before anything is linked.' },
+          confirmLabel: { key: 'plugins.channels.text.createChallenge', fallback: 'Create code' },
         },
         hostAccess: ['account-storage'],
         run: createConversationPairingForInvocation,
@@ -749,18 +749,18 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingFinalize,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.finalizeConversationPairing', fallback: 'Finalize conversation pairing' },
+        title: { key: 'plugins.channels.text.finalizeConversationPairing', fallback: 'Link the chat a code came from' },
         description: 'Saves an authenticated pairing proposal, enabling private DMs and leaving shared conversations paused.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // The page's own confirm step (Create, Link conversation) is the person's approval
         // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: { key: 'plugins.channels.text.finalizeConversationPairingQuestion', fallback: 'Finalize conversation pairing?' },
+          title: { key: 'plugins.channels.text.finalizeConversationPairingQuestion', fallback: 'Link this chat?' },
           body: { key: 'plugins.channels.text.thisEnablesAPrivatelyProvedDirectConversation', fallback: 'This enables a privately proved direct conversation. A shared conversation stays paused for review.' },
-          confirmLabel: { key: 'plugins.channels.text.finalizePairing', fallback: 'Finalize pairing' },
+          confirmLabel: { key: 'plugins.channels.text.finalizePairing', fallback: 'Link chat' },
         },
         hostAccess: ['account-storage'],
         run: finalizeConversationPairingForInvocation,
@@ -768,16 +768,16 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCancel,
         changesAccount: true,
-        title: { key: 'plugins.channels.text.cancelConversationPairing', fallback: 'Cancel conversation pairing' },
+        title: { key: 'plugins.channels.text.cancelConversationPairing', fallback: 'Stop linking a chat' },
         description: 'Cancels an unfinished conversation pairing challenge or proposal.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: { key: 'plugins.channels.text.cancelConversationPairingQuestion', fallback: 'Cancel conversation pairing?' },
-          body: { key: 'plugins.channels.text.thisCancelsTheSelectedUnfinishedPairingChallenge', fallback: 'This cancels the selected unfinished pairing challenge or proposal.' },
-          confirmLabel: { key: 'plugins.channels.text.cancelPairing', fallback: 'Cancel pairing' },
+          title: { key: 'plugins.channels.text.cancelConversationPairingQuestion', fallback: 'Stop linking this chat?' },
+          body: { key: 'plugins.channels.text.thisCancelsTheSelectedUnfinishedPairingChallenge', fallback: 'The code stops working and nothing is linked.' },
+          confirmLabel: { key: 'plugins.channels.text.cancelPairing', fallback: 'Stop linking' },
         },
         hostAccess: ['account-storage'],
         run: cancelConversationPairingForInvocation,
@@ -791,7 +791,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // The page's own confirm step (Create, Link conversation) is the person's approval
         // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
@@ -1103,7 +1103,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // The page's own confirm step (Create, Link conversation) is the person's approval
         // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {

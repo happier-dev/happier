@@ -413,52 +413,54 @@ A deleted file, expired download or failed fetch is reported unavailable. One
 failed file makes the requested attachment batch unavailable.
 Sending files back to the conversation is not supported.
 
-Linking a Discord or Telegram conversation uses a **pairing challenge** when
-the integration cannot resolve the sender's immutable identity directly. You
-choose the destination and target, then an original human message carrying the
-challenge token proves the sender's platform identity. Forwarded, via-bot, bot,
-integration-self and anonymous messages cannot provide that proof. You then
-finalize or cancel the proposal. In current 0.3 development source, a private
-destination proved in a private message is enabled when you finalize it.
-Shared destinations or shared proof locations stay **paused**: review who can
+Linking a Discord or Telegram conversation uses a **short code** when the
+integration cannot resolve the sender's immutable identity directly. You choose
+the conversation and the session or workflow, then an original human message
+with the code (`/pair <code>`) proves the sender's platform identity. Forwarded,
+via-bot, bot, integration-self and anonymous messages cannot provide that proof.
+The page notices the code by itself and shows who sent it; you then link the
+conversation or cancel. A code that nobody sent in time links nothing: choose
+**Create new code**. In current 0.3 development source, a private conversation
+proved in a private message is turned on when you link it.
+Shared conversations or shared places for the code stay **paused**: review who can
 talk to the conversation and what it sends back, then turn it on.
 
 In 0.3 development source, changing a display label or message-freshness setting,
-or recording a history notice, preserves an unfinished pairing proof. Changing
-the connection's credentials, principal or route still invalidates that proof.
+or recording a history notice, keeps a code that is still waiting. Changing the
+connection's credentials, principal or route still ends it.
 
-### Pairing a Telegram bot that uses webhooks (unreleased development contract)
+### Linking a Telegram bot that uses webhooks (unreleased development contract)
 
-You never enter a chat number: the pairing message gives it. Until you link the
+You never enter a chat number: the message with the code gives it. Until you link the
 bot, the Home ignores everything sent to it, and nothing is stored or started.
 
 1. In **Channels**, link a conversation, choose the bot, then **Private chat**.
 2. Open the link or scan the QR code, and send the code from your own private
    chat. A code works once and for 10 minutes. Groups, bots, forwarded and
    edited messages can't use it.
-3. The page shows who sent it. **Finalize pairing** links that chat; messages
+3. The page shows who sent it. **Link conversation** links that chat; messages
    from any other chat stay ignored.
 
 If it was somebody else, choose **Not this person, new code**. Only you can do
-this in the app, and only before you finalize. To move a linked bot to another
+this in the app, and only before you link it. To move a linked bot to another
 chat, delete the bot in Channels and connect it again. The computer has to be on
-while you pair; it can sleep afterwards.
+while you link; it can sleep afterwards.
 
 ### Shared proof (unreleased development contract)
 
-Shared-space proof and pairing-based router setup are development changes for
+Shared-space proof and router setup by code are development changes for
 0.3; their setup UI and loaded-provider validation are being integrated. They
 are not stable-release availability claims.
 
-A direct destination is always proved privately: send the token to the bot in
-a private message. For a shared destination, setup asks where the code is sent:
+A direct conversation is always proved privately: send `/pair <code>` to the bot in
+a private message. For a shared conversation, setup asks where the code is sent:
 the conversation itself (the default), one of its topics or threads (thread
 routers only), or a private message to the bot, which uses the private proof
 path with its link and QR code. For shared proof, explicitly
-select a provider-verified shared location before creating the challenge. Send
-the manual `/pair <code>` command at that exact location. The challenge cannot
-be redeemed privately, in a sibling topic, or through another connection. A
-private-chat link or QR code is not an alternative for a shared challenge.
+select a provider-verified shared location before creating the code. Send
+the `/pair <code>` command at that exact location. The code cannot
+be used privately, in a sibling topic, or through another connection. A
+private-chat link or QR code is not an alternative for a shared place.
 
 Shared proof normally uses the selected destination itself. A thread router can
 instead use one authenticated child thread of its parent destination: for a
@@ -472,7 +474,7 @@ proposal identifies the **actual authenticated principal** and proof location;
 it does not prove that person is the Happier owner or a group administrator.
 Check that immutable identity before enabling the paused result. If the wrong
 person claimed it, cancel the proposal, or leave the finalized result paused
-and unlink it, then create a fresh challenge. A consumed code is not reopened.
+and unlink it, then create a new code. A consumed code is not reopened.
 The sender allowlist controls input to Happier; it does not prevent other
 members of a shared conversation from reading replies posted there.
 

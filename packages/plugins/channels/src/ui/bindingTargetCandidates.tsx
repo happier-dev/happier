@@ -142,7 +142,7 @@ export function BindingTargetCandidateList(props: Readonly<{
         placeholder: props.t('plugins.channels.surface.bindingCreateTargetSearchPlaceholder', 'Search Sessions, Discussions and Workflows'),
         testID: 'channels-binding-target-search', text: targetSearchText,
       }}
-      accessibilityLabel={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')}
+      accessibilityLabel={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose where messages go')}
       testID="channels-binding-target-candidates"
       style={{ height: props.viewportHeight }}
     />

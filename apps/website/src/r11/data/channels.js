@@ -560,7 +560,7 @@ const LINK_STEPS = [
   {
     label: 'Choose who can talk',
     icon: 'team',
-    text: 'Add the people allowed to talk to your agent, or share a short pairing code, also as a link and QR. A shared room starts paused until you review it.',
+    text: 'Add the people allowed to talk to your agent, or share a short code, also as a link and QR. A shared room starts paused until you review it.',
   },
   {
     label: 'Set what it may do',
@@ -576,7 +576,7 @@ const LINK_STEPS = [
 
 const QR_BITS = '1110111101010111101110001000101101001001011110101';
 const qrHTML = () =>
-  `<div class="clf__qr" aria-label="Pairing QR code">${[...QR_BITS].map((b) => `<i${b === '0' ? ' class="o"' : ''}></i>`).join('')}</div>`;
+  `<div class="clf__qr" aria-label="QR code">${[...QR_BITS].map((b) => `<i${b === '0' ? ' class="o"' : ''}></i>`).join('')}</div>`;
 
 /* One setup card per step, shared by the server HTML and the mount. The card keeps the height of its tallest state
    (engines/reserve.js: every state sits invisibly in the card), so stepping through it never moves the page and the
@@ -607,10 +607,10 @@ function clfCard(step, audience, tested) {
   } else if (step === 2) {
     return `${head('Who can talk to it', 'Shared room lands paused', 'attn')}
       <div class="clf__codebox">
-        <div><small class="clf__codelbl">Pairing code · share it in the room</small><span class="clf__code">H7K2-9P4M</span><small class="clf__codelbl">Also as a link and QR</small></div>
+        <div><small class="clf__codelbl">Code · send it in the room</small><span class="clf__code">H7K2-9P4M</span><small class="clf__codelbl">Also as a link and QR</small></div>
         ${qrHTML()}
       </div>
-      <p class="clf__lbl">Allowed senders</p>
+      <p class="clf__lbl">Who may write</p>
       <div class="clf__people"><span class="clf__person"><i>M</i>Maya Park</span><span class="clf__person"><i>A</i>Ana Silva</span><span class="clf__person clf__person--add">+ Add</span></div>
       <p class="clf__fine">Forwarded messages stay plain text and can never run commands.</p>`;
   } else if (step === 3) {
@@ -802,7 +802,7 @@ const spotsHTML = () => `<div class="ed-spots">${[
     points: [
       '<b>Ordered routes, first match wins</b>. Send forwarded mail, sales leads, or support questions to different agents (Claude Code, Codex, Antigravity) with exact tool allowlists.',
       '<b>Every thread stays isolated</b>. Each spawned Session admits only its original sender, and archived thread Sessions automatically restore when new mail arrives.',
-      '<b>Router pairing</b>. Set up a Telegram forum or Discord router with a pairing code, saved paused until you review it.',
+      '<b>Routers by code</b>. Set up a Telegram forum or Discord router with a code, saved paused until you review it.',
     ],
     cap: 'Three ordered routes; each incoming thread became its own read-only Session.',
     visual: routerVisual(),
@@ -935,7 +935,7 @@ export default {
         {
           icon: 'key',
           href: '#link-flow',
-          title: 'Allowed senders & pairing codes',
+          title: 'Who may write & codes',
           text: 'Prove identity with an 8-character code and QR; shared rooms always land paused for review.',
         },
         {
@@ -1393,7 +1393,7 @@ export default {
         ],
         [
           'How do I control who is allowed to talk to my agent?',
-          'Every conversation has an explicit allowed-senders list, optional 8-character pairing codes (with QR), and per-room permission ceilings. Shared destinations always land paused until you review them, and email verifies DMARC, DKIM, or Exchange headers before routing.',
+          'Every conversation has an explicit allowed-senders list, optional 8-character codes (with QR), and per-room permission ceilings. Shared destinations always land paused until you review them, and email verifies DMARC, DKIM, or Exchange headers before routing.',
         ],
         [
           'Can linked conversations use different Approval Profiles?',

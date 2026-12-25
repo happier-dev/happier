@@ -34,6 +34,8 @@ export function SettingsConversationsSection(props: Readonly<{
   /** The page's memoized presentations; the section reads only each one's binding. */
   presentations: readonly Readonly<{ binding: ChannelsBinding }>[];
   connections: readonly ChannelsConnection[];
+  /** A link step is open below: the line that nothing is linked waits until it closes. */
+  linking: boolean;
   sectionState: BindingsSectionState;
   onOpen: (subPath: string) => void;
   /** The link journey, after the rows. */
@@ -80,7 +82,7 @@ export function SettingsConversationsSection(props: Readonly<{
           <EmptyState layout="line" title={t('plugins.channels.settings.conversationsLoading', 'Reading your linked conversations…')} />
         ) : props.sectionState.kind === 'error' ? (
           <EmptyState layout="line" title={props.sectionState.description} />
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && props.linking ? null : rows.length === 0 ? (
           <EmptyState
             layout="line"
             title={props.connections.length === 0

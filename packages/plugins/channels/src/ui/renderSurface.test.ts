@@ -3121,7 +3121,7 @@ describe('Channels mounted binding creation', () => {
         state: { checked: false },
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Continue' }));
-      await expectBindingCreateStage(fixture, { title: 'Choose a target', hasBack: true });
+      await expectBindingCreateStage(fixture, { title: 'Choose where messages go', hasBack: true });
 
       await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
       await expectBindingCreateStage(fixture, { title: 'Choose who may write', hasBack: true });
@@ -3423,7 +3423,7 @@ describe('Channels mounted binding creation', () => {
       // A direct conversation defaults to mirroring the Session; the shared-room
       // create paths in this file keep proving the opposite default.
       expect(summary?.textContent).toContain(answersOnly ? 'Answers only' : 'The whole session');
-      expect(summary?.textContent).toContain('The most the agent may doDefault');
+      expect(summary?.textContent).toContain('The most the agent may doAsks for permission when needed');
       expect(summary?.textContent).toContain('Selected people: principal-ada');
       expect(summary?.textContent).toContain('Off');
       expect(summary?.textContent).toContain('The app sends them to Happier');
@@ -3806,14 +3806,14 @@ describe('Channels mounted binding creation', () => {
     try {
       await openBindingEndpointSelection(fixture);
       await searchBindingPrincipal(fixture);
-      await expect(fixture.getByText('Pairing is required')).resolves.toBeDefined();
+      await expect(fixture.getByText('This app needs a code')).resolves.toBeDefined();
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'session.list' }));
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
       await vi.waitFor(() => expect(document.body.textContent).toContain('Expires in'));
       presented = false;
       await fixture.updateSurface(surfaceContext);
@@ -3840,7 +3840,7 @@ describe('Channels mounted binding creation', () => {
       });
 
       await vi.waitFor(() => {
-        expect(document.body.textContent).toContain('Pairing expired');
+        expect(document.body.textContent).toContain('The code has run out');
       }, { timeout: 3_000, interval: 25 });
       // The challenge presentation is gone: no token, no link, no countdown.
       expect(document.body.textContent).not.toContain('ABCDEFGH');
@@ -3855,7 +3855,7 @@ describe('Channels mounted binding creation', () => {
       expect(announcements).toHaveLength(1);
       const announcement = announcements[0]!;
       expect(announcement.getAttribute('aria-live')).not.toBeNull();
-      expect(announcement.textContent).toContain('Pairing expired');
+      expect(announcement.textContent).toContain('The code has run out');
     } finally {
       await fixture.dispose();
       vi.useRealTimers();
@@ -4047,7 +4047,7 @@ describe('Channels mounted binding creation', () => {
       await openBindingEndpointSelection(fixture, bindingDirectEndpointCandidate.label);
       await searchBindingPrincipal(fixture);
 
-      await expect(fixture.getByText('Pairing is required')).resolves.toBeDefined();
+      await expect(fixture.getByText('This app needs a code')).resolves.toBeDefined();
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'session.list',
@@ -4060,7 +4060,7 @@ describe('Channels mounted binding creation', () => {
 
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
 
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -4087,7 +4087,7 @@ describe('Channels mounted binding creation', () => {
       expect(executeAction.mock.calls.map(([request]) => request.action)).not.toContain(
         CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
       );
-      await expect(fixture.getByText('ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.getByText('/pair ABCDEFGH')).resolves.toBeDefined();
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain('Expires in');
       });
@@ -4108,22 +4108,22 @@ describe('Channels mounted binding creation', () => {
         expect(renderedQrPayloads.length).toBeGreaterThan(0);
       });
       expect([...new Set(renderedQrPayloads)]).toEqual(['https://example.test/pair?token=ABCDEFGH']);
-      // A QR is never the only representation of the payload: the token and
+      // A QR is never the only representation of the payload: the code and
       // link stay copyable and openable, so a host without the QR renderer
-      // loses no pairing capability.
-      await fixture.press(await fixture.getByRole('button', { name: 'Copy pairing token' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Copy pairing link' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Open pairing link' }));
-      expect(copiedValues).toEqual(['ABCDEFGH', 'https://example.test/pair?token=ABCDEFGH']);
+      // loses no way to send the code.
+      await fixture.press(await fixture.getByRole('button', { name: 'Copy code' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Copy link' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Open link' }));
+      expect(copiedValues).toEqual(['/pair ABCDEFGH', 'https://example.test/pair?token=ABCDEFGH']);
       expect(openedLinks).toEqual(['https://example.test/pair?token=ABCDEFGH']);
 
-      const pairingRefreshActions = await fixture.getAllByRole('button', { name: 'Refresh pairing status' });
+      const pairingRefreshActions = await fixture.getAllByRole('button', { name: 'Check again' });
       await fixture.press(pairingRefreshActions[0]!);
-      await expect(fixture.getByText('Pairing request received')).resolves.toBeDefined();
+      await expect(fixture.getByText('Someone sent the code')).resolves.toBeDefined();
       // Review names the person who actually sent the code and where.
       await expect(fixture.getByText('Ada (principal-ada)')).resolves.toBeDefined();
       await expect(fixture.getByText('A private message')).resolves.toBeDefined();
-      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize,
@@ -4136,15 +4136,15 @@ describe('Channels mounted binding creation', () => {
           },
         }));
       });
-      await expect(fixture.getByText('Could not confirm the pairing change')).resolves.toBeDefined();
+      await expect(fixture.getByText('Couldn’t confirm the last step')).resolves.toBeDefined();
       outcomeRefreshRequested = true;
-      const unknownOutcomeRefreshActions = await fixture.getAllByRole('button', { name: 'Refresh pairing status' });
+      const unknownOutcomeRefreshActions = await fixture.getAllByRole('button', { name: 'Check again' });
       await fixture.press(unknownOutcomeRefreshActions[0]!);
       await vi.waitFor(() => {
         expect(outcomeRefreshReads).toBeGreaterThanOrEqual(1);
-        expect(document.body.textContent).not.toContain('Could not confirm the pairing change');
+        expect(document.body.textContent).not.toContain('Couldn’t confirm the last step');
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
       await vi.waitFor(() => {
         expect(finalizeAttempts).toBe(2);
       });
@@ -4152,8 +4152,8 @@ describe('Channels mounted binding creation', () => {
       // retained paused result and a newly enabled private DM stay distinct.
       await expect(fixture.getByText(
         enabled
-          ? 'Conversation paired and enabled.'
-          : 'Conversation paired. It stays paused until you review it and turn it on.',
+          ? 'This conversation is linked and turned on.'
+          : 'This conversation is linked but paused. Review it, then turn it on.',
       )).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('Pairing completed');
       const reviewLabel = enabled ? 'Review conversation' : 'Review and enable';
@@ -4275,7 +4275,7 @@ describe('Channels mounted binding creation', () => {
       sender = chatId;
       home = { kind: 'telegramSenderPairingV1', pairedChatId: chatId };
       revision += 1;
-      await fixture.press((await fixture.getAllByRole('button', { name: 'Refresh pairing status' }))[0]!);
+      await fixture.press((await fixture.getAllByRole('button', { name: 'Check again' }))[0]!);
       await expect(fixture.getByText(`Sender (${chatId})`)).resolves.toBeDefined();
     };
     try {
@@ -4284,7 +4284,7 @@ describe('Channels mounted binding creation', () => {
       await pressByTestId('channels-binding-create-private-chat');
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
 
       // The Home drops every message until it knows the code, so the code is not shown before.
       await expect(fixture.getByText('The code isn’t ready yet')).resolves.toBeDefined();
@@ -4293,12 +4293,12 @@ describe('Channels mounted binding creation', () => {
       expect(createCall.input).not.toHaveProperty('endpointSelection');
       homeReachable = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
-      await expect(fixture.getByText('ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.getByText('/pair ABCDEFGH')).resolves.toBeDefined();
       expect(steps).toEqual([{ kind: 'offerCode', codeDigest: 'digest-one', expiresAtMs: expect.any(Number) }]);
 
       await receiveFrom('666');
       await fixture.press(await fixture.getByRole('button', { name: 'Not this person, new code' }));
-      await expect(fixture.getByText('JKMNPQRS')).resolves.toBeDefined();
+      await expect(fixture.getByText('/pair JKMNPQRS')).resolves.toBeDefined();
       expect(steps.slice(1)).toEqual([
         { generationId: 'pairing-generation', proposalId: 'proposal-1' },
         { kind: 'offerCode', codeDigest: 'digest-two', expiresAtMs: expect.any(Number), replacePairedSender: true },
@@ -4306,10 +4306,10 @@ describe('Channels mounted binding creation', () => {
 
       await receiveFrom('77');
       asked = true;
-      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
-      await expect(fixture.getByText('Nothing was linked. Finalize again.')).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
+      await expect(fixture.getByText('Nothing was linked. Try again.')).resolves.toBeDefined();
       expect(steps.slice(3)).toEqual([{ kind: 'confirm', chatId: '77' }]);
-      await fixture.press(await fixture.getByRole('button', { name: 'Finalize pairing' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
       await vi.waitFor(() => expect(steps.slice(4)).toEqual([{ kind: 'confirm', chatId: '77' }, 'finalize']));
     } finally {
       await fixture.dispose();
@@ -4391,14 +4391,14 @@ describe('Channels mounted binding creation', () => {
       await searchBindingPrincipal(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
 
       await vi.waitFor(() => {
         expect(pairingReads).toBe(2);
         expect(resolvePairingRefresh).toBeTypeOf('function');
         expect(sentPairingRequestId).toEqual(expect.any(String));
       });
-      await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
+      await expect(fixture.queryByText('/pair ABCDEFGH')).resolves.toBeUndefined();
 
       // A challenge created by another request — a second device's superseding
       // create on the same connection and revision — is never adopted: the
@@ -4406,8 +4406,8 @@ describe('Channels mounted binding creation', () => {
       await act(async () => {
         resolvePairingRefresh?.(pairingChallengeResourceFor('another-device-request'));
       });
-      await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
-      await expect(fixture.getByText('Pairing status is unavailable')).resolves.toBeDefined();
+      await expect(fixture.queryByText('/pair ABCDEFGH')).resolves.toBeUndefined();
+      await expect(fixture.getByText('Couldn’t check the code')).resolves.toBeDefined();
       expect(bindingsReads).toBe(1);
       expect(executeAction.mock.calls.filter(([request]) => (
         request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate
@@ -4490,29 +4490,29 @@ describe('Channels mounted binding creation', () => {
       await searchBindingPrincipal(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
 
       await vi.waitFor(() => {
         expect(pairingReads).toBe(2);
         expect(resolvePairingRefresh).toBeTypeOf('function');
         if (sentPairingRequestId === undefined) throw new Error('The create request id was not captured yet.');
       });
-      await expect(fixture.getByText('Could not confirm the pairing change')).resolves.toBeDefined();
-      await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
+      await expect(fixture.getByText('Couldn’t confirm the last step')).resolves.toBeDefined();
+      await expect(fixture.queryByText('/pair ABCDEFGH')).resolves.toBeUndefined();
       if (refreshOutcome === 'failedThenRetry') {
         await act(async () => {
           rejectPairingRefresh?.(new PluginError({ code: 'unavailable', message: 'Pairing refresh is unavailable.' }));
         });
-        await expect(fixture.getByText('Could not confirm the pairing change')).resolves.toBeDefined();
-        await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
-        await fixture.press(await fixture.getByRole('button', { name: 'Refresh pairing status' }));
+        await expect(fixture.getByText('Couldn’t confirm the last step')).resolves.toBeDefined();
+        await expect(fixture.queryByText('/pair ABCDEFGH')).resolves.toBeUndefined();
+        await fixture.press(await fixture.getByRole('button', { name: 'Check again' }));
         await vi.waitFor(() => expect(pairingReads).toBe(3));
       }
       await act(async () => {
         resolvePairingRefresh?.(pairingChallengeResourceFor(sentPairingRequestId!));
       });
-      await expect(fixture.getByText('ABCDEFGH')).resolves.toBeDefined();
-      await expect(fixture.queryByText('Could not confirm the pairing change')).resolves.toBeUndefined();
+      await expect(fixture.getByText('/pair ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.queryByText('Couldn’t confirm the last step')).resolves.toBeUndefined();
     } finally {
       await fixture.dispose();
     }
@@ -4613,8 +4613,8 @@ describe('Channels mounted binding creation', () => {
         await searchBindingPrincipal(fixture);
         await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
         await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-        await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
-        await fixture.press(await fixture.getByRole('button', { name: 'Cancel pairing' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
 
         await vi.waitFor(() => {
           expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -4719,7 +4719,7 @@ describe('Channels mounted binding creation', () => {
     try {
       await openBindingEndpointSelection(fixture);
       await searchBindingPrincipal(fixture);
-      await expect(fixture.getByText('Pairing is required')).resolves.toBeDefined();
+      await expect(fixture.getByText('This app needs a code')).resolves.toBeDefined();
       // A shared parent whose people are proved by pairing can still route
       // each new thread to its own session.
       await vi.waitFor(() => {
@@ -4730,7 +4730,7 @@ describe('Channels mounted binding creation', () => {
 
       // The one group is named by the owner and has no typed members.
       await expect(fixture.findByRole('heading', { name: 'Routes' })).resolves.toBeDefined();
-      expect(document.body.textContent).toContain('Whoever sends the pairing code');
+      expect(document.body.textContent).toContain('Whoever sends the code');
       await expect(fixture.getByRole('button', { name: 'Add group' })).rejects.toThrow();
       await enterTextByTestId('channels-router-pairing-group-name', 'owners');
       await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
@@ -4746,7 +4746,7 @@ describe('Channels mounted binding creation', () => {
       // topic of this parent is picked.
       await fixture.press(await fixture.getByRole('radio', { name: 'One of its topics', state: { checked: false } }));
       await expect(fixture.getByRole('button', {
-        name: 'Create pairing challenge',
+        name: 'Create code',
         state: { disabled: true },
       })).resolves.toBeDefined();
       await enterTextByTestId('channels-binding-create-proof-thread-query', topicCandidate.id);
@@ -4769,7 +4769,7 @@ describe('Channels mounted binding creation', () => {
       });
       expect(document.body.textContent).not.toContain('Other room');
       await pressByTestId('channels-binding-create-proof-thread:room-project:7');
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
@@ -4800,7 +4800,7 @@ describe('Channels mounted binding creation', () => {
       });
       expect(document.body.textContent).toContain('Send the code in A topic in Project room');
       expect(document.body.textContent).toContain('Anyone in A topic in Project room can see this code');
-      await expect(fixture.getByRole('button', { name: 'Open pairing link' })).rejects.toThrow();
+      await expect(fixture.getByRole('button', { name: 'Open link' })).rejects.toThrow();
       expect(renderedQrPayloads).toEqual([]);
       await fixture.press(await fixture.getByRole('button', { name: 'Copy command' }));
       expect(copiedValues).toEqual(['/pair ABCDEFGH']);
@@ -4889,7 +4889,7 @@ describe('Channels mounted binding creation', () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-binding-create-proof-race"]')).toBeNull();
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
@@ -4901,8 +4901,101 @@ describe('Channels mounted binding creation', () => {
       expect(createCall?.[0].input).toMatchObject({ endpointSelection: bindingEndpointSelection });
       expect(createCall?.[0].input).not.toHaveProperty('proofEndpointSelection');
       // The existing private challenge: link and token, no shared command.
-      await expect(fixture.findByRole('button', { name: 'Copy pairing link' })).resolves.toBeDefined();
+      await expect(fixture.findByRole('button', { name: 'Copy link' })).resolves.toBeDefined();
       expect(document.querySelector('[data-testid="channels-binding-create-pairing-command"]')).toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('waits for the code by itself, names nothing technical, and offers a new code when it runs out', async () => {
+    const emptyBindings = jsonResource({ bindings: [] }, 'b');
+    const codes = ['ABCDEFGH', 'JKMNPQRS'];
+    let created = 0;
+    let digit = 1;
+    let expiresAt = Date.now() + 600_000;
+    let sent = false;
+    const current = () => jsonResource({
+      generationId: 'pairing-generation', observedAt: Date.now(),
+      challenges: created === 0 || sent ? [] : [{
+        challengeId: `challenge-${created}`, connectionId: 'connection-1', pairingRequestId: 'request', expiresAt,
+        destinationLabel: 'Project bot', manualToken: codes[created - 1]!, deepLinkUrl: `https://example.test/pair?token=${codes[created - 1]}`,
+      }],
+      proposals: !sent ? [] : [{
+        challengeId: `challenge-${created}`, proposalId: 'proposal-1', connectionId: 'connection-1', expiresAt, endpointLabel: 'Ada',
+        proofEndpoint: bindingDirectEndpointCandidate, principalId: 'principal-ada', state: 'proposed',
+      }],
+    }, String(digit));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'pairing-waits', mountNonce: 'pairing-waits-mount' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+          if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
+            return (input as Readonly<{ kind?: unknown }>).kind === 'endpoint'
+              ? { kind: 'endpointCandidates', candidates: [bindingDirectEndpointCandidate] }
+              : { kind: 'unavailable', reason: 'principalResolveUnsupported' };
+          }
+          if (action === 'session.list') {
+            return createSessionCandidatePageFixture({ sessions: [{ id: 'session-pairing', title: 'Fern release' }], nextCursor: null });
+          }
+          if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate) {
+            created += 1;
+            digit += 1;
+            expiresAt = Date.now() + (created === 1 ? 1_500 : 600_000);
+            return { kind: 'created', generationId: 'pairing-generation', challengeId: `challenge-${created}`, expiresAt,
+              destinationLabel: 'Project bot', manualToken: codes[created - 1]!, deepLinkUrl: `https://example.test/pair?token=${codes[created - 1]}` };
+          }
+          throw new Error(`Unexpected mounted Action: ${String(action)}`);
+        },
+        watchResource: ({ resource }) => ({
+          digest: resourceFixtureLocalId(resource) === PAIRING_RESOURCE.localId ? current().digest
+            : resourceFixtureLocalId(resource) === BINDINGS_RESOURCE.localId ? emptyBindings.digest : connectionsResource.digest,
+        }),
+        readResource: async ({ resource }) => {
+          const localId = resourceFixtureLocalId(resource);
+          if (localId === PAIRING_RESOURCE.localId) return current();
+          if (localId === BINDINGS_RESOURCE.localId) return emptyBindings;
+          if (localId === CONNECTIONS_RESOURCE.localId) return connectionsResource;
+          throw new Error(`Unexpected Resource: ${localId}`);
+        },
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(document.body.textContent).toContain('No chat is linked yet.'));
+      await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
+      await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Conversations found'));
+      // Beside an open link step the page does not also say that nothing is linked.
+      expect(document.body.textContent).not.toContain('No chat is linked yet.');
+      await fixture.press(await fixture.getByRole('button', { name: bindingDirectEndpointCandidate.label }));
+      await searchBindingPrincipal(fixture);
+      await fixture.press(await fixture.findByRole('button', { name: 'Fern release' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
+      expect(document.querySelector('[data-testid="channels-binding-create-summary"]')?.textContent).toContain('The person who sends the code');
+      await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
+
+      await expect(fixture.findByRole('heading', { name: 'Send the code to your bot' })).resolves.toBeDefined();
+      // What the chat is linked to is named, not the bot that carries it.
+      expect(document.body.textContent).toContain('Fern release');
+      expect(document.body.textContent).not.toMatch(/Destination|Project bot|[Pp]airing/u);
+      await expect(fixture.queryByRole('button', { name: 'Check again' })).resolves.toBeUndefined();
+
+      await vi.waitFor(() => expect(document.body.textContent).toContain('The code has run out'), { timeout: 4_000 });
+      expect(created).toBe(1);
+      await fixture.press(await fixture.getByRole('button', { name: 'Create new code' }));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('/pair JKMNPQRS'));
+
+      sent = true;
+      digit += 1;
+      await act(async () => { fixture.invalidateResource(PAIRING_RESOURCE, current().digest); });
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Someone sent the code'));
+      await expect(fixture.queryByRole('button', { name: 'Check again' })).resolves.toBeUndefined();
     } finally {
       await fixture.dispose();
     }
@@ -4910,7 +5003,7 @@ describe('Channels mounted binding creation', () => {
 
   it('names the repair for each typed shared-pairing refusal', async () => {
     for (const refusal of [
-      { code: 'channels_pairing_router_bootstrap_invalid', title: 'Pairing needs one empty sender group' },
+      { code: 'channels_pairing_router_bootstrap_invalid', title: 'The code needs one empty sender group' },
       { code: 'channels_pairing_proof_endpoint_mismatch', title: 'The code can’t be accepted there' },
       { code: 'channels_pairing_proof_endpoint_unavailable', title: 'Couldn’t check where to send the code' },
     ] as const) {
@@ -4951,7 +5044,7 @@ describe('Channels mounted binding creation', () => {
         await searchBindingPrincipal(fixture);
         await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
         await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
-        await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
         await expect(fixture.getByText(refusal.title)).resolves.toBeDefined();
         expect(document.body.textContent).not.toContain('Couldn’t link this conversation');
       } finally {
@@ -5006,7 +5099,7 @@ describe('Channels mounted binding creation', () => {
         await searchBindingPrincipal(fixture);
 
         await expect(fixture.getByText(settlement.expectedTitle)).resolves.toBeDefined();
-        await expect(fixture.queryByText('Pairing is required')).resolves.toBeUndefined();
+        await expect(fixture.queryByText('This app needs a code')).resolves.toBeUndefined();
         expect(executeAction.mock.calls.map(([request]) => request.action)).not.toContain(
           CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
         );
@@ -6139,7 +6232,7 @@ describe('Channels mounted binding editor', () => {
     try {
       // The offline page names this target in both its retained overview and
       // editor summary; the online editor has one exact-detail target label.
-      if (mode === 'online') await expect(fixture.getByText('Discussion: discussion-1')).resolves.toBeDefined();
+      if (mode === 'online') await expect(fixture.getByText('discussion-1')).resolves.toBeDefined();
       await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
       await expect(fixture.queryByText('Workflow target changes need your selected machine')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('switch', { name: 'Turn this conversation on' }));
@@ -6295,9 +6388,9 @@ describe('Channels mounted binding editor', () => {
         state: { checked: true },
       })).resolves.toBeDefined();
 
-      await expect(fixture.getByText('Session: Fern release')).resolves.toBeDefined();
+      await expect(fixture.getByText('Fern release')).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
-      await expect(fixture.getByText('Session: Fern release')).resolves.toBeDefined();
+      await expect(fixture.getByText('Fern release')).resolves.toBeDefined();
       await expect(fixture.getByText('1.25 seconds')).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('session-private-7');
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
@@ -6453,21 +6546,21 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.getByRole('button', {
         name: 'Choose the conversation and people again',
       }));
-      await enterTextByAccessibleLabel('Name or address', 'fork pull request');
+      await enterTextByAccessibleLabel('Name, address or ID', 'fork pull request');
       await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: externalEndpoint.label }));
       await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
       expect(Array.from(document.querySelectorAll<HTMLInputElement>('input')).find((candidate) => (
-        candidate.getAttribute('aria-label') === 'Name or address'
+        candidate.getAttribute('aria-label') === 'Name, address or ID'
       ))?.value).toBe('fork pull request');
       await fixture.press(await fixture.getByRole('button', { name: externalEndpoint.label }));
-      await enterTextByAccessibleLabel('Person', 'reviewer');
+      await enterTextByAccessibleLabel('Person’s name or ID', 'reviewer');
       await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
       await fixture.press(await fixture.getByRole('checkbox', {
         name: `${externalPrincipal.label}: ${externalPrincipal.id}`,
         state: { checked: false },
       }));
-      await enterTextByAccessibleLabel('Person', 'another reviewer');
+      await enterTextByAccessibleLabel('Person’s name or ID', 'another reviewer');
       await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
       await fixture.press(await fixture.getByRole('checkbox', { name: 'Another reviewer: external-reviewer-8', state: { checked: false } }));
       await fixture.press(await fixture.getByRole('button', {
@@ -6638,10 +6731,10 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.getByRole('button', {
         name: 'Choose the conversation and people again',
       }));
-      await enterTextByAccessibleLabel('Name or address', 'fork pull request');
+      await enterTextByAccessibleLabel('Name, address or ID', 'fork pull request');
       await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: externalEndpoint.label }));
-      await enterTextByAccessibleLabel('Person', 'reviewer');
+      await enterTextByAccessibleLabel('Person’s name or ID', 'reviewer');
       await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
       await fixture.press(await fixture.getByRole('checkbox', {
         name: `${externalPrincipal.label}: ${externalPrincipal.id}`,
@@ -11816,7 +11909,7 @@ describe('Channels collapsed row identity', () => {
     try {
       const row = await collapsedRowByIdentity('channels-connection-connection-c7tQm2xwAbCdEfGh');
       expect(row.accessibleName).toContain('c7tQm2xw');
-      expect(row.accessibleName).toContain('Provider:');
+      expect(row.accessibleName).toContain('App:');
     } finally {
       await fixture.dispose();
     }

@@ -1216,7 +1216,7 @@ function ConnectionPreparationReview(props: Readonly<{
   // One key/value group: each fact a row with its value in the meta column. An app that names no account is known by
   // the bot or mailbox it signed in as.
   const facts = [
-    { key: 'provider', label: props.t('plugins.channels.surface.provider', 'Provider'), value: props.presentation.providerDisplayName },
+    { key: 'provider', label: props.t('plugins.channels.surface.provider', 'App'), value: props.presentation.providerDisplayName },
     { key: 'account', label: props.t('plugins.channels.surface.connectionAccount', 'Connected Account'), value: props.presentation.connectedAccountLabel ?? props.presentation.destinationLabel ?? unavailable },
     { key: 'machine', label: props.t('plugins.channels.surface.selectedMachineSummary', 'Runs on your selected machine'), value: props.presentation.machineDisplayName ?? unavailable },
   ];
@@ -3772,6 +3772,86 @@ function resolverQueryHint(kind: 'endpoint' | 'principal', t: Translate): string
       'Some apps find a person only by their ID, which you copy from their profile there.');
 }
 
+/** Narrower than this, the search button takes its own line: an ID of 19 digits stays readable while it is typed. */
+const RESOLVER_QUERY_FIELD_MIN_WIDTH_PX = 240;
+
+/** The search for a conversation or a person, the same in the link steps and in the editor. */
+function ResolverQueryField(props: Readonly<{
+  kind: 'endpoint' | 'principal';
+  testID?: string;
+  query: string;
+  onChange: (query: string) => void;
+  onSearch: () => unknown;
+  busy: boolean;
+  disabled: boolean;
+  t: Translate;
+}>): React.ReactElement {
+  const empty = props.query.trim() === '';
+  return (
+    <Stack gap="small">
+      <Row gap="small" align="flex-end" wrap>
+        <Stack grow style={{ minWidth: RESOLVER_QUERY_FIELD_MIN_WIDTH_PX }}>
+          <Form.TextField
+            {...(props.testID === undefined ? {} : { testID: props.testID })}
+            label={props.kind === 'endpoint'
+              ? props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name, address or ID')
+              : props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person’s name or ID')}
+            value={props.query}
+            onChange={props.onChange}
+            onSubmitEditing={() => { if (!empty) void props.onSearch(); }}
+            disabled={props.disabled}
+          />
+        </Stack>
+        <Button
+          title={props.kind === 'endpoint'
+            ? props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')
+            : props.t('plugins.channels.surface.bindingCreatePrincipalSearch', 'Search people')}
+          variant="secondary"
+          busy={props.busy}
+          disabled={props.disabled || empty}
+          onPress={props.onSearch}
+        />
+      </Row>
+      <Text tone="secondary" value={resolverQueryHint(props.kind, props.t)} />
+    </Stack>
+  );
+}
+
+/** The conversations a search found. Choosing one is the way to the next step. */
+function ResolverEndpointChoices<Candidate extends BindingCreateEndpointCandidate>(props: Readonly<{
+  candidates: readonly Candidate[];
+  disabled: boolean;
+  onChoose: (candidate: Candidate) => void;
+  t: Translate;
+}>): React.ReactElement | null {
+  if (props.candidates.length === 0) return null;
+  return (
+    <ItemGroup title={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
+      {props.candidates.map((candidate) => (
+        <Item
+          key={`${candidate.kind}:${candidate.id}`}
+          title={candidate.label ?? candidate.id}
+          subtitle={candidate.parentLabel}
+          showChevron
+          disabled={props.disabled}
+          onPress={() => props.onChoose(candidate)}
+        />
+      ))}
+    </ItemGroup>
+  );
+}
+
+type ReviewFact = Readonly<{ label: string; value: string }>;
+
+/** The facts of a review, one row each, as the connection review shows its own. */
+function ReviewFacts(props: Readonly<{ title: string; facts: readonly ReviewFact[] }>): React.ReactElement {
+  return (
+    <ItemGroup title={props.title}>
+      {props.facts.map((fact, index) => <Item key={`${index}:${fact.label}`} title={fact.label} detail={fact.value} />)}
+    </ItemGroup>
+  );
+}
+
 function resolverNothingFoundCopy(t: Translate): Readonly<Record<ResolverNothingFound, readonly [string, string]>> {
   return {
     endpointNotFound: [
@@ -3957,12 +4037,12 @@ function BindingEditConfirmationSummary(props: Readonly<{
   const targetLabel = useBindingEditorTargetLabel(draft.target, t);
   return (
     <Stack gap="medium">
-      <Metadata
+      <ReviewFacts
         title={t('plugins.channels.surface.bindingEditSummary', 'Your changes')}
-        entries={[
+        facts={[
           { label: t('plugins.channels.surface.bindingCreateConversation', 'Conversation'), value: draft.endpointLabel },
-          { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Allowed senders'), value: draft.allowedPrincipalIds.join(', ') },
-          { label: t('plugins.channels.surface.bindingCreateTarget', 'Target'), value: targetLabel },
+          { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Who may write'), value: draft.allowedPrincipalIds.join(', ') },
+          { label: bindingTargetKindLabel(draft.target.kind, t), value: targetLabel },
           ...(draft.target.kind === 'session' ? [
             {
               label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
@@ -4581,7 +4661,7 @@ function ThreadRouterControls(props: Readonly<{
           title={t('plugins.channels.surface.routerGroupTitle', 'Sender group')}
           description={t(
             'plugins.channels.surface.routerPairingGroupDescription',
-            'Only people in this group can start a thread. The person who sends the pairing code joins it, and you see who that is before the router is turned on.',
+            'Only people in this group can start a thread. The person who sends the code joins it, and you see who that is before the router is turned on.',
           )}
         >
           <Item
@@ -4603,7 +4683,7 @@ function ThreadRouterControls(props: Readonly<{
           <Item
             testID="channels-router-pairing-group-members"
             title={t('plugins.channels.surface.routerPairingGroupMembers', 'People')}
-            subtitle={t('plugins.channels.surface.routerPairingGroupMembersValue', 'Whoever sends the pairing code')}
+            subtitle={t('plugins.channels.surface.routerPairingGroupMembersValue', 'Whoever sends the code')}
           />
         </ItemGroup>
       )}
@@ -4886,7 +4966,7 @@ function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBi
   };
 }
 
-/** A Session is named as everywhere else, never by its id. */
+/** What the conversation is linked to, by name; its kind is the row's label. A Session is never named by its id. */
 function useBindingEditorTargetLabel(target: BindingEditorTarget | undefined, t: Translate): string {
   const session = useSessionState(target?.kind === 'session' ? target.sessionId : null, { select: selectChannelsSessionTitle, includeActivity: false });
   const nameSession = useSessionReadTitle();
@@ -4897,11 +4977,8 @@ function useBindingEditorTargetLabel(target: BindingEditorTarget | undefined, t:
       groups: target.principalGroups.length,
     });
   }
-  return target.kind === 'session'
-    ? `${bindingTargetKindLabel(target.kind, t)}: ${nameSession(session, session.state)}`
-    : target.kind === 'discussion'
-      ? `${bindingTargetKindLabel(target.kind, t)}: ${target.discussionId}`
-    : `${bindingTargetKindLabel(target.kind, t)}: ${target.automationId}`;
+  if (target.kind === 'session') return nameSession(session, session.state);
+  return target.kind === 'discussion' ? target.discussionId : target.automationId;
 }
 
 function bindingApprovalAudienceLabel(target: BindingEditorTarget, t: Translate): string {
@@ -5080,6 +5157,9 @@ function bindingCreateAutomationEffectLabel(
 function BindingCreateStepActions(props: Readonly<{
   onBack?: () => void;
   onCancel: () => void;
+  /** Names the way out when there is nothing left to cancel. */
+  cancelTitle?: string;
+  cancelBusy?: boolean;
   disabled: boolean;
   backDisabled?: boolean;
   primary?: React.ReactNode;
@@ -5097,8 +5177,9 @@ function BindingCreateStepActions(props: Readonly<{
       )}
       <Row gap="small" align="center">
         <Button
-          title={props.t('plugins.channels.surface.bindingCreateCancel', 'Cancel')}
-          variant={props.primary === undefined ? 'secondary' : 'plain'}
+          title={props.cancelTitle ?? props.t('plugins.channels.surface.bindingCreateCancel', 'Cancel')}
+          variant="plain"
+          busy={props.cancelBusy === true}
           disabled={props.disabled}
           onPress={props.onCancel}
         />
@@ -5252,10 +5333,10 @@ function BindingCreatePairingRecovery(props: Readonly<{
   if (resource.value === undefined && resource.pending === 'initial') {
     return (
       <LoadingState
-        title={props.t('plugins.channels.surface.bindingCreatePairingLoadingTitle', 'Loading pairing status')}
+        title={props.t('plugins.channels.surface.bindingCreatePairingLoadingTitle', 'Getting the code')}
         description={props.t(
           'plugins.channels.surface.bindingCreatePairingLoadingDescription',
-          'Reading the current pairing challenge from your selected machine.',
+          'Your machine is answering.',
         )}
       />
     );
@@ -5263,14 +5344,14 @@ function BindingCreatePairingRecovery(props: Readonly<{
   if (parsedResource?.kind === 'invalid') {
     return (
       <ErrorState
-        title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
+        title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code')}
         description={props.t(
           'plugins.channels.surface.bindingCreatePairingInvalidDescription',
-          'The pairing status returned an unexpected value. Refresh before trying again.',
+          'Your machine sent something Happier can’t read. Check again.',
         )}
         action={(
           <Action.Refresh
-            title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Refresh pairing status')}
+            title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Check again')}
             onRefresh={requestReread}
           />
         )}
@@ -5280,14 +5361,14 @@ function BindingCreatePairingRecovery(props: Readonly<{
   return (
     <Banner
       tone="warning"
-      title={props.t('plugins.channels.surface.bindingCreatePairingUnknownTitle', 'Could not confirm the pairing change')}
+      title={props.t('plugins.channels.surface.bindingCreatePairingUnknownTitle', 'Couldn’t confirm the last step')}
       description={props.t(
         'plugins.channels.surface.bindingCreatePairingUnknownDescription',
-        'Refreshing pairing status before another change can be made.',
+        'It may have worked. Check again before you go on.',
       )}
       action={(
         <Action.Refresh
-          title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Refresh pairing status')}
+          title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Check again')}
           onRefresh={requestReread}
         />
       )}
@@ -5304,8 +5385,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
   pairing: BindingCreatePairingContext;
   /** What the Home does with the code, for a connection that receives through it. */
   webhookOffer: ReturnType<typeof useWebhookPairingOffer>;
-  /** Starts over with a new code, after the current request was cancelled. */
-  onNewCode: () => void;
+  /** What the conversation will be linked to. */
+  target: ReviewFact;
+  /** Starts over with a new code; `true` also lets go of a wrong person who already sent one. */
+  onNewCode: (replacePairedSender?: true) => void;
   signal: AbortSignal;
   onBindingsRefresh: () => void;
   /** Invoked with the finalize-returned binding id when review can continue. */
@@ -5313,6 +5396,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
   onClose: () => void;
   t: Translate;
 }>): React.ReactElement {
+  const hostApi = usePluginHostApi();
   const { resource, refresh } = useLivePluginResource(CHANNELS_PAIRING_RESOURCE);
   const finalizeAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize);
   const cancelAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel);
@@ -5478,40 +5562,71 @@ function BindingCreatePairingHandoff(props: Readonly<{
 
   const retryAction = (
     <Action.Refresh
-      title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Refresh pairing status')}
+      title={props.t('plugins.channels.surface.bindingCreatePairingRefresh', 'Check again')}
       onRefresh={requestPairingReread}
     />
   );
 
-  const newCodeTitle = props.t('plugins.channels.surface.bindingCreatePairingNewCode', 'Not this person, new code');
+  // The machine announces a sent code, a finished link and a code that ran out by itself. Only where that
+  // announcement is missing does the person have to ask.
+  const checkAgain = resource.subscription === 'unsupported' || resourceFreshnessNoticeApplies(resource) ? retryAction : null;
+  const createNewCode = (
+    <Button
+      testID="channels-binding-create-pairing-create-new"
+      title={props.t('plugins.channels.surface.bindingCreatePairingCreateNew', 'Create new code')}
+      onPress={() => props.onNewCode()}
+    />
+  );
+  const cancelActions = (primary?: React.ReactNode) => (
+    <BindingCreateStepActions
+      disabled={actionLocked}
+      cancelBusy={cancelAction.execution.status === 'pending'}
+      onCancel={() => { void cancelPairing(props.onClose); }}
+      primary={primary}
+      t={props.t}
+    />
+  );
+  const closeActions = (primary?: React.ReactNode) => (
+    <BindingCreateStepActions
+      disabled={false}
+      cancelTitle={props.t('plugins.channels.surface.bindingCreatePairingClose', 'Close')}
+      onCancel={props.onClose}
+      primary={primary}
+      t={props.t}
+    />
+  );
+  const wrongPersonTitle = props.t('plugins.channels.surface.bindingCreatePairingNewCode', 'Not this person, new code');
 
   if (resource.value === undefined) {
     return resource.pending === 'initial' ? (
       <LoadingState
-        title={props.t('plugins.channels.surface.bindingCreatePairingLoadingTitle', 'Loading pairing status')}
+        title={props.t('plugins.channels.surface.bindingCreatePairingLoadingTitle', 'Getting the code')}
         description={props.t(
           'plugins.channels.surface.bindingCreatePairingLoadingDescription',
-          'Reading the current pairing challenge from your selected machine.',
+          'Your machine is answering.',
         )}
       />
     ) : (
-      <ErrorState
-        title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
-        description={props.t(
-          'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
-          'Refresh to read the current pairing status again.',
-        )}
-        action={retryAction}
-      />
+      <Stack gap="small">
+        <ErrorState
+          title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code')}
+          description={props.t(
+            'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
+            'Create a new code to go on.',
+          )}
+          action={retryAction}
+        />
+        {closeActions(createNewCode)}
+      </Stack>
     );
   }
   if (parsedResource?.kind === 'invalid') {
     return (
       <ErrorState
-        title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
+        title={props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code')}
         description={props.t(
           'plugins.channels.surface.bindingCreatePairingInvalidDescription',
-          'The pairing status returned an unexpected value. Refresh before trying again.',
+          'Your machine sent something Happier can’t read. Check again.',
         )}
         action={retryAction}
       />
@@ -5522,18 +5637,13 @@ function BindingCreatePairingHandoff(props: Readonly<{
       <Stack gap="small">
         <Banner
           tone="warning"
-          title={props.t('plugins.channels.surface.bindingCreatePairingRestartedTitle', 'Pairing restarted')}
+          title={props.t('plugins.channels.surface.bindingCreatePairingRestartedTitle', 'This code no longer works')}
           description={props.t(
             'plugins.channels.surface.bindingCreatePairingRestartedDescription',
-            'The selected machine restarted before this pairing could be completed. Create a new pairing challenge.',
+            'Your machine restarted before anyone sent it. Create a new code.',
           )}
-          action={retryAction}
         />
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingClose', 'Close pairing')}
-          variant="secondary"
-          onPress={props.onClose}
-        />
+        {closeActions(createNewCode)}
       </Stack>
     );
   }
@@ -5542,10 +5652,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
     <Status
       tone="secondary"
       label={completedBinding?.enabled === true
-        ? props.t('plugins.channels.surface.bindingCreatePairingCompletedEnabled', 'Conversation paired and enabled.')
+        ? props.t('plugins.channels.surface.bindingCreatePairingCompletedEnabled', 'This conversation is linked and turned on.')
         : props.t(
           'plugins.channels.surface.bindingCreatePairingCompletedPaused',
-          'Conversation paired. It stays paused until you review it and turn it on.',
+          'This conversation is linked but paused. Review it, then turn it on.',
         )}
     />
   ) : (
@@ -5559,12 +5669,12 @@ function BindingCreatePairingHandoff(props: Readonly<{
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedTitle', 'The selected target is no longer available')
         : feedback === 'expired'
-          ? props.t('plugins.channels.surface.bindingCreatePairingExpiredTitle', 'Pairing expired')
+          ? props.t('plugins.channels.surface.bindingCreatePairingExpiredTitle', 'The code has run out')
           : feedback === 'restarted'
-            ? props.t('plugins.channels.surface.bindingCreatePairingRestartedTitle', 'Pairing restarted')
+            ? props.t('plugins.channels.surface.bindingCreatePairingRestartedTitle', 'This code no longer works')
             : feedback === 'confirmFailed'
               ? props.t('plugins.channels.surface.bindingCreatePairingConfirmFailedTitle', 'Couldn’t confirm this person')
-              : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
+              : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code')}
       description={feedback === 'targetResultDeliveryUnavailable'
         ? props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
@@ -5573,10 +5683,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedDescription', 'Choose a current target before trying again.')
         : feedback === 'confirmFailed'
-        ? props.t('plugins.channels.surface.bindingCreatePairingConfirmFailedDescription', 'Nothing was linked. Finalize again.')
+        ? props.t('plugins.channels.surface.bindingCreatePairingConfirmFailedDescription', 'Nothing was linked. Try again.')
         : props.t(
           'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
-          'Refresh to read the current pairing status again.',
+          'Create a new code to go on.',
         )}
       {...(feedback === 'confirmFailed' ? {} : { action: retryAction })}
     />
@@ -5584,10 +5694,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const unknownOutcome = outcomeUnknown ? (
     <Banner
       tone="warning"
-      title={props.t('plugins.channels.surface.bindingCreatePairingUnknownTitle', 'Could not confirm the pairing change')}
+      title={props.t('plugins.channels.surface.bindingCreatePairingUnknownTitle', 'Couldn’t confirm the last step')}
       description={props.t(
         'plugins.channels.surface.bindingCreatePairingUnknownDescription',
-        'Refresh the current pairing status before making another change.',
+        'It may have worked. Check again before you go on.',
       )}
       action={retryAction}
     />
@@ -5597,24 +5707,21 @@ function BindingCreatePairingHandoff(props: Readonly<{
     return (
       <Stack gap="small">
         {feedbackContent}
-        <Button
-          testID="channels-binding-create-pairing-review-enable"
-          title={completedBinding?.enabled === true
-            ? props.t('plugins.channels.surface.bindingCreatePairingReview', 'Review conversation')
-            : props.t('plugins.channels.surface.bindingCreatePairingReviewEnable', 'Review and enable')}
-          onPress={() => {
-            if (completedBinding !== undefined && props.onCompleted !== undefined) {
-              props.onCompleted(completedBinding.id);
-              return;
-            }
-            props.onClose();
-          }}
-        />
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingClose', 'Close pairing')}
-          variant="secondary"
-          onPress={props.onClose}
-        />
+        {closeActions(
+          <Button
+            testID="channels-binding-create-pairing-review-enable"
+            title={completedBinding?.enabled === true
+              ? props.t('plugins.channels.surface.bindingCreatePairingReview', 'Review conversation')
+              : props.t('plugins.channels.surface.bindingCreatePairingReviewEnable', 'Review and enable')}
+            onPress={() => {
+              if (completedBinding !== undefined && props.onCompleted !== undefined) {
+                props.onCompleted(completedBinding.id);
+                return;
+              }
+              props.onClose();
+            }}
+          />,
+        )}
       </Stack>
     );
   }
@@ -5622,8 +5729,8 @@ function BindingCreatePairingHandoff(props: Readonly<{
     return (
       <Stack gap="small">
         {unknownOutcome}
-        <Status tone="neutral" label={props.t('plugins.channels.surface.bindingCreatePairingFinalizing', 'Pairing is being completed')} />
-        {retryAction}
+        <Status tone="neutral" label={props.t('plugins.channels.surface.bindingCreatePairingFinalizing', 'Linking this conversation')} />
+        {checkAgain}
       </Stack>
     );
   }
@@ -5632,7 +5739,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       <Stack gap="small">
         {unknownOutcome}
         {feedbackContent}
-        <Status tone="attention" label={props.t('plugins.channels.surface.bindingCreatePairingProposal', 'Pairing request received')} />
+        <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingProposal', 'Someone sent the code')} />
         {/*
           The proof names who sent the code and where, nothing more. In a shared
           place that is whoever posted it first, so the owner checks the person
@@ -5643,57 +5750,79 @@ function BindingCreatePairingHandoff(props: Readonly<{
           value={proposal.proofEndpoint.audience === 'shared'
             ? props.t(
               'plugins.channels.surface.bindingCreatePairingProposalShared',
-              'This is whoever sent the code in {place}. Finalize only if it is the person you expect; otherwise cancel and start again.',
+              'This is whoever sent the code in {place}. Link it only if it is the person you expect; otherwise cancel and start again.',
               { place: pairingPlaceLabel(proposal.proofEndpoint, props.t) },
             )
             : props.t(
               'plugins.channels.surface.bindingCreatePairingProposalPrivate',
-              'This is who sent the code in a private message. Finalize only if it is the person you expect.',
+              'This is who sent the code in a private message. Link it only if it is the person you expect.',
             )}
         />
-        <Metadata
-          title={props.t('plugins.channels.surface.bindingCreatePairingProposalDetails', 'Pairing request')}
-          entries={[
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by'),
-              value: proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
-                ? `${proposal.endpointLabel} (${proposal.principalId})`
-                : proposal.principalId,
-            },
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingSentIn', 'Sent in'),
-              value: proposal.proofEndpoint.audience === 'direct'
-                ? props.t('plugins.channels.surface.bindingCreatePairingSentInPrivate', 'A private message')
-                : pairingPlaceLabel(proposal.proofEndpoint, props.t),
-            },
-          ]}
-        />
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingFinalize', 'Finalize pairing')}
-          busy={confirming || finalizeAction.execution.status === 'pending'}
-          disabled={actionLocked}
-          onPress={finalizePairing}
-        />
-        {proposal.proofEndpoint.audience === 'shared' ? null : (
-          <Button
-            title={newCodeTitle}
-            variant="secondary"
-            disabled={actionLocked}
-            onPress={() => cancelPairing(props.onNewCode)}
+        <ItemGroup accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingProposalDetails', 'Sender')}>
+          <Item
+            title={props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by')}
+            subtitle={proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
+              ? `${proposal.endpointLabel} (${proposal.principalId})`
+              : proposal.principalId}
+            {...(proposal.proofEndpoint.audience === 'shared' ? {} : {
+              accessoryWraps: true,
+              accessoryOutsidePressable: true,
+              accessory: (
+                <Button
+                  size="small"
+                  title={wrongPersonTitle}
+                  variant="secondary"
+                  disabled={actionLocked}
+                  onPress={() => cancelPairing(() => props.onNewCode(true))}
+                />
+              ),
+            })}
           />
+          <Item
+            title={props.t('plugins.channels.surface.bindingCreatePairingSentIn', 'Sent in')}
+            subtitle={proposal.proofEndpoint.audience === 'direct'
+              ? props.t('plugins.channels.surface.bindingCreatePairingSentInPrivate', 'A private message')
+              : pairingPlaceLabel(proposal.proofEndpoint, props.t)}
+          />
+          <Item title={props.target.label} subtitle={props.target.value} />
+        </ItemGroup>
+        {checkAgain}
+        {cancelActions(
+          <Button
+            title={props.t('plugins.channels.surface.bindingCreatePairingFinalize', 'Link conversation')}
+            busy={confirming || finalizeAction.execution.status === 'pending'}
+            disabled={actionLocked}
+            onPress={finalizePairing}
+          />,
         )}
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
-          variant="secondary"
-          busy={cancelAction.execution.status === 'pending'}
-          disabled={actionLocked}
-          onPress={() => cancelPairing(props.onClose)}
-        />
-        {retryAction}
       </Stack>
     );
   }
   const offer = props.webhookOffer.state;
+  const remaining = (
+    <Text
+      testID="channels-binding-create-pairing-countdown"
+      tone="secondary"
+      value={`${props.t('plugins.channels.surface.bindingCreatePairingExpiresIn', 'Expires in')} ${challengeExpiry.countdown ?? ''}`}
+    />
+  );
+  const waiting = (
+    <Status
+      tone="neutral"
+      label={props.t('plugins.channels.surface.bindingCreatePairingWaiting', 'Waiting for the code')}
+    />
+  );
+  // The bot takes the code only behind this command, so the person copies both together.
+  const command = challenge === undefined ? '' : `/pair ${challenge.manualToken}`;
+  const copyRow = (label: string, value: string, copyTitle: string, testID?: string) => (
+    <Item
+      title={label}
+      accessoryOutsidePressable
+      accessory={<Button size="small" variant="secondary" title={copyTitle} onPress={() => hostApi.writeClipboard(value)} />}
+    >
+      <Text {...(testID === undefined ? {} : { testID })} variant="code" selectable value={value} />
+    </Item>
+  );
   if (challenge !== undefined && !challengeExpiry.expired && offer.kind === 'offering') {
     return <LoadingState title={props.t('plugins.channels.surface.bindingCreatePairingOffering', 'Getting your code ready')} />;
   }
@@ -5716,13 +5845,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
             />
           )}
         />
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
-          variant="secondary"
-          busy={cancelAction.execution.status === 'pending'}
-          disabled={actionLocked}
-          onPress={() => cancelPairing(props.onClose)}
-        />
+        {cancelActions()}
       </Stack>
     );
   }
@@ -5734,7 +5857,6 @@ function BindingCreatePairingHandoff(props: Readonly<{
     // it. There is no private link or QR, because either would move the proof
     // somewhere the challenge does not accept.
     const place = pairingPlaceLabel(challenge.proofEndpoint, props.t);
-    const command = `/pair ${challenge.manualToken}`;
     return (
       <Stack gap="small" testID="channels-binding-create-pairing-shared">
         {unknownOutcome}
@@ -5750,31 +5872,16 @@ function BindingCreatePairingHandoff(props: Readonly<{
             'Post this as a new message, not as a reply. A code sent anywhere else is ignored.',
           )}
         />
-        <Text testID="channels-binding-create-pairing-command" variant="code" selectable value={command} />
-        {challengeExpiry.countdown === undefined ? null : (
-          <Text
-            testID="channels-binding-create-pairing-countdown"
-            tone="secondary"
-            value={`${props.t('plugins.channels.surface.bindingCreatePairingExpiresIn', 'Expires in')} ${challengeExpiry.countdown}`}
-          />
-        )}
-        <Action.Copy
-          title={props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command')}
-          value={command}
-        />
-        <Metadata
-          title={props.t('plugins.channels.surface.bindingCreatePairingChallengeDetails', 'Pairing challenge')}
-          entries={[
-            {
-              label: props.t('plugins.channels.surface.bindingCreateProofConnecting', 'Connecting'),
-              value: challenge.destinationLabel,
-            },
-            {
-              label: props.t('plugins.channels.surface.bindingCreateProofPlace', 'Send the code in'),
-              value: place,
-            },
-          ]}
-        />
+        {remaining}
+        <ItemGroup accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code')}>
+          {copyRow(
+            props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
+            command,
+            props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command'),
+            'channels-binding-create-pairing-command',
+          )}
+          <Item title={props.target.label} subtitle={props.target.value} />
+        </ItemGroup>
         <Banner
           tone="secondary"
           title={props.t('plugins.channels.surface.bindingCreatePairingSharedRaceTitle', 'Anyone in {place} can see this code', { place })}
@@ -5783,18 +5890,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
             'Whoever sends it first is proposed. You see who it was, and nothing is turned on until you approve them.',
           )}
         />
-        <Status
-          tone="neutral"
-          label={props.t('plugins.channels.surface.bindingCreatePairingWaiting', 'Waiting for the code')}
-        />
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
-          variant="secondary"
-          busy={cancelAction.execution.status === 'pending'}
-          disabled={actionLocked}
-          onPress={() => cancelPairing(props.onClose)}
-        />
-        {retryAction}
+        {waiting}
+        {checkAgain}
+        {cancelActions()}
       </Stack>
     );
   }
@@ -5803,7 +5901,17 @@ function BindingCreatePairingHandoff(props: Readonly<{
       <Stack gap="small">
         {unknownOutcome}
         {feedbackContent}
-        <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Complete pairing')} />
+        <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Send the code to your bot')} />
+        <Text
+          tone="secondary"
+          value={challenge.deepLinkUrl === null
+            ? props.t('plugins.channels.surface.bindingCreatePairingCodeInstruction', 'Send this code to your bot in a private message.')
+            : props.t(
+              'plugins.channels.surface.bindingCreatePairingLinkInstruction',
+              'Open the link and start the chat there. Or send the code to your bot yourself, in a private message.',
+            )}
+        />
+        {remaining}
         {offer.kind !== 'chat' ? null : (
           <Banner
             testID="channels-binding-create-pairing-chat-known"
@@ -5822,74 +5930,47 @@ function BindingCreatePairingHandoff(props: Readonly<{
               action: (
                 <Button
                   variant="secondary"
-                  title={newCodeTitle}
+                  title={wrongPersonTitle}
                   disabled={actionLocked}
-                  onPress={() => cancelPairing(props.onNewCode)}
+                  onPress={() => cancelPairing(() => props.onNewCode(true))}
                 />
               ),
             })}
           />
         )}
-        {challengeExpiry.countdown === undefined ? null : (
-          <Text
-            testID="channels-binding-create-pairing-countdown"
-            tone="secondary"
-            value={`${props.t('plugins.channels.surface.bindingCreatePairingExpiresIn', 'Expires in')} ${challengeExpiry.countdown}`}
-          />
-        )}
         {/*
           The QR encodes the exact Action-issued deep link. It is never the only
-          representation: the token and link below stay copyable, so a host
-          without the QR renderer loses no pairing capability.
+          representation: the code and link below stay copyable, so a host
+          without the QR renderer loses no way to send the code.
         */}
         {challenge.deepLinkUrl === null ? null : (
-          <QRCode
-            testID="channels-binding-create-pairing-qr"
-            data={challenge.deepLinkUrl}
-            size={180}
+          <Stack gap="medium" align="flex-start">
+            <QRCode testID="channels-binding-create-pairing-qr" data={challenge.deepLinkUrl} size={180} />
+            <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
+          </Stack>
+        )}
+        <ItemGroup accessibilityLabel={props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code')}>
+          {copyRow(
+            props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
+            command,
+            props.t('plugins.channels.surface.bindingCreatePairingCopyToken', 'Copy code'),
+          )}
+          {challenge.deepLinkUrl === null ? null : copyRow(
+            props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link'),
+            challenge.deepLinkUrl,
+            props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
+          )}
+          <Item title={props.target.label} subtitle={props.target.value} />
+        </ItemGroup>
+        {waiting}
+        {checkAgain}
+        {cancelActions(challenge.deepLinkUrl === null ? undefined : (
+          <Action.OpenExternal
+            variant="primary"
+            title={props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open link')}
+            url={challenge.deepLinkUrl}
           />
-        )}
-        <Metadata
-          title={props.t('plugins.channels.surface.bindingCreatePairingChallengeDetails', 'Pairing challenge')}
-          entries={[
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingDestination', 'Destination'),
-              value: challenge.destinationLabel,
-            },
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingToken', 'Pairing token'),
-              value: challenge.manualToken,
-            },
-            ...(challenge.deepLinkUrl === null ? [] : [{
-              label: props.t('plugins.channels.surface.bindingCreatePairingLink', 'Pairing link'),
-              value: challenge.deepLinkUrl,
-            }]),
-          ]}
-        />
-        <Action.Copy
-          title={props.t('plugins.channels.surface.bindingCreatePairingCopyToken', 'Copy pairing token')}
-          value={challenge.manualToken}
-        />
-        {challenge.deepLinkUrl === null ? null : (
-          <>
-            <Action.Copy
-              title={props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy pairing link')}
-              value={challenge.deepLinkUrl}
-            />
-            <Action.OpenExternal
-              title={props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open pairing link')}
-              url={challenge.deepLinkUrl}
-            />
-          </>
-        )}
-        <Button
-          title={props.t('plugins.channels.surface.bindingCreatePairingCancel', 'Cancel pairing')}
-          variant="secondary"
-          busy={cancelAction.execution.status === 'pending'}
-          disabled={actionLocked}
-          onPress={() => cancelPairing(props.onClose)}
-        />
-        {retryAction}
+        ))}
       </Stack>
     );
   }
@@ -5906,24 +5987,20 @@ function BindingCreatePairingHandoff(props: Readonly<{
         testID="channels-binding-create-pairing-expired"
         tone="warning"
         title={expired
-          ? props.t('plugins.channels.surface.bindingCreatePairingExpiredTitle', 'Pairing expired')
-          : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable')}
+          ? props.t('plugins.channels.surface.bindingCreatePairingExpiredTitle', 'The code has run out')
+          : props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code')}
         description={expired
           ? props.t(
             'plugins.channels.surface.bindingCreatePairingExpiredDescription',
-            'This pairing challenge expired before a request was received. Create a new challenge to try again.',
+            'Nobody sent it in time, so nothing was linked.',
           )
           : props.t(
             'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
-            'Refresh to read the current pairing status again.',
+            'Create a new code to go on.',
           )}
-        action={retryAction}
+        {...(expired ? {} : { action: retryAction })}
       />
-      <Button
-        title={props.t('plugins.channels.surface.bindingCreatePairingClose', 'Close pairing')}
-        variant="secondary"
-        onPress={props.onClose}
-      />
+      {closeActions(createNewCode)}
     </Stack>
   );
 }
@@ -5954,6 +6031,8 @@ function BindingCreateJourney(props: Readonly<{
   connectionSetup?: React.ReactElement;
   /** Opens a bot's own repair (its settings row), where the mounting page keeps it. */
   onManageConnection?: (connectionId: string) => void;
+  /** Tells the page whether a link step is open, so it doesn't say beside it that nothing is linked. */
+  onOpenChange?: (open: boolean) => void;
   t: Translate;
 }>): React.ReactElement {
   const hostApi = usePluginHostApi();
@@ -6165,6 +6244,11 @@ function BindingCreateJourney(props: Readonly<{
     restoreOpenerFocusRef.current = false;
     openerFocusTarget.focus();
   }, [openerFocusTarget, stage]);
+
+  const { onOpenChange } = props;
+  React.useEffect(() => {
+    onOpenChange?.(stage !== 'closed');
+  }, [onOpenChange, stage]);
 
   const resetJourney = React.useCallback(() => {
     setStage('closed');
@@ -6726,15 +6810,15 @@ function BindingCreateJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingCreateNotReadyDescription', 'Wait for the provider to become ready, then search again.'),
       ],
       sessionUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateSessionUnavailableTitle', 'Sessions are unavailable'),
+        props.t('plugins.channels.surface.bindingCreateSessionUnavailableTitle', 'This session isn’t available'),
         props.t('plugins.channels.surface.bindingCreateSessionUnavailableDescription', 'Refresh and try choosing a Session again.'),
       ],
       automationUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableTitle', 'Workflows are unavailable'),
+        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableTitle', 'This workflow isn’t available'),
         props.t('plugins.channels.surface.bindingCreateAutomationUnavailableDescription', 'Refresh and try choosing a Workflow again.'),
       ],
       newSessionUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateNewSessionUnavailable', 'A new Session could not be configured'),
+        props.t('plugins.channels.surface.bindingCreateNewSessionUnavailable', 'A new session can’t be created here.'),
         props.t('plugins.channels.surface.bindingCreateNewSessionUnavailableDescription', 'The conversation keeps using the Session you chose.'),
       ],
       targetNotVerified: [
@@ -6756,24 +6840,24 @@ function BindingCreateJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingCreateFailedDescription', 'Nothing was linked. Try again, or go back and change your choices.'),
       ],
       pairingUnavailable: [
-        props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable'),
+        props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Couldn’t check the code'),
         props.t(
           'plugins.channels.surface.bindingCreatePairingUnavailableDescription',
-          'No current pairing challenge was found. Create a new challenge to try again.',
+          'Create a new code to go on.',
         ),
       ],
       pairingRouterBootstrapInvalid: [
-        props.t('plugins.channels.surface.bindingCreatePairingRouterGroupTitle', 'Pairing needs one empty sender group'),
+        props.t('plugins.channels.surface.bindingCreatePairingRouterGroupTitle', 'The code needs one empty sender group'),
         props.t(
           'plugins.channels.surface.bindingCreatePairingRouterGroupDescription',
-          'Go back to Policies and keep a single sender group. The person who pairs joins it; you can add groups after the router is set up.',
+          'Go back and keep a single sender group. The person who sends the code joins it; you can add groups after the router is set up.',
         ),
       ],
       pairingProofMismatch: [
         props.t('plugins.channels.surface.bindingCreatePairingProofMismatchTitle', 'The code can’t be accepted there'),
         props.t(
           'plugins.channels.surface.bindingCreatePairingProofMismatchDescription',
-          'Choose the conversation you are connecting, or one of its own topics, then create the challenge again.',
+          'Choose the conversation you are connecting, or one of its own topics, then create the code again.',
         ),
       ],
       pairingProofUnavailable: [
@@ -6946,61 +7030,40 @@ function BindingCreateJourney(props: Readonly<{
                 </ItemGroup>
               )}
               {currentConnection?.privateChatPairing === 'required' ? null : (
-                <Row gap="small" align="flex-end">
-                  <Stack grow>
-                    <Form.TextField
-                      testID="channels-binding-create-endpoint-query"
-                      label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name or address')}
-                      value={endpointQuery}
-                      onChange={setEndpointQuery}
-                      onSubmitEditing={() => { if (endpointQuery.trim() !== '') void searchEndpoints(); }}
-                      disabled={actionLocked}
-                    />
-                  </Stack>
-                  <Button
-                    title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
-                    variant="secondary"
-                    busy={resolveAction.execution.status === 'pending'}
-                    disabled={actionLocked || endpointQuery.trim() === ''}
-                    onPress={searchEndpoints}
-                  />
-                </Row>
-              )}
-              {currentConnection?.privateChatPairing === 'required' ? null : (
-                <Text tone="secondary" value={resolverQueryHint('endpoint', props.t)} />
+                <ResolverQueryField
+                  kind="endpoint"
+                  testID="channels-binding-create-endpoint-query"
+                  query={endpointQuery}
+                  onChange={setEndpointQuery}
+                  onSearch={searchEndpoints}
+                  busy={resolveAction.execution.status === 'pending'}
+                  disabled={actionLocked}
+                  t={props.t}
+                />
               )}
               {feedbackContent}
-              {endpointCandidates.length > 0 ? (
-                <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
-                  {endpointCandidates.map((candidate) => (
-                    <List.Item
-                      key={`${candidate.kind}:${candidate.id}`}
-                      title={candidate.label ?? props.t('plugins.channels.surface.bindingCreateEndpointFallback', 'Conversation')}
-                      subtitle={candidate.parentLabel}
-                      disabled={actionLocked}
-                      onPress={() => {
-                        setEndpointSelection(bindingCreateEndpointSelection(endpointQuery, candidate));
-                        setEndpointLabel(candidate.label ?? props.t('plugins.channels.surface.bindingCreateEndpointFallback', 'Conversation'));
-                        setPrincipalQuery('');
-                        setPrincipalCandidates([]);
-                        setPrincipalSelection(undefined);
-                        setPrincipalLabels({});
-                        setPairingRequired(false);
-                        setProofThread(undefined);
-                        setProofLocationKind('destination');
-                        setProofThreadCandidates(undefined);
-    setProofLocationKind('destination');
-    setProofThreadQuery('');
-    setProofThreadCandidates(undefined);
-                        resetAutomationPages();
-                        setInputModeOverride(undefined);
-                        setFeedback(undefined);
-                        setStage('principal');
-                      }}
-                    />
-                  ))}
-                </List>
-              ) : null}
+              <ResolverEndpointChoices
+                candidates={endpointCandidates}
+                disabled={actionLocked}
+                onChoose={(candidate) => {
+                  setEndpointSelection(bindingCreateEndpointSelection(endpointQuery, candidate));
+                  setEndpointLabel(candidate.label ?? props.t('plugins.channels.surface.bindingCreateEndpointFallback', 'Conversation'));
+                  setPrincipalQuery('');
+                  setPrincipalCandidates([]);
+                  setPrincipalSelection(undefined);
+                  setPrincipalLabels({});
+                  setPairingRequired(false);
+                  setProofThread(undefined);
+                  setProofLocationKind('destination');
+                  setProofThreadQuery('');
+                  setProofThreadCandidates(undefined);
+                  resetAutomationPages();
+                  setInputModeOverride(undefined);
+                  setFeedback(undefined);
+                  setStage('principal');
+                }}
+                t={props.t}
+              />
               <BindingCreateStepActions
                 disabled={actionLocked}
                 onCancel={cancelJourney}
@@ -7015,26 +7078,16 @@ function BindingCreateJourney(props: Readonly<{
                 value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose who may write')}
                 focusTarget={stageFocusTarget}
               />
-              <Row gap="small" align="flex-end">
-                <Stack grow>
-                  <Form.TextField
-                    testID="channels-binding-create-principal-query"
-                    label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
-                    value={principalQuery}
-                    onChange={setPrincipalQuery}
-                    onSubmitEditing={() => { if (principalQuery.trim() !== '') void searchPrincipals(); }}
-                    disabled={actionLocked}
-                  />
-                </Stack>
-                <Button
-                  title={props.t('plugins.channels.surface.bindingCreatePrincipalSearch', 'Search people')}
-                  variant="secondary"
-                  busy={resolveAction.execution.status === 'pending'}
-                  disabled={actionLocked || principalQuery.trim() === ''}
-                  onPress={searchPrincipals}
-                />
-              </Row>
-              <Text tone="secondary" value={resolverQueryHint('principal', props.t)} />
+              <ResolverQueryField
+                kind="principal"
+                testID="channels-binding-create-principal-query"
+                query={principalQuery}
+                onChange={setPrincipalQuery}
+                onSearch={searchPrincipals}
+                busy={resolveAction.execution.status === 'pending'}
+                disabled={actionLocked}
+                t={props.t}
+              />
               {feedbackContent}
               <BindingPrincipalChoices
                 testID="channels-binding-create-principal-candidates"
@@ -7076,16 +7129,16 @@ function BindingCreateJourney(props: Readonly<{
             <Stack gap="small">
               <Heading
                 level={2}
-                value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')}
+                value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose where messages go')}
                 focusTarget={stageFocusTarget}
               />
               {pairingRequired && !privateChatPairing ? (
                 <Banner
                   tone="secondary"
-                  title={props.t('plugins.channels.surface.bindingCreatePairingTitle', 'Pairing is required')}
+                  title={props.t('plugins.channels.surface.bindingCreatePairingTitle', 'This app needs a code')}
                   description={props.t(
                     'plugins.channels.surface.bindingCreatePairingDescription',
-                    'With this provider, people pair first. Then you can choose them here.',
+                    'People can’t be searched here. The person who should write sends your bot a code instead.',
                   )}
                 />
               ) : null}
@@ -7333,9 +7386,10 @@ function BindingCreateJourney(props: Readonly<{
               key={pairingContext.challengeId}
               pairing={pairingContext}
               webhookOffer={webhookOffer}
-              onNewCode={() => {
+              target={{ label: bindingTargetKindLabel(target.kind, props.t), value: target.label }}
+              onNewCode={(replacePairedSender) => {
                 setPairingContext(undefined);
-                void createPairing(true);
+                void createPairing(replacePairedSender);
               }}
               signal={props.signal}
               onBindingsRefresh={props.onRefresh}
@@ -7372,7 +7426,7 @@ function BindingCreateJourney(props: Readonly<{
                   title={props.t('plugins.channels.surface.bindingCreateProofTitle', 'Where to send the code')}
                   description={props.t(
                     'plugins.channels.surface.bindingCreateProofChoiceDescription',
-                    'Connecting {destination}. The pairing code proves who you are; you check who sent it before anything is turned on.',
+                    'Connecting {destination}. The code proves who you are; you check who sent it before anything is turned on.',
                     { destination: endpointLabel ?? props.t('plugins.channels.surface.bindingCreateEndpointFallback', 'Conversation') },
                   )}
                   accessibilityRole="radiogroup"
@@ -7504,11 +7558,11 @@ function BindingCreateJourney(props: Readonly<{
                 t={props.t}
               />
               <Stack gap="medium" testID="channels-binding-create-summary">
-                <Metadata
+                <ReviewFacts
                   title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}
-                  entries={[
+                  facts={[
                     {
-                      label: props.t('plugins.channels.surface.provider', 'Provider'),
+                      label: props.t('plugins.channels.surface.provider', 'App'),
                       value: providerDisplayName,
                     },
                     ...(currentConnection === undefined ? [] : [{
@@ -7520,20 +7574,20 @@ function BindingCreateJourney(props: Readonly<{
                       value: endpointLabel ?? props.t('plugins.channels.surface.bindingCreateEndpointFallback', 'Conversation'),
                     },
                     {
-                      label: props.t('plugins.channels.surface.bindingCreateAllowedSender', 'Allowed sender'),
+                      label: props.t('plugins.channels.surface.bindingCreateAllowedSender', 'Who may write'),
                       value: pairingRequired
-                        ? props.t('plugins.channels.surface.bindingCreatePairingRequiredSummary', 'Pairing challenge required')
+                        ? props.t('plugins.channels.surface.bindingCreatePairingRequiredSummary', 'The person who sends the code')
                         : selectedPrincipalSummary,
                     },
                     {
-                      label: props.t('plugins.channels.surface.bindingCreateTarget', 'Target'),
+                      label: bindingTargetKindLabel(target.kind, props.t),
                       value: target.label,
                     },
                   ]}
                 />
-                <Metadata
+                <ReviewFacts
                   title={props.t('plugins.channels.surface.bindingCreatePolicySummary', 'How this conversation works')}
-                  entries={[
+                  facts={[
                     {
                       label: props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
                       value: bindingInputModeLabel(inputMode, props.t),
@@ -7639,7 +7693,7 @@ function BindingCreateJourney(props: Readonly<{
                   <Button
                     testID="channels-binding-create-submit"
                     title={pairingRequired
-                      ? props.t('plugins.channels.surface.bindingCreatePairingConfirm', 'Create pairing challenge')
+                      ? props.t('plugins.channels.surface.bindingCreatePairingConfirm', 'Create code')
                       : props.t('plugins.channels.surface.bindingCreateConfirm', 'Link conversation')}
                     busy={createAction.execution.status === 'pending' || pairingAction.execution.status === 'pending'}
                     disabled={actionLocked || feedback === 'created' || (pairingRequired && proofLocationIncomplete)}
@@ -8694,12 +8748,12 @@ function BindingEditJourney(props: Readonly<{
               detail={draft.endpointLabel}
             />
             <Item
-              title={props.t('plugins.channels.surface.bindingEditAllowedSenders', 'Allowed senders')}
+              title={props.t('plugins.channels.surface.bindingEditAllowedSenders', 'Who may write')}
               subtitle={formatNameList(draft.allowedPrincipalIds, { locale, type: 'conjunction' })}
             />
             {draft.target.kind === 'threadRouter' ? null : (
               <Item
-                title={props.t('plugins.channels.surface.bindingCreateTarget', 'Target')}
+                title={bindingTargetKindLabel(draft.target.kind, props.t)}
                 subtitle={targetLabel}
                 accessoryOutsidePressable
                 accessory={(
@@ -8795,42 +8849,30 @@ function BindingEditJourney(props: Readonly<{
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateEndpoint', 'Choose a conversation')} focusTarget={stageFocusTarget} />
           <Text tone="secondary" value={props.t('plugins.channels.surface.bindingEditEndpointReselection', 'Search the current provider before changing this conversation.')} />
-          <Form.TextField
-            label={props.t('plugins.channels.surface.bindingCreateEndpointQuery', 'Name or address')}
-            value={endpointQuery}
-            disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
+          <ResolverQueryField
+            kind="endpoint"
+            query={endpointQuery}
             onChange={setEndpointQuery}
-            onSubmitEditing={() => { if (endpointQuery.trim() !== '') void searchEndpoints(); }}
-          />
-          <Text tone="secondary" value={resolverQueryHint('endpoint', props.t)} />
-          <Button
-            title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
+            onSearch={searchEndpoints}
             busy={resolveAction.execution.status === 'pending'}
-            disabled={actionLocked || !providerControlsAvailable || finalizingDelete || endpointQuery.trim() === ''}
-            onPress={() => { void searchEndpoints(); }}
+            disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
+            t={props.t}
           />
-          {endpointCandidates.length === 0 ? null : (
-            <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Conversations found')}>
-              {endpointCandidates.map((candidate) => (
-                <List.Item
-                  key={`${candidate.kind}:${candidate.id}`}
-                  title={candidate.label ?? candidate.id}
-                  subtitle={candidate.parentLabel}
-                  disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
-                  onPress={() => {
-                    setEndpointSelection(bindingCreateEndpointSelection(endpointQuery, candidate));
-                    setEndpointLabel(candidate.label ?? candidate.id);
-                    setPrincipalQuery('');
-                    setPrincipalCandidates([]);
-                    setSelectedPrincipals([]);
-                    setAudienceResolution('endpoint');
-                    setFeedback(undefined);
-                    setStage('principal');
-                  }}
-                />
-              ))}
-            </List>
-          )}
+          <ResolverEndpointChoices
+            candidates={endpointCandidates}
+            disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
+            onChoose={(candidate) => {
+              setEndpointSelection(bindingCreateEndpointSelection(endpointQuery, candidate));
+              setEndpointLabel(candidate.label ?? candidate.id);
+              setPrincipalQuery('');
+              setPrincipalCandidates([]);
+              setSelectedPrincipals([]);
+              setAudienceResolution('endpoint');
+              setFeedback(undefined);
+              setStage('principal');
+            }}
+            t={props.t}
+          />
           <Stack gap="small">
             <Button title={props.t('plugins.channels.surface.bindingCreateBack', 'Back')} variant="plain" disabled={actionLocked} onPress={() => setStage('policies')} />
             <Button title={props.t('plugins.channels.surface.cancel', 'Cancel')} variant="plain" disabled={actionLocked && !outcomeUnknown} onPress={() => props.onClose(true)} />
@@ -8840,19 +8882,14 @@ function BindingEditJourney(props: Readonly<{
       {stage === 'principal' ? (
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose who may write')} focusTarget={stageFocusTarget} />
-          <Form.TextField
-            label={props.t('plugins.channels.surface.bindingCreatePrincipalQuery', 'Person')}
-            value={principalQuery}
-            disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
+          <ResolverQueryField
+            kind="principal"
+            query={principalQuery}
             onChange={setPrincipalQuery}
-            onSubmitEditing={() => { if (principalQuery.trim() !== '') void searchPrincipals(); }}
-          />
-          <Text tone="secondary" value={resolverQueryHint('principal', props.t)} />
-          <Button
-            title={props.t('plugins.channels.surface.bindingCreatePrincipalSearch', 'Search people')}
+            onSearch={searchPrincipals}
             busy={resolveAction.execution.status === 'pending'}
-            disabled={actionLocked || !providerControlsAvailable || finalizingDelete || principalQuery.trim() === ''}
-            onPress={() => { void searchPrincipals(); }}
+            disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
+            t={props.t}
           />
           <BindingPrincipalChoices
             testID="channels-binding-edit-principal-candidates"
@@ -8879,7 +8916,7 @@ function BindingEditJourney(props: Readonly<{
       ) : null}
       {stage === 'target' && draft !== undefined ? (
         <Stack gap="small">
-          <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')} focusTarget={stageFocusTarget} />
+          <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose where messages go')} focusTarget={stageFocusTarget} />
           <Text tone="secondary" value={targetLabel} />
           <BindingTargetCandidateList
             sessionCandidates={sessionCandidates}
@@ -9933,19 +9970,19 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
           'You can save these settings now. The other actions work again when the connection’s computer can be reached.',
         )}
       />
-      <Metadata
+      <ReviewFacts
         title={props.t('plugins.channels.surface.bindingEditCurrentAudience', 'Current conversation and senders')}
-        entries={[
+        facts={[
           {
             label: props.t('plugins.channels.surface.bindingCreateConversation', 'Conversation'),
             value: draft.endpointLabel,
           },
           {
-            label: props.t('plugins.channels.surface.bindingCreateAllowedSender', 'Allowed senders'),
+            label: props.t('plugins.channels.surface.bindingCreateAllowedSender', 'Who may write'),
             value: draft.allowedPrincipalIds.join(', '),
           },
           {
-            label: props.t('plugins.channels.surface.bindingCreateTarget', 'Target'),
+            label: bindingTargetKindLabel(draft.target.kind, props.t),
             value: targetLabel,
           },
         ]}
@@ -10480,7 +10517,7 @@ function ConnectionListRow(props: Readonly<{
       accessibilityLabel={[
         `${label}.`,
         ...(props.twinIdentity === undefined ? [] : [`${props.twinIdentity}.`]),
-        `${props.t('plugins.channels.surface.provider', 'Provider')}: ${provider}.`,
+        `${props.t('plugins.channels.surface.provider', 'App')}: ${provider}.`,
         // Policy and runtime placement reach a screen reader as the two
         // separate facts the sighted detail line states.
         `${connectionPolicyLabel(props.connection, props.t)}.`,
@@ -14848,6 +14885,7 @@ function DaemonChannelsSurface(props: Readonly<{
     || channels.connectionsResource.error !== undefined;
   const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
   const refresh = channels.refreshConnections;
+  const [linking, setLinking] = React.useState(false);
   const [expandedConnectionId, setExpandedConnectionId] = props.expandedConnection;
   const [pendingBindingConnection, setPendingBindingConnection] = React.useState<
     Readonly<{ connectionId: string; rejoined: boolean }> | undefined
@@ -14924,6 +14962,7 @@ function DaemonChannelsSurface(props: Readonly<{
                 presentations={channels.presentations}
                 connections={channels.connections}
                 sectionState={channels.bindingsSectionState}
+                linking={linking}
                 onOpen={openConversation}
                 t={t}
               >
@@ -14940,6 +14979,7 @@ function DaemonChannelsSurface(props: Readonly<{
                     onOpenConsumed={onBindingCreateOpened}
                     openerShownAbove={pendingBindingConnection !== undefined}
                     onManageConnection={setExpandedConnectionId}
+                    onOpenChange={setLinking}
                     t={t}
                   />
                 ) : null}

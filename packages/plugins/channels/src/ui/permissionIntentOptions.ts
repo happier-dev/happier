@@ -13,7 +13,7 @@ type Translate = (key: string, fallback: string) => string;
  * never presented. The values stay the canonical Protocol intents.
  */
 const PERMISSION_INTENT_PRESENTATIONS = [
-  { value: 'default', key: 'plugins.channels.surface.bindingCreatePermissionDefault', fallback: 'Default' },
+  { value: 'default', key: 'plugins.channels.surface.bindingCreatePermissionDefault', fallback: 'Asks for permission when needed' },
   { value: 'read-only', key: 'plugins.channels.surface.bindingCreatePermissionReadOnly', fallback: 'Read only' },
   { value: 'safe-yolo', key: 'plugins.channels.surface.bindingCreatePermissionSafeYolo', fallback: 'Auto-accept safe edits' },
   { value: 'yolo', key: 'plugins.channels.surface.bindingCreatePermissionYolo', fallback: 'Skip approval prompts' },
