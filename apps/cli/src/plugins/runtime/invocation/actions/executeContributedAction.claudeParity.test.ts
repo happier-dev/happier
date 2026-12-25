@@ -137,15 +137,15 @@ describe('Claude native team Action surface parity', () => {
             expect(admissions).toEqual(expect.arrayContaining([
                 expect.objectContaining({ sessionId, targetMachineId: machineId }),
             ]));
-            // An advertised host surface must not open a plugin-to-plugin path.
+            // Another plugin may start the team too: the manifest declares its plugin surface.
             expect(await executeContributedAction({ runtimeRegistry: runtime.registry,
-                actionId: `${pluginId}/subagent-team-launch`, input: { teamId: 'forbidden' },
+                actionId: `${pluginId}/subagent-team-launch`, input: { teamId: 'from-plugin' },
                 context: { surface: 'cli', invocationSurface: 'plugin', defaultSessionId: sessionId },
-            })).toMatchObject({ matched: true, result: { ok: false, errorCode: 'plugin_action_unavailable', actionHandlerInvocation: 'notStarted' } });
+            })).toMatchObject({ matched: true, result: { ok: true } });
             expect(await executor.execute('action.invoke', {
                 action: { pluginId, localId: 'subagent-team-launch' }, input: { teamId: 'unbound' },
             }, { surface })).toMatchObject({ ok: false, errorCode: 'plugin_action_session_required' });
-            expect(admissions).toHaveLength(2);
+            expect(admissions).toHaveLength(3);
         } finally {
             await fixture?.dispose();
             restoreHttp();

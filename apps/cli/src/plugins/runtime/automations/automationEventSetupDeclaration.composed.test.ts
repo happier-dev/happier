@@ -12,8 +12,9 @@ afterEach(() => vi.restoreAllMocks());
 it.each(['admitted', 'refused'] as const)('joins the source declaration claim before Event setup: %s', async outcome => {
     // Credential persistence and authenticated HTTP are the external boundaries.
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
-    const credentials = { token: 'event-setup-account', encryption: null } satisfies StoredCredentials;
-    const home = 'https://event-setup.example.test';
+    // An admitted declaration stays known to the process, so each case has its own Account and Home.
+    const credentials = { token: `event-setup-account-${outcome}`, encryption: null } satisfies StoredCredentials;
+    const home = `https://event-setup-${outcome}.example.test`;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         expect(new URL(url).origin).toBe(home);
         const response = absentAccountPluginAvailabilityHttpResponse(url, body);
@@ -32,7 +33,7 @@ it.each(['admitted', 'refused'] as const)('joins the source declaration claim be
         accountStorageDependencies: {
             readCredentials: async () => credentials,
             isCurrentAccount: () => true,
-            resolveAccountScopeKey: () => 'event-setup-account-scope',
+            resolveAccountScopeKey: () => `event-setup-account-scope-${outcome}`,
             resolveBaseUrl: () => home,
             http: {
                 get: async () => { throw new Error('Event setup does not read Account storage'); },
@@ -45,7 +46,7 @@ it.each(['admitted', 'refused'] as const)('joins the source declaration claim be
                     claimStarted();
                     await claimResponse;
                     return outcome === 'admitted' ? { status: 200, data: {} }
-                        : { status: 409, data: { error: 'plugin_intent_release_selected' } };
+                        : { status: 409, data: { error: 'plugin_collection_contract_conflict' } };
                 },
             },
         },
@@ -85,8 +86,8 @@ it.each(['admitted', 'refused'] as const)('joins the source declaration claim be
             expect(await invoke()).toMatchObject({ status: 'executed', value: { v: 1 } });
         } else {
             await expect(publication).rejects.toBeInstanceOf(AggregateError);
-            expect(await setup).toMatchObject({ code: 'plugin_intent_release_selected', actionHandlerInvocation: 'notStarted' });
-            expect(await invoke()).toMatchObject({ code: 'plugin_intent_release_selected', actionHandlerInvocation: 'notStarted' });
+            expect(await setup).toMatchObject({ code: 'plugin_collection_contract_conflict', actionHandlerInvocation: 'notStarted' });
+            expect(await invoke()).toMatchObject({ code: 'plugin_collection_contract_conflict', actionHandlerInvocation: 'notStarted' });
         }
         expect(bodyClaims).toBe(1);
     } finally {

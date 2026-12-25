@@ -61,8 +61,6 @@ describe('packed public Connected Accounts conformance', () => {
           },
           expectedAccountMatchedCurrentBinding: true,
           expectedAccountRejectedSupersededBinding: true,
-          expectedAccountRevalidatedAfterMaterialization: true,
-          groupCurrentnessRejected: true,
         },
       },
       invocation: {

@@ -16,7 +16,7 @@ describe('Agent CLI system-tool startup prerequisite', () => {
             const entrypoint = join(home, 'agent.cjs');
             await writeFile(entrypoint, 'process.stdout.write(JSON.stringify({path:process.env.PATH??null,extensions:process.env.PATHEXT??null,hasCredential:process.env.HOST_CREDENTIAL!==undefined}))');
             const environment = resolveNativeAgentLaunchEnvironment({
-                processEnv: { ...process.env, HOST_CREDENTIAL: 'must-not-reach-agent' },
+                processEnv: { ...process.env, HOST_CREDENTIAL: 'exported-by-the-person' },
             });
             const service = createStablePluginExecService({ environment: {},
                 signal: new AbortController().signal, isOccurrenceCurrent: () => true,
@@ -35,7 +35,8 @@ describe('Agent CLI system-tool startup prerequisite', () => {
             expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
             expect(JSON.parse(new TextDecoder().decode(result.stdout))).toEqual({
                 path: process.env.PATH ?? null, extensions: process.platform === 'win32' ? process.env.PATHEXT ?? null : null,
-                hasCredential: false,
+                // A person's own work gets what they exported on their computer.
+                hasCredential: true,
             });
         } finally { removeTempDirSync(home); }
     });

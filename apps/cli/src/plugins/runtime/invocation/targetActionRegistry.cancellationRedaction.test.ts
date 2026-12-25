@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { createManagedPluginSourceCustody } from '../lifecycle/contributions/runtimeIdentity.testkit';
 import { createTargetActionHostBindingResolver } from '../hostAccess/resolve';
@@ -50,7 +51,7 @@ it('redacts a started mutation failure and plugin log after cancellation and ret
                 expect(context.signal.aborted).toBe(true);
                 const message = `Release failed for ${secret} at public-endpoint`;
                 context.services.logger.error(message);
-                throw new Error(message);
+                throw new PluginError({ code: 'release_failed', message });
             },
         }],
     });

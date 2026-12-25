@@ -112,8 +112,10 @@ describe('daemonContributionRegistryProjection cache cost contract', () => {
         // Immutable per-runtimeRegistry brand assets must not be re-scanned on subsequent describes.
         expect(getPluginBrandAsset.mock.calls.length).toBe(brandReadsAfterFirst);
 
-        // A real activation status transition MUST invalidate the cache and rebuild.
+        // A first healthy start changes nothing the App reads; a plugin that fails does.
         currentFacts = [createActivationFact({ status: 'active', occurredAtMs: 10_000 })];
+        expect(await describe()).toBe(first);
+        currentFacts = [createActivationFact({ status: 'unavailable', occurredAtMs: 11_000 })];
         const third = await describe();
         expect(third).not.toBe(first);
         expect(installedPackageReads).toBe(2);

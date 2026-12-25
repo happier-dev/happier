@@ -114,6 +114,8 @@ it('admits only the agent Session requester’s DataForSEO Account through the A
         try {
             const invocation = (credentialRef: typeof account) => ({
                 pluginId, localId, surface: 'agent' as const, sessionId: 'requester-session', approvalContext: { runtimeAccountId: 'requester' },
+                // A paid lookup asks the person first; here they agree.
+                requestCurrentIntent: async (review: { fingerprint: string }) => ({ status: 'approved' as const, fingerprint: review.fingerprint }),
                 input: { credentialRef, keywords: ['research'], locationCode: 2840, languageCode: 'en' },
             });
             const denied = await target.invoke(invocation(foreign));

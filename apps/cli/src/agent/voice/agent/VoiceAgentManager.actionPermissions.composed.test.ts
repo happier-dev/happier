@@ -5,6 +5,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { createNativeVoiceActionHarness } from '../../../../../ui/sources/dev/testkit/harness/nativeVoiceActionHarness';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createRootLayoutFeaturesResponse } from '../../../../../ui/sources/dev/testkit/fixtures/featureFixtures';
+import { loadSyncSingletonForTests } from '../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { installVitestRnShim } from '../../../../../ui/sources/dev/vitestRnShim';
 import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
@@ -40,6 +41,8 @@ const browserStorage = installLocalStorageMock();
 afterAll(() => browserStorage.restore());
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+// Settings Actions first send changes that still wait in the App's own sync.
+await loadSyncSingletonForTests();
 const { createVoiceToolHandlers } = await import('../../../../../ui/sources/voice/tools/handlers');
 const { settingsDefaults } = await import('../../../../../ui/sources/sync/domains/settings/settings');
 const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('../../../../../ui/sources/voice/session/voiceSessionStore');

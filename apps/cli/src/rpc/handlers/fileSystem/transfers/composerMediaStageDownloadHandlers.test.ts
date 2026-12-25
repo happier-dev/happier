@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
-import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
+import { registerOwnerFilesystemRpcHandlers } from '@/rpc/handlers/fileSystem.testkit';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -35,7 +35,7 @@ function createRpcHandlerManager(): Readonly<{
 
 describe('Composer media stage download handler', () => {
   const temporaryDirectories: string[] = [];
-  const registrations: Array<ReturnType<typeof registerFileSystemHandlers>> = [];
+  const registrations: Array<ReturnType<typeof registerOwnerFilesystemRpcHandlers>> = [];
 
   afterEach(async () => {
     await Promise.all(registrations.splice(0).map(async (registration) => await registration.dispose()));
@@ -67,7 +67,7 @@ describe('Composer media stage download handler', () => {
     if (!finalized.success) throw new Error(finalized.error);
 
     const manager = createRpcHandlerManager();
-    registrations.push(registerFileSystemHandlers(manager as unknown as RpcHandlerManager, rootDirectory, {
+    registrations.push(registerOwnerFilesystemRpcHandlers(manager as unknown as RpcHandlerManager, rootDirectory, {
       composerMediaStage: { executionTarget, store },
     }));
     const capability = manager.handlers.get(RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1);

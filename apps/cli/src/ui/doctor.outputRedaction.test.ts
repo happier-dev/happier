@@ -76,6 +76,11 @@ vi.mock('@/persistence', () => ({
   }),
 }));
 
+vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/machineIdentity/machineRegistrationStore')>(),
+  readActiveMachineId: async () => 'machine-doctor',
+}));
+
 vi.mock('@/daemon/controlClient', () => ({
   inspectDaemonRunningStateAndCleanupStaleState: daemonInspectionMock,
   requestDaemonSignedRootActionExecution: processActionMock,

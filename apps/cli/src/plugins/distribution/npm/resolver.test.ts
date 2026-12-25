@@ -161,7 +161,7 @@ describe('resolveNpmArtifactMetadata', () => {
         automaticEligible: true,
         blockedNewerVersions: [{
           version: '2.0.0',
-          diagnostics: [expect.objectContaining({ code: 'plugin_manifest_invalid' })],
+          diagnostics: [expect.objectContaining({ code: 'plugin_manifest_engine_incompatible' })],
         }],
       },
     });

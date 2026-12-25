@@ -127,7 +127,8 @@ describe('createZellijTerminalControlPort', () => {
     expect(rec.dumps).toEqual(['terminal_2']);
     expect(result).toEqual({
       status: 'captured',
-      capture: { text: 'top\nmiddle\nbottom', styledText: rawDump, capturedAtMs: 999, hostKind: 'zellij' },
+      // Blank rows below the last line are cut, its own trailing spaces stay.
+      capture: { text: 'top\nmiddle\nbottom', styledText: rawDump.slice(0, -1), capturedAtMs: 999, hostKind: 'zellij' },
     });
   });
 

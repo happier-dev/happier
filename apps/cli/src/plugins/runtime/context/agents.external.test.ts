@@ -14,8 +14,8 @@ const { getResolvedContributionRegistry, getRuntimeRegistryState, isRuntimeRegis
   isRuntimeRegistryCurrent: vi.fn(() => true),
 }));
 
-vi.mock('@/plugins/projection/registry/builtIn/snapshot', () => ({
-  getResolvedContributionRegistry,
+vi.mock('@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot', () => ({
+  getDaemonRuntimeContributionRegistry: getResolvedContributionRegistry,
 }));
 vi.mock('@/plugins/runtime/reload/singleton', () => ({
   pluginReloadController: {

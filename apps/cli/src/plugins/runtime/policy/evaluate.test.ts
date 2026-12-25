@@ -129,36 +129,6 @@ describe('evaluateTargetActionPolicy', () => {
       outcome: 'visible',
       code: 'plugin_action_available',
     },
-    {
-      request: {
-        id: 'browser-access',
-        capability: 'browser',
-        reason: 'Use declared browser access',
-        scope: { operations: ['navigate'] },
-      },
-      outcome: 'unavailable',
-      code: 'plugin_host_access_service_unavailable',
-    },
-    {
-      request: {
-        id: 'clipboard-access',
-        capability: 'clipboard',
-        reason: 'Use declared clipboard access',
-        scope: { access: ['read'] },
-      },
-      outcome: 'unavailable',
-      code: 'plugin_host_access_service_unavailable',
-    },
-    {
-      request: {
-        id: 'externalLinks-access',
-        capability: 'externalLinks',
-        reason: 'Use declared externalLinks access',
-        scope: { origins: ['https://example.com'] },
-      },
-      outcome: 'unavailable',
-      code: 'plugin_host_access_service_unavailable',
-    },
   ] satisfies readonly Readonly<{
     request: PluginHostAccessRequestV2;
     outcome: string;

@@ -16,13 +16,21 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { TaskProfile } from '@/agent/executionRuns/profiles/task/TaskProfile';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 
 describe('Codex runtime input capacity composition', () => {
     it('survives cold daemon acquisition and the retained runner declaration snapshot without model evidence', async () => {
-        const fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir });
+        const fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+            // The Run belongs to this computer's own person.
+            runtimeOptions: { agentIsolation: {
+                requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
+                    hostAccountAgent: { accountId: 'fixture-account', custodianAccountId: 'fixture-account',
+                        machineId: 'fixture-machine', installationId: 'fixture-installation' } }),
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            } } });
         let authority: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>> | undefined;
         let source: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;
         let servicesHost: ReturnType<typeof createRunnerDaemonPluginServicesHost> | undefined;
@@ -180,8 +188,9 @@ describe('Codex runtime input capacity composition', () => {
             expect(runner.contributions.catalogEntriesById.codex?.resolveRuntimeMaxInputUnicodeCharacters).toBeUndefined();
         } finally {
             await source?.retire?.();
-            await servicesHost?.dispose();
+            // The runner's last requests end with its authority; the host that answers them goes after it.
             await authority?.close();
+            await servicesHost?.dispose();
             await fixture.dispose();
         }
     // Reuse engineRegistry.runnerBootstrap.test.ts's real-runner composition

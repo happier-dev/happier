@@ -16,7 +16,7 @@ it('retains native Session folder refusal facts for canonicalization and directo
     const file = join(root, 'file');
     await writeFile(file, 'fixture');
     expect(await invoke('relative/path')).toMatchObject({ ok: false,
-      result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'invalid_directory' } });
+      result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'The working directory path is invalid. Choose another folder.' } });
     expect(observations).toEqual([{ branch: 'canonical_path', directoryKind: 'path', requestedDirectory: 'relative/path',
       ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}) }]);
     expect(await invoke(file)).toMatchObject({ ok: false, result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED } });

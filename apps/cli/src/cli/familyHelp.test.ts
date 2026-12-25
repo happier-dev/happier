@@ -63,8 +63,8 @@ it.each(['auth', 'provider', 'profile', 'agents', 'session', 'teams', 'browser']
 });
 
 it.each([
-  ['attach', 'happier attach\nhappier attach <session-id-or-prefix>\n\nAttaches a terminal to a running session on this computer.'],
-  ['resume', 'happier resume [<session-id-or-prefix>]\n\nAttaches to a running session, or resumes a stopped session when supported.'],
+  ['attach', 'happier attach\nhappier attach <session-id-or-prefix>\n\nAttaches a terminal to a running session on this computer.\n\nFor a session on the built-in terminal host, press Ctrl-] to detach;\nthe session keeps running.'],
+  ['resume', 'happier resume [<session-id-or-prefix> [--background]]\n\nAttaches to a running session, or resumes a stopped session when supported.\nUse --background with a session ID or prefix to resume through the daemon.'],
 ])('preserves the existing dedicated %s help bytes', async (root, expected) => {
   const output = captureConsoleLogAndMuteStdout();
   try {
@@ -95,7 +95,7 @@ it.each([
   [['auth', 'security', 'get', '--help'], 'Usage: happier auth security get'],
   [['mcp', 'serve', '--help'], 'happier mcp serve [--session <session-id>]'],
   [['browser', 'sandbox', 'install', '--help'], 'executable-scoped AppArmor'],
-  [['relay', 'host', 'install', '--help'], 'Advanced/operator server runtime deployment'],
+  [['relay', 'host', 'install', '--help'], 'Host a Home for several people (advanced)'],
   [['session', 'create', '--help'], 'happier session create'],
   [['plugins', 'settings', '--help', '--json'], '"kind":"plugins.settings"'],
   [['teams', '--help'], 'Action-backed teams commands'],

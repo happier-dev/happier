@@ -9,7 +9,7 @@ import { PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutati
     PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
+import { executeAccountPluginAction, readRoutedAccountPluginActionResult } from '@/session/actions/executeAccountPluginAction';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
@@ -88,8 +88,9 @@ it.each(['replacement', 'uninstalled'] as const)(
             expect(result).toMatchObject({ matched: true, result: { ok: true, result: { value: 'nested-effect' } } });
             expect(writes).toBe(1);
         } else {
-            expect(result).toMatchObject({ matched: true, result: { ok: false,
-                errorCode: 'plugin_account_execution_unavailable', effectAttempted: false } });
+            // A removed plugin has no Account placement any more; the caller gets this refusal.
+            expect(readRoutedAccountPluginActionResult(result)).toMatchObject({ ok: false,
+                errorCode: 'plugin_action_execution_placement_unavailable' });
             expect(writes).toBe(0);
         }
     } finally {

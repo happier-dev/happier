@@ -102,16 +102,15 @@ describe('CLI source-dev bundled plugin closure', () => {
     expect(declaredNames.length).toBeGreaterThan(0);
     expect(declaredNames.filter(isPluginPackageName).length).toBeGreaterThan(0);
 
-    // Each resolved name is read back out of the package.json the resolver pointed at, so a
-    // package-name -> directory mapping error fails here instead of silently vendoring the wrong tree.
-    const resolvedNames = resolveSourceDevBundledPackageNames();
+    // Each name is read back out of the package.json the resolver pointed at, so a
+    // package-name -> directory mapping error fails here.
+    const resolvedNames = resolveWorkspaceBundlesFromPackageJson({ repoRoot: REPO_ROOT, hostPackageDir: CLI_DIR })
+      .map((bundle) => String(readPackageJson(resolve(bundle.srcDir, 'package.json')).name))
+      .sort((left, right) => left.localeCompare(right));
 
     expect(resolvedNames).toEqual([...declaredNames]);
-    expect(resolvedNames).toEqual(
-      resolveWorkspaceBundlesFromPackageJson({ repoRoot: REPO_ROOT, hostPackageDir: CLI_DIR })
-        .map((bundle) => bundle.packageName)
-        .sort((left, right) => left.localeCompare(right)),
-    );
+    // Linked workspaces keep the dependencies the package manager installed; nothing is copied into them.
+    expect(resolveSourceDevBundledPackageNames()).toEqual([]);
   });
 
   it('fails when a workspace the real closure reaches is missing from apps/cli bundledDependencies', () => {

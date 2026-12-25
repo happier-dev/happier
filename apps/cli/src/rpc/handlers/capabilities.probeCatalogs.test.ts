@@ -12,7 +12,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { registerCapabilitiesHandlers } from './capabilities';
-import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
+import { createOwnerMachineRpcTestClient, createOwnerRpcHandlerContext } from './encryptedRpc.testkit';
 
 // Only Pi's executable/extension API is simulated. Encrypted RPC, the contribution
 // registry, profile admission, scoped launch, cleanup and normalization remain real.
@@ -40,9 +41,12 @@ describe('capabilities.invoke native preflight catalogs', () => {
                 if (holdSettingsRead) {
                   settingsReadEntered = true;
                   observedSettingsSignal = options?.signal;
-                  // Persistent-account storage is the external boundary. Model a read
-                  // that completes late despite cancellation, without mocking settings.
-                  await new Promise<void>((resolve) => { releaseSettingsRead = resolve; });
+                  // Persistent-account storage is the external boundary: a read that stays open
+                  // until its caller gives up, without mocking settings.
+                  await new Promise<void>((resolve, reject) => {
+                    releaseSettingsRead = resolve;
+                    options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+                  });
                 }
                 return { status: 'absent' };
               },
@@ -98,7 +102,8 @@ describe('capabilities.invoke native preflight catalogs', () => {
     rmSync(directory, { recursive: true, force: true });
   });
   function client() {
-    return createEncryptedRpcTestClient({scopePrefix:'catalog-test',registerHandlers:registerCapabilitiesHandlers});
+    return createOwnerMachineRpcTestClient({machineId:'catalog-test',registerHandlers:(manager,filesystemEffectAdmission)=>
+      registerCapabilitiesHandlers(manager,{filesystemEffectAdmission})});
   }
   async function invoke(params: Record<string, unknown> = {}) {
     return client().call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE,
@@ -141,6 +146,7 @@ describe('capabilities.invoke native preflight catalogs', () => {
     try {
       await vi.waitFor(() => expect(settingsReadEntered).toBe(true));
       await vi.advanceTimersByTimeAsync(1000);
+      await settleLazyImports();
       expect(settled).toMatchObject({ok:false,error:{code:'preflight-catalog-unavailable'}});
       expect(observedSettingsSignal).toMatchObject({ aborted: true });
       expect(existsSync(capture)).toBe(false);
@@ -169,7 +175,8 @@ describe('capabilities.invoke native preflight catalogs', () => {
     const rpc = client();
     const request = {id:'cli.pi',method:'probeCatalogs',params:{cwd:directory,timeoutMs:10_000,
       environmentVariables:{DEBUG:'1000'}}} satisfies CapabilitiesInvokeRequest;
-    const cancelled = rpc.manager.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, request, {signal:controller.signal});
+    const cancelled = rpc.manager.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, request,
+      {rpcContext:createOwnerRpcHandlerContext('catalog-test'),signal:controller.signal});
     const healthy = rpc.call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE, request);
     await vi.waitFor(()=> expect(readFileSync(join(directory,'launches.jsonl'),'utf8').trim().split('\n')).toHaveLength(2));
     controller.abort();

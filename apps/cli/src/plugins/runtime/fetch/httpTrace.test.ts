@@ -20,7 +20,7 @@ it.each([
 ])('counts one attributed terminal HTTP attempt without private URL or response content: %s', async (url, routeTemplate) => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
     // File logging and network fetch are the only substituted system boundaries.
-    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
     const fetch = vi.fn(async () => new Response('PRIVATE_BODY', { status: 200, headers: {
         'x-ratelimit-remaining': '4356', 'X-RateLimit-Reset': '1793496661', 'x-ratelimit-resource': 'core',
         authorization: 'PRIVATE_RESPONSE_CREDENTIAL',
@@ -43,14 +43,16 @@ it.each([
 
 it('counts failed and retried attempts separately without exception content or invented quota facts', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-    const fetch = vi.fn().mockRejectedValueOnce(Object.assign(new Error('PRIVATE_ERROR'), { code: 'ECONNRESET' }))
-        .mockResolvedValueOnce(new Response(null, { status: 304 }));
-    const http = createPluginHttpService({ pluginId: 'example.external', adapter: createFetchPluginHttpRuntime(fetch),
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+    // A transport that knows its request never left names the error; Fetch itself can't and isn't repeated.
+    const transport = createFetchPluginHttpRuntime(async () => new Response(null, { status: 304 }));
+    const request = vi.fn(transport.request)
+        .mockRejectedValueOnce(Object.assign(new Error('PRIVATE_ERROR'), { code: 'ECONNRESET' }));
+    const http = createPluginHttpService({ pluginId: 'example.external', adapter: { ...transport, request },
         retry: { maxAttempts: 2, baseDelayMs: 0 } });
     await expect(http.request({ url: 'https://api.github.com/search/issues?q=PRIVATE_QUERY', redirect: 'manual' }))
         .resolves.toMatchObject({ status: 304 });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(2);
     const events = terminalEvents(log);
     expect(events).toEqual([
         ['[external-action-stage]', expect.objectContaining({ pluginId: 'example.external', method: 'GET', routeTemplate: '/search/issues' })],
@@ -66,7 +68,7 @@ it('counts failed and retried attempts separately without exception content or i
 
 it('attributes streaming transport once and omits malformed quota header content', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
     const fetch = vi.fn(async () => new Response('PRIVATE_BODY', { status: 200, headers: {
         'x-ratelimit-remaining': 'PRIVATE_CREDENTIAL', 'x-ratelimit-reset': 'PRIVATE_CREDENTIAL',
         'x-ratelimit-resource': 'PRIVATE_CREDENTIAL',
@@ -83,7 +85,7 @@ it('attributes streaming transport once and omits malformed quota header content
 
 it('emits no transport events for preparation, rejected URL credentials, or disabled tracing', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
     const fetch = vi.fn(async () => new Response(null, { status: 200 }));
     const host = createStablePluginHttpHost({ adapter: createFetchPluginHttpRuntime(fetch) });
     const seed: PluginInvocationServicesSeed = { plugin: { id: 'example.external', version: '1.0.0' },

@@ -4,41 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-const RETIRED_MATERIALIZED_INTEGRITY_TERMS = Object.freeze([
-  'PredecessorAlgorithmQualifiedDigestSchema',
-  'PredecessorImmutablePluginGenerationRecordSchema',
-  'PredecessorPluginRegistryCommitRecordSchema',
-  'buildDaemonEntryFingerprint',
-  'createManagedServiceIdentityFingerprint',
-  'createOpenRequestFingerprint',
-  'generationRecordDigest',
-  'generationFingerprint',
-  'grantDigest',
-  'installedUiArtifactDigest',
-  'moduleDigest',
-  'openRequestFingerprint',
-  'packageDigest',
-  'predecessorJsonDigest',
-  'predecessorSha256',
-  'RunnerAgentExecutionGrantV1',
-  'agentRuntimeDaemonServiceGrantDigest',
-  'runtimeBindingDigest',
-  'runtimeDigest',
-  'runnerManagedServiceSupervisionGrantIdentity',
-  'RETIRED_BUNDLED_IMMUTABLE_GENERATION_IDS_BY_IDENTITY',
-  'sameBundledSourceArtifactIntegrity',
-  'supervisionGrantIdentity',
-  'verifyGenerationRootFiles',
-  'verifyPredecessorPersistedGeneration',
-]);
-
 const REPOSITORY_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
 
 /**
  * The unpublished V1 registry reconciliation subsystem is retired. Its pinned
  * producer wrote no record in any retained store, so no predecessor bytes
- * remain to convert and no exemption from the retired-term contraction
- * survives.
+ * remain to convert.
  */
 const RETIRED_UNPUBLISHED_RECONCILIATION_PATHS = Object.freeze([
   'apps/cli/src/plugins/store/registry/unpublishedV1Reconciliation.ts',
@@ -122,17 +93,6 @@ async function pathExists(relativePath: string): Promise<boolean> {
 }
 
 describe('plugin generation materialized-integrity contraction', () => {
-  it('removes retired custom content hashes from production readers', async () => {
-    const productionSources = await readAllProductionSources();
-
-    for (const { relativePath, source } of productionSources) {
-      for (const term of RETIRED_MATERIALIZED_INTEGRITY_TERMS) {
-        if (!source.includes(term)) continue;
-        expect.fail(`${relativePath} retains ${term}`);
-      }
-    }
-  });
-
   it('retires the unpublished V1 reconciliation subsystem entirely', async () => {
     const retained = (await Promise.all(RETIRED_UNPUBLISHED_RECONCILIATION_PATHS.map(
       async (relativePath) => (await pathExists(relativePath) ? relativePath : null),

@@ -174,7 +174,11 @@ describe('first-party GitHub Action demand', () => {
         'assert.deepEqual(operations.filter(url => loaded().includes(url)), [], "root import must not execute unrelated Triage leaves");',
         'const { createPluginTestkit } = await import("@happier-dev/plugin-sdk/testing");',
         'const { TriageListInstancesResultV1Schema } = await import("@happier-dev/triage-protocol/v1");',
-        'const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate } });',
+        'const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate, activateAccount: plugin.activateAccount },',
+        // The Account's own sign-in is chosen, so no computer is asked; nothing to list needs no vendor.
+        '  services: { connectedAccounts: { listAccounts: async () => ({ status: "complete", accounts: [] }),',
+        '    getBinding: async purpose => { const service = { pluginId: plugin.manifest.id, localId: "github" };',
+        '      return { purpose, service, account: { service, accountId: "fixture" }, target: { kind: "account", displayName: "Fixture" } }; } } } });',
         'try {',
         '  assert.equal(typeof testkit.registration("backgroundServices", "automation-repository-event-checkpointed-pull"), "function", "the Event observer remains registered");',
         '  assert.deepEqual(operations.filter(url => loaded().includes(url)), [], "activation must not execute unrelated Triage leaves");',

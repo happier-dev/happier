@@ -99,11 +99,11 @@ describe('resolveConnectedServiceAccountMode canonical observation', () => {
       await f.channel.disconnect();
       if (change === 'mode') f.plain();
       else f.revoke();
-      await expect(f.read()).resolves.toBe('unknown');
-      expect(f.reads()).toBe(1);
-      await f.channel.reconnect();
+      // Without a live channel the Home itself is asked; the earlier answer is never used.
       await expect(f.read()).resolves.toBe(change === 'mode' ? 'plain' : 'unknown');
       expect(f.reads()).toBe(2);
+      await f.channel.reconnect();
+      await expect(f.read()).resolves.toBe(change === 'mode' ? 'plain' : 'unknown');
     } finally { await f.close(); }
   });
 

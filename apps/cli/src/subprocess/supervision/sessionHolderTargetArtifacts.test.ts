@@ -8,9 +8,11 @@ vi.mock('node:fs', async original => {
 });
 vi.mock('node:fs/promises', async original => {
     const actual = await original<typeof import('node:fs/promises')>();
-    return { ...actual, readFile: vi.fn((...args: Parameters<typeof actual.readFile>) => {
+    const published = (path: string) => path.includes('happier-session-holder.') || path.endsWith('/happier-process-custody');
+    return { ...actual, stat: vi.fn((...args: Parameters<typeof actual.stat>) => actual.stat(published(String(args[0])) ? import.meta.filename : args[0], args[1])),
+        readFile: vi.fn((...args: Parameters<typeof actual.readFile>) => {
         const path = String(args[0]);
-        return path.includes('happier-session-holder.') || path.endsWith('/happier-process-custody')
+        return published(path)
             ? Promise.resolve(Buffer.from(path)) : actual.readFile(...args);
     }) };
 });

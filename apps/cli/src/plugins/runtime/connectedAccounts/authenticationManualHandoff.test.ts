@@ -3,6 +3,7 @@ import { createConnectedAccountAuthenticationAttemptOwner, createConnectedAccoun
     executeConnectedAccountAuthenticationCommand } from '@happier-dev/cli-common/connectedAccounts';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 
 // Use the admitted catalog, rather than a copied list that misses a new provider.
@@ -13,8 +14,9 @@ const modes = loadCurrentBundledPluginLocatorResult().loadedPlugins.flatMap(plug
         }))));
 
 it.each(modes)('restores the unsubmitted manual mode $service.pluginId/$service.localId/$mode.id through the shared owner', async ({ service, mode }) => {
+    const credentials = { token: 'synthetic-account-token', encryption: null };
     const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
-        credentials: { token: 'synthetic-account-token', encryption: null },
+        credentials, requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
         getAccountEncryptionMode: async () => 'plain', api: createConnectedAccountAttemptTransactionApiBoundary(),
     });
     const createOwner = () => {

@@ -153,18 +153,12 @@ describe("W55-A H3 CLI & Daemon Heap Retention Cost Contracts", () => {
     expect(enrichedRecord?.publishedResultOutput).toBeUndefined();
   });
 
-  it("H3.3: defers bundled workflow normalization until definition is read while keeping external plugin workflow validation eager and fail-closed", () => {
+  it("H3.3: takes bundled workflow definitions as the build qualified them while keeping external plugin workflow validation eager and fail-closed", () => {
     const builtIn = resolveBuiltInContributions();
     const workflows = builtIn.workflows ?? [];
     expect(workflows.length).toBeGreaterThan(0);
 
-    // Every bundled workflow definition field stays deferred on initial resolution (avoiding eager ACTION_SPECS materialization)
-    for (const entry of workflows) {
-      const desc = Object.getOwnPropertyDescriptor(entry.definition, "definition");
-      expect(typeof desc?.get).toBe("function");
-    }
-
-    // Reading definition lazily normalizes and caches in place
+    // The build already qualified these definitions; reading one returns the same object.
     const first = workflows[0]!;
     const materialized = first.definition.definition;
     expect(materialized.version).toBe(1);

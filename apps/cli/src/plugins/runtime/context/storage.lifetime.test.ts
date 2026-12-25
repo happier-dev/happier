@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -97,7 +97,9 @@ describe('plugin file mutation lifetime', () => {
         const unknownOwner = '{"incomplete":"owner"}';
         await mkdir(dirname(lockPath), { recursive: true });
         await writeFile(lockPath, unknownOwner);
-        await utimes(lockPath, new Date(0), new Date(0));
+        // Old, but written since this computer started: only a record from before has no possible owner.
+        const sinceBoot = Date.now() / 1_000 - Math.min(uptime() / 2, 3_600);
+        await utimes(lockPath, sinceBoot, sinceBoot);
         const service = kind === 'storage'
             ? createStablePluginStorageService({ paths, pluginId, occurrenceId: 'occurrence', signal: controller.signal, isOccurrenceCurrent: () => true }).daemon
             : createDeclaredPluginSecretsService({

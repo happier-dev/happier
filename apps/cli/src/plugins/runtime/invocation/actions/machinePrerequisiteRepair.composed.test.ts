@@ -52,8 +52,9 @@ describe('bundled Machine prerequisite repair parity', () => {
       }) });
       const invoke = (pluginId: string, localId: string, input: Record<string, unknown> = {}) =>
         executor.execute('action.invoke', { action: { pluginId, localId }, input }, { surface, actionsSettings });
+      // This one opens the installation guide on the person's own screen, so only the App offers it.
       await expect(invoke(DEVCONTAINER_PLUGIN.manifest.id, 'runtime-install-docs', { runtime: 'docker' }))
-        .resolves.toMatchObject({ ok: true, result: { url: 'https://installation.example.test/' } });
+        .resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
       for (const [pluginId, localId] of [
         [DEVCONTAINER_PLUGIN.manifest.id, 'install-cli'], [CRABBOX_PLUGIN.manifest.id, 'install'],
         [DOCKER_SANDBOXES_PLUGIN.manifest.id, 'install-runtime'],
@@ -68,7 +69,7 @@ describe('bundled Machine prerequisite repair parity', () => {
       }
       await expect(invoke(DOCKER_SANDBOXES_PLUGIN.manifest.id, 'install-docs'))
         .resolves.toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
-      expect(executeClientAction).toHaveBeenCalledOnce();
+      expect(executeClientAction).not.toHaveBeenCalled();
     } finally { await fixture.dispose(); }
   });
 });

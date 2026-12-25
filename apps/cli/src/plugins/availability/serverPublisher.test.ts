@@ -168,10 +168,8 @@ describe('server plugin Availability publisher', () => {
     const preflight = readServerPluginManagedResources({ credentials, serverUrl: 'https://home.example', homeId: 'home-a',
       controller: { machineId: 'machine-a', installationId: 'installation-a' }, signal: abort.signal }, 'com.acme.fixture');
     const results = Promise.allSettled([publication, preflight]);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/intents/read'), expect.anything(),
-      expect.objectContaining({ signal: abort.signal }));
+    await vi.waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/intents/read'), expect.anything(),
+      expect.objectContaining({ signal: abort.signal })));
     abort.abort(reason);
     expect(await results).toEqual([{ status: 'rejected', reason }, { status: 'rejected', reason }]);
     const failure = new Error('connection reset');

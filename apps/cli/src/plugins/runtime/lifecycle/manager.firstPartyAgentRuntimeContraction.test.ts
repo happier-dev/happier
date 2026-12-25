@@ -1,6 +1,7 @@
 import { AGENT_IDS } from '@happier-dev/agents';
 import { describe, expect, it } from 'vitest';
 
+import { resolveLeasedAgentRuntime } from '@/agent/runtime/registry/engineRegistry/agentRuntimeLease';
 import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 const V1_COMPATIBILITY_FACTORY_SYMBOL =
@@ -40,9 +41,8 @@ describe('first-party AgentRuntime contraction', () => {
                     throw new Error(`Missing primary runtime lease for '${agentId}'`);
                 }
 
-                const runtime = await lease.createRuntime({
-                    signal: new AbortController().signal,
-                });
+                // The runtime a Session gets: the plugin's own surfaces with those its registration declares beside it.
+                const runtime = await resolveLeasedAgentRuntime({ lease });
                 const definition = contributes.agents.find((entry) => entry.id === agentId)
                     ?.richDefinition?.definition;
                 if (!definition || !isPrimaryAgentContributionDefinition(definition)) {

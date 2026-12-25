@@ -20,7 +20,6 @@ async function createFixture(visible = true, returnsContent?: 'none' | 'files') 
       description: 'Review changes', scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
       execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema, resultSchema,
       ...(returnsContent === undefined ? {} : { readOnly: true, returnsContent }),
-      contextualDefaults: { scope: 'current_session' },
       toolExposure: { mcp: 'discoverable_only' },
       inputHints: { fields: [{ path: 'scope', title: 'Scope', widget: 'text' }] },
       tool: { name: 'acme_review_start', title: { key: 'review.tool.title', fallback: 'Review {scope}', params: { scope: 'changes' } }, description: 'Start a review',

@@ -2,6 +2,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
@@ -35,7 +36,8 @@ describe('external Memory author workflow through both SDK transports', () => {
       },
       update: async input => {
         input.signal?.throwIfAborted();
-        if (input.memoryDecisionSource && !sourceReadable) throw Object.assign(new Error('source unavailable'), { code: 'memory_decision_source_unavailable' });
+        if (input.memoryDecisionSource && !sourceReadable) throw createActionExecuteFailureError({ ok: false,
+          errorCode: 'memory_decision_source_unavailable', error: 'memory_decision_source_unavailable' });
         const before = rows.get(input.artifactId)!;
         if (before.revision.headerVersion !== input.expectedRevision.headerVersion || before.revision.bodyVersion !== input.expectedRevision.bodyVersion)
           throw Object.assign(new Error('conflict'), { code: 'version_mismatch' });

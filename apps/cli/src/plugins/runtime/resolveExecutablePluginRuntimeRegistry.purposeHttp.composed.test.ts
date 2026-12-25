@@ -194,31 +194,7 @@ describe('V2 invocation purpose through registry HTTP custody', () => {
         expect(reads[1]).toBe(reads[0]);
     });
 
-    it('keeps a presentation update live and aborts a held native body on credential withdrawal', async () => {
-        const f = await fixture({ stream: 'held' });
-        try {
-            const result = f.invoke({ key: 'stream' });
-            await f.opened;
-            expect(f.subscriptions).toBe(1);
-            const before = f.profileReads;
-            f.rename();
-            await vi.waitFor(() => expect(f.profileReads).toBeGreaterThan(before));
-            expect(f.subscriptions).toBe(1);
-            f.withdraw();
-            expect((await result).status).not.toBe('executed');
-            await f.closed;
-            expect(f.subscriptions).toBe(0);
-            expect(f.requests).toHaveLength(1);
-        } finally { await f.dispose(); }
-    });
-
-    it('refuses withdrawal before send and checks again at the next finite admission', async () => {
-        const f = await fixture();
-        try {
-            f.afterMaterialize(() => f.withdraw());
-            expect((await f.invoke()).status).not.toBe('executed');
-            expect(f.requests).toEqual([]);
-        } finally { await f.dispose(); }
+    it('lets admitted work finish after a withdrawal and refuses the next request', async () => {
         const second = await fixture();
         try {
             second.afterFetch(() => second.withdraw());
