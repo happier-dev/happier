@@ -22,6 +22,7 @@ export function SideChatDraft(props: Readonly<{
     withdrawn: boolean;
 }>) {
     const { scope, route, onCreated, onComposerAgentChange } = props;
+    const { recordPin } = route;
     const initial = React.useMemo(() => ({
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
@@ -41,11 +42,14 @@ export function SideChatDraft(props: Readonly<{
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...embedded, kind: 'sideChat', createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: !props.withdrawn,
         sideChatUiRouteV1: route, onComposerAgentChange,
-        ...(route.recordPin && route.recordPin.kind !== 'artifact-draft' ? {
-            resolveRecordAssociationKey: (targetScope, signal) =>
-                resolveSessionRecordAssociationKey({ scope: targetScope, record: route.recordPin!, signal }),
+        ...(recordPin ? {
+            resolveRecordAssociationKey: (targetScope, signal) => resolveSessionRecordAssociationKey({
+                scope: targetScope,
+                record: recordPin.kind === 'artifact-draft' ? { kind: 'artifact', id: recordPin.id } : recordPin,
+                signal,
+            }),
         } : {}),
-    }), [embedded, handoff, onComposerAgentChange, props.withdrawn, route]);
+    }), [embedded, handoff, onComposerAgentChange, props.withdrawn, recordPin, route]);
 
     return <View style={styles.root} testID="side-chat-new">
         {/* Nothing has been said yet: the composer stands at the foot, where the chat it becomes keeps it

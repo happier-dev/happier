@@ -22,18 +22,18 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const navigation = vi.hoisted(() => ({ canGoBack: true, back: vi.fn(), replace: vi.fn(), push: vi.fn(),
     pathname: '/', params: {} as Record<string, string> }));
 vi.mock('expo-router', async () => {
-    const { createExpoRouterMock } = await import('@/dev/testkit');
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => navigation.pathname, params: () => navigation.params,
         router: { canGoBack: () => navigation.canGoBack,
         back: navigation.back, replace: navigation.replace, push: navigation.push } }).module;
 });
 vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     // These save intents accept canonical Action confirmation; navigation discard choices below stay explicit.
     return createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module;
 });
 vi.mock('@/text', async () => {
-    const { createTextModuleMock } = await import('@/dev/testkit');
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
@@ -233,9 +233,15 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
-    it('keeps the Side Chat of a new document on it once the document is saved', async () => {
+    it('lists the Side Chat in the saved document’s record history after reopening', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-side-chat-save.test');
         const persisted = homes.artifacts(serverId);
+        const scope = { serverId, accountId: 'owner' };
+        const { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema } =
+            await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { loadRecordSessionHistory } = await import('@/sync/domains/session/listing/recordHistory');
+        const { SideChatDraft } = await import('@/components/sessions/sideChat/SideChatDraft');
+        const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
         navigation.pathname = '/artifacts/new';
         const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
@@ -255,13 +261,31 @@ describe('ArtifactEditor', () => {
             <ReadContext /><ArtifactEditor artifact={null} mode="new" /></SideChatContext.Provider>);
         const draft = (reader as ReturnType<typeof useOptionalCurrentUiContextReader>)?.readCurrentRecordRef?.() ?? undefined;
         expect(draft).toMatchObject({ kind: 'artifact-draft' });
-        await act(async () => { presentation.open(chat, draft); });
+        const composer = await renderMountedCurrentUiContext(<SideChatDraft scope={scope}
+            route={{ rendererId: null, recordPin: draft }} onCreated={address => presentation.open(address, draft)}
+            onComposerAgentChange={() => {}} withdrawn={false} />);
+        const host = composer.findByType(NewSessionEmbeddedHostProvider).props.host;
+        // The Home indexes the association sent at Session birth, independently of later routing metadata.
+        const associationKey = await host.resolveRecordAssociationKey?.(scope, new AbortController().signal);
+        const sessionRow = { sessionId: chat.sessionId, createdAt: 123 };
+        homes.answer(serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { select: input => ({
+            body: {
+                sessions: SessionRecordHistoryRequestV1Schema.parse(input).associationKey === associationKey ? [sessionRow] : [],
+                nextCursor: null,
+            },
+        }) });
+        await act(async () => host.onHandedOff({ pathname: '/session/[id]', params: { id: chat.sessionId, serverId } }));
+        await composer.unmount();
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Talked about'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
         const stored = persisted.list()[0];
         expect(stored).toBeDefined();
         expect(presentation.read()).toEqual([expect.objectContaining({ address: chat, recordRef: { kind: 'artifact', id: stored!.id } })]);
         await screen.unmount();
+        const savedRecord = { kind: 'artifact', id: stored!.id };
+        await expect(loadRecordSessionHistory({ scope, record: savedRecord })).resolves.toEqual({
+            sessions: [{ ...sessionRow, serverId }], nextCursor: null,
+        });
     });
 
     it('keeps an agent edit\'s Redo after a refusal and takes Undo away while it waits for approval', async () => {

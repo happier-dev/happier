@@ -17,6 +17,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -64,7 +65,8 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const [agentEdit, setAgentEdit] = React.useState<AgentEditRecord | null>(null);
     const agentEditRef = React.useRef(agentEdit);
     agentEditRef.current = agentEdit;
-    const draftId = React.useId();
+    // Reserve the Artifact ID so a Session about the draft can link to the saved record at birth.
+    const [draftId] = React.useState(() => artifact?.id ?? randomUUID());
     const sideChat = useSideChat();
     const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
     const contextLabel = title.trim() || t('artifacts.untitled');
@@ -185,7 +187,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             }
             const header = ArtifactHeaderMetadataV1Schema.parse({ ...(mode === 'edit' ? opening?.rawHeader : {}), title: title.trim() || null });
             const outcome = mode === 'new'
-                ? await client.createArtifact({ header, body: body.trim() })
+                ? await client.createArtifact({ artifactId: draftId, header, body: body.trim() })
                 : await client.updateArtifact({ artifactId: opening!.id, header, body: body.trim(),
                     expectedRevision: { headerVersion: opening!.headerVersion, bodyVersion: opening!.bodyVersion! } });
             if ('approvalId' in outcome) {
