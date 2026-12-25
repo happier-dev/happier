@@ -17471,7 +17471,7 @@ settingsSession: {
         thisMachineInSentence: "aquesta màquina",
         removedMachine: "Màquina eliminada",
         replacedMachine: "Màquina substituïda",
-        unlistedMachine: "Màquina eliminada",
+        unlistedMachine: "Màquina no disponible",
         lockedReason: {
             missingKey: "Xifrat d'extrem a extrem, i aquest dispositiu encara no té la clau",
             unopenable: "Xifrat d'extrem a extrem, i la clau d'aquest dispositiu no el pot obrir",

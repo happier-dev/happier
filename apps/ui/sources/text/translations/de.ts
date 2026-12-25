@@ -18642,7 +18642,7 @@ settingsSession: {
         thisMachineInSentence: "„Unbenannter Rechner“",
         removedMachine: "Entfernter Rechner",
         replacedMachine: "Ersetzter Rechner",
-        unlistedMachine: "Entfernter Rechner",
+        unlistedMachine: "Nicht verfügbarer Rechner",
         lockedReason: {
             missingKey: "Ende-zu-Ende-verschlüsselt, und dieses Gerät hat den Schlüssel noch nicht",
             unopenable: "Ende-zu-Ende-verschlüsselt, und der Schlüssel dieses Geräts kann ihn nicht öffnen",

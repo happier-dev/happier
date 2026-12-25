@@ -18772,7 +18772,7 @@ settingsSession: {
     thisMachineInSentence: "このマシン",
     removedMachine: "削除されたマシン",
     replacedMachine: "置き換えられたマシン",
-    unlistedMachine: "削除されたマシン",
+    unlistedMachine: "利用できないマシン",
     lockedReason: {
         missingKey: "エンドツーエンドで暗号化されており、このデバイスにはまだ鍵がありません",
         unopenable: "エンドツーエンドで暗号化されており、このデバイスの鍵では開けません",

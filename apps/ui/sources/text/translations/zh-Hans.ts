@@ -18152,7 +18152,7 @@ settingsSession: {
     thisMachineInSentence: "这台机器",
     removedMachine: "已移除的机器",
     replacedMachine: "已替换的机器",
-    unlistedMachine: "已移除的机器",
+    unlistedMachine: "不可用的机器",
     lockedReason: {
         missingKey: "已端到端加密，此设备还没有密钥",
         unopenable: "已端到端加密，此设备的密钥无法打开",

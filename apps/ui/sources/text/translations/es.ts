@@ -18488,7 +18488,7 @@ settingsSession: {
     thisMachineInSentence: "esta máquina",
     removedMachine: "Máquina eliminada",
     replacedMachine: "Máquina sustituida",
-    unlistedMachine: "Máquina eliminada",
+    unlistedMachine: "Máquina no disponible",
     lockedReason: {
         missingKey: "Cifrado de extremo a extremo, y este dispositivo aún no tiene la clave",
         unopenable: "Cifrado de extremo a extremo, y la clave de este dispositivo no puede abrirlo",

@@ -18867,7 +18867,7 @@ settingsSession: {
     thisMachineInSentence: "questa macchina",
     removedMachine: "Macchina rimossa",
     replacedMachine: "Macchina sostituita",
-    unlistedMachine: "Macchina rimossa",
+    unlistedMachine: "Macchina non disponibile",
     lockedReason: {
         missingKey: "Crittografia end-to-end, e questo dispositivo non ha ancora la chiave",
         unopenable: "Crittografia end-to-end, e la chiave di questo dispositivo non riesce ad aprirla",

@@ -98,6 +98,7 @@ export function CheckoutUnreachableState(
     return (
       <AnnouncedCheckoutLine
         machineName={reachability.machineName}
+        gone={reachability.gone}
         among={widget || props.silent === true}
         testID={props.testID ?? 'checkout-unreachable'}
       />
@@ -126,7 +127,7 @@ export function CheckoutUnreachableState(
  * ("Waiting for studio"), or, among sibling sections, when it shows ("Shown when studio is reachable").
  */
 export function AnnouncedCheckoutLine(
-  props: Readonly<{ machineName: string; among: boolean; testID: string }>,
+  props: Readonly<{ machineName: string; among: boolean; testID: string; gone?: boolean }>,
 ) {
   const machine = props.machineName;
   return (
@@ -135,7 +136,7 @@ export function AnnouncedCheckoutLine(
       kind="unavailable"
       size="line"
       iconName="wifi-slash"
-      title={props.among
+      title={props.gone ? t('machine.notFound') : props.among
         ? t('projects.checkouts.shownWhenReachable', { machine })
         : t('projects.checkouts.waiting', { machine })}
     />

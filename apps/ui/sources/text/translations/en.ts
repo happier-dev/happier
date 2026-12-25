@@ -20866,7 +20866,7 @@ const enMachine = {
   thisMachineInSentence: 'this machine',
   removedMachine: 'Removed machine',
   replacedMachine: 'Replaced machine',
-  unlistedMachine: "Removed machine",
+  unlistedMachine: "Unavailable machine",
   lockedReason: {
     missingKey:
       "End-to-end encrypted, and this device doesn't have the key yet",

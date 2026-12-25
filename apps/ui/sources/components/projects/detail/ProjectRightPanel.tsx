@@ -69,7 +69,7 @@ import type { ProjectPageV1 } from './projectRouteState';
 import { useActiveServerAccountScope, useProjectAccountRows } from '@/sync/domains/state/storage';
 import { resolveProjectTerminalScope } from './projectTerminalScope';
 import { CheckoutFolderMissingScope } from '@/components/workspaces/reachability/checkoutFolderMissing';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { ManagedWorkspaceStartOfferedBeside } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intelligence/CodeIntelligencePaneTab';
 import { useCodeIntelligencePaneProducer } from '@/components/workspaces/files/intelligence/codeIntelligencePaneStore';
@@ -342,12 +342,14 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
 
     const projectId = projectContext.target?.checkout?.id;
     const checkoutWorkspace = controller.checkoutWorkspace;
+    const checkoutMachine = React.useMemo((): CheckoutMachineScope => workspaceScope.workspace
+        ? workspaceScope : { ...workspaceScope, savedCheckout: true }, [workspaceScope]);
     return React.useMemo(() => ({
-        pane, catalog, scopeId: props.scopeId, projectId, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+        pane, catalog, scopeId: props.scopeId, projectId, projectContext, workspaceScope, checkoutMachine, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
         activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace,
     }), [
-        pane, catalog, props.scopeId, projectId, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+        pane, catalog, props.scopeId, projectId, projectContext, workspaceScope, checkoutMachine, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
         activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace,
     ]);
@@ -373,8 +375,8 @@ export function ProjectRightSidebarProvider(props: React.PropsWithChildren<Proje
     useRightSidebarKeyboardCommands(model.rightPanelTabs, selectKeyboardTab);
     return <ProjectRightSidebarContext.Provider value={model}>
         <View style={stylesheet.body}>
-            {props.announceCheckout ? <CheckoutReachabilityLine scope={model.workspaceScope} testID="project-checkout-reachability" /> : null}
-            <CheckoutReachabilityScope scope={props.announceCheckout ? model.workspaceScope : undefined}>
+            {props.announceCheckout ? <CheckoutReachabilityLine scope={model.checkoutMachine} testID="project-checkout-reachability" /> : null}
+            <CheckoutReachabilityScope scope={props.announceCheckout ? model.checkoutMachine : undefined}>
                 <CheckoutFolderMissingScope scope={props.announceCheckout ? model.workspaceScope : null}>
                     {props.children}
                 </CheckoutFolderMissingScope>
@@ -493,7 +495,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
     const hasActionRail = usePaneActionRail();
     const executeNavigation = useMountedScopeActionCommand(props.model.pluginProjection.accountLifetime?.scope ?? null);
     const {
-        workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+        workspaceScope, checkoutMachine, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
         activePaneLaunch, pluginBinding, setActiveTab, checkoutWorkspace,
     } = props.model;
@@ -545,8 +547,8 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                 onClose={deviceType === 'phone' ? props.onRequestClose ?? props.model.pane.closeRight : undefined}
                 testID="project-rightpanel-header"
             />
-            {!parentAnnouncesMachine ? <CheckoutReachabilityLine scope={workspaceScope} testID="project-rightpanel-reachability" /> : null}
-            <CheckoutReachabilityScope scope={workspaceScope}>
+            {!parentAnnouncesMachine ? <CheckoutReachabilityLine scope={checkoutMachine} testID="project-rightpanel-reachability" /> : null}
+            <CheckoutReachabilityScope scope={checkoutMachine}>
             <View style={styles.body}>
                 {/* Beside the Code page, which says a stopped workspace once with Start, the pane's line leaves Start to it (lab project-stopped). */}
                 <ManagedWorkspaceStartOfferedBeside offered={props.activePage === 'code' && deviceType !== 'phone'}>

@@ -18312,7 +18312,7 @@ settingsSession: {
     thisMachineInSentence: "„maszyna bez nazwy”",
     removedMachine: "Usunięta maszyna",
     replacedMachine: "Zastąpiona maszyna",
-    unlistedMachine: "Usunięta maszyna",
+    unlistedMachine: "Niedostępna maszyna",
     lockedReason: {
         missingKey: "Szyfrowanie end-to-end, a to urządzenie nie ma jeszcze klucza",
         unopenable: "Szyfrowanie end-to-end, a klucz tego urządzenia nie może jej otworzyć",

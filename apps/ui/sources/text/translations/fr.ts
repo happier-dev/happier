@@ -18363,7 +18363,7 @@ settingsSession: {
     thisMachineInSentence: "cette machine",
     removedMachine: "Machine supprimée",
     replacedMachine: "Machine remplacée",
-    unlistedMachine: "Machine retirée",
+    unlistedMachine: "Machine indisponible",
     lockedReason: {
         missingKey: "Chiffré de bout en bout, et cet appareil n'a pas encore la clé",
         unopenable: "Chiffré de bout en bout, et la clé de cet appareil ne peut pas l'ouvrir",

@@ -18593,7 +18593,7 @@ settingsSession: {
     thisMachineInSentence: "“máquina sem nome”",
     removedMachine: "Máquina removida",
     replacedMachine: "Máquina substituída",
-    unlistedMachine: "Máquina removida",
+    unlistedMachine: "Máquina indisponível",
     lockedReason: {
         missingKey: "Encriptado ponto a ponto, e este dispositivo ainda não tem a chave",
         unopenable: "Encriptado ponto a ponto, e a chave deste dispositivo não o consegue abrir",

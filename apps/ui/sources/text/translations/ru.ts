@@ -18401,7 +18401,7 @@ settingsSession: {
     thisMachineInSentence: "«компьютер без имени»",
     removedMachine: "Удалённая машина",
     replacedMachine: "Заменённая машина",
-    unlistedMachine: "Удалённая машина",
+    unlistedMachine: "Недоступная машина",
     lockedReason: {
         missingKey: "Сквозное шифрование, и на этом устройстве ещё нет ключа",
         unopenable: "Сквозное шифрование, и ключ этого устройства не может его открыть",

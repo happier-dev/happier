@@ -15369,7 +15369,7 @@ settingsSession: {
         thisMachineInSentence: "這台機器",
         removedMachine: "已移除的機器",
         replacedMachine: "已取代的機器",
-        unlistedMachine: "已移除的機器",
+        unlistedMachine: "無法使用的機器",
         lockedReason: {
             missingKey: "已端對端加密，此裝置尚未取得金鑰",
             unopenable: "已端對端加密，此裝置的金鑰無法開啟",

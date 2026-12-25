@@ -8,6 +8,7 @@ import { readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { useIsMachineListSettled } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 
@@ -20,6 +21,11 @@ export type CheckoutMachineScope = Readonly<{
   machineId: string;
   /** An attached workspace is reached through this Machine (its controller) rather than living on it. */
   workspace?: Readonly<{ kind: 'managed' }>;
+  /**
+   * The viewer's own saved checkout: once their Machine list has settled without the Machine, it is gone (removed, or no
+   * longer shared with them). A shared Session's viewer never holds the Machine, so only a Project's own page says this.
+   */
+  savedCheckout?: true;
 }>;
 
 /**
@@ -41,6 +47,8 @@ export type CheckoutReachability = Readonly<{
   announced: boolean;
   /** The checkout is an attached workspace reached through this Machine: it recovers when the Machine is back. */
   reachedThrough?: boolean;
+  /** The Machine left the viewer's list: removed, or no longer shared with them. Nothing here comes back by waiting. */
+  gone?: boolean;
 }>;
 
 /**
@@ -50,7 +58,7 @@ export type CheckoutReachability = Readonly<{
  */
 export function checkoutMachineScopeOfProject(ref: WorkspaceRefV1): CheckoutMachineScope {
   const { serverId, machineId, workspace } = workspaceScopeFromProject(ref, ref.rootPath);
-  return { serverId, machineId, ...(workspace ? { workspace } : {}) };
+  return { serverId, machineId, ...(workspace ? { workspace } : { savedCheckout: true }) };
 }
 
 const AnnouncedCheckoutMachine =
@@ -61,10 +69,14 @@ export function CheckoutReachabilityScope(
   props: Readonly<{ scope?: CheckoutMachineScope; children: React.ReactNode }>,
 ) {
   const parent = useAnnouncedCheckoutMachine();
-  const { serverId, machineId } = props.scope ?? parent ?? {};
+  const { serverId, machineId, savedCheckout: ownSavedCheckout } = props.scope ?? parent ?? {};
+  // A pane beneath a Project's page names the same Machine and inherits what the page knows about it.
+  const savedCheckout = ownSavedCheckout
+    ?? (parent !== null && parent.serverId === serverId && parent.machineId === machineId ? parent.savedCheckout : undefined);
   const scope = React.useMemo(
-    () => serverId !== undefined && machineId !== undefined ? { serverId, machineId } : null,
-    [serverId, machineId],
+    () => serverId !== undefined && machineId !== undefined
+      ? { serverId, machineId, ...(savedCheckout ? { savedCheckout } : {}) } : null,
+    [serverId, machineId, savedCheckout],
   );
   return (
     <AnnouncedCheckoutMachine.Provider value={scope}>
@@ -96,6 +108,11 @@ export function useCheckoutReachabilityPresentation(
   presence: Parameters<typeof describeMachinePresenceSummary>[0],
 ): CheckoutReachability {
   const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(scope?.serverId, scope?.machineId);
+  const parent = useAnnouncedCheckoutMachine();
+  const savedCheckout = Boolean(scope?.machineId) && (scope?.savedCheckout === true
+    || (parentAnnouncesMachine && parent?.savedCheckout === true));
+  const machineListSettled = useIsMachineListSettled(savedCheckout ? scope?.serverId : null);
+  const gone = savedCheckout && machineListSettled && presence.machineIsKnown === false;
   const baseRuntime = React.useMemo(() => describeMachinePresenceSummary(presence), [presence]);
   const { lastSeenAt } = baseRuntime;
   const readNextRefreshAtMs = React.useCallback((nowMs: number) =>
@@ -105,14 +122,14 @@ export function useCheckoutReachabilityPresentation(
   const viewed = useHostActivelyViewed();
   const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && viewed);
   const runtime = React.useMemo(() => describeMachinePresenceSummary(presence, nowMs), [presence, nowMs]);
-  const unreachable = runtime.showStatus;
+  const unreachable = gone || runtime.showStatus;
   // Every use of this name is inside a sentence, so a Machine still loading reads "this machine", never "Loading…".
   const machineName = presence.sentenceName ?? scope?.machineId ?? '';
   const reachedThrough = scope?.workspace?.kind === 'managed';
   const announced = unreachable && parentAnnouncesMachine;
   return React.useMemo(
-    () => ({ unreachable, machineName, announced, reachedThrough, runtime }),
-    [unreachable, machineName, announced, reachedThrough, runtime],
+    () => ({ unreachable, machineName, announced, reachedThrough, runtime, gone }),
+    [unreachable, machineName, announced, reachedThrough, runtime, gone],
   );
 }
 
@@ -135,11 +152,12 @@ export function describeCheckoutUnreachable(reachability: CheckoutReachability):
   return presentCheckoutUnreachable(reachability).cause;
 }
 
-export function presentCheckoutUnreachable({ machineName, runtime, reachedThrough }: CheckoutReachability): Readonly<{
+export function presentCheckoutUnreachable({ machineName, runtime, reachedThrough, gone }: CheckoutReachability): Readonly<{
   cause: string;
   lastSeen?: string;
   retry?: typeof retryMachineReachability;
 }> {
+  if (gone) return { cause: t('machine.notFound'), lastSeen: t('machine.notFoundReason') };
   if (reachedThrough) {
     return { cause: runtime.status === 'offline' ? t('projects.checkouts.reachedThroughOffline', { machine: machineName }) : runtime.label };
   }

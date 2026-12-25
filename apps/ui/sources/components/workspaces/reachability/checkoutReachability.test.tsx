@@ -219,6 +219,32 @@ describe('checkout reachability', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().machineName).toBe('Build box'));
         } finally { await hook.unmount(); }
     });
+    it('says a saved checkout\'s Machine left the list, once the list has settled, and never for a Session shared with the viewer', async () => {
+        const other = createMachineFixture({ id: 'other', activeAt: Date.now() });
+        storage.getState().applyMachines([other], true, { sourceServerId: serverId });
+        const { CheckoutReachabilityScope } = await import('./checkoutReachabilityModel');
+        const project = checkoutMachineScopeOfProject({ id: 'ref', serverId, machineId: 'unshared', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 });
+        const settle = async (status: 'loading' | 'idle') => {
+            await act(async () => { storage.setState({ machineListStatusByServerId: { [serverId]: status } }); });
+        };
+        await settle('loading');
+        function Body() {
+            return <CheckoutUnreachableState testID="widget" reachability={useCheckoutReachability({ serverId, machineId: 'unshared' })} />;
+        }
+        const page = await renderScreen(<><CheckoutReachabilityLine scope={project} testID="page-line" />
+            <CheckoutReachabilityScope scope={project}><Body /></CheckoutReachabilityScope></>);
+        const session = await renderHook(() => useCheckoutReachability({ serverId, machineId: 'unshared' }));
+        try {
+            expect(page.getTextContent()).not.toContain(t('machine.notFound'));
+            await settle('idle');
+            await waitForHomeGovernance(() => expect(page.getTextContent()).toContain(t('machine.notFoundReason')));
+            expect(page.findByTestId('page-line')).not.toBeNull();
+            expect(page.getTextContent()).not.toContain(t('common.retry'));
+            // The widget inherits it instead of failing on its own, and promises no return.
+            expect(page.getTextContent()).not.toContain('unshared');
+            expect(session.getCurrent().unreachable).toBe(false);
+        } finally { await session.unmount(); await page.unmount(); }
+    });
     it('an attached workspace Project is offline when the controller it is reached via is offline (lab project-offline)', async () => {
         // A managed ref has no Machine of its own; its checkout is read through the controller, so that is the Machine
         // the page announces. The raw ref names no Machine and would never read as offline.
