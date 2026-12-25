@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "A equipe aqui só pode consultar, mas tem o seu login e continua com ele depois que você para de compartilhar.",
   "plugins.database.connect.sharedWith": "Compartilhado com {teams}",
   "plugins.database.connect.unshare": "Parar de compartilhar com a equipe",
-  "plugins.database.failure.database_team_login_not_disabled": "Não foi possível acessar o banco de dados, então o login somente leitura da equipe ainda funciona. Pare de compartilhar novamente quando o banco de dados estiver acessível.",
+  "plugins.database.failure.database_team_login_not_disabled": "O login somente leitura da equipe ainda funciona no banco de dados. Pare de compartilhar novamente quando o banco de dados estiver acessível.",
   "plugins.database.connect.retireTeamLogin": "Exclua o login somente leitura da equipe em Segredos salvos para desativá-lo.",
   "plugins.database.connect.openSavedSecret": "Abrir Segredo salvo",
   "plugins.database.done": "Concluído",

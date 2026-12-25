@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "团队在这里只能查看，但会持有你的登录，停止共享后仍会保留。",
   "plugins.database.connect.sharedWith": "已与 {teams} 共享",
   "plugins.database.connect.unshare": "停止与团队共享",
-  "plugins.database.failure.database_team_login_not_disabled": "无法连接到数据库，因此团队的只读登录仍然有效。待数据库可访问后，请再次停止共享。",
+  "plugins.database.failure.database_team_login_not_disabled": "团队的只读登录在数据库中仍然有效。待数据库可访问后，请再次停止共享。",
   "plugins.database.connect.retireTeamLogin": "在已保存的密钥中删除团队的只读登录，即可停用它。",
   "plugins.database.connect.openSavedSecret": "打开已保存的密钥",
   "plugins.database.done": "完成",

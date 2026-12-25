@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "チームはここでは閲覧のみできますが、あなたのログインを持ち、共有を停止した後も保持します。",
   "plugins.database.connect.sharedWith": "{teams}と共有中",
   "plugins.database.connect.unshare": "チームとの共有を停止",
-  "plugins.database.failure.database_team_login_not_disabled": "データベースに接続できなかったため、チームの読み取り専用ログインはまだ有効です。データベースに接続できるようになったら、もう一度共有を停止してください。",
+  "plugins.database.failure.database_team_login_not_disabled": "チームの読み取り専用ログインは、データベースでまだ有効です。データベースに接続できるようになったら、もう一度共有を停止してください。",
   "plugins.database.connect.retireTeamLogin": "チームの読み取り専用ログインを無効にするには、保存済みシークレットから削除してください。",
   "plugins.database.connect.openSavedSecret": "保存済みシークレットを開く",
   "plugins.database.done": "完了",

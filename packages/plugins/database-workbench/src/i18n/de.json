@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "Das Team kann hier nur lesen, hat aber deine Anmeldung und behält sie, wenn du das Teilen beendest.",
   "plugins.database.connect.sharedWith": "Geteilt mit {teams}",
   "plugins.database.connect.unshare": "Teilen mit Team beenden",
-  "plugins.database.failure.database_team_login_not_disabled": "Die Datenbank war nicht erreichbar, daher funktioniert die schreibgeschützte Anmeldung des Teams weiterhin. Beende das Teilen erneut, sobald die Datenbank erreichbar ist.",
+  "plugins.database.failure.database_team_login_not_disabled": "Die schreibgeschützte Anmeldung des Teams funktioniert in der Datenbank weiterhin. Beende das Teilen erneut, sobald die Datenbank erreichbar ist.",
   "plugins.database.connect.retireTeamLogin": "Lösche die schreibgeschützte Anmeldung des Teams in den Gespeicherten Secrets, um sie außer Dienst zu stellen.",
   "plugins.database.connect.openSavedSecret": "Gespeichertes Secret öffnen",
   "plugins.database.done": "Fertig",

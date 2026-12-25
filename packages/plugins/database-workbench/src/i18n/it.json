@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "Il team qui può solo consultare, ma ha il tuo accesso e lo conserva quando interrompi la condivisione.",
   "plugins.database.connect.sharedWith": "Condiviso con {teams}",
   "plugins.database.connect.unshare": "Interrompi la condivisione con il team",
-  "plugins.database.failure.database_team_login_not_disabled": "Il database non era raggiungibile, quindi l’accesso in sola lettura del team funziona ancora. Interrompi di nuovo la condivisione quando il database sarà raggiungibile.",
+  "plugins.database.failure.database_team_login_not_disabled": "L’accesso in sola lettura del team funziona ancora nel database. Interrompi di nuovo la condivisione quando il database sarà raggiungibile.",
   "plugins.database.connect.retireTeamLogin": "Elimina l’accesso in sola lettura del team nei segreti salvati per ritirarlo.",
   "plugins.database.connect.openSavedSecret": "Apri il segreto salvato",
   "plugins.database.done": "Fine",

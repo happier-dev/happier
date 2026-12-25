@@ -180,7 +180,7 @@
   "plugins.database.connect.teamFullLoginDetail": "The Team can only look here, but holds your login and keeps it after you stop sharing.",
   "plugins.database.connect.sharedWith": "Shared with {teams}",
   "plugins.database.connect.unshare": "Stop sharing with Team",
-  "plugins.database.failure.database_team_login_not_disabled": "The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.",
+  "plugins.database.failure.database_team_login_not_disabled": "The Team’s read-only login still works in the database. Stop sharing again once the database is reachable.",
   "plugins.database.connect.retireTeamLogin": "Delete the Team’s read-only login in Saved Secrets to retire it.",
   "plugins.database.connect.openSavedSecret": "Open Saved Secret",
   "plugins.database.done": "Done",

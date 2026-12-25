@@ -3084,7 +3084,7 @@ describe('Database workbench surfaces', () => {
       leftLogin = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
-      expect(await fixture.getByText('The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.')).toBeTruthy();
+      expect(await fixture.getByText('The Team’s read-only login still works in the database. Stop sharing again once the database is reachable.')).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Team' })).toBeUndefined();
       expect(control.presentation('Stop sharing with Team')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));

@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "L’équipe peut seulement consulter ici, mais elle a votre identifiant et le garde après l’arrêt du partage.",
   "plugins.database.connect.sharedWith": "Partagé avec {teams}",
   "plugins.database.connect.unshare": "Arrêter le partage avec l’équipe",
-  "plugins.database.failure.database_team_login_not_disabled": "La base de données était injoignable, donc l’identifiant en lecture seule de l’équipe fonctionne toujours. Arrête à nouveau le partage une fois la base de données joignable.",
+  "plugins.database.failure.database_team_login_not_disabled": "L’identifiant en lecture seule de l’équipe fonctionne toujours dans la base de données. Arrête à nouveau le partage une fois la base de données joignable.",
   "plugins.database.connect.retireTeamLogin": "Supprime l’identifiant en lecture seule de l’équipe dans Secrets enregistrés pour le retirer.",
   "plugins.database.connect.openSavedSecret": "Ouvrir le secret enregistré",
   "plugins.database.done": "Terminé",

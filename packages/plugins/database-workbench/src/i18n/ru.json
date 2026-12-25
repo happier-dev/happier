@@ -179,7 +179,7 @@
   "plugins.database.connect.teamFullLoginDetail": "Здесь Команда может только смотреть, но получает ваш логин и сохранит его после прекращения доступа.",
   "plugins.database.connect.sharedWith": "Доступ есть у: {teams}",
   "plugins.database.connect.unshare": "Прекратить доступ для Команды",
-  "plugins.database.failure.database_team_login_not_disabled": "База данных недоступна, поэтому логин Команды только для чтения всё ещё работает. Прекратите доступ снова, когда база станет доступна.",
+  "plugins.database.failure.database_team_login_not_disabled": "Логин Команды только для чтения всё ещё работает в базе данных. Прекратите доступ снова, когда база станет доступна.",
   "plugins.database.connect.retireTeamLogin": "Удалите логин Команды только для чтения в Сохранённых секретах, чтобы отозвать его.",
   "plugins.database.connect.openSavedSecret": "Открыть Сохранённый секрет",
   "plugins.database.done": "Готово",
