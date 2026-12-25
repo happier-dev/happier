@@ -337,7 +337,8 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     if (!props.pluginId) {
         return <Redirect href={buildPluginsHomeRoute(host)} />;
     }
-    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page" approvalReview={approvalReview} />;
+    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page"
+        machineQualified={routeMachine.initialTarget != null} approvalReview={approvalReview} />;
 });
 
 /**
@@ -348,6 +349,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     pluginId: string;
     state: PluginSettingsScreenState;
     presentation: PluginDetailPresentation;
+    machineQualified?: boolean;
     approvalReview?: InPlaceApprovalReview;
 }>) {
     const host = usePluginsSurfaceHost();
@@ -356,15 +358,19 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     const { state } = props;
     const pageNoticeActive = usePageNoticeActive();
     const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId, { exact: true });
-    const installed = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
-    const projection = props.pluginId ? (state.pluginProjectionById[props.pluginId] ?? null) : null;
+    const observedInstallation = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
+    const projection = state.pluginProjectionById[props.pluginId] ?? null;
+    // Account inventory can describe a different Machine. Once this Machine answers, its own inventory governs this page.
+    const machineInstallationMissing = props.machineQualified && state.pluginTruthSettled && state.daemonAdministrationAvailable
+        && !state.installedPluginById.has(props.pluginId) && projection === null;
+    const installed = machineInstallationMissing ? null : observedInstallation;
     // The installed record can arrive before the plugin's current facts. Drawing the page then would push it
     // down when its notice lands, so a read still under way keeps the page's own loading.
     const readUnderWay = !state.pluginTruthSettled
         && (state.readOnlySnapshotNotice === null || state.readOnlySnapshotNotice.reason === 'refreshing');
     const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability, !readUnderWay);
     const accountRecoveryPluginId = React.useMemo(() => {
-        if (installed || projection || !props.pluginId) return null;
+        if (installed || projection || machineInstallationMissing || !props.pluginId) return null;
         if (!accountAvailability) return null;
         const admission = accountAvailability.readMaterializations();
         return accountSettingsDeclaration !== null
@@ -374,9 +380,9 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             )
             ? props.pluginId
             : null;
-    }, [accountAvailability, accountSettingsDeclaration, installed, projection, props.pluginId]);
+    }, [accountAvailability, accountSettingsDeclaration, installed, machineInstallationMissing, projection, props.pluginId]);
     const headerTitle = resolveInstalledPluginText(props.pluginId, 'displayName', projection?.title)
-        ?? installed?.title
+        ?? observedInstallation?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 
     if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {

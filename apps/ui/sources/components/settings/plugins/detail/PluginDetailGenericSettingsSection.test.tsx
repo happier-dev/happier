@@ -945,6 +945,27 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(screen.findByTestId('settings.plugins.listing.setup.complete')).toBeNull();
     });
 
+    it('shows that the plugin is missing on the named Machine when only another Machine has it', async () => {
+        const { PluginDetailView } = await import('./PluginDetailScreen');
+        const observedInstallation = {
+            pluginId: PLUGIN_ID, title: 'Acme hooks', description: null, version: '1.0.0', enabled: true,
+            source: { kind: 'localPath', locator: '/other-machine/hooks' },
+            install: { mode: 'managed', manifestVersion: '2' },
+            compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
+        } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
+        function Detail() {
+            const state = usePluginSettingsScreenState({ focused: false });
+            return <PluginDetailView pluginId={PLUGIN_ID} presentation="page" machineQualified state={{
+                ...state,
+                executionMachineId: 'desk', daemonAdministrationAvailable: true, pluginTruthSettled: true,
+                readOnlySnapshotNotice: null, installedPlugins: [observedInstallation], installedPluginById: new Map(),
+                pluginProjectionById: {},
+            }} />;
+        }
+        const screen = await renderScreen(<Detail />);
+        expect(screen.findByTestId(`settings.plugins.detail.${PLUGIN_ID}.missing`)).not.toBeNull();
+    });
+
     it('reveals the requested Settings control from installed detail Setup', async () => {
         const { PluginDetailView } = await import('./PluginDetailScreen');
         const projection = createProjection(1, [{ ...SETTINGS_FIELDS[0]!, required: true }]);

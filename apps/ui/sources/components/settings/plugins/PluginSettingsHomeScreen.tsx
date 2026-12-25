@@ -433,6 +433,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 },
                 content: openItem.kind === 'installed' ? (
                     <PluginDetailView
+                        machineQualified={routedMachine !== null}
                         key={openItem.pluginId}
                         pluginId={openItem.pluginId}
                         state={state}
