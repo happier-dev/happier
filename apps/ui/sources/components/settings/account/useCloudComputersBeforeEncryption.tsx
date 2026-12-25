@@ -1,8 +1,11 @@
 import * as React from 'react';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 
+import { confirmActionReview } from '@/components/approvals/ActionConfirmationReview';
+import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -14,7 +17,7 @@ import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readMa
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { Modal } from '@/modal';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -24,25 +27,39 @@ type CloudComputerRow = Readonly<{ id: string; name: string; problem?: string }>
 export type CloudComputersBeforeEncryption = Readonly<{ kind: 'deleting' | 'problem'; computers: readonly CloudComputerRow[] }>;
 
 /**
- * A Home can't look after a cloud computer for an encrypted Account, so it refuses the switch while it still has one. This asks
- * once, deletes them with the ordinary Delete and answers when the last one is gone. That is only for as long as the page is
- * there: whoever leaves presses the switch again, so an Account never changes behind somebody's back.
+ * A Home can't look after a cloud computer for an encrypted Account, so it refuses the switch while it still has one. The switch's
+ * own question names them; this deletes them with the ordinary Delete and answers when the last one is gone. That is only for as
+ * long as the page is there: whoever leaves presses the switch again, so an Account never changes behind somebody's back.
  */
 export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecute) {
     const [state, setState] = React.useState<CloudComputersBeforeEncryption | null>(null);
     const presented = useLayoutPresentationSignal();
     const work = React.useRef<AbortController | null>(null);
+    /** The computers the last yes was for, as they were then. */
+    const answers = React.useRef<ReadonlyMap<string, DeleteAnswer>>(new Map());
     React.useEffect(() => {
         const leave = () => { work.current?.abort(); };
         const unsubscribe = presented.subscribe(() => { if (!presented.get()) leave(); });
         return () => { unsubscribe(); leave(); };
     }, [presented]);
 
+    /** The question of turning encryption on. Without computers, or when they can't be read, it is the Action's ordinary one. */
+    const confirmSwitch = React.useCallback<ConfirmationPresenter>(async question => {
+        answers.current = new Map();
+        const computers = await readComputersToDelete();
+        if (question.context.signal?.aborted) return false;
+        const confirmed = await confirmEncryptionSwitch(question, computers.map(({ machine }) => readFacts(machine)));
+        if (confirmed) answers.current = new Map(computers.map(({ machine, answered }) => [machine.id, answered]));
+        return confirmed;
+    }, []);
+
     /** `unknown`: there is no computer to show, so the Home's own sentence stands. */
     const clear = React.useCallback(async (): Promise<'gone' | 'stopped' | 'unknown'> => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return 'stopped';
         const { scope } = lifetime;
+        const agreed = answers.current;
+        answers.current = new Map();
         const leaving = new AbortController();
         work.current?.abort();
         work.current = leaving;
@@ -53,21 +70,19 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         try {
             await inventory.refresh();
             if (leaving.signal.aborted) return 'stopped';
-            const read = inventory.getSnapshot();
-            const left = read.status !== 'ready' ? [] : read.machines.filter(machine => machine.custodianAccountId === scope.accountId
-                && readManagedMachineIncludedHours(machine)?.kind === 'home' && !isManagedMachineGoneForGood(machine));
+            const left = readOwnHomeComputers(inventory, scope);
             if (left.length === 0) return 'unknown';
             const rows = left.map(machine => ({ id: machine.id, name: readName(machine) }));
-            // One that is on its way out was already answered for.
-            const asked = left.filter(machine => machine.desired !== 'delete' || machine.desiredWhen !== 'now')
-                .map(machine => ({ machine, answered: readManagedMachineDeleteSubject(scope, machine) }));
-            if (asked.length > 0 && !await confirmCloudComputersDelete(asked.map(({ machine }) => ({
-                name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size,
-            })), leaving.signal) || leaving.signal.aborted) return 'stopped';
+            const toDelete = left.filter(isNotOnItsWayOut)
+                .map(machine => ({ machine, answered: agreed.get(machine.id) ?? readManagedMachineDeleteSubject(scope, machine) }));
+            // Only one the switch's question couldn't name is asked about here.
+            const unnamed = toDelete.filter(({ machine }) => !agreed.has(machine.id));
+            if (unnamed.length > 0 && !await confirmCloudComputersDelete(unnamed.map(({ machine }) => readFacts(machine)), leaving.signal)
+                || leaving.signal.aborted) return 'stopped';
 
             setState({ kind: 'deleting', computers: rows });
             const problems = new Map<string, string>();
-            await Promise.all(asked.map(async ({ machine, answered }) => {
+            await Promise.all(toDelete.map(async ({ machine, answered }) => {
                 const problem = await deleteCloudComputer(execute, machine, answered, scope, leaving.signal).catch(() => t('settingsAccount.encryptionCloudDeleteFailed'));
                 if (problem) problems.set(machine.id, problem);
             }));
@@ -103,13 +118,64 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         }
     }, [execute]);
 
-    return { state, clear };
+    return { state, clear, confirmSwitch };
 }
 
-export function confirmCloudComputersDelete(computers: readonly Readonly<{ name: string; size?: HomeComputeSizeV1 }>[], signal?: AbortSignal): Promise<boolean> {
+type ConfirmationPresenter = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+type DeleteAnswer = ReturnType<typeof readManagedMachineDeleteSubject>;
+type Inventory = ReturnType<typeof retainManagedMachineInventory>;
+type InventoryMachine = NonNullable<ReturnType<Inventory['getMachine']>>;
+type CloudComputerFacts = Readonly<{ name: string; size?: HomeComputeSizeV1 }>;
+
+function readOwnHomeComputers(inventory: Inventory, scope: ActiveServerAccountScopeLifetime['scope']): readonly InventoryMachine[] {
+    const read = inventory.getSnapshot();
+    return read.status !== 'ready' ? [] : read.machines.filter(machine => machine.custodianAccountId === scope.accountId
+        && readManagedMachineIncludedHours(machine)?.kind === 'home' && !isManagedMachineGoneForGood(machine));
+}
+
+/** One that is on its way out was already answered for. */
+function isNotOnItsWayOut(machine: InventoryMachine): boolean {
+    return machine.desired !== 'delete' || machine.desiredWhen !== 'now';
+}
+
+async function readComputersToDelete(): Promise<readonly Readonly<{ machine: InventoryMachine; answered: DeleteAnswer }>[]> {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) return [];
+    const inventory = retainManagedMachineInventory(lifetime, () => {});
+    try {
+        await inventory.refresh();
+        return readOwnHomeComputers(inventory, lifetime.scope).filter(isNotOnItsWayOut)
+            .map(machine => ({ machine, answered: readManagedMachineDeleteSubject(lifetime.scope, machine) }));
+    } finally {
+        inventory.dispose();
+    }
+}
+
+function readFacts(machine: InventoryMachine): CloudComputerFacts {
+    return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size };
+}
+
+const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? managedSizeDimensions(cloudComputerSizeFacts(size)).join(' · ') : '';
+
+/** One wish, one question: with cloud computers it also says which ones go, and its button says so. */
+export function confirmEncryptionSwitch({ actionId, input, preview, context }: Parameters<ConfirmationPresenter>[0], computers: readonly CloudComputerFacts[]): Promise<boolean> {
+    const serverId = context.serverId ?? null;
+    const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation' });
+    const deletes = computers.length > 0;
+    return confirmActionReview({
+        actionId, actionArgs: input, preview, summaryPlacement: 'host',
+        title: title ?? t('approvals.untitled'),
+        summary: [summary, ...(deletes ? [t('settingsAccount.encryptionCloudDeleteMessage'),
+            computers.map(({ name, size }) => [name, sizeText(size)].filter(Boolean).join(' · ')).join('\n')] : [])].filter(Boolean).join('\n\n') || null,
+        confirmLabel: deletes ? t('settingsAccount.encryptionCloudDeleteConfirm') : confirmLabel ?? t('approvals.approve'),
+        irreversible: false, destructive: deletes, serverId, ...(context.signal ? { signal: context.signal } : {}),
+    });
+}
+
+export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], signal?: AbortSignal): Promise<boolean> {
     return Modal.confirm(t('settingsAccount.encryptionCloudDeleteTitle'), undefined, {
         messageParagraphs: [{ text: t('settingsAccount.encryptionCloudDeleteMessage') }],
-        facts: computers.map(({ name, size }) => ({ label: name, value: size ? managedSizeDimensions(cloudComputerSizeFacts(size)).join(' · ') : '' })),
+        facts: computers.map(({ name, size }) => ({ label: name, value: sizeText(size) })),
         cancelText: t('common.keep'), confirmText: t('settingsAccount.encryptionCloudDeleteConfirm'), destructive: true, signal,
     });
 }

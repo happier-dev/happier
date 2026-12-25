@@ -36,6 +36,7 @@ import { AccountEncryptionModeConversionFailureSchema, AccountEncryptionModeConv
 import { AccountHistoricalEncryptionKeyForgetResultV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { useUnistyles } from 'react-native-unistyles';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
@@ -70,6 +71,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const { theme } = useUnistyles();
     const executeAction = useMemo(() => createFrontDoorActionExecute(), []);
     const cloudComputers = useCloudComputersBeforeEncryption(executeAction);
+    const { confirmSwitch } = cloudComputers;
+    const turnEncryptionOn = useMemo(() => createFrontDoorActionExecute(undefined, { presentUserActionConfirmation: confirmSwitch }), [confirmSwitch]);
     const router = useRouter();
     const clientEncryptionRequirement = useSetting('clientEncryptionRequirementV1');
     const clientEncryptionRequirementLocal = useSetting('clientEncryptionRequirementLocalV1');
@@ -109,6 +112,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         ? accountEncryptionPresentation.mode
         : null;
     const { canChange: canChangeEncryptionMode, accountOptOut } = useCanChangeAccountEncryptionMode(accountEncryptionMode);
+    // A switch the person was offered stays until they leave, also when turning it on was the only change it could make.
+    const [encryptionModeOffered, setEncryptionModeOffered] = useState(false);
+    if (canChangeEncryptionMode && !encryptionModeOffered) setEncryptionModeOffered(true);
+    const presentation = useLayoutPresentationSignal();
+    React.useEffect(() => presentation.subscribe(() => setEncryptionModeOffered(false)), [presentation]);
+    const showEncryptionMode = canChangeEncryptionMode || encryptionModeOffered;
     const accountEncryptionRecoveryRequired =
         accountEncryptionPresentationIsCurrent
         && accountEncryptionPresentation.recoveryRequired;
@@ -343,11 +352,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
 
     return (<>
                 {/* Analytics Section */}
-                {canChangeEncryptionMode && (
+                {showEncryptionMode && (
                     <ItemGroup title={t('terminal.encryption')}>
                         <SettingRow
                             testID="settings-account-encryption-mode"
                             setting={ACCOUNT_SETTINGS.settings.encryptionMode}
+                            {...(accountEncryptionMode === 'e2ee' && !canChangeEncryptionMode ? { subtitle: t('settingsAccount.encryptionStaysOnHere') } : {})}
                             // While the mode is read the switch waits disabled; no "Loading…" value.
                             detail={accountEncryptionModeSaving ? t('identityAdministration.saving') : undefined}
                             loading={accountEncryptionModeSaving}
@@ -357,6 +367,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                     testID="settings-account-encryption-mode-switch"
                                     value={(accountEncryptionMode ?? 'e2ee') === 'e2ee'}
                                     disabled={
+                                        !canChangeEncryptionMode ||
                                         accountEncryptionModeLoading ||
                                         accountEncryptionModeSaving ||
                                         // Requiring encryption here only stands in the way of turning it off.
@@ -393,7 +404,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         try {
                                             let outcome: Awaited<ReturnType<typeof invoke>>;
                                             try {
-                                                outcome = await invoke(executeAction);
+                                                outcome = await invoke(enabled ? turnEncryptionOn : executeAction);
                                                 if (outcome?.status === 'unavailable'
                                                     && outcome.reason === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.home_computers_present) {
                                                     const cleared = await cloudComputers.clear();
@@ -522,7 +533,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                         )}
                     </ItemGroup>
                 )}
-                {!canChangeEncryptionMode && keepEncryptionKeyRow && (
+                {!showEncryptionMode && keepEncryptionKeyRow && (
                     <ItemGroup title={t('terminal.encryption')}>{keepEncryptionKeyRow}</ItemGroup>
                 )}
                 {accountEncryptionRecoveryRequired && (
