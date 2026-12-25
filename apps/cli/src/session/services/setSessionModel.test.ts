@@ -144,6 +144,20 @@ describe('setSessionModel', () => {
     await expect(setSessionModel({ ...change, captureBefore: true })).resolves.toEqual({ ok: false, code: 'unsupported' });
   });
 
+  it.each([['choice', { modelId: 'next-model' }], ['return to the current model', { unarm: true }]] as const)(
+    'tells a Team member whose %s the Session follows that only its owner can save it', async (_name, change) => {
+    const target = transport(true);
+    resolveSessionTransportContext.mockResolvedValue({ ...target, rawSession: { ...target.rawSession,
+      share: { accessLevel: 'admin', canApprovePermissions: false, grantableAccessLevel: 'admin' } } });
+    const ref = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'next-model' };
+    const answer = { ok: true, status: 'applied', activeSelection: ref, unsavedIntent: { ref, updatedAt: 7 } };
+    callSessionRpc.mockResolvedValue(answer);
+    updateSessionMetadataWithRetry.mockRejectedValue(new Error('Only the owner can write this record'));
+    await expect(setSessionModel({ credentials, idOrPrefix: 'sess-1', ...change }))
+      .resolves.toEqual({ ok: false, code: 'session_model_not_saved', sessionId: 'sess-1' });
+    expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+  });
+
   it('does not treat remembered intent alone as a confirmed active model', async () => {
     resolveSessionTransportContext.mockResolvedValue(transport(true));
     callSessionRpc.mockRejectedValue(new Error('RPC call timeout'));

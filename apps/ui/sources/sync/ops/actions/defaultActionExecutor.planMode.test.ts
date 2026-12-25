@@ -4136,6 +4136,29 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(JSON.stringify(opened.ownerMetadata)).toContain('claude-sonnet-4-5');
   });
 
+  it.each(['session.model.set', 'session.model.unarm'] as const)('tells a Team member whose %s the Session follows that only its owner can save it', async actionId => {
+    const sessionId = 'shared-model';
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a' };
+    const { ownerMetadata: _privateOwnerMetadata, ...shared } = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    const access = createSessionAccessFixture('admin');
+    const row = SessionCurrentProjectionRecordV1Schema.parse({ ...shared,
+      effectiveAccess: { v: 1, level: 'admin', sources: [{ kind: 'direct', shareId: 'share' }], capabilities: access.capabilities },
+      share: { accessLevel: 'admin', canApprovePermissions: false, grantableAccessLevel: 'admin' },
+    });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true, metadata, access, accessLevel: 'admin' })]);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: row } });
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: row } });
+    const model = { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'claude-sonnet-4-5' };
+    daemonAnswer = () => ({ ok: true, status: 'applied', activeSelection: model, unsavedIntent: { ref: model, updatedAt: 7 } });
+    const answered = await createDefaultActionExecutor().execute(actionId,
+      { sessionId, ...(actionId === 'session.model.set' ? { modelId: model.modelId } : {}) }, context());
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: false, errorCode: 'session_model_not_saved' });
+    const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+    const { t } = await import('@/text');
+    expect(resolveActionExecutionFailureMessage(answered, 'unexplained')).toBe(t('session.modelTransitionFailure.notSaved'));
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toEqual([]);
+  });
+
   it('refuses a shared admin before writing the Session Crew', async () => {
     const sessionId = 'shared-crew';
     const access = createSessionAccessFixture('admin');

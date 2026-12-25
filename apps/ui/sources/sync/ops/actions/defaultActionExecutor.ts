@@ -224,7 +224,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { resolveExecutorActionsSettingsV1, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { PluginWebhookActionHttpPathsV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureProjection';
-import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -1697,6 +1697,11 @@ function deferActionPort<T>(create: () => T): () => T {
     const session = opened?.session;
     return session && isSessionAccessOwner(session.access, session.accessLevel) ? session : null;
   };
+  const ownsSession = (sessionId: string) => {
+    const session = storage.getState().sessions[sessionId];
+    return session !== undefined && isSessionAccessOwner(session.access, session.accessLevel);
+  };
+  const modelNotSaved = { ok: false, errorCode: SESSION_MODEL_NOT_SAVED_V1, error: SESSION_MODEL_NOT_SAVED_V1 } as const;
   /** The Session runs where nobody can write this person's record. This device can, so it saves the model choice. */
   const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number) => {
     const nowMs = () => updatedAt;
@@ -5782,8 +5787,12 @@ function deferActionPort<T>(create: () => T): () => T {
         sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
         payload: { v: 1, unarm: true }, signal: context.signal,
       }));
-      if (unsavedIntent) await saveModelIntentAsRequester({ sessionId, serverId }, unsavedIntent.ref, unsavedIntent.updatedAt);
-      return transition.ok ? transition : projectSessionModelTransitionFailure(transition);
+      if (!transition.ok) return projectSessionModelTransitionFailure(transition);
+      if (unsavedIntent) {
+        if (!ownsSession(sessionId)) return modelNotSaved;
+        await saveModelIntentAsRequester({ sessionId, serverId }, unsavedIntent.ref, unsavedIntent.updatedAt);
+      }
+      return transition;
     },
     ...(accountContext ? { modelFavoriteSet: (input, context) => accountContext.mutateRawSettings(
       raw => setModelFavoriteV1(raw, input), { signal: context.signal, observeOutcome: true }),
@@ -5962,12 +5971,13 @@ function deferActionPort<T>(create: () => T): () => T {
           });
         }
         const { unsavedIntent, ...settled } = transition;
-        if (unsavedIntent) {
+        if (unsavedIntent && ownsSession(normalizedSessionId)) {
           await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId }, request.selection, unsavedIntent.updatedAt);
         }
         if (!settled.ok) {
           return projectSessionModelTransitionFailure(settled);
         }
+        if (unsavedIntent && !ownsSession(normalizedSessionId)) return modelNotSaved;
         return {
           ...settled,
           sessionId: normalizedSessionId,

@@ -173,5 +173,6 @@ export const jaCrews = {
     included: '含まれるもの',
     version: ({ version }) => `バージョン ${version}`,
     sessionEditUnavailable: "このセッションのクルーを変更できませんでした。",
+    roleNotSaved: "ロールは保存されていません。保存できるのはセッションの所有者だけです。",
     sessionStartUnavailable: "このセッションの開始に使うクルーは利用できません。別のクルーを選ぶか、設定した人に共有を依頼してください。",
 } satisfies TranslationStructure['crews'];

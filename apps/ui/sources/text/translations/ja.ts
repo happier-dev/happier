@@ -10338,6 +10338,7 @@ localTailscale: {
     transcriptFailureRepeated: ({ count }: { count: number }) => `${count} 回`,
     modelTransitionFailure: {
       title: "モデルを切り替えられませんでした",
+      notSaved: "セッションは終了するまでこのモデルを使いますが、選択は保存されていません。保存できるのはセッションの所有者だけです。",
       cause: {
         restart_required: "このモデル変更にはセッションの再起動が必要です。新しいモデルを使うにはセッションを再起動してください。",
         unsupported: "このエージェントはセッション中にモデルを変更できません。そのモデルで新しいセッションを開始してください。",

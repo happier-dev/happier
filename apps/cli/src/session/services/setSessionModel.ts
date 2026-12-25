@@ -4,10 +4,11 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
-import { SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
@@ -42,7 +43,7 @@ type SetSessionModelLookupFailure = Readonly<Extract<
   ResolveSessionTransportContextResult,
   Readonly<{ ok: false }>
 >>;
-type SetSessionModelGrantFailure = Readonly<{ ok: false; code: 'model_not_granted'; sessionId: string }>;
+type SetSessionModelGrantFailure = Readonly<{ ok: false; code: 'model_not_granted' | typeof SESSION_MODEL_NOT_SAVED_V1; sessionId: string }>;
 
 type SetSessionModelActiveResult = SessionModelTransitionResultV1 & Readonly<{
   sessionId: string;
@@ -157,6 +158,9 @@ function resolveRequestedSelection(params: Readonly<{
   };
 }
 
+const ownsSession = ({ rawSession }: ResolvedSessionTransportContext) => readSessionAccessProjectionRoleV1(rawSession) === 'owner';
+const modelNotSaved = ({ sessionId }: ResolvedSessionTransportContext) => ({ ok: false, code: SESSION_MODEL_NOT_SAVED_V1, sessionId }) as const;
+
 /** The Session runs where nobody can write its owner's record. This process belongs to the owner, so it saves the choice. */
 async function saveModelIntentAsRequester(params: Readonly<{
   credentials: StoredCredentials;
@@ -246,7 +250,10 @@ async function invokeActiveModelTransition(params: Readonly<{
       failureCause: readSessionRuntimeFailureCause(error, 'turn_start') ?? MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
     };
   }
-  if (unsavedIntent) await saveModelIntentAsRequester(params, params.selection, unsavedIntent.updatedAt);
+  if (unsavedIntent) {
+    if (!ownsSession(params.sessionTarget)) return answered.ok ? modelNotSaved(params.sessionTarget) : answered;
+    await saveModelIntentAsRequester(params, params.selection, unsavedIntent.updatedAt);
+  }
   return answered;
 }
 
@@ -299,7 +306,10 @@ export async function setSessionModel(params: Readonly<{
       request: { v: 1, unarm: true },
       ...(params.externalAction ? { externalAction: params.externalAction } : {}),
     }));
-    if (unsavedIntent) await saveModelIntentAsRequester({ ...params, sessionTarget }, unsavedIntent.ref, unsavedIntent.updatedAt);
+    if (unsavedIntent) {
+      if (!ownsSession(sessionTarget)) return result.ok ? modelNotSaved(sessionTarget) : { ...result, sessionId: sessionTarget.sessionId };
+      await saveModelIntentAsRequester({ ...params, sessionTarget }, unsavedIntent.ref, unsavedIntent.updatedAt);
+    }
     return { ...result, sessionId: sessionTarget.sessionId };
   }
 

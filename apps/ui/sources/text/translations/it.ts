@@ -10260,6 +10260,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     transcriptFailureRepeated: ({ count }: { count: number }) => `${count} volte`,
     modelTransitionFailure: {
       title: "Impossibile cambiare modello",
+      notSaved: "La sessione usa questo modello finché non termina, ma la scelta non è salvata. Solo il proprietario della sessione può salvarla.",
       cause: {
         restart_required: "Questo cambio di modello richiede il riavvio della sessione. Riavviala per usare il nuovo modello.",
         unsupported: "Questo agente non può cambiare modello durante una sessione. Avvia una nuova sessione con quel modello.",

@@ -9873,6 +9873,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     transcriptFailureRepeated: ({ count }: { count: number }) => `${count} fois`,
     modelTransitionFailure: {
       title: "Impossible de changer de modèle",
+      notSaved: "La session utilise ce modèle jusqu’à sa fin, mais le choix n’est pas enregistré. Seul le propriétaire de la session peut l’enregistrer.",
       cause: {
         restart_required: "Ce changement de modèle nécessite de redémarrer la session. Redémarrez-la pour utiliser le nouveau modèle.",
         unsupported: "Cet agent ne peut pas changer de modèle pendant une session. Démarrez une nouvelle session avec ce modèle.",

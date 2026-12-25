@@ -173,5 +173,6 @@ export const caCrews = {
     included: 'Inclòs',
     version: ({ version }) => `Versió ${version}`,
     sessionEditUnavailable: "No s’ha pogut canviar l’equip d’aquesta sessió.",
+    roleNotSaved: "El rol no s’ha desat. Només el propietari de la sessió el pot desar.",
     sessionStartUnavailable: "L’equip amb què comença aquesta sessió no està disponible per a tu. Tria’n un altre o demana a qui l’ha definit que el comparteixi amb tu.",
 } satisfies TranslationStructure['crews'];

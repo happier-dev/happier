@@ -10,7 +10,8 @@ import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineA
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
@@ -282,6 +283,8 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
     if (authorship) return authorship;
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
+    if (code === SESSION_ROLE_NOT_SAVED_V1) return t('crews.roleNotSaved');
+    if (code === SESSION_MODEL_NOT_SAVED_V1) return t('session.modelTransitionFailure.notSaved');
     if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
         && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
         return t('errors.heartbeatPluginWebhooksDisabled');

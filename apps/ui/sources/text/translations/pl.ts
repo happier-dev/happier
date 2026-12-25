@@ -9866,6 +9866,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     transcriptFailureRepeated: ({ count }: { count: number }) => `${count} razy`,
     modelTransitionFailure: {
       title: "Nie udało się zmienić modelu",
+      notSaved: "Sesja używa tego modelu do końca, ale wybór nie jest zapisany. Może go zapisać tylko właściciel sesji.",
       cause: {
         restart_required: "Ta zmiana modelu wymaga ponownego uruchomienia sesji. Uruchom ją ponownie, aby użyć nowego modelu.",
         unsupported: "Ten agent nie może zmienić modelu w trakcie sesji. Rozpocznij nową sesję z tym modelem.",

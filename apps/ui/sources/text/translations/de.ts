@@ -10065,6 +10065,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         transcriptFailureRepeated: ({ count }: { count: number }) => `${count}-mal`,
         modelTransitionFailure: {
           title: "Modellwechsel fehlgeschlagen",
+          notSaved: "Die Session nutzt dieses Modell, bis sie endet, aber die Wahl ist nicht gespeichert. Nur wem die Session gehört, kann sie speichern.",
           cause: {
             restart_required: "Dieser Modellwechsel erfordert einen Neustart der Session. Starte sie neu, um das neue Modell zu verwenden.",
             unsupported: "Dieser Agent kann das Modell während einer Session nicht wechseln. Starte eine neue Session mit diesem Modell.",

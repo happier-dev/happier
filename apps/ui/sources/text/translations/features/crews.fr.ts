@@ -173,5 +173,6 @@ export const frCrews = {
     included: 'Inclus',
     version: ({ version }) => `Version ${version}`,
     sessionEditUnavailable: "Impossible de modifier l’équipe de cette session.",
+    roleNotSaved: "Le rôle n’est pas enregistré. Seul le propriétaire de la session peut l’enregistrer.",
     sessionStartUnavailable: "L’équipe avec laquelle cette session démarre n’est pas disponible pour vous. Choisissez-en une autre ou demandez à la personne qui l’a définie de la partager avec vous.",
 } satisfies TranslationStructure['crews'];

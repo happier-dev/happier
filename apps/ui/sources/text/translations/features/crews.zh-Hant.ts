@@ -173,5 +173,6 @@ export const zhHantCrews = {
     included: '包含內容',
     version: ({ version }) => `版本 ${version}`,
     sessionEditUnavailable: "無法變更此工作階段的小隊。",
+    roleNotSaved: "角色未儲存。只有工作階段擁有者可以儲存。",
     sessionStartUnavailable: "你無法使用啟動此工作階段的小隊。請另選一個，或請設定者與你分享。",
 } satisfies TranslationStructure['crews'];
