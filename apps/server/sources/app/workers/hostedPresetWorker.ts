@@ -56,7 +56,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
-import { findHostedGuestUpdate, updateHostedGuest } from './hostedGuestUpdate';
+import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { openHostedServerGuest, readHostedHomeAddress } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -573,7 +573,14 @@ type HostedGuestUpdates = Readonly<{
     tried: Map<string, string>;
     /** Per computer, since when it had been quiet, until its new daemon has answered. */
     running: Map<string, Readonly<{ quietSince: number; startedAt: number; restarted: boolean }>>;
+    /** Per computer, the silence in which its Happier was last asked to start. */
+    asked: Map<string, string>;
 }>;
+
+/** One silence of a computer. A new Start by its owner, or a word from it, begins another. */
+function silenceOf(row: Pick<StoredManagedMachine, 'intentRevision'> & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>): string {
+    return `${row.intentRevision}:${row.enrolledMachine?.lastActiveAt.getTime()}`;
+}
 
 /** A Broker's computer gets its next time when this much of the present one is left, so there is room to try again. */
 const PRIVATE_RENEWAL_LEAD_MS = 30 * 60_000;
@@ -710,6 +717,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             row: HostedLifecycleRow;
             isFunded: boolean;
             decision: Readonly<{ kind: 'delete'; allocationEnded?: 'time_limit' | 'other' }> | Readonly<{ kind: 'renew-storage'; deleteAt: number }> | StopDecision | StartDecision
+                | Readonly<{ kind: 'start-happier' }>
                 | (ReturnType<typeof decideHostedMachineLifecycle> & { initStoppedLifecycle?: ManagedHostedLifecycleV1 });
             leaseWakeAt?: number;
             privateExpiresAt?: number;
@@ -871,6 +879,15 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         const planWakeAt = now + Math.max(0, lapseState.planEndsAt.getTime() - leaseNow);
                         if (leaseWakeAt === undefined || planWakeAt < leaseWakeAt) leaseWakeAt = planWakeAt;
                     }
+                    // On, but nothing is heard from it for as long as makes any computer offline: its Happier may have crashed,
+                    // and a provider that freezes its computers wakes it just as dead. Asked once, before anything else ends the silence.
+                    if (row.desired === 'start' && !isManagedMachineObservedAsleep(row) && !isNeverReportedMachine(machine)
+                        && (decision.kind === 'retain' || 'reason' in decision && decision.reason === 'silent')
+                        && !isMachineReachableV1({ machine: serializeMachinePresence(machine) }) && input.guestUpdates.asked.get(row.id) !== silenceOf(row)) {
+                        const offlineAt = Math.max(machine.lastActiveAt.getTime(), observedRunningAt(row), input.hearingSince) + presenceTimeoutMs;
+                        if (now >= offlineAt) decision = { kind: 'start-happier' };
+                        else consider(offlineAt);
+                    }
                 }
                 plans.push({ row, isFunded, decision, leaseWakeAt, privateExpiresAt, renewsHold });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
@@ -921,7 +938,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             stopOptions: Readonly<{
                 endedAt?: Date;
                 buildHostedLifecycle?: (endedAtMs: number) => ManagedHostedLifecycleV1;
-                queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable';
+                queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable' | 'daemon_not_running';
                 /** The computer worked before, so a Run that waits for it gets another one when this one is gone. */
                 retryRunWhenGone?: boolean;
             }>,
@@ -1067,6 +1084,20 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 if (!running.get(row.id)?.restarted) running.delete(row.id);
             }
         };
+        /** Whatever goes wrong, this silence has had its start: the time the computer has for being silent goes on. */
+        const startSilentGuest = async (row: HostedLifecycleRow): Promise<void> => {
+            input.guestUpdates.asked.set(row.id, silenceOf(row));
+            try {
+                await startHostedGuest(row, { env: process.env, fetch: input.fetch,
+                    signal: AbortSignal.any([input.signal, AbortSignal.timeout(presenceTimeoutMs)]) });
+                await inTx(async tx => {
+                    const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { intentRevision: true } });
+                    // It has the time of any other start to report.
+                    if (current?.intentRevision === row.intentRevision) await commitRestoredHostedMachineInTx(tx, { managedId: row.id,
+                        startedAt: (input.now ?? (() => new Date()))() });
+                });
+            } catch (error) { input.onError(error); }
+        };
         /** The next thing to do for the files of a computer that is off: keep them at its provider, or delete them. */
         const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
             const nextAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt) ?? deleteAt;
@@ -1131,6 +1162,11 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     await considerStoppedStorage(row, await renewStoppedStorage(row), decision.deleteAt);
                     return;
                 }
+                if (decision.kind === 'start-happier') {
+                    input.changePower(row.enrolledMachineId!, () => startSilentGuest(row));
+                    consider(leaseWakeAt);
+                    return;
+                }
                 if (decision.kind === 'start' && !('deadline' in decision)) {
                     input.changePower(row.enrolledMachineId!, async () => {
                         try {
@@ -1169,6 +1205,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         ...(isFunded ? { buildHostedLifecycle: (endedAt: number) => buildStoppedHostedLifecycle(endedAt, stopDeleteAt, stopLapsedAt) } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
                         ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
+                            // It reported before, and the provider did start it: its Happier is what doesn't answer.
+                            : stopReason === 'silent' && !isNeverReportedMachine(row.enrolledMachine!) ? { queuedRunErrorCode: 'daemon_not_running' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
                         retryRunWhenGone: stopReason === 'silent',
                     });
@@ -1453,7 +1491,7 @@ export function startHostedPresetWorker(options: Readonly<{
     /** Usage limits that reset until then have had their start. */
     let resetsStartedUntil = 0;
     const nextRenewAt = new Map<string, number>();
-    const guestUpdates: HostedGuestUpdates = { tried: new Map(), running: new Map() };
+    const guestUpdates: HostedGuestUpdates = { tried: new Map(), running: new Map(), asked: new Map() };
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
     const onError = options.onError ?? ((error: unknown) => warn(
@@ -1531,17 +1569,28 @@ export function startHostedPresetWorker(options: Readonly<{
      * The computer this start is still waiting for, if the Home never heard from it. Once Happier is on it, it only gets the time
      * after which any computer counts as offline: the start that keeps failing knows the cause, and the sweep would only know that it is silent.
      * One its provider can't turn off keeps its start: ended here, it would stay on while the next Run makes another one.
-     * One that reported before is this start's to end only after that same time without a word.
+     * One that reported before is this start's to end only after that same time without a word, and once its Happier was asked to start.
      */
-    async function readNeverConnected(managedId: string, requestId: string): Promise<Readonly<{ row: StoredManagedMachine; overdue: boolean }> | null> {
+    async function readNeverConnected(managedId: string, requestId: string): Promise<Readonly<{ row: StoredManagedMachine; overdue: boolean; reported: boolean }> | null> {
         const row = await db.managedMachine.findFirst({ where: { id: managedId, admittedActionRequestId: requestId, allocation: 'bound', archivedAt: null,
             OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: { active: false } } }] },
             include: { enrolledMachine: { select: { lastActiveAt: true, active: true, daemonStateVersion: true } } } }).catch((error: unknown) => { onError(error); return null; });
         // Credits end by their own rules.
         if (!row || (row.enrolledMachineId && (isFundedHostedMachine(row) || !await canStopHostedMachine(row)))) return null;
         // One that is still off has not been started yet, so its time has not begun.
-        const overdue = !(row.enrolledMachineId && isManagedMachineObservedAsleep(row)) && isSilentTooLong(row);
-        return overdue || !row.enrolledMachine || isNeverReportedMachine(row.enrolledMachine) ? { row, overdue } : null;
+        const reported = row.enrolledMachine !== null && !isNeverReportedMachine(row.enrolledMachine);
+        const overdue = !(row.enrolledMachineId && isManagedMachineObservedAsleep(row)) && isSilentTooLong(row) && !(reported && isHappierYetToStart(row));
+        return overdue || !reported ? { row, overdue, reported } : null;
+    }
+
+    /** Why a start whose time is over failed. The provider did start a computer that reported before: its Happier is what doesn't answer. */
+    function readOverdueCode({ reported }: Readonly<{ reported: boolean }>, error: unknown): string {
+        return reported ? 'daemon_not_running' : readActionErrorCodeV1(error) ?? 'provider_unavailable';
+    }
+
+    /** Before a silent computer that is on is given up, the sweep asks its Happier to start, and that has to end. */
+    function isHappierYetToStart(row: StoredManagedMachine & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>): boolean {
+        return row.desired === 'start' && !isManagedMachineObservedAsleep(row) && (guestUpdates.asked.get(row.id) !== silenceOf(row) || powering.has(row.enrolledMachineId!));
     }
 
     function isSilentTooLong(row: StoredManagedMachine & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>): boolean {
@@ -1562,9 +1611,14 @@ export function startHostedPresetWorker(options: Readonly<{
     async function waitsForSilentComputer(input: Parameters<typeof findSilentHostedPresetMachineInTx>[1]): Promise<boolean> {
         const silent = await inReadSnapshot(tx => findSilentHostedPresetMachineInTx(tx, input));
         if (!silent || !await canStopHostedMachine(silent)) return false;
+        // One that is still off has no Happier to ask.
+        if (isHappierYetToStart(silent)) {
+            wake({ kind: 'machine', machineId: silent.enrolledMachineId! });
+            return true;
+        }
         const ended = await inTx(async tx => {
             const row = await findSilentHostedPresetMachineInTx(tx, { ...input, managedId: silent.id });
-            return row !== null && isSilentTooLong(row) && await withdrawHostedStartInTx(tx, row, 'provider_unavailable');
+            return row !== null && isSilentTooLong(row) && await withdrawHostedStartInTx(tx, row, 'daemon_not_running');
         });
         if (ended) wake({ kind: 'machine', machineId: silent.enrolledMachineId! });
         return true;
@@ -2112,7 +2166,7 @@ export function startHostedPresetWorker(options: Readonly<{
             // Still being deleted at the provider: the Run was let go already and looks again after that.
             let errorCode = error instanceof HostedMachineGoneError ? undefined : readHostedCreationRefusalCode(error);
             const unheard = managedId ? await readNeverConnected(managedId, candidate.runId) : null;
-            if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
+            if (!errorCode && unheard?.overdue) errorCode = readOverdueCode(unheard, error);
             if (errorCode) {
                 try {
                     const failed = await settleFailedStart(unheard?.row, errorCode, async tx => (await failAutomationRunWithoutContentInTx({
@@ -2153,7 +2207,7 @@ export function startHostedPresetWorker(options: Readonly<{
             onError(error);
             let errorCode = readHostedCreationRefusalCode(error);
             const unheard = await readNeverConnected(managedId, requestId);
-            if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
+            if (!errorCode && unheard?.overdue) errorCode = readOverdueCode(unheard, error);
             if (errorCode) try {
                 const reason = errorCode;
                 await settleFailedStart(unheard?.row, reason, async tx => {

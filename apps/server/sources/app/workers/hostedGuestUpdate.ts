@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { compareHomeGuestCliV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
@@ -18,13 +19,20 @@ type HostedGuestRow = Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAcc
     | 'launch' | 'bootstrapCredentialRef' | 'retention' | 'enrolledMachineId'>;
 type HostedGuestIO = Readonly<{ env: NodeJS.ProcessEnv; signal: AbortSignal; fetch: typeof fetch }>;
 
+/** What this computer's daemon says about itself. */
+async function readPublishedGuest(row: HostedGuestRow) {
+    const machine = await db.machine.findUnique({ where: { id: row.enrolledMachineId! }, select: { metadata: true } });
+    try {
+        const published: unknown = decodePlainMachineStoredContent(machine?.metadata ?? '');
+        return isJsonObject(published) ? published : undefined;
+    } catch { return undefined; }
+}
+
 /** The Home's Happier package, when this computer's daemon says that it runs another one that is not newer. */
 export async function findHostedGuestUpdate(row: HostedGuestRow, io: HostedGuestIO): Promise<Readonly<{ versionId: string }> | undefined> {
-    const machine = await db.machine.findUnique({ where: { id: row.enrolledMachineId! }, select: { metadata: true } });
-    let published: unknown;
+    const published = await readPublishedGuest(row);
     // An encrypted Account's own devices read and update its computers.
-    try { published = decodePlainMachineStoredContent(machine?.metadata ?? ''); } catch { return undefined; }
-    if (!isJsonObject(published)) return undefined;
+    if (!published) return undefined;
     const { platform, arch, happyCliVersion, happyLibDir } = published;
     if (typeof platform !== 'string' || typeof arch !== 'string' || typeof happyCliVersion !== 'string' || typeof happyLibDir !== 'string') return undefined;
     const guestCli = readServerGuestCliIdentity(io.env);
@@ -38,6 +46,27 @@ export async function findHostedGuestUpdate(row: HostedGuestRow, io: HostedGuest
 
 /** Puts the Home's Happier on a running computer and restarts its daemon. False when `mayRestart` no longer holds: the old daemon stays. */
 export async function updateHostedGuest(row: HostedGuestRow, io: HostedGuestIO & Readonly<{ mayRestart(): Promise<boolean> }>): Promise<boolean> {
+    return await withHostedGuest(row, io, 'install', async ({ executor, flow }) => {
+        if (!await io.mayRestart()) return false;
+        if (flow) await flow.restartDaemonService!({});
+        else await executor.runHappierJson(['daemon', 'restart', '--json'], { signal: io.signal, includeStdoutInError: false });
+        return true;
+    });
+}
+
+/** Starts Happier on a computer that is on. One that already runs there goes on undisturbed, and a sleeping computer isn't woken. */
+export async function startHostedGuest(row: HostedGuestRow, io: HostedGuestIO): Promise<void> {
+    await withHostedGuest(row, io, 'installed', async ({ executor, flow }) => {
+        if (flow) await flow.startDaemonService!();
+        else await executor.runHappierJson(['daemon', 'start', '--json'], { signal: io.signal, includeStdoutInError: false });
+    });
+}
+
+/** Opens a computer that is on, with the Home's Happier or, on a provider's own sandbox, the one it has. `flow` is there when a service runs the daemon. */
+async function withHostedGuest<T>(row: HostedGuestRow, io: HostedGuestIO, cli: 'install' | 'installed', use: (guest: Readonly<{
+    executor: Awaited<ReturnType<typeof runManagedMachineProviderSandboxProvision>>['nativeExecutor'];
+    flow?: ReturnType<typeof createEnrollMachineFlowExecutorFromHappierJsonExecutor>;
+}>) => Promise<T>): Promise<T> {
     const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
     const opened = stored.data?.t === 'plain' ? stored.data.v : undefined;
     const credentialRef = readHostedCredentialRef(row);
@@ -50,7 +79,11 @@ export async function updateHostedGuest(row: HostedGuestRow, io: HostedGuestIO &
         pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef });
     const { PLUGIN: plugin } = provider;
     // The computer exists: without the choices of its preparation, the Home's own Happier is installed on it.
-    const { preparationExecution: _made, prepared: _image, ...preset } = opened;
+    const { preparationExecution: made, prepared: _image, ...rest } = opened;
+    const lastRan = cli === 'installed' && made ? (await readPublishedGuest(row))?.happyLibDir : undefined;
+    // An update went into the computer's own folder, beside the older Happier of its image.
+    const usesImage = cli === 'installed' && made && (typeof lastRan !== 'string' || lastRan.startsWith(`${posix.dirname(posix.dirname(made.binaryPath))}/`));
+    const preset = { ...rest, ...(usesImage ? { preparationExecution: made } : {}) };
     const server = target.transport === 'ssh' ? await openHostedServerGuest({ env: io.env, managedId: row.id, credentialRef,
         enrolledMachineId: row.enrolledMachineId, correlation: { homeId: row.homeId, managedId: row.id,
             requestId: row.admittedActionRequestId, expectedIntentRevision: row.intentRevision } }) : undefined;
@@ -59,14 +92,11 @@ export async function updateHostedGuest(row: HostedGuestRow, io: HostedGuestIO &
         plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: row.id, choices: launch.choices,
         retention: RetentionV1Schema.parse(row.retention), signal: io.signal, fetch: io.fetch, requestId: row.admittedActionRequestId, ...policy,
         retainedResult: nativeResult, reportResult: async () => {},
-        guest: { preset: { ...preset, launch }, guestCli: readServerGuestCliIdentity(io.env),
+        guest: { preset: { ...preset, launch }, ...(cli === 'installed' ? { installed: true as const } : {}), guestCli: readServerGuestCliIdentity(io.env),
             readHomeUrl: async () => (await readHostedHomeAddress(io.env)).applicationUrl, ...(server ? { server } : {}) },
         bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
     });
     try {
-        if (!await io.mayRestart()) return false;
-        if (service) await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).restartDaemonService!({});
-        else await executor.runHappierJson(['daemon', 'restart', '--json'], { signal: io.signal, includeStdoutInError: false });
-        return true;
+        return await use({ executor, ...(service ? { flow: createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }) } : {}) });
     } finally { await close?.(); }
 }

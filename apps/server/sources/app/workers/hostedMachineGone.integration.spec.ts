@@ -63,6 +63,7 @@ function createE2bWeb() {
     const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest> }>();
     const calls: string[] = [];
     const state: { failure?: Failure; acceptedKey?: string; seesNothing?: boolean; failsWhileDeleting: boolean; created: number;
+        /** Happier in the sandboxes has crashed: only a command brings it back. */ crashed?: 'starts again' | 'never answers';
         /** The plan's longest run ends then, until the sandbox starts again. */ planEndsAt?: number; onConnected?: () => Promise<void> } = { failsWhileDeleting: false, created: 0 };
     const frame = (value: unknown, flags = 0) => {
         const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(5);
@@ -99,7 +100,7 @@ function createE2bWeb() {
                 const machineId = sandbox.state === 'paused' ? sandbox.guest.registration()?.machineId : undefined;
                 sandbox.state = 'running';
                 state.planEndsAt = undefined;
-                if (machineId) {
+                if (machineId && !state.crashed) {
                     await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
                     emitHostedPresetWake({ kind: 'machine', machineId });
                 }
@@ -112,7 +113,11 @@ function createE2bWeb() {
         const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');
         if (pathname !== '/process.Process/Start' || !sandbox) throw new Error(`Unexpected E2B request: ${String(url)}`);
         const { process: command } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
-        const stdout = await sandbox.guest.runE2b(command);
+        if (sandbox.state !== 'running') throw new Error('E2B runs nothing in a paused sandbox');
+        const starts = sandbox.guest.registration() && /\bdaemon\b/.test(command.args.join(' '));
+        if (starts && state.crashed === 'never answers') sandbox.guest.commands.push('daemon');
+        const stdout = starts && state.crashed === 'never answers' ? JSON.stringify({ ok: true }) : await sandbox.guest.runE2b(command);
+        if (starts && state.crashed === 'starts again') state.crashed = undefined;
         return new Response(Buffer.concat([frame({ event: { start: { pid: 1 } } }),
             frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(stdout), 'base64') } } }),
             frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2)]), { status: 200 });
@@ -203,7 +208,7 @@ async function createUsedComputer(connected = false) {
     const { id: managedId } = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
     await db.managedMachine.update({ where: { id: managedId }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
     const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
-    const setPower = async (intent: 'suspend' | 'resume') => {
+    const setPower = async (intent: 'suspend' | 'resume' | 'start') => {
         await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: { action: 'machines.managed.power.set',
             requestId: randomUUID(), input: { homeId, managedId, intent, when: 'now', expectedRevision: (await read()).intentRevision } } });
         await worker.settled();
@@ -237,6 +242,8 @@ async function createUsedComputer(connected = false) {
             await db.managedMachine.update({ where: { id: managedId }, data: { admittedActionRequestId: runId, desired: 'start' } });
             return runId;
         },
+        /** Its owner keeps it until they delete it, so silence never stops it. */
+        async setKeep() { await db.managedMachine.update({ where: { id: managedId }, data: { retention: { kind: 'until-delete' } } }); },
         /** Off, as idle Stop leaves it. */
         async stop() {
             await setPower('suspend');
@@ -413,7 +420,12 @@ describe.each(['new key', 'new name'] as const)('after its Saved Secret got a %s
             await editSecret(change, used);
             if (effect === 'Start') await used.setPower('resume');
             else if (effect === 'Stop') await used.setPower('suspend');
-            else if (effect === 'waiting Run') await used.hearNothing();
+            else if (effect === 'waiting Run') {
+                // Its Happier is asked to start first, and doesn't answer either.
+                used.e2b.state.crashed = 'never answers';
+                await used.hearNothing();
+                await db.managedMachine.update({ where: { id: used.managedId }, data: { observation: { ...(await used.read()).observation as object, observedAt: Date.now() - 60 * 60_000 } } });
+            }
             else await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete',
                 requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now',
                     expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
@@ -422,7 +434,7 @@ describe.each(['new key', 'new name'] as const)('after its Saved Secret got a %s
                 .toEqual(effect === 'Delete' ? [] : [effect === 'Start' ? 'running' : 'paused']);
             if (effect === 'Delete') expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
             // The Home could stop the computer that went silent, so the Run ends as it does for any such computer.
-            if (runId) expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+            if (runId) expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed', errorCode: 'daemon_not_running' });
         } finally { await used.worker.stop(); }
     }, 120_000);
 
@@ -866,3 +878,131 @@ it('wakes a sleeping computer when the usage limit one of its Sessions waits for
         expect(states()).toEqual(['paused']);
     } finally { await restarted?.stop(); await used.worker.stop(); }
 }, 120_000);
+
+describe('a computer that is on while its Happier has crashed', () => {
+    /** How often the Home asked Happier in the computer to start; the start that made the computer counts as the first. */
+    const asked = (used: Awaited<ReturnType<typeof createUsedComputer>>) => [...used.e2b.sandboxes.values()][0]!.guest.commands
+        .filter(command => command.includes('daemon'));
+    const connects = (used: Awaited<ReturnType<typeof createUsedComputer>>) => used.e2b.calls.filter(call => call.includes('/connect')).length;
+    /** A Run at work there, whose computer has stopped renewing it. */
+    async function crashDuringRun(used: Awaited<ReturnType<typeof createUsedComputer>>) {
+        await used.stop();
+        const runId = await used.admitRun();
+        await used.look();
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'running', claimedByMachineId: used.machineId, attempt: 1,
+            leaseExpiresAt: new Date(Date.now() - 60 * 60_000) } });
+        used.e2b.state.crashed = 'starts again';
+        return runId;
+    }
+    /** The computer has been on for an hour and said nothing since. */
+    const passTime = async (used: Awaited<ReturnType<typeof createUsedComputer>>) => {
+        const { lastActiveAt } = await db.machine.findUniqueOrThrow({ where: { id: used.machineId } });
+        if (lastActiveAt.getTime() > Date.now() - 60 * 60_000) await db.machine.update({ where: { id: used.machineId }, data: { active: false, lastActiveAt: new Date(Date.now() - 2 * 60 * 60_000) } });
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { observation: { ...(await used.read()).observation as object, observedAt: Date.now() - 60 * 60_000 } } });
+    };
+    const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, include: { assignments: true } });
+
+    it('starts Happier again without touching the Run it was working on, and the next Run follows', async () => {
+        const used = await createUsedComputer();
+        try {
+            const first = await crashDuringRun(used);
+            const [before, connected] = [asked(used).length, connects(used)];
+            const second = await used.admitRun();
+            await passTime(used);
+            await used.look();
+            await used.look();
+            expect(asked(used).slice(before)).toEqual(['daemon']);
+            // It never went off, and the Run stays with the computer, which takes it up again itself.
+            expect(connects(used)).toBe(connected);
+            expect(used.e2b.calls.filter(call => call.endsWith('/pause'))).toHaveLength(1);
+            expect(await readRun(first)).toMatchObject({ state: 'running', claimedByMachineId: used.machineId, attempt: 1, errorCode: null });
+            expect(await readRun(second)).toMatchObject({ state: 'queued', assignments: [] });
+
+            await db.automationRun.update({ where: { id: first }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+            await db.machine.update({ where: { id: used.machineId }, data: { managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+            await used.look();
+            expect(await readRun(second)).toMatchObject({ errorCode: null, assignments: [{ machineId: used.machineId }] });
+            expect(used.e2b.state.created).toBe(1);
+            // The next Run only waited for its turn.
+            expect(used.onError.mock.calls.filter(([error]) => (error as { code?: string }).code !== 'preset_limit_reached')).toEqual([]);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it.each(['schedule', 'person'] as const)('wakes it for a %s with one power-on, gives Happier time to report, and then starts it', async who => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            used.e2b.state.crashed = 'starts again';
+            const [before, connected] = [asked(used).length, connects(used)];
+            const runId = who === 'schedule' ? await used.admitRun() : null;
+            if (runId) await used.look(); else await used.setPower('resume');
+            await used.look();
+            // A frozen Happier goes on by itself within seconds; nobody asks it anything meanwhile.
+            expect(asked(used)).toHaveLength(before);
+            await passTime(used);
+            await used.look();
+            expect(asked(used).slice(before)).toEqual(['daemon']);
+            expect(connects(used) - connected).toBe(1);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: used.machineId } })).toMatchObject({ active: true });
+            if (runId) expect(await readRun(runId)).toMatchObject({ state: 'queued', errorCode: null, assignments: [{ machineId: used.machineId }] });
+            expect(used.onError.mock.calls).toEqual([]);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('starts Happier again when its owner presses Restart, once for each press', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.setKeep();
+            used.e2b.state.crashed = 'never answers';
+            await passTime(used);
+            await used.look();
+            await used.look();
+            const before = asked(used).length;
+            used.e2b.state.crashed = 'starts again';
+            await used.look();
+            expect(asked(used)).toHaveLength(before);
+            await passTime(used);
+            await used.look();
+            expect(asked(used)).toHaveLength(before);
+            // What Restart in the App sends for a computer the Home runs.
+            await used.setPower('start');
+            await used.look();
+            expect(asked(used).slice(before)).toEqual(['daemon']);
+            expect(used.e2b.calls.filter(call => call.endsWith('/pause') || call.endsWith('/connect'))).toEqual([]);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: used.machineId } })).toMatchObject({ active: true });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('says that Happier did not answer when it stays silent, and turns the computer off', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            used.e2b.state.crashed = 'never answers';
+            const runId = await used.admitRun();
+            await used.look();
+            await passTime(used);
+            await used.look();
+            expect(await readRun(runId)).toMatchObject({ state: 'queued', errorCode: null });
+            await passTime(used);
+            await used.look();
+            expect(await readRun(runId)).toMatchObject({ state: 'failed', errorCode: 'daemon_not_running' });
+            expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('leaves a computer its owner put to sleep alone while a Run there waits for an answer', async () => {
+        const used = await createUsedComputer();
+        try {
+            const runId = await crashDuringRun(used);
+            await used.stop();
+            const [before, connected] = [asked(used).length, connects(used)];
+            await db.machine.update({ where: { id: used.machineId }, data: { lastActiveAt: new Date(Date.now() - 2 * 60 * 60_000) } });
+            await used.look();
+            await used.look();
+            expect(asked(used)).toHaveLength(before);
+            expect(connects(used)).toBe(connected);
+            expect([...used.e2b.sandboxes.values()].map(sandbox => sandbox.state)).toEqual(['paused']);
+            expect(await readRun(runId)).toMatchObject({ state: 'running', claimedByMachineId: used.machineId, errorCode: null });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});

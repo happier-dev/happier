@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderHook } from '@/dev/testkit';
-import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { isManagedHomeOwnedControlV1, ManagedMachineFullV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { useMachineRecovery } from './useMachineRecovery';
 
@@ -39,6 +40,31 @@ describe('Machine recovery hook', () => {
         expect(recovery.actionId).toBe('machines.managed.bootstrap.retry');
         expect(await recovery.run()).toMatchObject({ ok: true });
         expect(boundary.effects).toEqual(['machines.managed.bootstrap.retry']);
+        await hook.unmount();
+    });
+
+    it('restarts Happier on a computer the Home runs through the Home, which this device never prepared', async () => {
+        const computer = await openHomeProvidedComputer();
+        const sent: unknown[] = [];
+        const executor = createActionExecutor({ managedMachineAction: async request => {
+            sent.push({ actionId: request.actionId, input: request.input });
+            return { kind: 'accepted', managedId: computer.id, intentRevision: 2 };
+        } } as ActionExecutorDeps);
+        const hook = await renderHook(() => useMachineRecovery({ managed: computer, online: false,
+            execute: (actionId, input) => executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId } }) }));
+        const recovery = hook.getCurrent();
+        if (recovery.kind !== 'restartDaemon') throw new Error(JSON.stringify(recovery));
+        expect(await recovery.run()).toMatchObject({ ok: true });
+        expect(sent).toMatchObject([{ actionId: 'machines.managed.power.set', input: { homeId: 'home', managedId: 'cloud', intent: 'start', when: 'now' } }]);
+        expect(isManagedHomeOwnedControlV1(computer as ManagedMachineV1, recovery.actionId, recovery.input)).toBe(true);
+        await hook.unmount();
+    });
+
+    it('offers no Restart on a computer paid through the Broker, which only turns it on and off', async () => {
+        const { homePower: _home, ...computer } = await openHomeProvidedComputer();
+        const managed = { ...computer, homeStop: true, resource: machine.resource } as typeof machine;
+        const hook = await renderHook(() => useMachineRecovery({ managed, online: false, execute: host().execute }));
+        expect(hook.getCurrent()).toEqual({ kind: 'unavailable', reason: 'recoveryUnavailable' });
         await hook.unmount();
     });
 

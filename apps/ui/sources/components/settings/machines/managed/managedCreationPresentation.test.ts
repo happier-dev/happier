@@ -404,6 +404,7 @@ describe('managed creation presentation', () => {
     it.each([
       ['a refused Start', { startRefusal: 'insufficient_credits' }, 'session.startFailure.cause.insufficient_credits'],
       ['a setup that never finished', { enrolledMachineId: undefined, homeCreation: { errorCode: 'machine_registration_unconfirmed' } }, 'managedMachines.creation.registrationUnconfirmed'],
+      ['a start after which Happier never answered', { startRefusal: 'daemon_not_running' }, 'machineDetailPage.recovery.daemonDown'],
       // The last press says more than how it was made.
       ['both', { startRefusal: 'credential_unavailable', homeCreation: { errorCode: 'provider_unavailable' } }, 'session.startFailure.cause.credential_unavailable'],
     ] as const)('says it on its row after %s', (_name, facts, cause) => {

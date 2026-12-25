@@ -12,7 +12,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
-import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
@@ -57,6 +57,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
     if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
+    if (error.code === 'daemon_not_running') return t('machineDetailPage.recovery.daemonDown');
     if (error.code === 'computer_still_being_made') return t('managedMachines.creation.stillBeingMade');
     return resolveSystemTaskFailureMessage(error);
 }
@@ -357,13 +358,15 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     if (machine.workspaceAttachment || !machine.enrolledMachineId && readManagedMachineIncludedHours(machine) || readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
     const lifecycle = managedCreationState(machine, { ...context, operation });
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
-        || machine.allocation !== 'bound' || !machine.resource || machine.cleanup
+        // The Home keeps the provider's own record of a computer it runs.
+        || machine.allocation !== 'bound' || !machine.resource && machine.homePower !== true || machine.cleanup
         || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'volumeLost'
         || lifecycle.kind === 'credentialRefused') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)
         ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && lifecycle.kind === 'resourceReady'
-            ? 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
+            // The Broker of a computer with included hours only turns it on and off.
+            ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
     if (!operation) return recovery;
     operation = currentManagedCreationOperation(machine, operation, context);
     if (!operation) return null;
@@ -387,6 +390,14 @@ export function canRetryManagedInstallation(machine: ManagedMachineReadSnapshotV
 /** The UI retry, Machine recovery and Updates surfaces share the retained revision operand. */
 export function buildManagedInstallationRetryInput(machine: Pick<ManagedMachineReadSnapshotV1, 'homeId' | 'id' | 'intentRevision'>) {
     return { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
+}
+
+/** What the recovery's press asks for. The Home brings Happier back on a computer it runs with its own Start; it was never prepared by a device. */
+export function resolveManagedRecoveryAction(machine: Pick<ManagedMachineReadSnapshotV1, 'homeId' | 'id' | 'intentRevision' | 'homePower'>, kind: ManagedInstallationRecoveryKind) {
+    return kind === 'restartDaemon' && machine.homePower
+        ? { actionId: MANAGED_POWER_SET_ACTION_ID_V1, input: { homeId: machine.homeId, managedId: machine.id, intent: 'start', when: 'now',
+            expectedRevision: machine.intentRevision } } as const
+        : { actionId: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, input: buildManagedInstallationRetryInput(machine) } as const;
 }
 
 /**

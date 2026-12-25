@@ -1,15 +1,14 @@
-import { useCallback } from 'react';
+import { useMemo } from 'react';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { buildManagedInstallationRetryInput, resolveManagedInstallationRecovery, type ManagedInstallationRecoveryKind }
+import { resolveManagedInstallationRecovery, resolveManagedRecoveryAction, type ManagedInstallationRecoveryKind }
     from '@/components/settings/machines/managed/managedCreationPresentation';
 
 export type MachineRecoveryRefusal = 'notManaged' | 'recoveryUnavailable';
 export type MachineRecovery = Readonly<{ kind: 'unavailable'; reason: MachineRecoveryRefusal }>
-    | Readonly<{ kind: ManagedInstallationRecoveryKind; actionId: typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
+    | Readonly<ReturnType<typeof resolveManagedRecoveryAction> & { kind: ManagedInstallationRecoveryKind;
         run: () => Promise<ActionExecuteResult> }>;
 export type MachineRecoveryOptions = Readonly<{
     managed: ManagedMachineReadSnapshotV1 | null;
@@ -28,9 +27,12 @@ export function useMachineRecovery(options: MachineRecoveryOptions): MachineReco
     const kind = managed ? resolveManagedInstallationRecovery(managed, options.operation, {
         guestOnline: online, guestPayloadStale: online === true && options.guestPayloadStale, providerAvailable: options.providerAvailable,
     }) : null;
-    const run = useCallback(() => execute(MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
-        managed ? buildManagedInstallationRetryInput(managed) : {}), [execute, managed]);
+    const recovery = useMemo(() => {
+        if (!managed || !kind) return null;
+        const action = resolveManagedRecoveryAction(managed, kind);
+        return { kind, ...action, run: () => execute(action.actionId, action.input) };
+    }, [execute, kind, managed]);
     if (!managed) return { kind: 'unavailable', reason: 'notManaged' };
-    if (kind) return { kind, actionId: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, run };
+    if (recovery) return recovery;
     return { kind: 'unavailable', reason: 'recoveryUnavailable' };
 }

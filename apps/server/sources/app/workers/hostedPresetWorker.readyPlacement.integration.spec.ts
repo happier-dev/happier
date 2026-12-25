@@ -3353,6 +3353,22 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         } finally { await worker.stop(); }
     });
 
+    it('takes a computer that is still off because its last start was never carried out', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await db.managedMachine.update({ where: { id: seeded.managedId }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            vi.setSystemTime(Date.now() + 60 * 60_000);
+            const runId = await seeded.admitRun();
+            await look();
+            expect(power.at(-1)).toBe(`start ${seeded.managedId}`);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } })).toMatchObject({ desired: 'start', admittedActionRequestId: runId });
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); vi.useRealTimers(); }
+    });
+
     it('takes a silent computer only once it is really off, also when its provider first fails to stop it', async () => {
         const seeded = await seedUsedAlwaysOnComputer();
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -3365,7 +3381,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             pass(60_000);
             await look();
             expect(await seeded.readRun(runId)).toMatchObject({ state: 'queued', errorCode: null });
-            expect(power).toEqual([`stop ${seeded.managedId}`, `stop ${seeded.managedId}`, `start ${seeded.managedId}`]);
+            // Stopping one that is already off changes nothing; it starts once, after that.
+            expect(new Set(power.slice(0, -1))).toEqual(new Set([`stop ${seeded.managedId}`]));
+            expect(power.length).toBeGreaterThan(2);
+            expect(power.at(-1)).toBe(`start ${seeded.managedId}`);
             expect(provisionSandbox).not.toHaveBeenCalled();
         } finally { await worker.stop(); vi.useRealTimers(); }
     });
@@ -3385,7 +3404,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             pass(60 * 60_000);
             await look();
-            expect(await seeded.readRun(first)).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+            expect(await seeded.readRun(first)).toMatchObject({ state: 'failed', errorCode: 'daemon_not_running' });
             expect(power).toEqual([...restart, `stop ${seeded.managedId}`]);
 
             // The next one that is due takes the same computer again.

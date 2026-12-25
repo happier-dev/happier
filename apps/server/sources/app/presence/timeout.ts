@@ -2,6 +2,7 @@ import { isPersistentMachine, type MachineKind } from '@happier-dev/protocol/mac
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { settleDeploymentsOnControllerOffline } from '@/app/deployments/deploymentService';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { db } from "@/storage/db";
@@ -88,6 +89,8 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     for (const machine of machines) {
         // Runner presence belongs to its Session, not broad Machine inventory.
         if (!isPersistentMachine(machine)) continue;
+        // A computer the Home runs may need its Happier started again.
+        emitHostedPresetWake({ kind: 'machine', machineId: machine.id });
         for (const accountId of machine.recipientAccountIds) eventRouter.emitEphemeral({
             userId: accountId,
             payload: buildMachineActivityEphemeral(machine.id, false, machine.lastActiveAt.getTime()),

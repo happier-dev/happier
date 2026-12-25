@@ -127,6 +127,8 @@ describe('workflowProblemPresentation', () => {
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
+        // The provider started the computer; its Happier is what stayed silent.
+        ['daemon_not_running', 'machineDetailPage.recovery.daemonDown'],
         ['artifact_encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         ['encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
     ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {
