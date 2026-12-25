@@ -7,7 +7,7 @@ import { presentVoiceAgentFailure } from './presentVoiceAgentFailure.testSupport
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderBoundModelRefSchema} from '@happier-dev/protocol/providers/selection/v1';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import { ExternalActionRequesterInvocationBaseV1Schema, type ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -256,7 +256,7 @@ describe('DaemonVoiceAgentClient', () => {
             return ExecutionRunEnsureResponseSchema.parse({ ok: true, actionInvocation: admittedRunInvocations.get(runId) });
           }
           const { caller, surface, authority } = context.invocation;
-          const actionInvocation = { caller, surface, authority };
+          const actionInvocation = ExternalActionRequesterInvocationBaseV1Schema.parse({ caller, surface, authority });
           if ('runId' in result && typeof result.runId === 'string') admittedRunInvocations.set(result.runId, actionInvocation);
           return { ...result, callId: 'voice-call-1', sidechainId: 'voice-sidechain-1', actionInvocation };
         },

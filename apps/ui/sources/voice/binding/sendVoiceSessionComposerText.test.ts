@@ -34,7 +34,7 @@ import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import { ExternalActionRequesterInvocationBaseV1Schema, type ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
@@ -817,13 +817,12 @@ describe('Voice composer through Sync HTTP custody', () => {
                         const result = ExecutionRunEnsureOrStartResponseSchema.parse(await daemon.dispatch(
                             SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START, request));
                         if (!result.ok) throw new Error('Native fixture daemon rejected Run admission');
-                        const { caller, surface, authority } = context.invocation;
-                        const actionInvocation = actionId === 'execution.run.start'
-                            ? { caller, surface, authority } : admittedInvocations.get(result.runId);
                         if (actionId === 'execution.run.ensure') {
-                            return ExecutionRunEnsureResponseSchema.parse({ ok: true, actionInvocation });
+                            return ExecutionRunEnsureResponseSchema.parse({ ok: true, actionInvocation: admittedInvocations.get(result.runId) });
                         }
-                        admittedInvocations.set(result.runId, { caller, surface, authority });
+                        const { caller, surface, authority } = context.invocation;
+                        const actionInvocation = ExternalActionRequesterInvocationBaseV1Schema.parse({ caller, surface, authority });
+                        admittedInvocations.set(result.runId, actionInvocation);
                         return { runId: result.runId, callId: 'local-call', sidechainId: 'local-sidechain', actionInvocation };
                     },
                 })));
