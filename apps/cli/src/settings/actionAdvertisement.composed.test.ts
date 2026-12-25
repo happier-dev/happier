@@ -52,10 +52,11 @@ describe('Action advertisement consumes Account execution policy', () => {
 
   it('omits Account Off from native Voice bootstrap and seeded advertisement', () => {
     const options = { verbosity: 'short' as const, initialContext: '' };
-    expect(buildVoiceAgentBootstrapPrompt({ ...options, mode: 'ready_handshake' }).includes('startReview')).toBe(false);
-    expect(buildVoiceAgentSeededUserTurnPrompt({ ...options, userText: 'hello' }).includes('startReview')).toBe(false);
+    // Reviews are found through Action search; the Session list is one of the tools named in the prompt itself.
+    expect(buildVoiceAgentBootstrapPrompt({ ...options, mode: 'ready_handshake' }).includes('- listSessions:')).toBe(false);
+    expect(buildVoiceAgentSeededUserTurnPrompt({ ...options, userText: 'hello' }).includes('- listSessions:')).toBe(false);
     publish(true);
-    expect(buildVoiceAgentBootstrapPrompt({ ...options, mode: 'ready_handshake' }).includes('startReview')).toBe(true);
+    expect(buildVoiceAgentBootstrapPrompt({ ...options, mode: 'ready_handshake' }).includes('- listSessions:')).toBe(true);
   });
 
   it('carries the prepared Voice Account policy into native prompt advertisement', async () => {

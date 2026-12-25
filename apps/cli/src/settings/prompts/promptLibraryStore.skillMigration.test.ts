@@ -8,6 +8,7 @@ import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/acco
 import { readLegacyRolesV1 } from '@happier-dev/protocol/account/settings/rolesV1Migration';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -109,6 +110,13 @@ it.each([undefined, 'srv_migration_home', 'srv_foreign_home'])('admits only own-
       : emptyPromptLibraryRecordV1(key);
     insert.run(key, JSON.stringify(record));
   }
+  const storedArtifact = (artifactId: string) => {
+    const artifact = captured.artifacts.find(item => item.id === artifactId);
+    return artifact && { id: artifact.id, ownerAccountId: 'migration-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: artifact.revision.headerVersion,
+      bodyVersion: artifact.revision.bodyVersion, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }) };
+  };
   let mutations = 0;
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
@@ -134,13 +142,18 @@ it.each([undefined, 'srv_migration_home', 'srv_foreign_home'])('admits only own-
         const row = database.prepare('SELECT revision FROM rows WHERE key = ?').get(key)!;
         result = updated.changes === 1 ? { status: 'updated', revision: row.revision, cursor: ++mutations }
           : { status: 'conflict', revision: row.revision };
+      } else if (path === '/v1/artifacts/read') {
+        const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        const headersOnly = 'projection' in input;
+        result = { ...(headersOnly ? { projection: input.projection } : {}), items: input.artifactIds.map(artifactId => {
+          const stored = storedArtifact(artifactId);
+          if (!stored) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          const { body, ...header } = stored;
+          return { artifactId, ok: true, artifact: headersOnly ? header : stored, ...(headersOnly ? {} : { recipientCensus: null }) };
+        }) };
       } else if (path.startsWith('/v1/artifacts/')) {
-        const artifact = captured.artifacts.find(item => item.id === decodeURIComponent(path.split('/').at(-1)!));
-        if (!artifact) { response.statusCode = 404; result = { error: 'not_found' }; }
-        else result = { id: artifact.id, ownerAccountId: 'migration-account', access: 'owner', encryptionMode: 'plain',
-          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: artifact.revision.headerVersion,
-          bodyVersion: artifact.revision.bodyVersion, seq: 1, createdAt: 1, updatedAt: 1,
-          header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }) };
+        result = storedArtifact(decodeURIComponent(path.split('/').at(-1)!));
+        if (!result) { response.statusCode = 404; result = { error: 'not_found' }; }
       } else if (path === '/v1/account/encryption') result = { mode: 'plain', updatedAt: 1 };
       else if (path === '/v1/account/encryption/currentness') result = { mode: 'plain', version: 1, settingsVersion: 7,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };

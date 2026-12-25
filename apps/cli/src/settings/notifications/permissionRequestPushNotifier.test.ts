@@ -280,7 +280,9 @@ describe('PermissionRequestPushNotifier', () => {
       pushSender: { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], sendToAllDevicesAsync },
       getSettings: () =>
         accountSettingsParse({
-          notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: true },
+          notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: true,
+            // Push hides Session titles and request text until the person chooses to show them.
+            requestIncludeMessageText: true },
         }),
       getSessionTitle: () => sessionTitle,
       getAgentDisplayName: () => 'Codex',
@@ -345,7 +347,9 @@ describe('PermissionRequestPushNotifier', () => {
       pushSender: { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], sendToAllDevicesAsync },
       getSettings: () =>
         accountSettingsParse({
-          notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: true },
+          notificationsSettingsV1: { v: 1, pushEnabled: true, ready: true, permissionRequest: true,
+            // Push hides Session titles and request text until the person chooses to show them.
+            requestIncludeMessageText: true },
         }),
       getSessionTitle: () => {
         throw new Error('metadata unavailable');
@@ -365,7 +369,7 @@ describe('PermissionRequestPushNotifier', () => {
       'Session s1',
       'Agent asks permission to use Write',
       expect.objectContaining({ sessionId: 's1', requestId: 'p1' }),
-      { sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' },
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     ));
     notifier.dispose();
   });

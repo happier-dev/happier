@@ -4,6 +4,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { createScopedRuntimeActionSettingsProvider } from './scopedRuntimeActionSettingsProvider';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 
+// `approvalProfileId: null`: no Home is here to read the Session from, and these cases are about the reviewed launch policy alone.
 describe('createScopedRuntimeActionSettingsProvider', () => {
   it('uses only the reviewed runtime policy and exposes no Account settings', () => {
     const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
@@ -51,6 +52,7 @@ describe('createScopedRuntimeActionSettingsProvider', () => {
       surface: 'agent' as const,
       authority: 'account_automation' as const,
       defaultSessionId: 'runner-session',
+      approvalProfileId: null,
     }, {
       // Authenticated authorship is provenance only and is not consulted by
       // the shared execution-authority owner.
@@ -75,7 +77,7 @@ describe('createScopedRuntimeActionSettingsProvider', () => {
       actionsSettingsProvider: disabledProvider,
     });
     await expect(disabledExecutor.execute('action.spec.get', { id: 'session.activity.get' }, {
-      surface: 'agent', authority: 'account_automation', defaultSessionId: 'runner-session',
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'runner-session', approvalProfileId: null,
     })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
   });
 
@@ -93,7 +95,7 @@ describe('createScopedRuntimeActionSettingsProvider', () => {
       actionsSettingsProvider: provider,
     });
     await expect(executor.execute('session.activity.get', { sessionId: 'runner-session' }, {
-      surface: 'agent', authority: 'account_automation', defaultSessionId: 'runner-session',
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'runner-session', approvalProfileId: null,
     })).resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
   });
 });

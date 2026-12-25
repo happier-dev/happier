@@ -4,12 +4,16 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { configuration } from '@/configuration';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import { accountSettingsParse, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { acquireSavedSecretMaterializerForOperation } from './savedSecretCatalogRead';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+/** What the start shows for a vault that gave no value: its code, never its own text. */
+const vaultCause = (errorCode: string) => ({ phase: SAVED_SECRET_VAULT_READ_PHASE_V1, errorClass: 'Error', errorCode, httpStatus: null });
 
 describe('external Saved Secret operation acquisition', () => {
   it('acquires a recipient reference only through the requesting operation, observes rotation next time, and never reads for inline bootstrap', async () => {
@@ -66,7 +70,8 @@ describe('external Saved Secret operation acquisition', () => {
         serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true, secretSources: fixture.host,
         machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', role: 'manage' } });
       expect((await acquireSavedSecretMaterializerForOperation({ ...input, operationContext: manager })).resolve(ref))
-        .toEqual({ status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+        .toEqual({ status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' },
+          failureCause: vaultCause('source_unavailable') });
       expect(nativeReads).toBe(2);
     } finally {
       await fixture.dispose();
@@ -186,13 +191,14 @@ describe('external Saved Secret operation acquisition', () => {
     try {
       const failed = await acquireSavedSecretMaterializerForOperation({ ...input, secretSources: fixture.host });
       expect(failed.resolve(ref)).toEqual({ status: 'temporarily_unavailable',
-        sourceFailure: { code: 'acquisition_failed', repair: 'retry' } });
+        sourceFailure: { code: 'acquisition_failed', repair: 'retry' }, failureCause: vaultCause('acquisition_failed') });
       const absent = await acquireSavedSecretMaterializerForOperation(input);
       expect(absent.resolve(ref)).toEqual({ status: 'temporarily_unavailable' });
       await fixture.dispose();
       const unavailable = await acquireSavedSecretMaterializerForOperation({ ...input, secretSources: fixture.host });
       expect(unavailable.resolve(ref)).toEqual({ status: 'temporarily_unavailable',
-        sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+        sourceFailure: { code: 'source_unavailable', repair: 'configure' },
+          failureCause: vaultCause('source_unavailable') });
       const controller = new AbortController();
       controller.abort();
       await expect(acquireSavedSecretMaterializerForOperation({ ...input, signal: controller.signal }))

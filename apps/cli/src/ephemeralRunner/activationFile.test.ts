@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { IROH_DESCRIPTOR_MAX_RELAY_URLS } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -102,7 +103,7 @@ describe('readVerifiedEphemeralRunnerActivationFile', () => {
         endpoints: [{
           kind: 'iroh' as const,
           endpointId: 'a'.repeat(64),
-          relayUrls: Array.from({ length: 200 }, (_, index) => (
+          relayUrls: Array.from({ length: IROH_DESCRIPTOR_MAX_RELAY_URLS }, (_, index) => (
             `https://relay-${index}.example.test/endpoint/${'x'.repeat(420)}`
           )),
         }],
