@@ -31,6 +31,8 @@ export async function ensureExecutionRunHostSessionActive(input: Readonly<{
     session: Session;
     /** It answers, or it sleeps and the resume wakes it. */
     machineReachable: boolean;
+    /** It sleeps. The Home counts the Session as running for a while after that, so the resume still has to wake it. */
+    startsAsleepMachine?: boolean;
     resumeCapabilityOptions: ResumeCapabilityOptions;
     sessionActionDefaultBackend: ResolvedSessionActionDefaultBackend | null;
     agentId: string | null;
@@ -44,7 +46,7 @@ export async function ensureExecutionRunHostSessionActive(input: Readonly<{
     /** Exact Machine proven by Run capability admission before an inactive resume. */
     expectedMachineId?: string;
 }>): Promise<EnsureExecutionRunHostSessionActiveResult> {
-    if (input.session.active !== false) return { ok: true };
+    if (input.session.active !== false && input.startsAsleepMachine !== true) return { ok: true };
     if (!input.machineReachable) return { ok: false, reason: 'machine_offline' };
     if (input.expectedMachineId) {
         const currentTarget = readMachineControlTargetForSession(input.serverId

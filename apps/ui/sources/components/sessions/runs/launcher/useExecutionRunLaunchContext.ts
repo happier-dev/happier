@@ -154,7 +154,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         return machine?.isShared === true && machine.accessClass === 'full';
     });
     const { resumeCapabilityOptions } = useResumeCapabilityOptions({ agentId: defaultBackend?.defaultAgentId ?? null,
-        machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false });
+        machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false || startsAsleepMachine });
     const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
     /** The presence owner's answer. `unknown` is not yet observed, so callers never present it as offline. */

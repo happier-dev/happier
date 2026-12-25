@@ -107,7 +107,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     }
     if (!session || !sessionId) throw new Error(t('common.unavailable'));
     const active = await ensureExecutionRunHostSessionActive({ sessionId, session,
-        machineReachable: input.machineReachable || wakesFirst, resumeCapabilityOptions: input.resumeCapabilityOptions,
+        machineReachable: input.machineReachable || wakesFirst, startsAsleepMachine: wakesFirst, resumeCapabilityOptions: input.resumeCapabilityOptions,
         sessionActionDefaultBackend: input.defaultBackend, agentId: input.defaultBackend?.defaultAgentId ?? null,
         settings: input.settings, serverId, accountLifetime,
         signal: input.signal,
