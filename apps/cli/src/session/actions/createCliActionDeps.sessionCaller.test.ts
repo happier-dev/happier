@@ -1363,7 +1363,8 @@ describe('daemon Account Action Session caller context', () => {
       expect(writes).toEqual([]);
       releaseActive();
       expect(await pending).toEqual({ ok: true, result: { updatedSessionIds: children } });
-      expect(writes).toEqual(children);
+      // The reports are written side by side (5a5d3b69dfa); only the answer keeps their order.
+      expect([...writes].sort()).toEqual(children);
       for (const child of childMetadata.values()) {
         expect(child.work?.sessionRolesV1, JSON.stringify(child.work?.sessionRolesV1)).toMatchObject({ inheritedFrom: lead, notes: 'Release checklist',
           sessionRoles: { builder: expect.objectContaining({ name: 'Builder', workspaceWrites: 'allow',
@@ -1393,7 +1394,8 @@ describe('daemon Account Action Session caller context', () => {
       misbindRecipient = true;
       expect(await createActionExecutor(deps).execute('session.roles.apply_to_reports', { sessionId: lead }, context))
         .toMatchObject({ ok: false });
-      expect(writes).toEqual(children);
+      // The reports are written side by side (5a5d3b69dfa); only the answer keeps their order.
+      expect([...writes].sort()).toEqual(children);
     } finally {
       releaseActive(); releaseArchived();
       await pending;
