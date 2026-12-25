@@ -2,7 +2,7 @@ import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/de
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
@@ -10,7 +10,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { pressTestInstance, pressTestInstanceAsync, renderScreen as renderCanonicalScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
@@ -26,7 +26,9 @@ import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/ope
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import 'fake-indexeddb/auto';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -176,6 +178,7 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
   const { createBrowserRecordStorageModuleMock } = await import('@/dev/testkit/mocks/browserRecordStorage');
   return createBrowserRecordStorageModuleMock();
 });
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
@@ -568,6 +571,7 @@ vi.doUnmock('@/hooks/session/useDraft');
 const { storage: canonicalStorage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+const { resolveSessionIntentionalRestartState } = await import('@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let previousStorage: ReturnType<typeof canonicalStorage.getState>;
@@ -654,6 +658,11 @@ function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreSer
     if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
     if (path.endsWith('/pending')) return Response.json({ pending: [] });
     if (path.endsWith('/messages')) return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
+    if (path === '/v2/sessions/s1') return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
+      ...sessionState.session, encryptionMode: 'plain',
+    })));
+    const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'header-account');
+    if (machineResponse) return machineResponse;
     const bootstrapResponse = createEmptyAccountBootstrapHttpResponse(path, init);
                 if (bootstrapResponse) return bootstrapResponse;
                 return new Response('{}', { status: 404 });
@@ -1383,6 +1392,9 @@ describe('SessionView header action menu visibility', () => {
       updatedAt: (sessionState.session.updatedAt ?? 0) + 1,
     } as any;
 
+    await act(async () => {
+      canonicalStorage.getState().applySessions([createSessionFixture({ ...sessionState.session, active: true })]);
+    });
     await screen.update(<SessionView id="s1" routeServerId="server-1" />);
 
     const rerenderedHeaderProps = chatHeaderSpy.mock.calls.at(-1)?.[0] as any;
@@ -1558,11 +1570,40 @@ describe('SessionView header action menu visibility', () => {
       'resource-provider-only': 'Provider-only Team resource',
     };
 
-    await renderSessionView();
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id, encryptionMode: 'plain' });
+    // The Session's computer says which accounts it can switch to.
+    const serviceKey = 'happier.agent.codex/openai-codex';
+    const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const originalMachineRpc = machineRpc.machineRpcWithServerScope;
+    const readOptions = vi.fn();
+    const switchAccount = vi.fn();
+    const machineRpcSpy = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(
+      params: Parameters<typeof originalMachineRpc<R, A>>[0],
+    ) => {
+      if (params.method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH) {
+        params.onIssued?.();
+        switchAccount(params.payload);
+        return await new Promise<R>(() => {});
+      }
+      if (params.method !== RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS) return originalMachineRpc<R, A>(params);
+      params.onIssued?.();
+      readOptions(params.payload);
+      return { ok: true, options: [currentResource, staleResource].map(resource => ({
+        label: resource.displayName.content.v,
+        routing: {
+          agentId: 'codex', selectedServiceId: serviceKey,
+          bindings: { v: 2, bindingsByServiceId: { [serviceKey]: resource.connectedServiceSelections[0] } },
+        },
+      })) } as R;
+    });
+    const restoreExecutor = await installRealActionExecutorModuleLoader();
+    onTestFinished(() => { restoreExecutor(); machineRpcSpy.mockRestore(); });
+
+    await renderSessionView(account.home.id);
 
     expect(connectedServicesAuthSwitchSpy).toHaveBeenCalled();
     expect(connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-      serverId: 'server-1',
+      serverId: account.home.id,
       connectedAccounts: [connectedAccount],
       agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
       teamNameById: teamCredentialCatalogState.teamNameById,
@@ -1573,27 +1614,31 @@ describe('SessionView header action menu visibility', () => {
     const picker = await renderScreen(<>{renderContent({ requestClose: vi.fn(), maxHeight: 500 })}</>, {
       wrapper: AppPaneProviderWrapper,
     });
+    await vi.waitFor(() => expect(picker.getTextContent()).toContain('Current Team account'));
+    expect(readOptions).toHaveBeenCalledWith({ sessionId: 's1' });
     const rootStep = picker.findByType(SelectionList)?.props.rootStep as React.ComponentProps<typeof SelectionList>['rootStep'];
     const options = rootStep.sections.flatMap((section) => section.kind === 'static' ? section.options : []);
     const currentOption = options.find((option) => option.label === 'Current Team account');
     const staleOption = options.find((option) => option.label === 'Stale Team account');
-    expect(currentOption).toBeDefined();
+    expect(currentOption, options.map(option => option.label).join(' | ')).toBeDefined();
     expect(currentOption?.disabled).toBe(false);
     expect(staleOption).toBeDefined();
     expect(staleOption?.subtitle).toContain('teams.unavailable.retry');
     expect(options.some((option) => option.label === 'Provider-only Team resource')).toBe(false);
     modalConfirmSpy.mockClear();
-    currentOption?.onSelect?.();
-    await flushHookEffects();
-    expect(modalConfirmSpy).toHaveBeenCalled();
-    // Cancel at the genuine consent boundary; no auth mutation leaves this fixture.
-    modalConfirmSpy.mockClear();
     routerPushSpy.mockClear();
     staleOption?.onSelect?.();
-    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toBe('/settings/teams/server-1/team-current/credentials/resource-stale');
-    expect(modalConfirmSpy).not.toHaveBeenCalled();
+    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toBe(`/settings/teams/${account.home.id}/team-current/credentials/resource-stale`);
+    expect(switchAccount).not.toHaveBeenCalled();
     expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].connectedServicesAuthChip?.collapsedContentPopover?.label)
       .toBe(chip?.collapsedContentPopover?.label);
+    // Choosing the Team's account applies at once, without a second question.
+    await act(async () => { currentOption?.onSelect?.(); });
+    await vi.waitFor(() => expect(switchAccount).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      bindings: { v: 2, bindingsByServiceId: { [serviceKey]: currentResource.connectedServiceSelections[0] } },
+    })));
+    expect(modalConfirmSpy).not.toHaveBeenCalled();
   });
 
   it('does not pass stale metadata machine id to connected-services auth switching without a control target', async () => {
@@ -1652,7 +1697,10 @@ describe('SessionView header action menu visibility', () => {
 
 
 
-    expect(connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0]?.intentionalRestartSignals).toEqual([]);
+    const settled = connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0];
+    expect(resolveSessionIntentionalRestartState({
+      signals: settled.intentionalRestartSignals, recoveryEvidenceAtMs: settled.intentionalRestartRecoveryEvidenceAtMs,
+    })).toBeNull();
   });
 
   it('keeps the runs destination in the compact header when the transcript already contains execution-run signals', async () => {
@@ -1850,9 +1898,10 @@ describe('SessionView header action menu visibility', () => {
       expect(mounts.hosts).toHaveLength(1);
       expect(mounts.bridges).toHaveLength(1);
       expect(mounts.revealAddress).toEqual({ serverId: 'server-1', sessionId: 's1' });
-      // Admission is not a reason to rewrite this device's saved choices.
+      // Admission is not a reason to rewrite this device's saved choices. Shown and collapsed are kept apart from them.
+      const { visible: _visible, collapsed: _collapsed, ...authored } = VISIBLE_COMPANION_PREFERENCE;
       const key = buildRealmQualifiedSessionCompanionPreferenceKey({ serverId: account.home.id, accountId: canonicalStorage.getState().profileScope!.accountId }, 's1');
-      expect(canonicalStorage.getState().localSettings.sessionCompanionPreferencesBySessionV1[key!]).toEqual(VISIBLE_COMPANION_PREFERENCE);
+      expect(canonicalStorage.getState().localSettings.sessionCompanionPreferencesBySessionV1[key!]).toEqual(authored);
     });
 
     it('keeps the Companion header entry, rail host and presentation bridge when that Home enables Board', async () => {

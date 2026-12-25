@@ -15,6 +15,7 @@ import {
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -224,6 +225,8 @@ describe('SessionRightPanelServicesView', () => {
         serverId = await homes.addHome({ name: 'Session Services', serverUrl: 'https://session-services.test',
             serverIdentityId: homeIdentityId, accountId: 'account-services', currentAccount: true });
         homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 0 } });
+        // The Home says the Machine is this Account's own, which is what admits its Actions.
+        homes.answer(serverId, '/v1/machines/machine-a', { body: { machine: createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-services' }) } });
         await publishFeatures();
         modalConfirmMock.mockClear();
         modalShowMock.mockClear();
