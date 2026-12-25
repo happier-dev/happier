@@ -26,7 +26,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
   it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
-    'cancelled_before_prepare', 'failed', 'interrupted', 'outcome_uncertain',
+    'cancelled_before_prepare', 'prepare_failed', 'failed', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
       const records = createInMemoryReviewRecordPortV1();
@@ -43,8 +43,10 @@ describe('production Review round lifecycle', () => {
       if (!beforePrepare) await records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [],
         reviewerOutcomes: [{ key: 'reviewer', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } }] });
       const preparedRecord = beforePrepare ? undefined : await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
-        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true });
+        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true,
+        ...(state === 'prepare_failed' ? { workflowRunId: runId } : {}) });
       const prepared = preparedRecord?.reviewRound ?? first;
+      const prepareFailed = state === 'prepare_failed';
       const sessionStep = retainedSessionCustody || state === 'failed' || interrupted || uncertain
         || state === 'resume_interrupted' || state === 'session_review';
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
@@ -81,7 +83,7 @@ describe('production Review round lifecycle', () => {
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: {
           kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: partial ? '4' : '3',
-          frontier: { nextBlockOrdinal: beforePrepare ? 0 : partial ? 2 : 1, paused: false },
+          frontier: { nextBlockOrdinal: beforePrepare || prepareFailed ? 0 : partial ? 2 : 1, paused: false },
         } }));
       const serialize = (id: string, sequence: string, parentRecordId: string | null, memberOrdinal: string,
         progress: Omit<WorkflowProgressEnvelopeV1, 'logicalInvocationRecordId'>) =>
@@ -98,10 +100,12 @@ describe('production Review round lifecycle', () => {
           parentRecordId: rootRecordId, memberOrdinal: '0', contentEnvelope: serialize('prepare', '1', rootRecordId, '0', {
             kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'prepare', scope: [] }, blockKind: 'action', attempt: '0',
             execution: { kind: 'action', actionId: 'review.prepare_round', localInputId: 'prepare', actionRequestId: 'prepare', input: {} },
-            result: { reviewRound: prepared, newRoundCostConsent: null, retryFromRuns: {}, retainedExtension: true },
+            // A step that fails after it made its round has no answer that names the round.
+            ...(prepareFailed ? { reason: { code: 'schema_mismatch' } }
+              : { result: { reviewRound: prepared, newRoundCostConsent: null, retryFromRuns: {}, retainedExtension: true } }),
           }) }] });
         const prepareRow = boundary.rowById('prepare')!;
-        prepareRow.index = { ...prepareRow.index, lifecycle: 'completed' };
+        prepareRow.index = { ...prepareRow.index, lifecycle: prepareFailed ? 'failed' : 'completed' };
       }
       if (partial) {
         await boundary.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, accountCurrentness: witness,
@@ -220,7 +224,7 @@ describe('production Review round lifecycle', () => {
         const coordinated = await coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
           accountCurrentness: witness, acceptedEnvelope, ...(resume ? { workflowResumeRequestedRevision: 1 } : {}) });
         expect(coordinated, JSON.stringify(coordinated)).toMatchObject({ state: state === 'session_review' ? 'succeeded'
-          : beforePrepare || recoveryReplay ? 'cancelled' : interrupted || state === 'resume_interrupted' ? 'interrupted'
+          : beforePrepare || recoveryReplay ? 'cancelled' : prepareFailed || interrupted || state === 'resume_interrupted' ? 'interrupted'
           : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
         if (recoveryReplay) {
           expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
@@ -238,8 +242,11 @@ describe('production Review round lifecycle', () => {
       const nonterminal = state === 'waiting_for_review' || state === 'session_review' || state === 'resume_paused';
       expect(review?.rounds.map(round => round.state)).toEqual(beforePrepare ? ['cancelled'] : ['completed', nonterminal ? 'running'
         : partial ? 'partial' : interrupted || uncertain || state === 'resume_interrupted' ? 'failed'
-        : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : state]);
+        : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : prepareFailed ? 'failed' : state]);
       expect(review?.rounds.at(-1)?.runs).toEqual(nonterminal ? [] : [{ kind: 'workflow', runId }]);
+      if (prepareFailed) expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
+        { reviewerId: 'reviewer', outcome: 'failed', reason: { run: 'launch_failed', errorCode: 'schema_mismatch' } },
+      ]);
       if (state === 'failed' || interrupted || uncertain) {
         expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([
           ...(partial ? [{ reviewerId: 'finished', outcome: 'completed', startedAt: 4, finishedAt: 8 }] : []),
