@@ -1228,7 +1228,7 @@ describe('managed database attachment at the deployment owner', () => {
         }
     });
 
-    it('admits an Agent's delete-actor erasure with the signed collector fact and refuses without it', async () => {
+    it('admits delete-actor erasure by an Agent with the signed collector fact and refuses without it', async () => {
         const action = parseQualifiedPluginActionId(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)!;
         const makeService = (clearApproval: { purpose: 'standard' } | undefined) => {
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
