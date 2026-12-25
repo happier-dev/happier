@@ -926,13 +926,14 @@ const SessionItemContent = React.memo(
             setIsRowHovered(true);
         }, []);
         React.useEffect(() => {
-            if (!isWeb || !isRowHovered) return;
+            const page = hoveredRowRef.current?.ownerDocument;
+            if (!page || !isRowHovered) return;
             const handleDocumentPointerOver = (event: globalThis.PointerEvent) => {
                 if (event.target instanceof Node && hoveredRowRef.current?.contains(event.target) === false) handleRowPointerLeave();
             };
-            document.addEventListener('pointerover', handleDocumentPointerOver);
-            return () => document.removeEventListener('pointerover', handleDocumentPointerOver);
-        }, [handleRowPointerLeave, isRowHovered, isWeb]);
+            page.addEventListener('pointerover', handleDocumentPointerOver);
+            return () => page.removeEventListener('pointerover', handleDocumentPointerOver);
+        }, [handleRowPointerLeave, isRowHovered]);
 
         // Keyboard focus inside the row engages it as hover does; a pointer click's focus (not :focus-visible) does not,
         // so a clicked row leaves no actions behind. Moving focus onto the row's own actions keeps it engaged.

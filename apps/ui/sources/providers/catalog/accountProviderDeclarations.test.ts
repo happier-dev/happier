@@ -89,7 +89,7 @@ describe('admitted Provider declarations', () => {
         expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey: bundled.contributionKey }, { kind: 'machine', projection })).toBeUndefined();
         expect(readProviderConnectionPickerKind({ kind: 'contribution', contributionKey }, { kind: 'account' })).toBeUndefined();
         expect(readAccountAgentProviderDeclarations(context)).toEqual([
-            { agentTargetKey: 'agent:acme.agent/dynamic', requirements },
+            { agentTargetKey: 'agent:acme.agent/dynamic', pluginId: 'acme.agent', requirements },
         ]);
         expect(readAccountAgentProviderRequirements('agent:acme.agent/dynamic', context)).toEqual(requirements);
     });
@@ -158,7 +158,7 @@ describe('admitted Provider declarations', () => {
         });
         expect(readAccountAgentProviderRequirements('agent:acme.agent/codex', { kind: 'machine', projection: projection })).toEqual(requirements);
         expect(readAccountAgentProviderDeclarations({ kind: 'machine', projection })).toEqual([
-            { agentTargetKey: 'agent:acme.agent/codex', requirements },
+            { agentTargetKey: 'agent:acme.agent/codex', pluginId: 'acme.agent', requirements },
         ]);
         expect(readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'machine', projection: projection })).toBeNull();
         const declarations = readAccountProviderDeclarations({ kind: 'machine', projection: projection });
