@@ -1208,6 +1208,18 @@ goes in instead of the access, with the account's label, and stops the step that
 needs it. So does an access part that ran out before the step began
 (`access_only_expired`).
 
+On a computer the Home or its Broker makes, no device of the person is there, so the
+Home hands the accounts over (`heldRunSignIns.ts`). The signed `resources` name each
+one without a revision; that means "as it is when the Run is due". When the enrolled
+computer claims its Run, the Home reads each named account through the person's Allow
+(`cloud_session`) and its copy, and seals them to that computer's key beside the
+start (`sealedRunSignIns`). They are never stored with the Run or the claim receipt.
+An account without a current Allow goes as `hosted_worker_use_not_allowed` with its
+label, and the step that needs it stops. The Home can therefore read these sign-ins
+and sees which Workflows name them; it can't read the Workflow. The Home supplies the
+content of these sign-ins, so the person relies on their Home for which sign-in arrives
+under the account's name.
+
 `account.encryption.hostedWorkflows.set` changes both. The Allow is written
 after the Home's setting and cleared before it. If only one write succeeds, the
 app says the change is half saved, refuses new arms and offers both answers

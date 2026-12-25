@@ -227,12 +227,14 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
         kind: z.literal('connectedService'),
         ownerAccountId: armingResourceId(),
         ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-        credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        /** Absent for an account a step signs in with: it is read as it is when the Run is due, so a renewed sign-in needs no new save. */
+        credentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
         teamCredentialResource: z.optional(z.extend(TeamCredentialResourceRefV1Schema, {
             resourceRevision: z.number().check(z.int(), z.nonnegative()),
         })),
     }),
 ]));
+export type AutomationArmingResourceV1 = z.infer<typeof AutomationArmingResourceV1Schema>;
 
 const teamControllerSelectorFields = () => ({
     kind: z.literal('teamController'), accountId: id, machineId: id, installationId: id,

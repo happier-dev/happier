@@ -8,6 +8,8 @@ import {
   verifyPinnedHostedRestrictedRunGrantOriginV2,
   type RestrictedArmingDelegationV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
@@ -111,14 +113,17 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   signal?.throwIfAborted();
   const seed = await input.loadInstallationXWingSeed();
   let plaintext: Uint8Array | null;
+  let accounts: WorkflowRunSignInsV1['accounts'] | null = [];
+  const sealedSignIns = 'sealedRunSignIns' in claim ? claim.sealedRunSignIns : undefined;
   try {
     plaintext = await openMachineSecretGrantBoxV1({ sealedContent: grant.sealedContent,
       recipientXWingSeed: seed, context: automationRunGrantXWingContextV1(grant) });
+    if (sealedSignIns) accounts = await openAutomationRunSignInsV1({ sealedSignIns, recipientXWingSeed: seed, grant });
   } finally {
     seed.fill(0);
   }
   if (!plaintext) return unavailable;
-  const parsed = readRestrictedWorkflowRunClaimPlaintext(plaintext, grant);
+  const parsed = accounts && readRestrictedWorkflowRunClaimPlaintext(plaintext, grant, accounts);
   plaintext.fill(0);
   // Only the person's own arm brings a setup, and only the Preset it names.
   if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;

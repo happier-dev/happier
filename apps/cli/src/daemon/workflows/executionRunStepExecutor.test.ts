@@ -1507,8 +1507,9 @@ describe('workflow detached Execution Run step executor', () => {
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`, encryption: null };
     Object.defineProperty(credentials, 'heldWorkflowRun', { value: { runId: 'workflow-1', birth: { signIns: {
       defaultsByAgentTargetKey: { [buildBackendTargetKeyV2(CLAUDE_TARGET)]: pick('usual') },
-      pools: [{ service, groupId: 'pool', accountId: 'work' }], accounts: ['usual', 'work'].map(accountId => ({ account: { service, accountId }, content: { kind: 'connectedService',
-        authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } } })) } } } });
+      pools: [{ service, groupId: 'pool', accountId: 'work' }], accounts: [{ account: { service, accountId: 'renewed' },
+        content: { refusal: 'hosted_worker_use_not_allowed', label: 'My key' } }, ...['usual', 'work'].map(accountId => ({ account: { service, accountId }, content: { kind: 'connectedService',
+        authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } } }))] } } } });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({ workDepth: 0, buildActionContext,
       actionExecutor: { execute: async (_actionId, value) => {
         starts.push(requireActionInput(value));
@@ -1528,6 +1529,9 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts.map(request => request.connectedServices)).toEqual([pick('usual'), pick('work'), pick('work')]);
     // An account the guest's device didn't lend: nothing starts, and the reason stays readable.
     expect(await start({ connectedServices: pick('other') })).toMatchObject({ kind: 'failed', code: 'connected_account_not_lendable' });
+    // An account that may no longer be used is named.
+    expect(await start({ connectedServices: pick('renewed') })).toMatchObject({ kind: 'failed', code: 'hosted_worker_use_not_allowed',
+      message: 'Connected account: My key' });
     expect(starts).toHaveLength(3);
   });
 

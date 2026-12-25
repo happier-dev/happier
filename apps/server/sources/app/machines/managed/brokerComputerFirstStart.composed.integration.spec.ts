@@ -2,6 +2,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it, vi } from 'vitest';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -22,6 +26,10 @@ import {
     type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
+import { createSavedSecretResourceInTx, withdrawHomeCloudCredentialCopiesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealHeldRunSignIns } from '@/app/automations/heldRunSignIns';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
@@ -60,9 +68,11 @@ const base64 = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
  */
 describe('a Broker-made computer\'s first start', () => {
     async function onBrokerGuest(exercise: (guest: Readonly<{
+        accountId: string;
+        contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
-        run(): Promise<Readonly<{ directory?: unknown; result: unknown }>>;
-    }>) => Promise<void>) {
+        run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = []) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({ tempDirPrefix: 'broker-creation-setup-', initAuth: true, initEncrypt: true,
@@ -72,7 +82,7 @@ describe('a Broker-made computer\'s first start', () => {
             const delegateSigningSeed = randomBytes(32);
             const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
             try {
-                const { accountId, currentRecipient } = await createRotatedE2eeAccount({ seed: 81 });
+                const { accountId, currentRecipient, rotatedRoot } = await createRotatedE2eeAccount({ seed: 81 });
                 const [presetId, automationId, armingGrantId] = [randomUUID(), randomUUID(), randomUUID()];
                 const scheduledAt = Date.now();
                 const { runId, managedId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: armingGrantId }, scheduledAt);
@@ -87,9 +97,10 @@ describe('a Broker-made computer\'s first start', () => {
                     launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }) } });
                 const { revision, setupRevision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
 
+                const resources = stepAccounts.map(ref => ({ kind: 'connectedService' as const, ownerAccountId: accountId, ref }));
                 const accountSigningPublicKey = base64(await deriveAccountMlDsa65PublicKey(signingSeed));
                 const delegation = await signRestrictedArmingDelegationV1({ scope: { v: 1, homeId, accountId, automationId, templateVersion: 1,
-                    armingGrantId, presetId, resources: [], capability: 'restrictedEnrollmentAndFirstRun', delegate: { kind: 'home', keyId: armingGrantId,
+                    armingGrantId, presetId, resources, capability: 'restrictedEnrollmentAndFirstRun', delegate: { kind: 'home', keyId: armingGrantId,
                         mlDsa65Pk: base64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) } },
                     accountMlDsa65Pk: accountSigningPublicKey, recoverySecret, randomBytes });
                 if (!delegation) throw new Error('Expected the signed Account standing delegation');
@@ -121,7 +132,7 @@ describe('a Broker-made computer\'s first start', () => {
                 if (stored.kind !== 'available') throw new Error('Expected the stored definition');
                 await db.automation.create({ data: { id: automationId, accountId, name: 'Funded sandbox', enabled: true, templateVersion: 1,
                     templateCiphertext: stored.serialized, armedWorkflowGrant: { v: 1, homeId, accountId, automationId, templateVersion: 1, armingGrantId,
-                        resources: [], issuerMode: 'private_provision_broker', brokerArm: arm, tokenEpoch: 0, recipientBindingDigest: base64(randomBytes(32)) } } });
+                        resources, issuerMode: 'private_provision_broker', brokerArm: arm, tokenEpoch: 0, recipientBindingDigest: base64(randomBytes(32)) } } });
                 await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId,
                     scheduledAt: new Date(scheduledAt), dueAt: new Date(scheduledAt), triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1,
                     causeScheduledFor: new Date(scheduledAt), causeOccurredAt: new Date(scheduledAt),
@@ -176,8 +187,10 @@ describe('a Broker-made computer\'s first start', () => {
                         runtimeOrigin: serverHttpBaseUrl, serverId: configuration.activeServerId, timeoutMs: () => 10_000 });
                     const claims = createAutomationClaimClient({ token });
                     await exercise({
+                        accountId, contentRoot: rotatedRoot,
                         run: async () => {
                             let directory: unknown;
+                            let accounts: unknown;
                             const result = await runInstalledRestrictedWorkflowFirstStart({ serverId: configuration.activeServerId, homeId, accountId, machineId,
                                 installationId, managedEnrollment: { managedId, requestId: runId }, leaseDurationMs: 120_000,
                                 hostedDelegation: nativeRegistration.installationBinding.delegation, installationPublicFacts: installation,
@@ -185,9 +198,10 @@ describe('a Broker-made computer\'s first start', () => {
                                 claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun,
                                 coordinate: async (_claim, start) => {
                                     directory = start.definition.workspace;
+                                    accounts = start.signIns?.accounts;
                                     return { state: 'succeeded' };
                                 } });
-                            return { directory, result };
+                            return { directory, result, ...(accounts ? { accounts } : {}) };
                         },
                     });
                 });
@@ -207,5 +221,68 @@ describe('a Broker-made computer\'s first start', () => {
         await onBrokerGuest(async guest => {
             expect(await guest.run()).toEqual({ directory: { directory: '/work' }, result: { state: 'succeeded' } });
         });
+    }, 120_000);
+
+    it('hands over the accounts the signed start names, as the person allows them when the Run is due', async () => {
+        const account = (accountId: string) => ({ service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId });
+        const [work, renewed, withdrawn, neverAllowed, signedOut, unreadable, unnamed] = ['work', 'renewed', 'withdrawn', 'never-allowed', 'signed-out', 'unreadable', 'unnamed'].map(account);
+        await onBrokerGuest(async guest => {
+            const { accountId, contentRoot } = guest;
+            const signIn = async (ref: typeof work, expectedCredentialRevision: string | null) => {
+                const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref, expectedCredentialRevision,
+                    ...(expectedCredentialRevision ? { expectedConfigurationRevision: null } : {}),
+                    authenticationModeId: 'api-key', content: sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee',
+                        kind: 'credential', payload: { v: 1, values: { apiKey: 'made-up-key-only-the-person-can-open' } }, randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
+                        material: { type: 'contentRoot', contentRoot: new Uint8Array(contentRoot) } }),
+                    metadata: { kind: 'token', scopes: [], displayName: `My ${ref.accountId}` } });
+                if (written.status !== 'written') throw new Error(`Expected the sign-in: ${written.status}`);
+                return written.credentialRevision;
+            };
+            const allow = async (ref: typeof work, credentialRevision: string, key: string) => {
+                const resourceId = randomUUID();
+                const allowed = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId, displayName: 'Cursor', kind: 'token',
+                    encryptionMode: 'plain', homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION }, storedContent: { t: 'plain', v: {
+                        v: 3, name: 'Cursor', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                        cloudSessionCredential: { credentialRevision, values: { apiKey: key } } } } }));
+                if (!allowed.ok) throw new Error(`Expected the Allow: ${allowed.error}`);
+            };
+            const workRevision = await signIn(work, null);
+            await allow(work, workRevision, 'made-up-work-key');
+            const before = await signIn(renewed, null);
+            await allow(renewed, before, 'made-up-old-key');
+            const renewedRevision = await signIn(renewed, before);
+            await allow(renewed, renewedRevision, 'made-up-new-key');
+            await allow(withdrawn, await signIn(withdrawn, null), 'made-up-withdrawn-key');
+            await inTx(tx => withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: accountId, ref: withdrawn }));
+            await signIn(neverAllowed, null);
+            // The provider refused this one since; the other can't be read any more. Allowing them again would change nothing.
+            const signedOutRevision = await signIn(signedOut, null);
+            await allow(signedOut, signedOutRevision, 'made-up-refused-key');
+            expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId, ref: signedOut, expectedCredentialRevision: signedOutRevision,
+                expectedConfigurationRevision: null, health: { v: 1, status: 'needs_reauth', reconnectRequired: true } })).toMatchObject({ status: 'written' });
+            await allow(unreadable, await signIn(unreadable, null), 'made-up-unreadable-key');
+            await db.serviceAccountToken.updateMany({ where: { accountId, connectedAccountId: unreadable.accountId }, data: { metadata: {} } });
+            await allow(unnamed, await signIn(unnamed, null), 'made-up-unnamed-key');
+
+            const lent = (ref: typeof work, credentialRevision: string, apiKey: string) => ({ account: ref, content: {
+                kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { apiKey } } } });
+            const refused = (ref: typeof work) => ({ account: ref, content: { refusal: 'hosted_worker_use_not_allowed', label: `My ${ref.accountId}` } });
+            expect(await guest.run()).toEqual({ directory: { directory: '/work' }, result: { state: 'succeeded' }, accounts: [
+                lent(work, workRevision, 'made-up-work-key'), lent(renewed, renewedRevision, 'made-up-new-key'),
+                refused(withdrawn), refused(neverAllowed),
+                { account: signedOut, content: { refusal: 'connected_service_credential_reconnect_required', label: 'My signed-out' } },
+                { account: unreadable, content: { refusal: 'connected_service_credential_reconnect_required' } }] });
+
+            // Another Run of the same person is not the one this computer holds.
+            const run = await db.automationRun.findFirstOrThrow({ where: { accountId },
+                select: { id: true, assignments: { select: { restrictedRunGrant: true } } } });
+            const grant = HostedRestrictedRunDeliveryV2Schema.parse(run.assignments[0]?.restrictedRunGrant);
+            expect(await sealHeldRunSignIns(grant)).toEqual(expect.any(String));
+            expect(await sealHeldRunSignIns({ ...grant, runId: randomUUID() })).toBeUndefined();
+            await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
+            expect(await sealHeldRunSignIns(grant)).toBeUndefined();
+        }, [work, renewed, withdrawn, neverAllowed, signedOut, unreadable]);
     }, 120_000);
 });

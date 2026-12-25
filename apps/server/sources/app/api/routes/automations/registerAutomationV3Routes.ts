@@ -28,6 +28,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { listEnvironmentSavedHealthWatchersInTx } from '@/app/deployments/deploymentReadAuthorization';
+import { sealHeldRunSignIns } from '@/app/automations/heldRunSignIns';
 import { loadAutomationArmingReadbacks, readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
@@ -1175,6 +1176,10 @@ export function registerAutomationV3Routes(
         if (result.teamArmedRefusal) return reply.code(409).send({ error: result.teamArmedRefusal });
         if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);
+        if (claim.restrictedRunGrant) {
+            const sealedRunSignIns = await sealHeldRunSignIns(claim.restrictedRunGrant);
+            return { ...claim, ...(sealedRunSignIns ? { sealedRunSignIns } : {}) };
+        }
         if (!includeWorkflowSnapshot
             || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;
         if (result.workflowSnapshot

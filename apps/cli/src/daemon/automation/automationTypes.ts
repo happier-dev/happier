@@ -63,6 +63,7 @@ export type AutomationV3ClaimedRunPayload =
     workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     teamArmedStart?: AutomationTeamArmedWorkflowStartV1;
     restrictedRunGrant?: HostedRestrictedRunDeliveryV2;
+    sealedRunSignIns?: string;
     /** C: exact Account currentness observed atomically with the claim. */
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   }>

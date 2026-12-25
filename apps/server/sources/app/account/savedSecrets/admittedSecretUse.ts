@@ -108,6 +108,29 @@ export async function mintHomeCloudSecretUseInTx(tx: Tx, input: Readonly<{
     return { ok: true, value };
 }
 
+/** One read for the computer that holds this Run. `sealHeldRunSignIns` has read that claim in the same transaction. */
+export function mintHeldRunSecretUseInTx(tx: Tx, input: Readonly<{
+    grant: Readonly<{ accountId: string; runId: string; managedId: string }>;
+    selection: Readonly<{ resourceId: string; revision: number; ref: QualifiedConnectedAccountRef }>;
+}>): AdmittedHomeCloudSecretUse {
+    const { grant, selection } = input;
+    return Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const,
+        domainOwner: 'home_cloud_session',
+        transaction: tx,
+        service: 'always_on',
+        purpose: 'cloud_session',
+        workerIdentity: 'home_workflow_run_computer',
+        jobId: grant.runId,
+        bindingId: grant.managedId,
+        ownerAccountId: grant.accountId,
+        requesterAccountId: grant.accountId,
+        resourceId: selection.resourceId,
+        expectedRevision: selection.revision,
+        ref: selection.ref,
+    });
+}
+
 type HostedTargetCheckScope = Readonly<{
     serverId: string;
     projectSourceId?: string;

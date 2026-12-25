@@ -1790,7 +1790,7 @@ function isArmedSavedSecretCurrent(
     const content = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
     if (content?.t !== 'plain' || content.v.v !== 3) return false;
     const { ref } = content.v.source;
-    return resources.some(resource => resource.kind === 'connectedService' && !resource.teamCredentialResource
+    return resources.some(resource => resource.kind === 'connectedService' && resource.credentialRevision !== undefined && !resource.teamCredentialResource
         && resource.ownerAccountId === row.ownerAccountId && sameQualifiedConnectedAccountRef(resource.ref, ref));
 }
 
@@ -1809,7 +1809,8 @@ export async function allowHostedArmedWorkflowResourcesInTx(
     uses: readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[] = hostedArmedWorkflowSecretUses,
 ): Promise<boolean> {
     const saved = resources.filter(resource => resource.kind === 'savedSecret');
-    const connected = resources.filter(resource => resource.kind === 'connectedService');
+    const connected = resources.filter(resource => resource.kind === 'connectedService')
+        .filter(resource => resource.credentialRevision !== undefined);
     const rowsById = await readArmedSavedSecretRowsInTx(tx, resources);
     const links: Array<{ ownerAccountId: string; ref: QualifiedConnectedAccountRef }> = [];
     for (const resource of saved) {

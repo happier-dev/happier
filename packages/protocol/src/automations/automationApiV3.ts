@@ -1524,6 +1524,8 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   teamArmedStart: z.optional(AutomationTeamArmedWorkflowStartV1Schema),
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
+  /** The accounts that Run's signed start names for its steps, sealed to the same guest and never stored. */
+  sealedRunSignIns: z.optional(IDENTIFIER_SCHEMA),
   /** Content identity observed under the claim fence; version is not revocation. */
   accountCurrentness: zMini.nullable(AutomationAccountCurrentnessWitnessV1Schema),
 }).check(z.superRefine((value, context) => {
@@ -1556,6 +1558,9 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {
     context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted Run' });
+  }
+  if (value.sealedRunSignIns && !restricted) {
+    context.addIssue({ code: 'custom', path: ['sealedRunSignIns'], message: 'Sign-ins belong to a Restricted delivery' });
   }
   if (snapshot && (!value.run?.workflowAcceptedSnapshotEnvelope
     || snapshot.run.id !== value.run.id || snapshot.run.revision !== value.run.revision

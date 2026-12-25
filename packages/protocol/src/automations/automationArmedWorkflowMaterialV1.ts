@@ -38,7 +38,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
-import { WorkflowRunSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
+import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
@@ -462,6 +462,8 @@ export type RestrictedWorkflowFirstStart = Readonly<
 export function readRestrictedWorkflowRunClaimPlaintext(
   plaintext: Uint8Array,
   scope: Omit<MachineAutomationRunSecretGrantV1, 'sealedContent' | 'v'>,
+  /** The accounts the Home gave this computer for the Run, as they are now. The saved start itself holds none. */
+  accounts: WorkflowRunSignInsV1['accounts'] = [],
 ): RestrictedWorkflowFirstStart | null {
   const parsed = scopedClaimPlaintextSchema.safeParse(readJsonPlaintext(plaintext));
   if (!parsed.success) return null;
@@ -471,7 +473,8 @@ export function readRestrictedWorkflowRunClaimPlaintext(
     || claim.runId !== scope.runId || claim.automationRunId !== scope.automationRunId || claim.runId !== claim.automationRunId
     || claim.accountCurrentness.mode !== 'e2ee' || claim.recipientKeyEnvelopes.length !== 1
     || claim.recipientKeyEnvelopes[0]?.recipientAccountId !== scope.accountId) return null;
-  return { ...claim, runDataKey: decodeBase64(runDataKey) };
+  return { ...claim, runDataKey: decodeBase64(runDataKey),
+    ...(accounts.length > 0 ? { signIns: { defaultsByAgentTargetKey: {}, ...claim.signIns, accounts } } : {}) };
 }
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;

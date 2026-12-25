@@ -1,7 +1,7 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -435,7 +435,7 @@ function validateConversation(
 
 /** An encrypted guest's step starts only with accounts their Run holds. The recorded selection keeps what the Workflow said. */
 function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, chosen: WorkflowRetainedRuntimeSelectionV1):
-  Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | Readonly<{ ok: false; code: string }> {
+  Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | Readonly<{ ok: false; code: string; message: string }> {
   const credentials = deps.startHost?.credentials;
   if (!credentials?.heldWorkflowRun) return { ok: true, selection: chosen };
   const { signIns } = credentials.heldWorkflowRun.birth;
@@ -443,7 +443,8 @@ function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDep
   const lent = selectWorkflowStepSignInGrantsV1(signIns, named);
   // As for a Session step: the Run is told the account its Pool lends, never the Pool, which this computer can't read.
   const connectedServices = named && replaceWorkflowRunPoolsV1(named, signIns?.pools);
-  return lent.ok ? { ok: true, selection: connectedServices === undefined ? chosen : { ...chosen, connectedServices } } : lent;
+  return lent.ok ? { ok: true, selection: connectedServices === undefined ? chosen : { ...chosen, connectedServices } }
+    : { ok: false, code: lent.code, message: describeWorkflowStepSignInRefusalV1(lent) };
 }
 
 function buildNativeAgentRunStartInput(params: Readonly<{
@@ -849,7 +850,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           return classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
         }
         const lent = readStepAccounts(deps, runtimeSelection);
-        if (!lent.ok) return { kind: 'failed', code: lent.code };
+        if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
         const { selection } = lent;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
@@ -889,7 +890,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       }
     } else {
       const lent = readStepAccounts(deps, runtimeSelection);
-      if (!lent.ok) return { kind: 'failed', code: lent.code };
+      if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
       await params.beforeInputAdmission(renderedText);

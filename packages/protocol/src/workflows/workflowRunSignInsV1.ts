@@ -17,7 +17,7 @@ import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
-  'connected_service_credential_reconnect_required']));
+  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed']));
 
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for

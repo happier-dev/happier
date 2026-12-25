@@ -97,6 +97,12 @@ import { createHostedPlainGuest } from '../../../../server/sources/app/workers/h
 import { startHostedPresetWorker } from '../../../../server/sources/app/workers/hostedPresetWorker';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { createSavedSecretResourceInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
+import { mutateQualifiedConnectedServiceCredential } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '../../../../server/sources/testkit/rotatedAccount';
 
@@ -104,7 +110,8 @@ const homeId = `srv_${'h'.repeat(32)}`;
 const presetId = 'preset-a';
 const brokerId = 'private-broker';
 const brokerOrigin = 'https://broker.example.test';
-const agent = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude-key' };
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
 /**
@@ -193,8 +200,21 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
     actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey } });
   const { revision, setupRevision } = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: 'My computer',
     launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealedPreset.content, recipients: [...sealedPreset.recipients] }) } });
+  const accountKey = 'made-up-claude-key';
   const automationId = 'auto_00000000000000000000000000', templateVersion = 4, armingGrantId = randomUUID();
   const triggerId = AutomationTriggerIdSchema.parse('once-trigger');
+  // The step names one of the person's accounts. They let Happier read this one while everything of theirs is off.
+  const contentRoot = deriveAccountContentRootV2(recoverySecret);
+  const signedIn = await mutateQualifiedConnectedServiceCredential({ accountId, ref: account, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+    metadata: { kind: 'token', displayName: 'My key', scopes: [] }, content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+      payload: { v: 1, values: { token: accountKey } }, material: { type: 'contentRoot', contentRoot }, randomBytes: random,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }) }) });
+  if (signedIn.status !== 'written') throw new Error(signedIn.status);
+  const { credentialRevision } = signedIn;
+  expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId: randomUUID(), displayName: 'My key', kind: 'token', encryptionMode: 'plain',
+    homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION }, storedContent: { t: 'plain', v: { v: 3, name: 'My key',
+      kind: 'token', source: { kind: 'qualified-connected-account', ref: account }, hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+      cloudSessionCredential: { credentialRevision, values: { token: accountKey } } } } }))).toMatchObject({ ok: true });
   const census = await personStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null });
   const task = 'Water the balcony plants', answerText = 'The plants have water';
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
@@ -202,13 +222,14 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
       inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
-        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } } } });
+        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } }, result: { kind: 'text' } }] } } } });
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);
   const scheduledFor = Date.now() - 1_000;
   const signedAt = scheduledFor - 60_000;
-  const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [], requesterBinding,
+  const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [{ kind: 'connectedService', ownerAccountId: accountId, ref: account }], requesterBinding,
     requesterXWingPublicKey: currentRecipient.publicKey, randomBytes: random, now: () => signedAt,
     signDelegation: scope => signRestrictedArmingDelegationV1({ scope, accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, recoverySecret, randomBytes: random }),
     signBrokerArm: async message => encodeBase64(await signInitialAccountMlDsa65Proof(message, recoverySecret, random), 'base64url'),
@@ -275,7 +296,7 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
       trackedSession: { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
         spawnOptions: { directory, permissionMode: 'default' }, scopedSessionRequester: readScopedSessionRequester({ token, options }) } });
     const marker = (await listSessionMarkers()).find(({ happySessionId }) => happySessionId === sessionId)!;
-    await writeSessionMarker({ ...marker, metadata: createSessionMetadata({ flavor: 'opencode', machineId, directory, startedBy: 'daemon',
+    await writeSessionMarker({ ...marker, metadata: createSessionMetadata({ flavor: 'claude', machineId, directory, startedBy: 'daemon',
       permissionMode: actionAdmission.input.permissionMode ?? 'default', launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
     return { sessionId };
   };
@@ -295,8 +316,8 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   Reflect.set(machineClient, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: atHome }));
   const installedAgent: Readonly<Record<string, unknown>> = {
     [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
-      agentsById: { opencode: { id: 'opencode', identity: agent, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
-    [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.opencode': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+      agentsById: { claude: { id: 'claude', identity: agent, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
+    [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': { ok: true, data: { installed: true, version: '1', latestVersion: null,
       update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
       install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } },
   };
@@ -352,6 +373,13 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   expect(await working).toMatchObject({ state: 'succeeded' });
   expect(heartbeatRun).toHaveBeenCalled();
   expect(await readRun()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled', errorCode: null });
+  // The step's Agent has the person's account, for this one Session and readable on this computer only.
+  const [lent] = await db.machineSecretGrant.findMany({ where: { sessionId } });
+  const recipient = { machineId, installationId: scope.installationId, sessionId };
+  expect(await openMachineSessionSecretGrantV1({ ...recipient, issuer: { homeId, accountId }, sessionCipher: cipher,
+    installationXWingSeed: await readOrCreateInstallationXWingSeed(guestIdentity), grant: { v: 1, kind: 'session', ...recipient,
+      credential: { kind: 'connectedService', ...account }, sealedContent: lent!.contentEnvelope } }))
+    .toEqual({ kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { token: accountKey } } });
   // The task reached the Agent, and the person opens the task and the result with their own key only.
   const stored = SessionStoredMessageContentSchema.parse(waiting.content);
   expect(JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''))).toContain(task);
@@ -368,7 +396,7 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   const brokerRows = JSON.stringify(await Promise.all(brokerTables.map(async ({ name }) => (await storage.database.query(`SELECT t::text FROM ${name} t`)).rows)));
   for (const stored of [homeRows, brokerRows]) {
     expect(stored.includes(presetId)).toBe(true);
-    for (const word of [task, answerText]) expect([word, Buffer.from(word).toString('hex'), Buffer.from(word).toString('base64').slice(0, 20)]
+    for (const word of [task, answerText, accountKey]) expect([word, Buffer.from(word).toString('hex'), Buffer.from(word).toString('base64').slice(0, 20)]
       .filter(form => stored.includes(form))).toEqual([]);
   }
 

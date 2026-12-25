@@ -419,7 +419,9 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return { code: 'automation_resource_consent_required' };
     if (!await areArmedSavedSecretsCurrentInTx(tx, selected)) return { code: 'automation_rearm_required' };
 
-    const connected = selected.filter(resource => resource.kind === 'connectedService');
+    // An account a step signs in with isn't pinned: the hand-over at the due time decides about each one, by name.
+    const connected = selected.filter(resource => resource.kind === 'connectedService')
+        .filter(resource => resource.credentialRevision !== undefined);
     const owned = connected.filter(resource => resource.teamCredentialResource === undefined);
     if (owned.some(resource => resource.ownerAccountId !== accountId)) return { code: 'automation_resource_consent_required' };
     const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, owned.map(resource => ({
