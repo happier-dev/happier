@@ -19,6 +19,7 @@ import { formatCronSentence } from '@/components/workflows/triggers/formatTrigge
 import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { Modal } from '@/modal';
@@ -264,7 +265,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                 }} pairedField={<SendToSelect testID="board-digest.to" stackField selected={value.channels}
                     machineId={value.project?.machineId ?? null}
                     onChange={next => change({ channels: next })}
-                    options={channels.result?.kind === 'ready' ? channels.result.options : []} />} />
+                    options={channels.result?.kind === 'ready' ? channels.result.options : []}
+                    failure={channels.result?.kind === 'failed'
+                        ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />} />
                 {/* The placeholder is the line the Action sends when this stays empty. */}
                 <FieldValueItem testID="board-digest.message" fieldTestID="board-digest.message.field"
                     title={t('workflows.triggers.then.message')} accessoryLayout="stacked"

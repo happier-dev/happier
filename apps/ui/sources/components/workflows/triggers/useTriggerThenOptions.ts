@@ -11,6 +11,8 @@ import {
 } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useSelectableMachineIds } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { isNoOwnComputerReachable } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -64,7 +66,8 @@ type NotifyMeChannelRead =
 /**
  * Notify me's **Send to** choices (F2): the Notify me Action's own `channels` options source,
  * resolved through the Action front door only while the row is shown. A computer answers it, as the
- * channels plugins add live there. With every computer off, the Account's own channels stay choosable.
+ * channels plugins add live there. With every computer off, the Account's own channels stay choosable,
+ * and the read runs again as soon as one of the Account's own computers is back.
  */
 export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: ServerAccountScopeLifetime | null) {
     const addressedLifetime = useWorkflowAccountLifetime(explicitLifetime);
@@ -110,10 +113,18 @@ export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: S
         );
         return () => controller.abort();
     }, [accountLifetime, addressedLifetime, attempt, enabled]);
-    const settled = enabled && read !== null && read.accountLifetime === accountLifetime && read.attempt === attempt
-        ? read.result : null;
-    const allOff = settled?.kind === 'failed' && settled.error instanceof WorkflowActionError
-        && isNoOwnComputerReachable(settled.error.rawDetails);
+    const answer = enabled && read !== null && read.accountLifetime === accountLifetime ? read : null;
+    const allOff = answer?.result.kind === 'failed' && answer.result.error instanceof WorkflowActionError
+        && isNoOwnComputerReachable(answer.result.error.rawDetails);
+    // The offline choices stay on screen while the computer that came back is still answering.
+    const settled = answer !== null && (allOff || answer.attempt === attempt) ? answer.result : null;
+    // Presence wakes this row; the Action's own placement says which computer would answer, so the two never disagree.
+    const offlineLifetime = allOff ? accountLifetime : null;
+    useSelectableMachineIds(offlineLifetime?.scope.serverId ?? '', offlineLifetime);
+    const returnedMachineId = offlineLifetime ? resolveUiAccountActionFallbackMachineId(offlineLifetime.scope) : null;
+    React.useEffect(() => {
+        if (returnedMachineId !== null) retry();
+    }, [retry, returnedMachineId]);
     const catalog = useNotificationChannelCatalog(allOff ? accountLifetime?.scope ?? null : null);
     const result = React.useMemo((): NotifyMeChannelRead | null => {
         if (!allOff || catalog.status === 'unavailable') return settled;

@@ -3546,6 +3546,34 @@ describe('Board digest sheet over the Account trigger owner', () => {
         } finally { await reopened.unmount(); }
     });
 
+    it('says when the places to send it could not be read, and reads them again on Retry', async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        let refused = true;
+        // The computer still counts as online, but its answer is a refusal.
+        const boundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: project.machineId, actionId: 'action.options.resolve', tokenEpoch: 0,
+            execute: () => refused ? null : { actionId: null, fieldPath: null,
+                optionsSourceId: 'notifications.channels.available', options: [{ value: 'example.mail/email', label: 'Email' }] },
+            failure: result => result === null ? { errorCode: 'target_unavailable', error: 'target_unavailable',
+                details: { code: 'target_unavailable', reason: 'action_unavailable' } } : null,
+        });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createHydratedPlainMachineFixture({
+            id: boundary.machine.id, accountId: 'account-a', machine: { activeAt: Date.now() },
+        })]);
+        home.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.to-retry')).not.toBeNull());
+            refused = false;
+            await screen.pressByTestIdAsync('board-digest.to-retry');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.to-retry')).toBeNull());
+            await screen.pressByTestIdAsync('board-digest.to');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.to:example.mail/email')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
     it('lets the person pick between two digests an agent saved for the same Board', async () => {
         for (const widgetIds of [['mrr'], ['mrr', 'teams']]) {
             const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, attachPdf: false, discloseToHome: false }, false);

@@ -661,6 +661,62 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.findByProps({ accessibilityLabel: 'workflows.triggers.then.message', value: 'Retain this reminder' })).not.toBeNull();
     });
 
+    it('offers Email and chat again by itself once one of your own computers is back', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { applyAcknowledgedNotificationChannelCatalog } = await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
+        const profileId = await home.addHome({ name: 'Computer comes back', serverUrl: 'https://trigger-return.test',
+            accountId: 'account-a', currentAccount: true, serverIdentityId: 'srv_trigger-return' });
+        serverId = resolveServerProfileScopeIdForIdentifier(profileId);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const scope = { serverId, accountId: 'account-a' };
+        getStorage().setState({ profileScope: scope, settingsScope: scope });
+        applyAcknowledgedNotificationChannelCatalog(scope, [], 1, true);
+        const email = { value: 'example.mail/email', label: 'Email' };
+        let answered = false;
+        let release = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const boundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: 'own-machine', actionId: 'action.options.resolve', tokenEpoch: 0,
+            execute: async () => {
+                await held;
+                answered = true;
+                return { actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [email] };
+            },
+        });
+        const publish = async (own: boolean, shared: boolean) => await publishMachineInventoryForTest(scope, [
+            createHydratedPlainMachineFixture({ id: 'own-machine', accountId: 'account-a',
+                machine: { active: own, activeAt: own ? Date.now() : 1 } }),
+            createHydratedPlainMachineFixture({ id: 'shared-machine', accountId: 'account-b',
+                machine: { active: shared, activeAt: shared ? Date.now() : 1 } }),
+        ]);
+        await publish(false, false);
+        home.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+        const screen = await renderScreen(<TriggerPopover testID="returning" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null}
+            initial={{ when: { kind: 'schedule', expression: '54 * * * *', timezone: null,
+                schedule: { repeat: 'hourly', hour: 9, minute: 54, day: 1 } }, enabled: true,
+                then: { kind: 'notifyMe', title: '', message: 'Reminder', channels: [] } }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        const choices = () => (screen.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === 'returning-send-to')?.props.items ?? []).map((item: { id: string }) => item.id);
+        const reads = () => home.requestsFor('/v1/actions/action.options.resolve').length;
+        await waitForHomeGovernance(() => expect(choices()).toContain('needs-computer'));
+        // Another person's shared computer cannot send for this Account, so nothing is read again.
+        await act(async () => await publish(false, true));
+        expect(reads()).toBe(0);
+        await act(async () => await publish(true, true));
+        await waitForHomeGovernance(() => expect(reads()).toBe(1));
+        // The list never empties while the computer that came back is still answering.
+        expect(choices()).toContain('needs-computer');
+        release();
+        await waitForHomeGovernance(() => expect(choices()).toEqual([email.value]));
+        expect([answered, reads()]).toEqual([true, 1]);
+    });
+
     it('hangs as a designed panel that stays inside the window, so its title and Done stay reachable (R13)', async () => {
         const { Popover } = await import('@/components/ui/popover');
         const screen = await renderScreen(<TriggerPopover testID="in-window" anchorRef={React.createRef()}
