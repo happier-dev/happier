@@ -7,13 +7,19 @@ import { SessionLookupByTagsResponseV2Schema, V2SessionListResponseSchema } from
 import { configuration } from '@/configuration';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { registerAccountHomeHttp, registerMachineActionHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
@@ -31,7 +37,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s live-only configuration approval through the real Artifact store and exact-daemon replay', async scenario => {
+it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s live-only configuration approval through the real Artifact store and the command that waits', async scenario => {
     const app = fastify();
     const endpoint = 'http://live-input-approval.test';
     const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
@@ -43,6 +49,21 @@ it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s l
         encryption: null, credentialProvenance: 'stored_session' as const };
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
     const artifacts = registerPlainArtifactRoutes(app, accountId);
+    // The waiting command keeps its own connection; the Home hands the decision to it.
+    const sockets = await createRequesterCurrentnessSocketHarness();
+    const waiting = new Map<string, { emit(event: string, ...args: unknown[]): void }>();
+    sockets.server.on('connection', socket => {
+        socket.on(SOCKET_RPC_EVENTS.REGISTER, (packet: { method: string }) => {
+            waiting.set(packet.method, socket);
+            socket.emit(SOCKET_RPC_EVENTS.REGISTERED, packet);
+        });
+        socket.on('disconnect', () => { for (const [method, peer] of waiting) if (peer === socket) waiting.delete(method); });
+        socket.on(SOCKET_RPC_EVENTS.CALL, (packet: { method: string }, answer: (value: unknown) => void) => {
+            const peer = waiting.get(packet.method);
+            if (!peer) return answer({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+            peer.emit(SOCKET_RPC_EVENTS.REQUEST, { ...packet, callerAuthority: 'present_user' }, (result: unknown) => answer({ ok: true, result }));
+        });
+    });
     let createdArtifactId = '';
     app.addHook('preHandler', async request => {
         if (request.method === 'POST' && request.url === '/v1/artifacts' && request.body
@@ -85,7 +106,7 @@ it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s l
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId, serverIdentityId: homeId,
         runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId: 'live-input-request' };
     const pending = runWithServerHttpBaseUrl(endpoint, () => daemon.execute('connectedServices.configuration.replace', {
-        machineId, target: { kind: 'attempt', attemptId: 'attempt' }, expectedRevision: null, values: {}, secretValues: {},
+        target: { kind: 'attempt', attemptId: 'attempt' }, expectedRevision: null, values: {}, secretValues: {},
     }, { ...context, signal: cancellation.signal }));
     let settled = 'still pending';
     void pending.then(result => { settled = JSON.stringify(result); });
@@ -114,11 +135,11 @@ it.each(['attached', 'attached_failure', 'disconnected'] as const)('settles %s l
         const request = ApprovalRequestV2Schema.parse(JSON.parse(content.body));
         expect(request).toMatchObject(scenario === 'attached'
             ? { status: 'executed', execution: { ok: true } }
-            : scenario === 'attached_failure' ? { status: 'failed', execution: { ok: false, effectAttempted: true,
+            : scenario === 'attached_failure' ? { status: 'failed', execution: { ok: false,
                 errorCode: 'connected_account_configuration_target_unavailable' } }
-            : { status: 'failed', execution: { ok: false, effectAttempted: false, errorCode: 'approval_stale' } });
+            : { status: 'failed', execution: { ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable' } });
         expect(effects).toBe(scenario === 'disconnected' ? 0 : 1);
-    } finally { cancellation.abort(); await pending; restore(); await app.close(); }
+    } finally { cancellation.abort(); await pending; await sockets.close(); restore(); await app.close(); }
 });
 
 it.each(['policy', 'explicit', 'cli'] as const)('replays a %s native link approval on its Machine without resolving cli-global as a Session', async mode => {
@@ -203,7 +224,8 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
     const serverId = configuration.activeServerId;
     const homeId = 'srv_process_approval';
     const machineId = 'alice-machine';
-    const installationId = 'alice-installation';
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
     const credentialsFor = (id: string) => ({ token: `header.${Buffer.from(JSON.stringify({ sub: id, tokenEpoch: 7,
         provenance: { v: 1, kind: authenticationKind, authority: authenticationKind === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`,
         encryption: null, credentialProvenance: 'stored_session' as const });
@@ -221,7 +243,7 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
     });
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
-    const machine = { id: machineId, kind: 'persistent', active: true, installationId,
+    const machine = { id: machineId, kind: 'persistent', active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
         revokedAt: null, replacedByMachineId: null,
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } };
     app.get('/v1/machines', async () => [machine]);
@@ -271,13 +293,23 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
         verifyMachineAdmissionCurrent: async () => true,
     });
     let withholdReplay = accountId === 'alice';
-    let preparedReplayContext: RpcHandlerContext | undefined;
+    // The Home makes the sign-in that a guest's work takes to somebody else's computer.
+    let guestSignInAvailable = false;
+    app.addHook('preHandler', async (request, reply) => {
+        if (request.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 && !guestSignInAvailable) return reply.code(500).send({});
+    });
+    registerOtherComputerSignInRoute(app);
+    // A decision at the command line reaches the computer as its person's own signed request (2f95bd5303b).
+    await registerMachineActionHomeHttp(app, { accountId, credentials, machineId, serverId, serverIdentityId: homeId,
+        serverHttpBaseUrl: endpoint, installation, executor: aliceExecutor,
+        readInstalledAccount: () => ({ accountId: 'alice', credentials: alice }),
+        createRequesterExecutor: requester => daemonExecutor({ ...credentials, ...requester.credentials }) });
     // The Machine RPC wire and native census/lifecycle are genuine boundaries;
     // request identity, Account custody, process ownership and Stop stay real.
     vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         if (request.method === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED) {
             if (withholdReplay) return { ok: false, effectAttempted: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-            return handlers.get(request.method)!(request.request, preparedReplayContext ?? admitted(readAccountIdFromToken(request.credentials.token)!));
+            return handlers.get(request.method)!(request.request, admitted(readAccountIdFromToken(request.credentials.token)!));
         }
         expect(request.method).toBe(RPC_METHODS.MACHINES_PROCESSES_STOP);
         const { MachineProcessesStopInputV1Schema } = await import('@happier-dev/protocol/machines/processes/machineProcessesV1');
@@ -301,14 +333,23 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
             if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') throw new Error('Missing body');
             return ApprovalRequestV2Schema.parse(JSON.parse(body.body));
         };
-        let decided = await caller.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        const decide = async () => await caller.execute('approval.request.decide', { artifactId, decision: 'approve' },
             { ...context, actionRequestId: 'decide-process-stop' });
-        const errorCode = accountId === 'bob' ? 'requester_account_material_unavailable' : 'target_unavailable';
-        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-            ok: false, effectAttempted: false, errorCode,
-        } } });
-        expect(read()).toMatchObject({ status: 'failed', execution: { ok: false, effectAttempted: false, errorCode } });
-        expect(await caller.execute('approval.request.decide', { artifactId, decision: 'approve' }, context)).toEqual(decided);
+        let decided: Awaited<ReturnType<typeof decide>>;
+        if (accountId === 'bob') {
+            // Refused before the computer got anything, so he can answer the same request again.
+            decided = await decide();
+            expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'requester_account_material_unavailable' });
+            expect(read()).toMatchObject({ status: 'open' });
+        } else if (authenticationKind === 'terminal') {
+            // A paired terminal of the owner decides here; its own computer then could not be reached.
+            decided = await decide();
+            expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+                ok: false, effectAttempted: false, errorCode: 'target_unavailable',
+            } } });
+            expect(read()).toMatchObject({ status: 'failed', execution: { ok: false, effectAttempted: false, errorCode: 'target_unavailable' } });
+            expect(await caller.execute('approval.request.decide', { artifactId, decision: 'approve' }, context)).toEqual(decided);
+        }
         expect(stopped).toEqual([]);
         expect(rows.has(30)).toBe(true);
         const createFreshApproval = async () => {
@@ -325,19 +366,9 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
             // cannot produce this present-user private Account carrier.
             if (authenticationKind === 'terminal') return;
             await createFreshApproval();
-            // Prepared private custody is a host-only ingress result, not a
-            // public request field. Consume its real B reader/claim and native
-            // owner check rather than silently falling back to A's executor.
+            // With his sign-in there again, the native owner check decides, never A's executor.
             artifactReaders.length = 0;
-            const prepared = { ...admitted('bob'), callerInputAuthorization: {
-                v: 1 as const, token: 'verified-requester-root', binding: {
-                    accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account' as const, tokenEpoch: 7 },
-                    accountEncryptionMode: 'plain' as const, serverIdentityId: homeId, machineId, installationId,
-                    actionId: 'approval.request.decide' as const, requestId: 'decide-process-stop', requestEnvelopeDigest: 'a'.repeat(43),
-                    target: { kind: 'machine' as const, machineId },
-                }, requesterAccountExecutor: daemonExecutor(credentials),
-            } } satisfies RpcHandlerContext;
-            preparedReplayContext = prepared;
+            guestSignInAvailable = true;
             const replayed = await caller.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
             expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true, result: { status: 'executed', execution: {
                 ok: true, result: { status: 'refused', outcomes: [{ outcome: 'refused', reasonCode: 'access_denied' }] },
@@ -345,7 +376,7 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
             expect(read().status).toBe('executed');
             expect(artifactReaders.length).toBeGreaterThan(0);
             expect(artifactReaders.every(actor => actor === 'bob')).toBe(true);
-            expect(await handlers.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!({ artifactId }, prepared)).toEqual(replayed);
+            expect(await caller.execute('approval.request.decide', { artifactId, decision: 'approve' }, context)).toEqual(replayed);
             expect(stopped).toEqual([]);
             expect(rows.has(30)).toBe(true);
             return;

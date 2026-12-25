@@ -2,7 +2,7 @@ import { onTestFinished, expect } from 'vitest';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
+import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionTerminalServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
@@ -240,8 +240,8 @@ type MachineActionHomeFixtureInput = MachineReceiverFixtureInput & Readonly<{
 /** Authenticated Home issuance and verification at the substituted HTTP boundary. */
 export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance, input: MachineActionHomeFixtureInput) {
     const provenance = readAuthTokenProvenance(decodeJwtPayload(input.credentials.token), { allowLegacyHome: false });
-    if (provenance?.provenance.kind !== 'account') throw new Error('Expected the fixture Account credential');
-    const principal = ExternalActionAccountServerPrincipalV1Schema.parse({
+    if (provenance?.provenance.kind !== 'account' && provenance?.provenance.kind !== 'terminal') throw new Error('Expected the fixture Account or terminal credential');
+    const principal = z.union([ExternalActionAccountServerPrincipalV1Schema, ExternalActionTerminalServerPrincipalV1Schema]).parse({
         accountId: readAccountIdFromToken(input.credentials.token), authority: provenance.provenance.authority,
         authentication: { kind: provenance.provenance.kind, tokenEpoch: readCredentialEpochFromToken(input.credentials.token) },
     });

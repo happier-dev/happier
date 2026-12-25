@@ -1,5 +1,7 @@
 import type { ActionExecutorDeps, ApprovalRequest, TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, readLiveCliApprovalOriginScope } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpc/errorIdentity';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -20,12 +22,18 @@ export async function replayLiveCliApprovalOrigin(args: Replay, account: Readonl
   if (args.decision === 'reject' || args.decision === 'cancel') return null;
   if (args.decision !== 'approve') return fail('approval_origin_unavailable');
   if (signal?.aborted) return fail('cancelled');
-  const result = await runWithServerHttpBaseUrl(account.serverUrl, () => callSessionRpc({
+  let result: unknown;
+  try { result = await runWithServerHttpBaseUrl(account.serverUrl, () => callSessionRpc({
     token: account.token, sessionId: originScope,
     method: LIVE_CLI_APPROVAL_DECIDE_METHOD, mode: 'plain', timeoutMs: null,
     request: { artifactId: args.artifactId, decision: 'approve', serverIdentityId: origin?.serverIdentityId, originServerId: origin?.serverId },
     ...(signal ? { signal } : {}), onIssued: () => args.onReplayDispatched?.(),
-  }));
+  })); } catch (error) {
+    // The command that waited has ended and holds the only inputs, so nothing ran and nothing can.
+    if (!isRpcMethodNotAvailableError(error) && !isRpcMethodNotFoundError(error)) throw error;
+    args.onReplayDispatched?.(false);
+    return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+  }
   const parsed = ActionExecuteResultSchema.safeParse(result);
   return parsed.success ? parsed.data : fail('invalid_action_transport_output');
 }
