@@ -268,7 +268,7 @@ describe('projectRuntimeTranscriptEvent', () => {
         return { persisted: true, delivered: true, committedSequence: bodies.length };
       },
     } });
-    await project({ sessionId: 'named-failure', kind: 'input-rejected', inputIds: ['input-1'], emittedAtMs: 1,
+    await project({ sessionId: 'named-failure', kind: 'input-rejected', inputIds: ['input-1'], emittedAtMs: 1, retryable: false,
       diagnostic: { code: 'prompt_context_unavailable', severity: 'error', message: 'Prompt context could not be prepared.' } });
     expect(bodies).toContainEqual(expect.objectContaining({
       message: expect.stringMatching(/^Codex CLI input rejected: /) }));

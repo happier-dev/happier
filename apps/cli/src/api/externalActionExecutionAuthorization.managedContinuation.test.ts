@@ -543,7 +543,8 @@ describe('managed continuation through the ordinary public Action transport', ()
                 actionRequestId: 'creation', externalActionTarget: parent.binding.target,
             };
             const admission = { externalActionExecutionAuthorization: sessionActionOrigin ? { ...parent, requesterHttpProjection: {
-                    accountId: 'account', serverIdentityId: 'srv_home', accountEncryptionMode: mode,
+                    accountId: 'account', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example.test',
+                    accountEncryptionMode: mode, isCurrent: async () => true,
                     createRequestHeaders: async () => ({ Authorization: 'Bearer requester' }),
                 } } : parent,
             };

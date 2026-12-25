@@ -30,7 +30,7 @@ const TEST_CREDENTIALS = Object.freeze({
   credentialProvenance: 'stored_session' as const,
 });
 
-function settingsCommandDeps(execute: ActionExecutor['execute']) {
+function settingsCommandDeps(execute: ReturnType<typeof createActionExecutor>['execute']) {
   return {
     pluginSettings: {
       readCredentialsFn: async () => TEST_CREDENTIALS,

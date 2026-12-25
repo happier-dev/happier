@@ -1,3 +1,4 @@
+import type { Metadata } from '@/api/types';
 import { once } from 'node:events';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect, createServer, type AddressInfo } from 'node:net';
@@ -50,7 +51,7 @@ type Asker = 'owner' | 'guest' | 'nobody';
 let asker: Asker;
 let directory: string;
 let server: Awaited<ReturnType<typeof startHappyServer>>;
-let session: ReturnType<typeof createMutableApiSessionClientFixture>;
+let session: ReturnType<typeof createMutableApiSessionClientFixture<Metadata>>;
 
 function readWitness(): ReturnType<NonNullable<HappyMcpSessionClient['getActiveTurnAdmissionWitness']>> {
   if (asker === 'nobody') return null;
@@ -140,7 +141,7 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a command in the Agent's s
 
   it.each(COMMANDS)("refuses %s in another person's own Session: the sign-in here isn't theirs", async (_name, run) => {
     asker = 'guest';
-    session.ownAccountId = 'account-guest';
+    Object.assign(session, { ownAccountId: 'account-guest' });
     vi.mocked(persistence.readStoredCredentials).mockResolvedValueOnce(signIn('account-owner'));
     const answer = await run();
     expect(answer).toContain('session.spawn_new');

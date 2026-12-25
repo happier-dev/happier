@@ -371,7 +371,7 @@ describe('runner daemon PluginServices proxy', () => {
             });
             const nativeLaunch = issueAgentNativeLaunchQualifierForHost(services.exec, () => transport.localContext);
             if (!authorize) throw new Error('Agent managed launch authorizer was not bound');
-            const launch = await authorize({ command: process.execPath, args: ['--version'], env: {},
+            const launch = await authorize({ command: process.execPath, args: ['--version'], env: {}, release: () => {},
                 launchEnvironmentKeys: [], hostPolicyEnvKeys: [], unsetEnvKeys: [] }, controller.signal, nativeLaunch);
             await launch.release();
         } finally {

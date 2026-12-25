@@ -195,7 +195,7 @@ describe('Session-owned question answer return', () => {
             wrote: ['bob', 'owner'], startedBySeq: 2, person: 'owner' },
     ] as const)('answers the Agent\u2019s own question after its host was lost: $name', async row => {
         const sessionId = `c${'e'.repeat(24)}`;
-        const cause = { requestRef: 'work', requester: { serverId: questionHomeIdentity, accountId: 'asker' in row ? row.asker : 'bob' },
+        const cause = { requestRef: 'work', requester: { serverId: questionHomeIdentity, accountId: ('asker' in row ? row.asker : undefined) ?? 'bob' },
             persona: { serverId: questionHomeIdentity, sessionId }, origin: null };
         const messages = row.wrote.map((accountId, index) => ({ id: `message-${index}`, localId: `input-${index}`, seq: index + 1, sidechainId: null,
             createdAt: 1, updatedAt: 1, messageRole: 'user', inputAdmissionReceipt: accountId === 'another Session' ? { v: 1, issuer: 'authenticatedMachine' }
@@ -259,9 +259,10 @@ describe('Session-owned question answer return', () => {
         state = lost;
 
         const recovered = startHost();
-        await recovered.client.rpcHandlerManager.invokeLocal('session.user_action.answer', { id, approved: true, turnId: 'by-itself',
-            answers: { revision: ['Revision 3'] } }, { rpcContext: { authorization: {
-            kind: 'session.permission.respond', sessionId, actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } } } });
+        await recovered.client.rpcHandlerManager.handleRequest({ method: `${sessionId}:session.user_action.answer`,
+            params: { id, approved: true, turnId: 'by-itself', answers: { revision: ['Revision 3'] } }, callerAuthority: 'present_user',
+            authorization: { kind: 'session.permission.respond', sessionId, actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } },
+        }, undefined, 'authenticated_home_socket');
         await vi.waitFor(() => expect(pending).toHaveLength(1));
         const content = pending[0]!.content;
         if (content.t !== 'plain') throw new Error('Expected the plain Account answer envelope');

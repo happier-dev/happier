@@ -74,6 +74,7 @@ describe('OpenCode native todo host composition', () => {
             globalConfigGet: vi.fn(async () => ({})),
             subscribeGlobalEvents: vi.fn(async () => undefined),
             providersList: vi.fn(async () => []),
+            defaultModelGet: vi.fn(async () => null),
             mcpAdd: vi.fn(async () => ({ status: 'connected' as const })),
             mcpRemove: vi.fn(async () => undefined),
         } satisfies OpenCodeServerClient;

@@ -1003,11 +1003,15 @@ it.each([
   const credentials = { token, encryption: material };
   const keySnapshot = createAutomationAccountEncryptionMaterialSnapshotV1(credentials);
   const receiver = { kind: 'session' as const, sessionId: destinationSessionId };
+  // What a newer app may have stored; this version doesn't know these filters.
+  const futureNarrowing: Readonly<Record<string, unknown>> = {
+    ...(restriction === 'future-core' ? { futureCore: { value: 'narrow' } } : {}),
+    ...(restriction === 'future-extension' ? { extensions: { 'acme.future': { kind: 'future', value: true } } } : {}),
+  };
   const definition = { v: 1 as const, enabled: true, filter: {
       ...normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' }),
       ...(restriction.includes('section') ? { sections: { include: [{ serverId: restriction === 'other-home-section' ? 'other-home' : 'home', sectionId: 'section-a' }], exclude: [] } } : {}),
-      ...(restriction === 'future-core' ? { futureCore: { value: 'narrow' } } : {}),
-      ...(restriction === 'future-extension' ? { extensions: { 'acme.future': { kind: 'future', value: true } } } : {}),
+      ...futureNarrowing,
       ...(encrypted ? { underSessionId } : {}),
     }, policy: { preset: 'important' as const } };
   const rule = { ruleId: 'new-rule', version: 0, receiver, inception: { accountChangeCursor: 5, createdAt: 100 },
@@ -1040,7 +1044,7 @@ it.each([
     if (path.endsWith('/follows/sessions')) { sourceLists++; return { status: 200, data: { sources: [] } }; }
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: encrypted ? 'e2ee' : 'plain',
-        contentKeyFingerprint: keySnapshot ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+        contentKeyFingerprint: keySnapshot?.contentPublicKeyFingerprint ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
           keySnapshot.contentPublicKeyFingerprint) : null }) };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (path === '/v2/session-organization') {

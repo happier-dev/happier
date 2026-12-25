@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { AgentExecutionRunEvent, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createAcpExecutionRunRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createPluginFileSystemService } from '@/plugins/runtime/invocation/services/filesystem';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { activate, PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/review-deepsec/src/index';
@@ -51,17 +52,14 @@ it.each([
                 },
             },
         };
-        const unused = async (): Promise<never> => { throw new Error('Unexpected UI or protocol access'); };
-        const context: AgentRuntimeContext = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
-            contribution: { id: 'deepsec', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/deepsec` },
-            surface: 'agent', signal, services, agent: { id: 'deepsec' }, protocols: { acp: { open: unused } },
-            ui: { present: unused, notify: unused, status: { set: unused }, widget: { set: unused },
-                composer: { replace: unused } } };
+        const unused = async (): Promise<never> => { throw new Error('Unexpected protocol access'); };
+        const run = createAcpExecutionRunRuntimeContextFixture({ pluginId: PLUGIN_MANIFEST.id, pluginVersion: PLUGIN_MANIFEST.version,
+            agentId: 'deepsec', executionRunId: 'deepsec-run', directory, signal, services, protocols: { acp: { open: unused } } });
         const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
         try {
             const factory = plugin.registration('agents', 'deepsec')?.factory;
             if (!factory) throw new Error('DeepSec Agent registration missing');
-            const agent = await factory({ plugin: context.plugin, agent: context.agent, signal });
+            const agent = await factory({ plugin: run.context.plugin, agent: run.context.agent, signal });
             const changedPaths = snapshot.entries.map(entry => ({ path: entry.path, previousPath: null, kind: 'added',
                 hasCommittedDelta: false, hasUncommittedDelta: true, diff: { committedAvailable: false, uncommittedAvailable: true, isBinary: false } }));
             const runtime = await agent.executionRuns?.open({ kind: 'create', runId: 'path-identity', cwd: directory,
@@ -71,7 +69,7 @@ it.each([
                     scmReviewScope: { kind: 'review_scm_scope.v1', status: 'supported', scmBackendId: 'git', scmMode: '.git',
                         repositoryRoot: directory, worktreeRoot: directory, baseRef: { source: 'unavailable', ref: null },
                         selectedPaths: [selectedPath], changedPaths, committedPaths: [], uncommittedPaths: changedPaths,
-                        diff: { committedAvailable: false, uncommittedAvailable: true }, diagnostics: [] } } } }, context);
+                        diff: { committedAvailable: false, uncommittedAvailable: true }, diagnostics: [] } } } }, run.context);
             if (!runtime) throw new Error('DeepSec execution runtime missing');
             try {
                 const events: AgentExecutionRunEvent[] = [];

@@ -3732,7 +3732,7 @@ describe('createPublicAcpSession', () => {
       }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, permissionModeMapping: { default: null, yolo: 'plan' } } },
       fixture.dependencies);
       try {
-        await expect(session.updateConfiguration({
+        await expect(session.updateConfiguration?.({
           mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
         })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_tool_list_unsupported' } });

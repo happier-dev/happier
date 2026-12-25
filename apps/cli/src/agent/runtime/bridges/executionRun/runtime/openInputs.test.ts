@@ -1,3 +1,4 @@
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ProviderBoundModelRefSchema, buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol';
@@ -47,7 +48,7 @@ it.each([null, { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/open
             backendTargetKey: providerSelection.agentTargetKey, modelId: 'gpt-6-luna', connectedServices,
         }));
         const resolved = resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: appliedParent, modelId: selector?.modelId, modelSelection: selector?.modelSelection,
+            parent: appliedParent, modelId: selector?.modelId, modelSelection: PersonalSessionModelRefSchema.parse(selector?.modelSelection),
             connectedServices: selector?.connectedServices });
         expect(resolved).toMatchObject({ modelId: 'gpt-6-luna', connectedServices });
         expect(projectExecutionRunResolvedSelection({ ...resolved, source: resolved.selectionSource }))

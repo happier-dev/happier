@@ -345,7 +345,7 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
       let maxInFlight = 0;
 
       const providerRef = { kind: 'builtin' as const, id: 'tailscale' };
-      const selection = { provider: providerRef, profileId: 'default' };
+      const selection = { provider: providerRef, profileId: 'default', config: {}, credentialRefs: [] };
 
       const invoke = vi.fn(async (_sel: unknown, _op: string, args: Record<string, unknown>) => {
         inFlight += 1;

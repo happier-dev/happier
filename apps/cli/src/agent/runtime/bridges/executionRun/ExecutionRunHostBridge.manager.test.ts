@@ -3985,7 +3985,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
 
   it('reopens prepared ephemeral audit work after Stop and rehydration', async () => {
     const auditDefaults = deepSecManifest.contributes.executionRunProfiles?.find(profile => profile.id === 'repository-security-audit')?.defaults;
-    if (!auditDefaults || !('retention' in auditDefaults)) throw new Error('DeepSec repository audit profile is missing');
+    if (!auditDefaults || typeof auditDefaults !== 'object' || !('retention' in auditDefaults)) throw new Error('DeepSec repository audit profile is missing');
     const observedStarts: TestRuntimeFactoryInput[] = [];
     const createManager = () => createExecutionRunManager({
       ...createReviewManagerAccountFixture(),
@@ -4718,7 +4718,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       const id = path.slice('/v2/sessions/'.length);
-      const metadata: Partial<Metadata> = id === 'history-session' ? { ...hidden, profileId: 'wrong-history-profile', voiceConversationBindingV1: {
+      const metadata: Partial<Metadata> & Readonly<{ voiceConversationBindingV1?: unknown }> = id === 'history-session' ? { ...hidden, profileId: 'wrong-history-profile', voiceConversationBindingV1: {
         v: 1, adapterId: 'local', controlSessionId: 'voice-global', transcriptMode: 'synthetic', targetSessionId: 'attached-target', updatedAt: 1,
       } } : id === 'attached-target' ? { work: { promptStack: [{ id: 'target-doc', enabled: true,
         ref: { kind: 'doc', artifactId: 'target-doc' }, placement: 'system_append', required: true }] } }

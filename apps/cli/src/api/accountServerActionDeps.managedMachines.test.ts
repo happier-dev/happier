@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { AccountSettingsSchema, ActionIdSchema, FeaturesResponseSchema, MachineSetupApplyInputV1Schema, normalizeActionsSettingsV1, deriveMachineSetupCombinedRunIdV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, type ActionId } from '@happier-dev/protocol';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerReportV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -587,10 +587,10 @@ describe('managed inventory CLI Home adapter', () => {
     app.post('/v1/machines/managed/controller/submit-intent', async () => ({ machine: retained, submitted: true }));
     app.post('/v1/machines/managed/controller/report', async request => {
       const report = ManagedControllerReportV1Schema.parse(request.body);
-      retained = { ...retained, ...(report.result.kind === 'bound' && 'resource' in report.result
+      retained = ManagedMachineV1Schema.parse({ ...retained, ...(report.result.kind === 'bound' && 'resource' in report.result
         ? { allocation: 'bound' as const, resource: report.result.resource, nativeOperationRef: undefined }
         : report.result.kind === 'unknown' && 'recovery' in report.result ? { recovery: report.result.recovery } : {}),
-        ...(report.observation ? { observation: report.observation } : {}) };
+        ...(report.observation ? { observation: report.observation } : {}) });
       return { machine: retained };
     });
     app.post('/v1/machines/managed/controller/report-intent', async (request, reply) => {
@@ -692,7 +692,7 @@ describe('managed inventory CLI Home adapter', () => {
     const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {} };
     const intent = guestStartup ? 'start' as const : 'stop' as const;
     const retained: ManagedMachineV1 = { ...machine, controller: undefined, launch, allocation: 'bound', desired: intent,
-      ...(guestStartup ? { enrolledMachineId: 'enrolled-guest', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } } : {}),
+      ...(guestStartup ? { enrolledMachineId: 'enrolled-guest', enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } } : {}),
       resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
       reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
         retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };

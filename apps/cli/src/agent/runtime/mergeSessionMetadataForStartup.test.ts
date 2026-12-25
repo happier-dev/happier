@@ -245,7 +245,7 @@ describe('mergeSessionMetadataForStartup', () => {
         const merged = mergeSessionMetadataForStartup({
             current: createTestMetadata({ path: '/home/ben/app', host: '', homeDir: '', machineId: 'machine-ben' }),
             next: createTestMetadata({ path: '/runtime', host: 'ben', homeDir: '/home/ben', machineId: 'machine-ben' }),
-            nowMs: 1, attachMetadataIdentityPolicy: 'preserve_session_identity', mode: 'attach',
+            nowMs: 1, attachMetadataIdentityPolicy: 'preserve_current_identity', mode: 'attach',
         });
         expect(merged).toMatchObject({ path: '/home/ben/app', host: 'ben', homeDir: '/home/ben' });
     });

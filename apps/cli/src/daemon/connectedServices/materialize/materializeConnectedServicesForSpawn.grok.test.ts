@@ -268,7 +268,8 @@ it('detaches only the admitted unified Grok Session and isolates another request
         } },
       });
       if (!result?.env.GROK_HOME) throw new Error('Grok Account home unavailable');
-      if (result.cleanupOnExit) processCleanups.push(result.cleanupOnExit);
+      const { cleanupOnExit } = result;
+      if (cleanupOnExit) processCleanups.push(async () => { await cleanupOnExit(); });
       return result.env.GROK_HOME;
     };
     const first = await prepare('installed-account', true, 'shared');
