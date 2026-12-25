@@ -31,6 +31,8 @@ describe('capabilities guardrails', () => {
             // retry behavior; they do not initiate feature probes.
             join(SOURCES_ROOT, 'sync', 'http', 'client.ts'),
             join(SOURCES_ROOT, 'sync', 'runtime', 'connectivity', 'serverReachabilityRuntimeFetch.ts'),
+            // Sign-in asks the address a Home reports on the very connection its proof goes to, never from a snapshot.
+            join(SOURCES_ROOT, 'auth', 'flows', 'challenge.ts'),
             // Embedded Sync restricts which app requests may leave its scope.
             join(SOURCES_ROOT, 'sync', 'syncEngine.ts'),
             // These boundary fixtures serve the feature response to the real client.
