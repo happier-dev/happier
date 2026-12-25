@@ -329,7 +329,8 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
                     {contextLine !== null ? <CollectionRowLine density={rowDensity} touchCompact={readablePhone} textScale={fontScale} style={styles.contextText}
                         numberOfLines={narrowContextLines}>
                         {contextLine}</CollectionRowLine> : null}
-                    {resultEnabled && result.status === 'failed' ? <ToolbarButton
+                    {/* It only reads the result again: beside why the Run failed it would read as starting the Run again. */}
+                    {resultEnabled && result.status === 'failed' && !runProblem ? <ToolbarButton
                         testID={`workflow-run-result:${props.runId}:retry`} label={t('workflows.retry')}
                         onPress={event => { event?.stopPropagation(); result.retry(); }} /> : null}
                 </View> : null}
