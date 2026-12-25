@@ -654,7 +654,8 @@ describe('MemorySearchPanel corpus coverage', () => {
         const lastSeenAt = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(lastSeenAt + 1);
         homes.answer(serverId, '/v1/machines', { body: [{ ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }), active: false }] });
-        await act(async () => storage.getState().applyMachines([{ ...machine, active: false, activeAt: lastSeenAt }], false, { sourceServerId: serverId }));
+        const offline = { ...machine, presenceProtocolVersion: 1 as const, active: false, activeAt: lastSeenAt };
+        await act(async () => { publishMachineActivityForTest([offline]); storage.getState().applyMachines([offline], false, { sourceServerId: serverId }); });
         const hook = await renderHook(() => {
             const source = useMemoryDocument({ ref, serverId });
             return { source, summary: useMemoryDocumentSummary({ source, serverId }) };
@@ -670,7 +671,8 @@ describe('MemorySearchPanel corpus coverage', () => {
                 ref, revision: { headerVersion: 1, bodyVersion: 1 }, indexedFactCount: 5, loadedFactCount: 1,
             }] } });
             homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' })] });
-            await act(async () => storage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now() }], false, { sourceServerId: serverId }));
+            const online = { ...machine, active: true, activeAt: Date.now() };
+            await act(async () => { publishMachineActivityForTest([online]); storage.getState().applyMachines([online], false, { sourceServerId: serverId }); });
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 5, loadedFactCount: 1 });

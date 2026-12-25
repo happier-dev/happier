@@ -20,10 +20,8 @@ import { useBulkSessionComposer } from './useBulkSessionComposer';
 import { useHydratedBulkSessionAuthoringFacts } from './useHydratedBulkSessionAuthoringFacts';
 
 const machineTransport = vi.hoisted(() => vi.fn<(request: { method: string; machineId: string; serverId: string; accountId: string }) => Promise<unknown>>());
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => ({
-    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
-    machineRpcWithServerScope: machineTransport,
-}));
+// Loading the original here would hand it to the projection reader it imports, which would then call the network.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineTransport }));
 
 it('hydrates exact Homes, ignores streaming publications, and refreshes changed authoring metadata', async () => {
     let permissionMode: SessionPermissionMode = 'default';

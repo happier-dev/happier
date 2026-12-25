@@ -41,7 +41,6 @@ import {
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -1009,7 +1008,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
   it('opens the contribution read-only and duplicates as an unsaved portable draft without a write', async () => {
     installPluginProjection();
     // A plugin's workflow is read from an own Machine that is online.
-    observeMachinePresenceForTest(storage.getState().profileScope!, ['machine-1']);
+    await publishMachineInventoryForTest(storage.getState().profileScope!, [storage.getState().machines['machine-1']!]);
     const { WorkflowEditorBody } =
       await import('../screens/WorkflowEditorBody');
     const screen = await renderScreen(<SavedWorkflowRoute />, {
