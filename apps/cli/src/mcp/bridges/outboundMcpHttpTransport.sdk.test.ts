@@ -14,7 +14,7 @@ import { MCP_EVENTS_EXTENSION_ID } from '@happier-dev/protocol/mcp/protocol2026V
 import { createMcpClientSep3415Transport } from '@/mcp/events/sep3415EventObserver';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
-import { connectRemoteMcpClient } from './connectRemoteMcpClient';
+import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from './connectRemoteMcpClient';
 import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
 
 // Resolve the real modern peer through the package that owns the split SDK dependency.
@@ -60,7 +60,7 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
     const response = await handler.fetch(request);
     if (request.headers.get('mcp-method') === 'subscriptions/listen') await beforeWatchResponse?.();
     if (extraTools.length > 0 && request.headers.get('mcp-method') === 'tools/list') {
-      const body = await response.json();
+      const body = await response.json() as { result: { tools: unknown[] } };
       body.result.tools.push(...extraTools);
       return Response.json(body);
     }
@@ -239,7 +239,8 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
       }] });
       return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.test/mcp' } });
     });
-    const client = await connectRemoteMcpClient({ transport: 'http', url: 'https://mcp.example.test/mcp', headers: {}, redactionValues: [] });
+    const client = await connectRemoteMcpClient({ transport: 'http', url: 'https://mcp.example.test/mcp', headers: {}, redactionValues: [] },
+      createRemoteMcpOutputRedaction());
     try {
       await expect(createMcpClientSep3415Transport(client)
         .pollEvents({ name: 'incident.created', arguments: { region: 'eu' } })).rejects.toThrow();

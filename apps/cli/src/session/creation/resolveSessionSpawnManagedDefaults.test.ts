@@ -200,7 +200,7 @@ describe('Session spawn defaults at admission', () => {
       agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' },
       openedMachineMetadata: { isolationPolicyV1: { configuredSandboxes: { development: configured },
         workKinds: { sessions: choice, botsChannels: choice, automationsWorkflows: choice } } },
-      startContext: { machineAdmission, actionCaller: caller === 'session' ? { kind: caller, sessionId: 'asking' } : { kind: caller } },
+      startContext: { machineAdmission, actionCaller: caller === 'session' ? { kind: caller, sessionId: 'asking', starterDepth: 0, turnDepth: 0 } : { kind: caller } },
       readTeam: async () => team(), readHome: async () => ({ homeDefaults: null }),
     });
     expect(resolveIsolation()).toEqual(direct ? null : expect.objectContaining({ choice, configuredSandbox: configured }));
