@@ -3519,6 +3519,7 @@ async function executeContributedAction(
         ...(input.actionFile ? { actionFile: input.actionFile } : {}),
         ...(presentedByPerson ? { presentedByPerson: true } : {}),
         ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
+        ...(caller && readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) ? { foreignPage: true } : {}),
         // Local admission consumes the view's currentness. The finite result
         // belongs to its Account after this point, even if that view detaches.
         isCurrent: admittedOperation

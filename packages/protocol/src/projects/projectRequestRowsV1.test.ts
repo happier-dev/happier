@@ -176,8 +176,8 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
   it('goes along with a press on Databases, which lists that Project\'s own, and with no other plugin\'s Action', async () => {
     const invoke = (pluginId: string, localId: string) => ({ action: { pluginId, localId }, input: {} });
     expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'targets/list'))).toBe(true);
-    // Only a person who manages that computer may do this one, and it answers from its owner's own list.
-    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'targets/forget'))).toBe(false);
+    // The rest of the Workbench works in the person's own folders there too.
+    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'statement/run'))).toBe(true);
     expect(readsProjectRequestRowsV1('action.invoke', invoke('example.notes', 'targets/list'))).toBe(false);
     expect(readsProjectRequestRowsV1('action.invoke', { action: 'happier.database/actions/targets/list' })).toBe(false);
     // Reading a list starts nothing, so it says nothing about the steps the person agreed to.

@@ -16,7 +16,7 @@ import { changeRequestPluginKvV1, changeRequestPluginRowV1, readRequestPluginCha
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
-    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+    PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -49,6 +49,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let saved: { revision: number; values: Record<string, PluginAccountStorageEntryV1> };
     /** What the plugin does there, with the data of this one request. */
     let onComputer: (sent: RequestPluginDataV1 | undefined) => ActionExecuteResult;
+    /** On whose behalf that computer was asked. */
+    let askedBy: unknown;
 
     beforeEach(async () => {
         await homes.reset();
@@ -97,6 +99,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
             const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
+            askedBy = context?.invocation?.authority;
             const execution = onComputer(sent[0]);
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
                 randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
@@ -155,7 +158,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         expect(saved.values).toMatchObject({ other: { version: 4, value: 'stays at home' }, [choice]: { value: true } });
     });
 
-    it('brings it along for a button of the page of a computer they may also manage', async () => {
+    it.each([false, true])('brings it along for a button of the page of a computer they may also manage (page from there: %s)', async foreignPage => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { machinePluginStructuredMessageActionExecute } = await import('@/sync/ops/machineContributionRegistryProjection');
         const previous = storage.getState();
@@ -166,11 +169,13 @@ describe("an encrypted person's saved Capture choice on another person's compute
         homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
             installationId, installationPublicKey: encodeBase64(installation.publicKey), access } } });
         onComputer = turnOn;
-        expect(await machinePluginStructuredMessageActionExecute(machineId, { serverId, accountLifetime: account.accountLifetime, expectedContributorOccurrenceId: 'there',
+        expect(await machinePluginStructuredMessageActionExecute(machineId, { serverId, accountLifetime: account.accountLifetime, expectedContributorOccurrenceId: 'there', ...(foreignPage ? { foreignPage } : {}),
             qualifiedActionId: `${PLUGIN_MANIFEST.id}/capture/configure`, executionSurface: 'ui', input: { project, enabled: true },
             invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId: PLUGIN_MANIFEST.id, contributionLocalId: 'capture', occurrenceId: 'there',
                 materializationRef: { machineId, materializationId: 'there', pluginId: PLUGIN_MANIFEST.id } } } })).toMatchObject({ supported: true, result: { ok: true } });
         expect(saved.values).toMatchObject({ [choice]: { value: true } });
+        // Their own page speaks for them, so the plugin must not take it for an Agent. One that the computer's owner wrote never does.
+        expect(askedBy).toBe(foreignPage ? 'account_automation' : 'present_user');
     });
 
     it("lets only the App's own copy of the plugin name what is sent, not one that only that computer has", async () => {
@@ -213,12 +218,15 @@ describe("an encrypted person's saved Capture choice on another person's compute
         const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'acme.tasks',
             contribution: tasks.manifest.contributes.accountCollections![0] as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
         let rows: Map<string, { revision: number; value: Task }>;
+        /** A Home keeps the mark of a deleted row until it is told to forget it. */
+        let deleted: Map<string, number>;
 
         beforeEach(async () => {
             await installed.dispose();
             installed = await installPortableAccountPluginReleaseForTest({ manifest: tasks.manifest, activate: tasks.activateAccount,
                 accountLifetime: account.accountOnlyLifetime, publishProjection: true });
             rows = new Map([['kept', { revision: 3, value: task('kept', 'Saved') }], ['other', { revision: 1, value: task('other', 'Stays at home') }]]);
+            deleted = new Map();
             const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: body => {
@@ -232,19 +240,27 @@ describe("an encrypted person's saved Capture choice on another person's compute
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1}`, { select: body => {
                 const operation = PluginCollectionMutationRequestV1Schema.parse(body).operations[0]!;
                 if (operation.kind === 'assert') throw new Error('Unexpected assertion');
-                const revision = rows.get(operation.rowId)?.revision;
+                const revision = rows.get(operation.rowId)?.revision ?? deleted.get(operation.rowId);
                 if ((revision ?? 'absent') !== operation.expectedRevision) {
-                    return { body: { status: 'conflict', conflicts: [{ rowId: operation.rowId, revision: revision ?? null, deleted: false }] } };
+                    return { body: { status: 'conflict', conflicts: [{ rowId: operation.rowId, revision: revision ?? null, deleted: deleted.has(operation.rowId) }] } };
                 }
                 const next = (revision ?? 0) + 1;
-                if (operation.kind === 'delete') rows.delete(operation.rowId);
-                else {
+                if (operation.kind === 'delete') {
+                    rows.delete(operation.rowId);
+                    deleted.set(operation.rowId, next);
+                } else {
                     const opened = decodePluginCollectionLogicalRowV1<Task>({ contract, parseStoredLogicalValue: value => value as Task, encryptionMode: 'e2ee', material: sealing.material,
                         row: { rowId: operation.rowId, revision: next, content: operation.content, projection: operation.projection } });
                     if (opened.status === 'failed') throw new Error(opened.reason);
                     rows.set(operation.rowId, { revision: next, value: opened.value });
                 }
                 return { body: { status: 'updated', changeCursor: 2, results: [{ rowId: operation.rowId, revision: next, deleted: operation.kind === 'delete' }] } };
+            } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1}`, { select: body => {
+                const { rowId, expectedRevision } = PluginCollectionForgetRequestV1Schema.parse(body);
+                if (deleted.get(rowId) !== expectedRevision) return { body: { status: 'conflict' } };
+                deleted.delete(rowId);
+                return { body: { status: 'forgotten' } };
             } });
             expect({ pluginId, collectionId, schemaVersion, contractDigest }).toMatchObject({ pluginId: 'acme.tasks', collectionId: 'tasks' });
         });
@@ -266,6 +282,10 @@ describe("an encrypted person's saved Capture choice on another person's compute
             onComputer = sent => { changeRequestPluginRowV1(sent!, kept, null); return { ok: true, result: null }; };
             expect(await run()).toMatchObject({ ok: true });
             expect([...rows.keys()]).toEqual(['other', 'added']);
+
+            onComputer = sent => { changeRequestPluginRowV1(sent!, kept, { revision: 1, value: task('kept', 'Added again') }); return { ok: true, result: null }; };
+            expect(await run()).toMatchObject({ ok: true });
+            expect(rows.get('kept')?.value.title).toBe('Added again');
         });
 
         it('keeps a row they changed meanwhile, and refuses a value that belongs to another row', async () => {

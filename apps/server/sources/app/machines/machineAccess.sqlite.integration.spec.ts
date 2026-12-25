@@ -42,6 +42,7 @@ import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORK
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
+    DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1,
@@ -653,7 +654,7 @@ describe('Machine current access (real SQLite)', () => {
         }
     });
 
-    it('admits Can use as the carrier of a database Action on an Environment database target only', async () => {
+    it('admits Can use as the carrier of a database Action on an Environment or own database target', async () => {
         // P3 M7: a chosen editor without Machine Manage writes an Environment database. The
         // Environment owner admits the person at mint; the Machine only carries the exact Action.
         const f = await fixture();
@@ -671,9 +672,9 @@ describe('Machine current access (real SQLite)', () => {
         }));
         expect(await admit(requester.id, environmentTarget)).toMatchObject({ kind: 'admitted', role: 'use',
             actorAccountId: requester.id, custodianAccountId: f.owner.id });
-        // A Machine-local database stays the Machine's own authority: Manage.
+        // A database of the requester's own Worktree or connection: the database owner decides, Use carries it.
         expect(await admit(requester.id, { kind: 'manual', associationId: 'association' }))
-            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+            .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id });
         expect(await admit(stranger.id, environmentTarget)).toMatchObject({ kind: 'denied' });
         // The mounted Environment → Data page lists the Environment's databases first (sealed in E2EE;
         // its cleartext admission is what Home sees).
@@ -726,7 +727,7 @@ describe('Machine current access (real SQLite)', () => {
         }
     });
 
-    it('admits Capture Status with Machine Use while preserving Capture Configure Manage and the original Account', async () => {
+    it('admits Capture Status and Configure with Machine Use and keeps the original Account', async () => {
         const f = await fixture();
         const member = await account();
         const foreign = await account();
@@ -745,12 +746,14 @@ describe('Machine current access (real SQLite)', () => {
         await grant(f.owner.id, f.machine.id, member.id, 'view');
         expect(await status(foreign.id)).toEqual({ kind: 'denied', code: 'access_denied' });
         expect(await admit(member.id, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true }))
-            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+            .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: member.id, custodianAccountId: f.owner.id });
+        expect(await admit(foreign.id, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true }))
+            .toEqual({ kind: 'denied', code: 'access_denied' });
         expect(await status(member.id)).toMatchObject({ kind: 'admitted', role: 'use',
             actorAccountId: member.id, custodianAccountId: f.owner.id });
     });
 
-    it('admits a guest’s reads of their own recorded requests with Machine Use, while clearing keeps Manage', async () => {
+    it('admits a guest’s reads and clearing of their own recorded requests with Machine Use', async () => {
         const f = await fixture();
         const guest = await account();
         const outsider = await account();
@@ -773,14 +776,13 @@ describe('Machine current access (real SQLite)', () => {
             [DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, { source, traceId: 'trace' }],
             [DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, range }],
             [DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, { source, range }],
+            [DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source }],
         ];
         for (const [actionId, input] of reads) {
             expect(await admit(guest.id, actionId, input), actionId).toMatchObject({ kind: 'admitted', role: 'use',
                 actorAccountId: guest.id, custodianAccountId: f.owner.id });
             expect(await admit(outsider.id, actionId, input), actionId).toEqual({ kind: 'denied', code: 'access_denied' });
         }
-        expect(await admit(guest.id, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source }))
-            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
     });
 
     it('admits a shared analytics View read with Machine Use for a recipient and its guest Session, refusing no-grant callers', async () => {
@@ -837,7 +839,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await list(outsider.id)).toEqual({ kind: 'denied', code: 'access_denied' });
     });
 
-    it('admits a shared connection recipient’s database structure reads with Machine Use while SQL runs and edits keep Manage', async () => {
+    it('admits a person with Machine Use to connect, query and edit; the database owner decides about the database', async () => {
         const f = await fixture();
         const recipient = await account();
         const outsider = await account();
@@ -857,16 +859,18 @@ describe('Machine current access (real SQLite)', () => {
             expect(await admit(outsider.id, actionId, { operation: 'describe', target }), actionId)
                 .toEqual({ kind: 'denied', code: 'access_denied' });
         }
-        // Home cannot see a sealed SQL mode, so ad hoc SQL stays at the wrapper's Manage in either mode.
-        for (const mode of ['write', 'read'] as const) {
-            const run = await admit(recipient.id, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-                { operation: 'statement.run', mode, target, statement: { sql: 'UPDATE observations SET value = 1', parameters: [] } });
-            expect(run, mode).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
-            if (run.kind === 'denied') expect(projectExternalActionMachineAdmissionRefusalCause(run))
-                .toMatchObject({ phase: 'execution_authorization', errorCode: 'machine_manage_required' });
+        const calls: ReadonlyArray<readonly [string, JsonValue]> = [
+            [DATABASE_TARGETS_CONNECT_ACTION_ID_V1, { label: 'Shop' }],
+            [DATABASE_STATEMENT_RUN_ACTION_ID_V1, { operation: 'statement.run', mode: 'read', target, statement: { sql: 'SELECT 1', parameters: [] } }],
+            [DATABASE_STATEMENT_RUN_ACTION_ID_V1, { operation: 'statement.run', mode: 'write', target, statement: { sql: 'UPDATE observations SET value = 1', parameters: [] } }],
+            [DATABASE_EDITS_APPLY_ACTION_ID_V1, { target }],
+            [DATABASE_TARGETS_FORGET_ACTION_ID_V1, { target }],
+        ];
+        for (const [actionId, input] of calls) {
+            expect(await admit(recipient.id, actionId, input), actionId)
+                .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: recipient.id, custodianAccountId: f.owner.id });
+            expect(await admit(outsider.id, actionId, input), actionId).toEqual({ kind: 'denied', code: 'access_denied' });
         }
-        expect(await admit(recipient.id, DATABASE_EDITS_APPLY_ACTION_ID_V1, { target }))
-            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
     });
 
     it('admits machine-scoped plugin daemon Actions for Manage through authenticated ingress, refusing Can use', async () => {

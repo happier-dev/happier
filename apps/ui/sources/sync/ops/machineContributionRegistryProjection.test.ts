@@ -1535,7 +1535,7 @@ describe('machine contribution registry projection ops', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
-    it('sends a guest\'s mounted read that Home opens to Machine Use through the admitted relay, and the owner\'s through the Machine RPC', async () => {
+    it('sends a guest\'s mounted Action that Home opens to Machine Use through the admitted relay, and the owner\'s through the Machine RPC', async () => {
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storage');
         const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
@@ -1554,9 +1554,10 @@ describe('machine contribution registry projection ops', () => {
 
         holdRole('use');
         await execute('capture/queries/list', { source: worktree });
+        await execute('capture/clear', { source: worktree });
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
         // An Action nobody opened to Machine Use keeps its transport and Home's refusal there.
-        await execute('capture/clear', { source: worktree });
+        await execute('capture/metrics/read', { source: worktree });
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
         holdRole('manage');
         await execute('capture/queries/list', { source: worktree });

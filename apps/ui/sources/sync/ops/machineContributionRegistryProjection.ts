@@ -1108,6 +1108,8 @@ export async function machinePluginStructuredMessageActionExecute(
         operation?: ActionOperationDeclarationV1;
         /** The mounted host is presenting this exact Environment request for a Person. */
         presentedByPerson?: true;
+        /** Another person's computer wrote the page (`readForeignPluginPage`), so it never speaks for this person. */
+        foreignPage?: true;
         /** The active UI belongs to the invoked plugin and uses the signed mounted Action context. */
         mountedHostedUiAction?: true;
         actionFile?: Readonly<{ file: Blob; source: FileUploadSourceV1 }>;
@@ -1136,6 +1138,7 @@ export async function machinePluginStructuredMessageActionExecute(
         const actionInput = action ? { action,
             ...(payload.expectedContributorOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId: payload.expectedContributorOccurrenceId }),
             ...(payload.input === undefined ? {} : { input: payload.input }),
+            ...(payload.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
             ...(payload.messageActionReference ? { messageActionReference: payload.messageActionReference } : {}),
         } : undefined;
         const selectedRead = payload.selectedActionInputCarrier && actionInput
@@ -1148,9 +1151,9 @@ export async function machinePluginStructuredMessageActionExecute(
         const admission = actionInput && !selectedRead
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
-        // The raw Machine RPC asks for Manage. A guest's read that its owner opens to Machine Use goes through Home's
+        // The raw Machine RPC asks for Manage. A guest's Action that its owner opens to Machine Use goes through Home's
         // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC.
-        const machineUseRead = !!machineRequest && !!mounted && !!action && !selectedRead
+        const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
         // Its computer can't open this person's saved data, and only the sealed request carries it.
@@ -1169,12 +1172,12 @@ export async function machinePluginStructuredMessageActionExecute(
                 && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseRead || carriesPluginData
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPluginData
             || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !machineUseRead && !carriesPluginData && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
+                : !machineUseAction && !carriesPluginData && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1191,7 +1194,12 @@ export async function machinePluginStructuredMessageActionExecute(
                 const target = { kind: 'machine' as const, machineId };
                 // The Account source was admitted on the app. Its finite Environment read
                 // carries the same Account at the automation ceiling, without transferring custody.
-                const pluginInvocation = environmentIssues || (environmentDatabase || environmentTelemetry)
+                // `machineUseAction` and `carriesPluginData` go through Home only because the Machine RPC can't carry them. Their own page
+                // that calls its own plugin speaks for the person in front of it, as over that RPC: with its plugin as the
+                // caller, the plugin would apply its rules for Agents to the person.
+                const personsPage = !opts.foreignPage && (machineUseAction || carriesPluginData) && payload.executionSurface === 'ui'
+                    && mounted?.kind === 'mountedPluginSurface' && mounted.mountedBinding.pluginId === action?.pluginId;
+                const pluginInvocation = environmentIssues || personsPage || (environmentDatabase || environmentTelemetry)
                     && opts.presentedByPerson ? undefined : mounted;
                 const authority = environmentIssues || pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
@@ -1203,7 +1211,7 @@ export async function machinePluginStructuredMessageActionExecute(
                     runtimeAccountId: account.accountId, serverId: account.serverId,
                     ...(payload.sessionId === undefined ? {} : { defaultSessionId: payload.sessionId }),
                     ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
-                    ...(mountedHostedUiAction && account.credentialAuthorityKind === 'account' ? { mountedHostedUiAction: true } : {}),
+                    ...(mountedHostedUiAction && pluginInvocation && account.credentialAuthorityKind === 'account' ? { mountedHostedUiAction: true } : {}),
                     externalActionTarget: target };
                 const confirmed = payload.presentUserIntent === 'confirmed'
                     ? bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, actionInput, mountedHostedUiAction

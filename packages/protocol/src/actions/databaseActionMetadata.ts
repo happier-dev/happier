@@ -70,9 +70,8 @@ type Metadata = Pick<PluginActionContributionV2,
 
 const read = { dangerLevel: 'safe', readOnly: true, returnsContent: 'none', placementBindings: [] } satisfies Omit<Metadata, 'title'>;
 const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
-/** A read of the selected target or capture source, or of the requester's own list of targets. Machine Use admits only the carrier: the connection, worktree and
- * capture owners still admit the requester's own grant, Worktree or recorded requests, and Environments keep their own path. */
-const targetRead = { ...read, machineAdmission: 'use' } as const;
+/** A read of the requester's own recorded requests: the capture owner selects their partition, so Machine Use carries it. */
+const captureRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
     cancellation: 'supported', presentation: { onStart: 'activity' } } as const;
 // A caller that gets only the receipt still needs the person's answer and the real outcome.
@@ -89,7 +88,7 @@ const selectedExport = { ...read, returnsContent: 'download', approvalInputCusto
 
 /** C6's one presentation/classification owner. Missing producers contribute no callable Action. */
 const databaseActionDeclarations = {
-    [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...targetRead, title: { key: 'bundledPlugins.shared.listDatabases', fallback: 'List databases' },
+    [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...read, title: { key: 'bundledPlugins.shared.listDatabases', fallback: 'List databases' },
         description: 'List the databases you can reach, each with its access level. In a Session, use scope {"kind":"session"} for the databases of this Session\'s Project and {"kind":"catalog"} for saved connections and linked Environments. Pass a result\'s target unchanged to the other database Actions.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
         ...write, dangerLevel: 'writesLocal', changesAccount: true, databaseAccess: 'read', title: { key: 'bundledPlugins.shared.connectDatabase', fallback: 'Connect database' }, placementBindings: ['primary'],
@@ -101,12 +100,12 @@ const databaseActionDeclarations = {
         confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'bundledPlugins.shared.forgetThisDatabaseQuestion', fallback: 'Forget this database?' } },
     },
-    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.describeDatabase', fallback: 'Describe database' } },
-    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.listDatabaseSchemas', fallback: 'List database schemas' } },
-    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.listDatabaseRelations', fallback: 'List database relations' } },
-    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.readRelationStructure', fallback: 'Read relation structure' } },
+    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.describeDatabase', fallback: 'Describe database' } },
+    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.listDatabaseSchemas', fallback: 'List database schemas' } },
+    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.listDatabaseRelations', fallback: 'List database relations' } },
+    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.readRelationStructure', fallback: 'Read relation structure' } },
     [database.DATABASE_ROWS_READ_ACTION_ID_V1]: {
-        ...targetRead, title: { key: 'bundledPlugins.shared.readDatabaseRows', fallback: 'Read database rows' }, approvalInputCustody: 'live_only',
+        ...read, title: { key: 'bundledPlugins.shared.readDatabaseRows', fallback: 'Read database rows' }, approvalInputCustody: 'live_only',
         secretInputPaths: ['filter.**.value.value', 'page.continuation.binding.filter.**.value.value', 'page.continuation.values.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_ROWS_EXPORT_ACTION_ID_V1]: {
@@ -119,7 +118,7 @@ const databaseActionDeclarations = {
         confirmation: { title: { key: 'bundledPlugins.shared.saveTheseDatabaseRowsQuestion', fallback: 'Save these database rows?' }, body: { key: 'bundledPlugins.shared.saveTheSelectedLoadedRowsToThe', fallback: 'Save the selected loaded rows to the receiving device’s chosen destination.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' } },
     },
     [database.DATABASE_CELL_READ_ACTION_ID_V1]: {
-        ...targetRead, title: { key: 'bundledPlugins.shared.readDatabaseCell', fallback: 'Read database cell' }, approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
+        ...read, title: { key: 'bundledPlugins.shared.readDatabaseCell', fallback: 'Read database cell' }, approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_STATEMENT_RUN_ACTION_ID_V1]: {
         ...targetWrite, title: { key: 'bundledPlugins.shared.runSql', fallback: 'Run SQL' },
@@ -232,23 +231,23 @@ const databaseActionDeclarations = {
         confirmation: { title: { key: 'bundledPlugins.shared.dismissThisDatabaseFindingQuestion', fallback: 'Dismiss this database finding?' } },
     },
     [database.DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1]: { ...read, title: { key: 'bundledPlugins.shared.prepareDatabaseBrief', fallback: 'Prepare database brief' } },
-    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...targetRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readDatabaseCaptureStatus', fallback: 'Read database capture status' },
+    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...captureRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readDatabaseCaptureStatus', fallback: 'Read database capture status' },
         description: 'Read the configured capabilities and retained capture coverage for the selected Environment or worktree.' },
-    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedQueries', fallback: 'List captured queries' },
+    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...captureRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedQueries', fallback: 'List captured queries' },
         description: 'Page through captured database query summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedQuery', fallback: 'Read captured query' },
+    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...captureRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedQuery', fallback: 'Read captured query' },
         description: 'Read retained detail for one captured query. Select kind "log" to read the body of a retained application log.' },
-    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedTraces', fallback: 'List captured traces' },
+    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...captureRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedTraces', fallback: 'List captured traces' },
         description: 'Page through captured trace summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedTrace', fallback: 'Read captured trace' },
+    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...captureRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedTrace', fallback: 'Read captured trace' },
         description: 'Read the waterfall for one retained trace. Select evidence "application" for app spans and correlated logs. Agents need an exact Worktree database target to read database evidence.' },
-    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedLogs', fallback: 'List captured logs' },
+    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...captureRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedLogs', fallback: 'List captured logs' },
         description: 'Page through retained log summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.listCapturedEndpoints', fallback: 'List captured endpoints' },
+    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...captureRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.listCapturedEndpoints', fallback: 'List captured endpoints' },
         description: 'Read aggregated endpoint activity within the requested source and time range, or inspect one named endpoint.' },
     [database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1]: {
         description: 'Delete the retained telemetry in the selected Environment or worktree capture partition.',
-        ...write, dangerLevel: 'destructive', changesAccount: true, title: { key: 'bundledPlugins.shared.clearCapture', fallback: 'Clear capture' }, placementBindings: ['contextMenu'], approvalScope: 'environment',
+        ...write, machineAdmission: 'use', dangerLevel: 'destructive', changesAccount: true, title: { key: 'bundledPlugins.shared.clearCapture', fallback: 'Clear capture' }, placementBindings: ['contextMenu'], approvalScope: 'environment',
         // One wording for the act everywhere it is offered (menu "Clear capture…"); the body says its consequence once.
         confirmation: {
             title: { key: 'bundledPlugins.shared.clearCaptureQuestion', fallback: 'Clear capture?' },
@@ -258,7 +257,7 @@ const databaseActionDeclarations = {
     },
     [database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1]: {
         description: 'Change whether the selected worktree captures telemetry on its Machine.',
-        ...write, dangerLevel: 'writesLocal', changesAccount: true, title: { key: 'bundledPlugins.shared.changeCapture', fallback: 'Change capture' }, placementBindings: ['secondary'],
+        ...write, machineAdmission: 'use', dangerLevel: 'writesLocal', changesAccount: true, title: { key: 'bundledPlugins.shared.changeCapture', fallback: 'Change capture' }, placementBindings: ['secondary'],
         // The person's own press on "Turn on capture" is the yes; an Agent or a script asks once. Turning it off
         // takes back what was turned on and asks nothing (DBW services item 8).
         confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'enabled', value: true } },
@@ -333,7 +332,10 @@ export function readDatabaseActionPermissionChangingV1(actionId: string): boolea
     return declaration.permissionChanging === true;
 }
 
+/** Machine Use carries every Action of the Workbench: its own owners decide, on the Machine, whether the requester
+ * may use that connection, Worktree or saved query, and how far. */
 export function readDatabaseActionMachineAdmissionV1(actionId: string): 'use' | undefined {
+    if (actionId.startsWith(`${database.DATABASE_PLUGIN_ID_V1}/`)) return 'use';
     if (!database.isDatabaseActionIdV1(actionId)) return undefined;
     const declaration = databaseActionDeclarations[actionId];
     return 'machineAdmission' in declaration ? declaration.machineAdmission : undefined;

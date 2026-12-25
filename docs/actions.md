@@ -3255,20 +3255,20 @@ admission and fixed API approval replay contract are unchanged.
 In 0.3 development, Home's signed Machine admission reads the wrapped
 contributed Action's declared Machine role through
 `readContributedActionMachineAdmissionV1`. Each owning declaration decides its
-own Actions. Database Capture Status and the capture reads (queries, traces,
-logs and endpoints) declare Use, and the Capture handler selects the
-requester's Worktree partition; turning capture on or off and clearing it keep
-Manage. The database list, Describe, schema and
-relation lists, structure read, rows read and cell read declare Use; the
-connection resolver still admits only a connection shared with the requester,
-and the worktree resolver only the requester's own Worktree. Home cannot see a
-sealed SQL mode, so `statement.run` and other writes keep Manage. Analytics View Read declares Use,
+own Actions. The database capture Actions, turning capture on or off and
+clearing it included, declare Use: the Capture handler selects the requester's
+Worktree partition. Every Database Workbench Action is carried with Use too, so
+a person who can use the Machine connects their database, queries it and
+changes its data there. The Workbench decides on the Machine: its connection
+resolver admits only the requester's own connection or one shared with them, at
+the shared access level, and its worktree resolver only the requester's own
+Worktree. Analytics View Read declares Use,
 so a person who can use the Machine can read a View shared with them; the View
 owner and the database owner's P3 admission still decide that requester's
 read, and View writes keep Manage. Actions without a signed
 role declaration use the wrapper's Manage policy. A plugin page in the App reads
 the same declaration, so it doesn't refuse a call that Home admits, and sends
-the read through Home's signed admission when the person can't manage the
+the call through Home's signed admission when the person can't manage the
 Machine. Work in the person's own Account doesn't need a role on that Machine:
 host Actions placed on the Account and the plugin's own Account Actions are
 offered on such a page too. Unless the call names a Machine itself, the App
