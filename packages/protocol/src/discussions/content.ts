@@ -18,7 +18,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
-import { PortableComposerAttachmentV1Schema, readComposerExpressionV1, type PortableComposerAttachmentV1 } from '../runtime/input/composerAttachmentV1.js';
+import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';
 import { readRegistryAssetMessageReferenceV1 } from '../registries/registryAssetPackV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { ComposerReferenceTriggerV1Schema } from '../plugins/contributions/composerReferenceProviders.js';
@@ -52,7 +52,7 @@ const DiscussionInlineReferenceV1Schema = lazyZodSchema(() => {
 
 // Give action declarations a reference to the schema while preserving its parsed type.
 export interface DiscussionExpressionAttachmentSchemaV1
-  extends z.ZodMiniType<PortableComposerAttachmentV1> {}
+  extends z.ZodMiniType<z.infer<typeof PortableComposerAttachmentV1Schema>> {}
 
 const DiscussionExpressionAttachmentV1Schema = lazyZodSchema<DiscussionExpressionAttachmentSchemaV1>(
   () => PortableComposerAttachmentV1Schema,
