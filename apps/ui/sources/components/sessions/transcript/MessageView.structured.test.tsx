@@ -622,8 +622,8 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             // Forwarding changes WHO wrote the message. Rendering the plain
             // "From <sender>" byline for it would state something false.
             ['external-forwarded', 'Forwarded by Ada Lovelace via Team updates'],
-            ['external-anonymous-person', 'From an external sender via an integration'],
-            ['external-anonymous-bot', 'From an external bot via an integration'],
+            ['external-anonymous-person', 'From an external sender via Channels'],
+            ['external-anonymous-bot', 'From an external bot via Channels'],
         ]) {
             const attribution = screen.findByTestId(`transcript-plugin-attribution:${id}`);
             expect(attribution?.props.accessibilityLabel).toBe(label);
