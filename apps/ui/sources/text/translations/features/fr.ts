@@ -4617,6 +4617,8 @@ const artifactsBrowserTranslations = { fr: {
             body: 'Cet élément est chiffré et ton compte n’a pas encore sa clé. Tu la recevras quand une personne qui le gère l’ouvrira dans Happier.',
             deleteTitle: 'Supprimer cet élément ?',
             deleteBody: 'Cet élément ne peut pas être ouvert ici, tu ne peux donc pas vérifier son contenu. Le supprimer le retire pour tout le monde, et c’est irréversible.',
+            questionTitle: 'Question impossible à confirmer',
+            questionBody: 'Impossible de confirmer que cette question vient de ton workflow. Si tu as remplacé ta clé de récupération depuis, relance le workflow.',
         },
         open: {
             document: 'Ouvrir le document',
@@ -26114,7 +26116,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         scheduledDeliveryStopped: 'Autorise de nouveau Happier à utiliser la clé du bot. Si cela ne suffit pas, recrée-le avec une nouvelle vue, puis désactive celui-ci.',
         scheduledKeyNotAllowed: 'Happier ne peut plus utiliser cette clé. Autorise-la de nouveau ou choisis-en une autre.',
         automationResourceConsentRequired: 'Une ressource partagée nécessite une autorisation pour être utilisée sans supervision. Demande à son propriétaire ou à un administrateur de l’équipe d’autoriser les automatisations de l’équipe.',
-        encryptedContentUnavailable: 'L’ordinateur qui exécute ceci n’a pas pu ouvrir ou enregistrer un élément chiffré nécessaire ici. S’il n’a pas ta clé de chiffrement, une automatisation qui attend ta réponse avant le démarrage d’une session n’y fonctionne pas encore.',
+        encryptedContentUnavailable: 'L’ordinateur qui exécute ceci n’a pas pu ouvrir ou enregistrer un élément chiffré nécessaire ici. S’il n’a pas ta clé de chiffrement, une automatisation qui attend ta réponse avant le démarrage d’une session n’y fonctionne que si tu lances ceci toi-même dans l’app Happier.',
         runMovedOn: 'L’exécution a avancé. Actualise et réessaie.',
         custodyPending: 'Happier attend encore la confirmation de la machine.',
         executionNotStarted: 'Aucune étape n’a encore démarré.',

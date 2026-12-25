@@ -4507,6 +4507,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             body: '此內容已加密，你的帳戶還沒有金鑰。管理此項目的人在 Happier 中開啟它後，你就會收到金鑰。',
             deleteTitle: '刪除此項目？',
             deleteBody: '此項目無法在這裡開啟，因此你無法查看其中的內容。刪除後所有人都將無法再看到它，且無法復原。',
+            questionTitle: '無法確認此問題',
+            questionBody: '無法確認此問題來自你的工作流程。如果你在提問之後更換過復原金鑰，請重新啟動工作流程。',
         },
         open: {
             document: '開啟文件',
@@ -25933,7 +25935,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         scheduledDeliveryStopped: '請重新允許 Happier 使用機器人的金鑰。如果仍未解決，請使用新檢視重新建立，並關閉此項。',
         scheduledKeyNotAllowed: 'Happier 無法再使用此金鑰。請重新允許或選擇其他金鑰。',
         automationResourceConsentRequired: '共用資源需取得許可才能在無人值守時使用。請資源擁有者或團隊管理員允許團隊自動化使用該資源。',
-        encryptedContentUnavailable: '執行此操作的電腦無法開啟或儲存所需的加密內容。如果那台電腦沒有你的加密金鑰，在工作階段開始前等待你回答的自動化目前無法在那裡執行。',
+        encryptedContentUnavailable: '執行此操作的電腦無法開啟或儲存所需的加密內容。如果那台電腦沒有你的加密金鑰，在工作階段開始前等待你回答的自動化，只有當你自己在 Happier 應用程式中啟動此操作時才能在那裡執行。',
         runMovedOn: '執行已繼續推進。請重新整理後再試一次。',
         custodyPending: 'Happier 仍在等待該機器確認。',
         executionNotStarted: '還沒有任何步驟開始。',

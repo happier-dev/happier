@@ -1930,9 +1930,15 @@ describe('captured Account Action response decoding', () => {
         expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
             trigger: rule('before-session', 'session.spawn_new') }]);
         expect(JSON.stringify(opened)).not.toContain('private before-archive');
+        // It can ask this person under a key only their own devices derive again: the value of this Run alone.
+        const { questionKey } = opened.workflowRunBirth;
+        const { deriveWorkflowRunQuestionKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(questionKey === encodeBase64(deriveWorkflowRunQuestionKeyV1(contentRoot, { homeId: root.serverIdentityId, runId: input.runId }))).toBe(true);
         // One read for the start itself; creating the missing list of defaults needs no Settings.
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
         const carried = JSON.stringify(opened);
+        // Whoever may read the Run finds the value in nothing the Home was given.
+        expect(JSON.stringify(received.mock.calls).includes(questionKey!)).toBe(false);
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 

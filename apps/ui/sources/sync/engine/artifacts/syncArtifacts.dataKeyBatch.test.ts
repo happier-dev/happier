@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -26,7 +27,8 @@ function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Arr
     const decryptEncryptionKey = vi.fn(async (value: string, _scope?: Readonly<{ dataKeyPurpose?: string; workClass?: string }>) =>
         dataKeyByEnvelope.get(value) ?? null);
     return {
-        encryption: { decryptEncryptionKeys, decryptEncryptionKey } as never,
+        encryption: { decryptEncryptionKeys, decryptEncryptionKey,
+            confirmsWorkflowQuestion: Encryption.prototype.confirmsWorkflowQuestion } as never,
         decryptEncryptionKeys, decryptEncryptionKey,
     };
 }

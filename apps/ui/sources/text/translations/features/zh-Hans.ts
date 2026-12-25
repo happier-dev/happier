@@ -4486,6 +4486,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             body: '此内容已加密，你的账户还没有密钥。管理此项目的人在 Happier 中打开它后，你就会收到密钥。',
             deleteTitle: '删除此项目？',
             deleteBody: '此项目无法在这里打开，因此你无法查看其中的内容。删除后所有人都将无法再看到它，且无法撤销。',
+            questionTitle: '无法确认此问题',
+            questionBody: '无法确认此问题来自你的工作流。如果你在提问之后更换过恢复密钥，请重新启动工作流。',
         },
         open: {
             document: '打开文档',
@@ -25913,7 +25915,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         scheduledDeliveryStopped: '请重新允许 Happier 使用机器人的密钥。如果仍未解决，请使用新视图重新创建，并关闭此项。',
         scheduledKeyNotAllowed: 'Happier 无法再使用此密钥。请重新允许或选择其他密钥。',
         automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
-        encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化目前无法在那里运行。',
+        encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化，只有当你自己在 Happier 应用中启动此操作时才能在那里运行。',
         runMovedOn: '运行已继续推进。请刷新后重试。',
         custodyPending: 'Happier 仍在等待该机器确认。',
         executionNotStarted: '还没有任何步骤开始。',

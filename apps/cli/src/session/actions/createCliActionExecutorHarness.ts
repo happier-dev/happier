@@ -362,7 +362,11 @@ export function createCliActionExecutorHarness(
     creating: boolean,
   ) => {
     const fullRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
-    const requester = fullRequester ?? readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization);
+    // A guest's Run keeps its questions with the sign-in and the key their device gave it.
+    const heldRun = params.credentials?.heldWorkflowRun?.birth.questionKey && params.serverHttpBaseUrl
+      && binding.accountId === readAccountIdFromToken(params.credentials.token)
+      ? { credentials: params.credentials, authorization: { binding }, serverHttpBaseUrl: params.serverHttpBaseUrl } : undefined;
+    const requester = fullRequester ?? readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization) ?? heldRun;
     if (!requester) return null;
     const mode = binding.accountEncryptionMode;
     if (creating && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
@@ -395,6 +399,9 @@ export function createCliActionExecutorHarness(
   };
   const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {
     const { request } = args;
+    // This computer could seal the question to the person, but never read their answer.
+    if (!('artifactId' in args) && params.credentials?.heldWorkflowRun && params.credentials.accountXWingPublicKey
+      && !params.credentials.heldWorkflowRun.birth.questionKey) throw requesterSignInRequiredForApproval();
     const origin = request.v === 2 && !isHistoricalPublishApprovalRequestV2(request) ? request.executionOriginV1 : null;
     const authorization = origin?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;

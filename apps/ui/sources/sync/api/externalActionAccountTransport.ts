@@ -70,6 +70,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -1208,7 +1209,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), ...(signIns ? { signIns } : {}),
-                        ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}) };
+                        ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
+                        // Its steps ask this person under a key that only their own devices derive again.
+                        questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(ownerMaterial.contentRoot,
+                            { homeId: root.serverIdentityId, runId: confirmedRun.data.runId })) };
                     account.assertCurrent();
                 }
             } catch (error) {

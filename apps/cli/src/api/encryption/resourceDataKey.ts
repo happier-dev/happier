@@ -105,11 +105,13 @@ export async function createResourceDataKey(params: Readonly<{
   mode: 'plain' | 'e2ee';
   expectedContentPublicKeyFingerprint?: string;
   purpose: ResourceSelfPurpose;
+  /** The resource's own derived key, sealed to `accountRecipient` in place of a random one. */
+  dataKey?: Uint8Array;
 }> & ResourceKeyCustody): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   const { accountRecipient, suite, purpose, expectedContentPublicKeyFingerprint } = params;
   if (accountRecipient) {
-    const dataKey = getRandomBytes(32);
+    const dataKey = params.dataKey ?? getRandomBytes(32);
     try {
       const envelope = await sealAccountRecipientDataKey({ recipient: accountRecipient, purpose,
         dataKey, randomBytes: getRandomBytes });

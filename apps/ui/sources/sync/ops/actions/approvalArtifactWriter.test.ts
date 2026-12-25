@@ -51,6 +51,8 @@ import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1
 import { ApprovalRequestSchema, StoredApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
+import { nameWorkflowQuestionRunV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
+
 const ARTIFACT_ID = 'approval-1';
 const CLIENT_SECRET = 'synthetic-provider-client-secret';
 
@@ -393,6 +395,13 @@ describe('UI approval Artifact writer', () => {
         await expect(write(approved)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_transition' });
         expect(TargetActionApprovalRequestV1Schema.parse(JSON.parse(storedJson())))
             .toMatchObject({ status: 'rejected', decision: { kind: 'reject' }, input: null });
+    });
+
+    it('keeps the Run a question names when the person answers it', async () => {
+        const run = { homeId: 'home-1', runId: '11111111-1111-4111-8111-111111111111' };
+        await seed(openRequest(), nameWorkflowQuestionRunV1(buildApprovalRequestArtifactHeaderV1(openRequest()), run));
+        await expect(uiWriter()(approve(stored()), 'open')).resolves.toEqual({ ok: true });
+        expect(decodePlainArtifactStoredContent(home.artifacts.read(ARTIFACT_ID)!.header)).toMatchObject({ approvalStatus: 'approved', workflowQuestion: run });
     });
 
     it.each([undefined, 'future_builtin_extension'])('preserves the retained V1 Home history index and canonical subject projection (kind: %s)', async kind => {

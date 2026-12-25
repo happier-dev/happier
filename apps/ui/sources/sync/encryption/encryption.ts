@@ -4,6 +4,7 @@ import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMa
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
     AES256Encryption,
@@ -497,6 +498,13 @@ export class Encryption {
         const rotatedRoot = await this.readRotatedContentRoot();
         if (!this.isAccountMaterialCurrent() || (this.loadRotatedContentRoot && !rotatedRoot)) return undefined;
         return this.deriveFromContentRoot(root => root.slice(), rotatedRoot);
+    }
+
+    /** Everybody can seal a question to this Account; only its current root derives the key of a real one. */
+    async confirmsWorkflowQuestion(question: Omit<Parameters<typeof isWorkflowQuestionConfirmedV1>[0], 'contentRoot'>): Promise<boolean> {
+        if (question.header.workflowQuestion === undefined) return true;
+        const contentRoot = await this.copyCurrentAccountContentRoot() ?? null;
+        try { return isWorkflowQuestionConfirmedV1({ ...question, contentRoot }); } finally { contentRoot?.fill(0); }
     }
 
     /** Borrow authenticated predecessor custody only if current material cannot open the stored record. */

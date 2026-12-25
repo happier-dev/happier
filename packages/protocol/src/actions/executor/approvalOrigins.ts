@@ -238,7 +238,13 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // A Run started by another person's turn asks that person: its retained start names them, not a step's own admission.
   const requesterStart = params.requesterConfirmation && !params.context.externalActionExecutionAuthorization
     && caller.kind === 'workflowRun' ? readWorkflowRunRequesterStartV1(caller.authorization) : undefined;
-  const inputAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'] = params.context.externalActionExecutionAuthorization ?? requesterStart;
+  const contextBinding = params.context.externalActionExecutionAuthorization?.binding;
+  // On another person's computer a step's Session starts on a signature made for that Session alone.
+  // A question before it belongs to the Run, as on the person's own computer.
+  const stepSessionBinding = caller.kind === 'workflowRun' && contextBinding && 'authentication' in contextBinding
+    && contextBinding.restrictedSessionSpawnCodec && !contextBinding.workflowActionOrigin && !contextBinding.sessionActionOrigin ? contextBinding : undefined;
+  const inputAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'] =
+    (stepSessionBinding ? undefined : params.context.externalActionExecutionAuthorization) ?? requesterStart;
   const contextTarget = requesterStart?.binding.target ?? params.context.externalActionTarget;
   const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
   let externalAuthorization = inputAuthorization;
@@ -412,8 +418,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(serverIdentityId
       ? { serverIdentityId }
       : {}),
-    ...(normalizeId(params.context.runtimeAccountId)
-      ? { accountId: normalizeId(params.context.runtimeAccountId) }
+    ...(normalizeId(params.context.runtimeAccountId) || stepSessionBinding
+      ? { accountId: stepSessionBinding?.accountId ?? normalizeId(params.context.runtimeAccountId) }
       : externalCredential
         ? { accountId: externalCredential.accountId }
         : {}),

@@ -4590,6 +4590,8 @@ const artifactsBrowserTranslations = { it: {
             body: 'Questo elemento è cifrato e il tuo account non ha ancora la chiave. La riceverai quando qualcuno che lo gestisce lo aprirà in Happier.',
             deleteTitle: 'Eliminare questo elemento?',
             deleteBody: 'Questo elemento non si può aprire qui, quindi non puoi controllare cosa contiene. Se lo elimini, sparisce per tutti e non si può annullare.',
+            questionTitle: 'Impossibile confermare la domanda',
+            questionBody: 'Non è possibile confermare che questa domanda venga dal tuo flusso di lavoro. Se hai sostituito la chiave di recupero dopo che è stata posta, avvia di nuovo il flusso di lavoro.',
         },
         open: {
             document: 'Apri documento',
@@ -26037,7 +26039,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         scheduledDeliveryStopped: 'Consenti di nuovo a Happier di usare la chiave del bot. Se non basta, crealo di nuovo con una nuova vista e disattiva questo.',
         scheduledKeyNotAllowed: 'Happier non può più usare questa chiave. Consentila di nuovo o scegline un’altra.',
         automationResourceConsentRequired: 'Una risorsa condivisa richiede un’autorizzazione per l’uso senza supervisione. Chiedi al proprietario o a un amministratore del team di consentire le automazioni del team.',
-        encryptedContentUnavailable: 'Il computer che esegue questa operazione non è riuscito ad aprire o salvare un contenuto crittografato necessario. Se quel computer non ha la tua chiave di crittografia, un’automazione che attende la tua risposta prima dell’avvio di una sessione lì non funziona ancora.',
+        encryptedContentUnavailable: 'Il computer che esegue questa operazione non è riuscito ad aprire o salvare un contenuto crittografato necessario. Se quel computer non ha la tua chiave di crittografia, un’automazione che attende la tua risposta prima dell’avvio di una sessione lì funziona solo se avvii tu questa operazione nell’app Happier.',
         runMovedOn: 'L’esecuzione è andata avanti. Aggiorna e riprova.',
         custodyPending: 'Happier sta ancora aspettando la conferma della macchina.',
         executionNotStarted: 'Nessun passaggio è ancora partito.',

@@ -4576,6 +4576,8 @@ const artifactsBrowserTranslations = { pt: {
             body: 'Isto está cifrado e a tua conta ainda não tem a chave. Vais recebê-la quando alguém que gere este item o abrir no Happier.',
             deleteTitle: 'Eliminar este item?',
             deleteBody: 'Este item não pode ser aberto aqui, por isso não podes verificar o que contém. Se o eliminares, desaparece para todos e não pode ser desfeito.',
+            questionTitle: 'Não é possível confirmar a pergunta',
+            questionBody: 'Não é possível confirmar que esta pergunta é do teu fluxo de trabalho. Se substituíste a chave de recuperação depois de ela ser feita, inicia o fluxo de trabalho de novo.',
         },
         open: {
             document: 'Abrir documento',
@@ -26022,7 +26024,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         scheduledDeliveryStopped: 'Permita que o Happier volte a usar a chave do bot. Se isso não resolver, crie de novo com uma nova vista e desative este.',
         scheduledKeyNotAllowed: 'O Happier não pode mais usar esta chave. Permita de novo ou escolha outra.',
         automationResourceConsentRequired: 'Um recurso compartilhado precisa de permissão para uso sem supervisão. Peça ao proprietário ou a um administrador da equipe que permita as automações da equipe.',
-        encryptedContentUnavailable: 'O computador que executa isto não conseguiu abrir ou salvar algo criptografado necessário aqui. Se esse computador não tiver sua chave de criptografia, uma automação que espera sua resposta antes de iniciar uma sessão ainda não funciona nele.',
+        encryptedContentUnavailable: 'O computador que executa isto não conseguiu abrir ou salvar algo criptografado necessário aqui. Se esse computador não tiver sua chave de criptografia, uma automação que espera sua resposta antes de iniciar uma sessão só funciona nele se você mesmo iniciar isto no app Happier.',
         runMovedOn: 'A execução avançou. Atualize e tente novamente.',
         custodyPending: 'O Happier ainda está à espera da confirmação da máquina.',
         executionNotStarted: 'Ainda não começou nenhum passo.',

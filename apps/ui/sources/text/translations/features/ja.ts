@@ -4541,6 +4541,8 @@ const artifactsBrowserTranslations = { ja: {
             body: 'これは暗号化されていて、あなたのアカウントにはまだ鍵がありません。この項目を管理する人がHappierで開くと、鍵が届きます。',
             deleteTitle: 'この項目を削除しますか？',
             deleteBody: 'この項目はここでは開けないため、内容を確認できません。削除すると全員から見えなくなり、取り消せません。',
+            questionTitle: '質問を確認できません',
+            questionBody: 'この質問があなたのワークフローからのものか確認できません。質問の後に復旧キーを置き換えた場合は、ワークフローをもう一度開始してください。',
         },
         open: {
             document: 'ドキュメントを開く',
@@ -25973,7 +25975,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         scheduledDeliveryStopped: 'Happier にボットのキーの使用をもう一度許可してください。それでも解決しない場合は、新しいビューで作り直し、こちらはオフにしてください。',
         scheduledKeyNotAllowed: 'Happier はこのキーを使用できなくなりました。もう一度許可するか、別のキーを選んでください。',
         automationResourceConsentRequired: '共有リソースを無人で使用するには許可が必要です。所有者またはチーム管理者に、チームの自動化を許可するよう依頼してください。',
-        encryptedContentUnavailable: 'これを実行しているコンピューターは、必要な暗号化された内容を開けなかったか、保存できませんでした。そのコンピューターにあなたの暗号化キーがない場合、セッションの開始前にあなたの回答を待つ自動化は、そこではまだ動作しません。',
+        encryptedContentUnavailable: 'これを実行しているコンピューターは、必要な暗号化された内容を開けなかったか、保存できませんでした。そのコンピューターにあなたの暗号化キーがない場合、セッションの開始前にあなたの回答を待つ自動化は、あなた自身が Happier アプリでこれを開始した場合にのみ、そこで動作します。',
         runMovedOn: '実行が進みました。更新してもう一度お試しください。',
         custodyPending: 'Happier はまだマシンからの確認を待っています。',
         executionNotStarted: 'まだどのステップも始まっていません。',

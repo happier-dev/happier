@@ -3,6 +3,7 @@ import { createApprovalRequestArtifact, decideApprovalRequestTransition } from '
 import { ApprovalRequestUpdateSchema, type ApprovalRequest, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { keepWorkflowQuestionRunV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 
 import type { ArtifactHeader, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { randomUUID } from 'expo-crypto';
@@ -86,7 +87,7 @@ export async function writeApprovalRequestArtifact(input: Readonly<{
         header = buildApprovalRequestArtifactHeaderV1(builtIn.data, { legacyServerId });
     }
     try {
-        await input.write(current, header, JSON.stringify(request));
+        await input.write(current, keepWorkflowQuestionRunV1(current.rawHeader ?? current.header, header), JSON.stringify(request));
     } catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 'version_mismatch') {
             return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch',

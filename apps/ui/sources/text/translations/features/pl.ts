@@ -4595,6 +4595,8 @@ const artifactsBrowserTranslations = { pl: {
             body: 'To jest zaszyfrowane, a twoje konto nie ma jeszcze klucza. Otrzymasz go, gdy osoba zarządzająca tym elementem otworzy go w Happier.',
             deleteTitle: 'Usunąć ten element?',
             deleteBody: 'Tego elementu nie można tu otworzyć, więc nie sprawdzisz, co zawiera. Usunięcie dotyczy wszystkich i nie można go cofnąć.',
+            questionTitle: 'Nie można potwierdzić pytania',
+            questionBody: 'Nie można potwierdzić, że to pytanie pochodzi z twojego przepływu pracy. Jeśli po jego zadaniu klucz odzyskiwania został zastąpiony, uruchom przepływ pracy ponownie.',
         },
         open: {
             document: 'Otwórz dokument',
@@ -26065,7 +26067,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         scheduledDeliveryStopped: 'Zezwól Happier ponownie używać klucza bota. Jeśli to nie pomoże, utwórz to ponownie z nowym widokiem, a to wyłącz.',
         scheduledKeyNotAllowed: 'Happier nie może już używać tego klucza. Zezwól na to ponownie albo wybierz inny.',
         automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
-        encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, jeszcze tam nie działa.',
+        encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, działa tam tylko wtedy, gdy uruchomisz to samodzielnie w aplikacji Happier.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',
         custodyPending: 'Happier wciąż czeka na potwierdzenie od maszyny.',
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',

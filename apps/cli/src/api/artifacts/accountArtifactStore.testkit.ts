@@ -127,8 +127,8 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       if (method === 'POST' && pathname === '/v1/artifacts') {
         const id = String(mutation.id);
         bodies.set(`${id}:1`, mutation.body);
-        const { recipientKeyEnvelopes, owner, expectedOwnerContentPublicKeyFingerprint: _expected, ...stored } = mutation as {
-          recipientKeyEnvelopes?: ArtifactRecipientKeyEnvelopeInputV1[]; owner?: unknown; expectedOwnerContentPublicKeyFingerprint?: unknown };
+        const { recipientKeyEnvelopes, owner, expectedOwnerContentPublicKeyFingerprint: _expected, idScope: _idScope, ...stored } = mutation as {
+          recipientKeyEnvelopes?: ArtifactRecipientKeyEnvelopeInputV1[]; owner?: unknown; expectedOwnerContentPublicKeyFingerprint?: unknown; idScope?: unknown };
         for (const envelope of recipientKeyEnvelopes ?? []) envelopes.set(`${id}:${envelope.recipientAccountId}`, envelope);
         rows.set(id, { ...stored, id, kindHint: null, ...(owner ? { owner, canManageGrants: true, canDelete: true } : { ownerAccountId: accountId }), access: owner ? 'admin' : 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });

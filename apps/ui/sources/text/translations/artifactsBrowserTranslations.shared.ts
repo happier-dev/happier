@@ -537,6 +537,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             body: 'This is encrypted, and your account doesn’t have its key yet. You get the key when someone who manages this item opens it in Happier.',
             deleteTitle: 'Delete this item?',
             deleteBody: 'This item can’t be opened here, so you can’t check what’s in it. Deleting it removes it for everyone and can’t be undone.',
+            questionTitle: 'Question can’t be confirmed',
+            questionBody: 'This question can’t be confirmed as your Workflow’s own. If you replaced your recovery key after it was asked, start the Workflow again.',
         },
         open: {
             document: 'Open document',

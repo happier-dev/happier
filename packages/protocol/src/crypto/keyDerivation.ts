@@ -133,6 +133,25 @@ export function deriveSessionGitIdentitySeedV1(input: Readonly<{ installationPri
     encodeUtf8(JSON.stringify(['happier:session-git-identity:v1', input.homeId, input.sessionId])), 32);
 }
 
+/**
+ * What one Run on another person's computer needs to seal its questions to the person who started it. Only the person's
+ * own devices can derive it; it opens no other Run's questions.
+ */
+export function deriveWorkflowRunQuestionKeyV1(contentRoot: Uint8Array, run: Readonly<{ homeId: string; runId: string }>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:workflow_question_root:v1');
+  try {
+    return hkdf(sha256, root, undefined, encodeUtf8(JSON.stringify(['happier:workflow_question_run:v1', run.homeId, run.runId])), 32);
+  } finally {
+    root.fill(0);
+  }
+}
+
+/** The key of one question of that Run and of its answer. */
+export function deriveWorkflowQuestionDataKeyV1(runQuestionKey: Uint8Array, questionId: string): Uint8Array {
+  requireKeyBytes(runQuestionKey);
+  return hkdf(sha256, runQuestionKey, undefined, encodeUtf8(JSON.stringify(['happier:workflow_question:v1', questionId])), 32);
+}
+
 /** Signs what the person lets a limited API token do; see `embedSessionRecipientBindingV2`. */
 export function deriveApiTokenPermissionSigningSeedV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:api-token-permission:v1');

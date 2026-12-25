@@ -3,7 +3,7 @@ import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -14,10 +14,12 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
-import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema, OpenedActionTriggerV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -27,13 +29,20 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
-import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import * as accountChanges from '@/api/observeAccountChanges';
+import { decryptWithDataKey } from '@/api/encryption';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { createArtifactOwnerRecipientFixture, createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -45,7 +54,9 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { enqueueWorkflowSessionInput } from './stepExecution';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
 
@@ -57,6 +68,7 @@ const SessionBirthSchema = z.looseObject({ tag: z.string(), preparedFinalSession
 const homeId = 'srv_cliFixture';
 const machineId = 'installed-machine';
 const runId = '11111111-1111-4111-8111-111111111111';
+const checkRunId = '33333333-3333-4333-8333-333333333333';
 const secrets = { guest: new Uint8Array(32).fill(41), later: new Uint8Array(32).fill(42) };
 const token = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub, sid: `${sub}-sign-in` })).toString('base64url')}.signature`;
 const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
@@ -166,7 +178,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     undefined, async () => ({ machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true }))({
     runId, sessionStartup: true, workDepth: 0, workspace: { machineId, directory: process.cwd() },
     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: configuration.activeServerId } } },
+    origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true) => {
@@ -185,7 +197,102 @@ async function createFixture(homeNames: keyof typeof secrets,
   return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, runDataKey, order, births, bearers, post, prepare, launch };
 }
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+/** The Workflow startup of this computer up to the Session launch, for one prepared step. */
+async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started: Awaited<ReturnType<typeof f.prepare>>, credentials = f.held) {
+  const operations = createHostActionOperationRuntime({ serverId: configuration.activeServerId, machineId,
+    resolveAccountId: async () => 'alice', generateOperationId: () => 'held-step-operation',
+    custodyBinding: { serverId: configuration.activeServerId, installationId: f.installation.installationId } });
+  const rpcContext = createRequesterAccountOperationContext({ machineId, custodianAccountId: 'alice', installationIdentity: f.installation })(
+      // Only the Machine's own encryption mode is read from its Home connection here.
+      { getMachineEncryptionMode: () => 'plain' } as Parameters<ReturnType<typeof createRequesterAccountOperationContext>>[0], { authorization: started.authorization, isCurrent: async () => true });
+  return await runWithServerHttpBaseUrl('http://home.test', () => runObservedWorkflowSessionStartup({ creationKey: `workflow:${runId}:step`,
+    request: { credentials, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+    actionAdmission: started.admission, onObservation: async () => {} }, { serverId: configuration.activeServerId, machineId,
+    rpcContext,
+    observeExecution: operations.observeExecution, readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+    sessionCreationInstallation: f.installation,
+    machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)
+        return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
+        ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+        protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+      throw new Error(`Unexpected Machine boundary: ${method}`);
+    } },
+    transport: operation => ({
+      // The native runner is the boundary. Everything up to its launch is the real owner.
+      spawn: async (request, options) => {
+        const committed = await f.launch(started, { ...request,
+          spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
+        if (!committed.ok) return committed.result;
+        return { type: 'success', sessionId: committed.session.sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
+      },
+      resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+    }),
+    observeOperation: (operation, options) => operations.handlers.getV2({ operationId: operation.operationId,
+      ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+      ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, { ...rpcContext, ...(options.signal ? { signal: options.signal } : {}) }),
+    cancelOperation: async operation => operations.runner.cancel({ accountId: 'bob', machineId }, operation.operationId), cleanupOnFailure: async () => {},
+  }));
+}
+
+/** The Home's side of a guest's rule that waits: the rule's row, its check Run and the guest's questions. */
+async function serveWaitingRule(f: Awaited<ReturnType<typeof createFixture>>, state: 'succeeded' | 'failed') {
+  const artifacts = createKeepingArtifactHome('bob', {});
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } },
+    capabilities: { serverIdentity: { serverIdentityId: homeId } } }))));
+  const checkKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+    contentRoot: deriveAccountContentRootV2(secrets.guest), dataKey: randomBytes(32), randomBytes }));
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, sent, config) => {
+    const path = new URL(String(url)).pathname;
+    // The check runs with its own key, which the guest's devices hold and this computer doesn't.
+    if (path === '/v3/automations/runs/workflow-storage') return { status: 200, data: { observation: 'terminal',
+      run: WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'bob', visibleTeamId: null, id: checkRunId,
+        origin: { kind: 'direct' }, state, revision: 1, machineId, workflowCustodyState: 'settled', originDeliveryAckRevision: null,
+        finishedAt: '2026-01-01T00:00:00.000Z', attentionSeenFailureAt: null, failureUnseen: false, invocationAttentionRequired: false,
+        attentionRequired: false, availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: false, disabledReasons: [] },
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }),
+      resultEnvelope: JSON.stringify({ t: 'encrypted', c: Buffer.alloc(80, 7).toString('base64') }),
+      keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: checkRunId, ownerAccountId: 'bob', visibleTeamId: null,
+        encryptionMode: 'e2ee', access: 'owner', ownerAccountCurrentness: { mode: 'e2ee', version: 1,
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)) },
+        dataEncryptionKey: checkKey, callerDataEncryptionKey: checkKey, recipients: [] }) } };
+    return path.startsWith('/v1/artifacts') ? artifacts.handle('POST', path, sent, config) : post(url, sent, config);
+  });
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    return path.startsWith('/v1/artifacts') ? artifacts.handle('GET', path, undefined, config) : get(url, config);
+  });
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    const path = new URL(String(config.url)).pathname;
+    if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [{
+      automationId: 'automation', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'bob',
+      actionIds: ['session.spawn_new'], phase: 'before', mode: 'wait', onFailure: 'ask',
+      ownDefinitionEnvelope: { t: 'encrypted', c: Buffer.alloc(80, 7).toString('base64') } }] }) };
+    if (path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1) return { status: 200, data: AutomationActionAdmitResultV1Schema.parse({ results: [
+      { kind: 'admitted', automationId: 'automation', triggerId: 'before', runId: checkRunId }] }) };
+    throw new Error(`Unexpected request ${path}`);
+  });
+  vi.spyOn(accountChanges, 'observeAccountChanges').mockReturnValue({ ready: Promise.resolve(), dispose: async () => {} });
+  const store = (credentials: StoredCredentials) => createCliApprovalsArtifactStore({ credentials, serverIdentityId: homeId,
+    serverHttpBaseUrl: 'http://home.test', getAccountEncryptionMode: async () => 'e2ee' });
+  return { artifacts, store,  guest: store({ token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } }) };
+}
+
+/** The guest's Run with their own rule before each Session, and the value their device sealed for its questions. */
+const withWaitingRule = (f: Awaited<ReturnType<typeof createFixture>>, asker: keyof typeof secrets | null = 'guest') =>
+  bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth,
+    sessionStartRules: [OpenedActionTriggerV1Schema.parse({ automationId: 'automation', triggerId: 'before', triggerRevision: 1,
+      trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', actionIds: ['session.spawn_new'] } })],
+    ...(asker ? { questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(deriveAccountContentRootV2(secrets[asker]), { homeId, runId })) } : {}) } });
 
 describe('prepareHeldWorkflowSessionStart', () => {
   it('starts a step of an encrypted guest Run as the guest, and finds the same Session when the step repeats', async () => {
@@ -382,49 +489,112 @@ describe('prepareHeldWorkflowSessionStart', () => {
   it('carries the guest start through the Workflow startup of this computer to its Session launch', async () => {
     await withGuestRun('guest', async f => {
       const started = await f.prepare();
-      const operations = createHostActionOperationRuntime({ serverId: configuration.activeServerId, machineId,
-        resolveAccountId: async () => 'alice', generateOperationId: () => 'held-step-operation',
-        custodyBinding: { serverId: configuration.activeServerId, installationId: f.installation.installationId } });
-      const rpcContext = createRequesterAccountOperationContext({ machineId, custodianAccountId: 'alice', installationIdentity: f.installation })(
-          // Only the Machine's own encryption mode is read from its Home connection here.
-          { getMachineEncryptionMode: () => 'plain' } as Parameters<ReturnType<typeof createRequesterAccountOperationContext>>[0], { authorization: started.authorization, isCurrent: async () => true });
-      const result = await runWithServerHttpBaseUrl('http://home.test', () => runObservedWorkflowSessionStartup({ creationKey: `workflow:${runId}:step`,
-        request: { credentials: f.held, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
-          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-        actionAdmission: started.admission, onObservation: async () => {} }, { serverId: configuration.activeServerId, machineId,
-        rpcContext,
-        observeExecution: operations.observeExecution, readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
-        sessionCreationInstallation: f.installation,
-        machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
-          if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)
-            return await prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
-          if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
-            ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
-              update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
-              platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
-          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-            protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
-              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
-          throw new Error(`Unexpected Machine boundary: ${method}`);
-        } },
-        transport: operation => ({
-          // The native runner is the boundary. Everything up to its launch is the real owner.
-          spawn: async (request, options) => {
-            const committed = await f.launch(started, { ...request,
-              spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
-            if (!committed.ok) return committed.result;
-            return { type: 'success', sessionId: committed.session.sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
-          },
-          resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
-        }),
-        observeOperation: (operation, options) => operations.handlers.getV2({ operationId: operation.operationId,
-          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, { ...rpcContext, ...(options.signal ? { signal: options.signal } : {}) }),
-        cancelOperation: async operation => operations.runner.cancel({ accountId: 'bob', machineId }, operation.operationId), cleanupOnFailure: async () => {},
-      }));
+      const result = await runStartup(f, started);
       expect(result).toEqual({ sessionId: f.births[0]?.preparedFinalSessionId });
       expect(f.births[0]).toMatchObject({ originKind: 'run_step', originRunId: runId });
       expect(f.order).toEqual(['mint', 'birth', 'key', 'receipt', 'attach']);
+    });
+  });
+
+  it('starts the step\'s Session once the guest\'s own check passed', async () => {
+    await withGuestRun('guest', async f => {
+      const home = await serveWaitingRule(f, 'succeeded');
+      const credentials = withWaitingRule(f);
+      await runStartup(f, await f.prepare(credentials), credentials);
+      expect(f.births).toHaveLength(1);
+      expect([...home.artifacts.rows]).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    { name: 'goes on with the answer their own device sealed', answers: 'guest' as const },
+    { name: 'ends without a Session when somebody else sealed the answer', answers: 'later' as const },
+    { name: 'ends without a Session when a yes comes that is in no answer of theirs', answers: null },
+  ])('asks the guest when their check failed: $name', async ({ answers }) => {
+    await withGuestRun('guest', async f => {
+      const home = await serveWaitingRule(f, 'failed');
+      const credentials = withWaitingRule(f);
+      const startup = runStartup(f, await f.prepare(credentials), credentials).then(() => 'started', () => 'ended');
+      const inHome = <T,>(run: () => Promise<T>) => runWithServerHttpBaseUrl('http://home.test', run);
+      const { artifactId, yes } = await vi.waitFor(async () => {
+        const [artifactId] = home.artifacts.rows.keys();
+        const request = artifactId ? await inHome(() => home.guest.approvalsGet({ artifactId })) : null;
+        if (!artifactId || !request || !('automaticChecks' in request) || request.automaticChecks?.phase !== 'override') throw new Error('not asked yet');
+        const now = Date.now();
+        return { artifactId, yes: { ...request, status: 'approved' as const, updatedAtMs: now, decision: { kind: 'approve' as const, decidedAtMs: now },
+          automaticChecks: { ...request.automaticChecks, phase: 'passed' as const } } };
+      }, { timeout: 10_000 });
+      expect(f.births).toHaveLength(0);
+      // A Team member who reads this Run holds its key. It opens no question, and the value for questions is in nothing the Home got.
+      const row = home.artifacts.rows.get(artifactId)!;
+      const { questionKey } = credentials.heldWorkflowRun!.birth;
+      for (const key of [f.runDataKey, deriveWorkflowQuestionDataKeyV1(f.runDataKey, artifactId)])
+        for (const sealed of [row.header, row.body]) expect(decryptWithDataKey(decodeBase64(String(sealed)), key)).toBeNull();
+      expect(home.artifacts.envelopes.size).toBe(0);
+      expect(JSON.stringify([row, f.births, f.home.grants, vi.mocked(axios.request).mock.calls])).not.toContain(questionKey);
+      // After a restart the step has the same id, so it finds its open question instead of asking a second one.
+      const { automaticChecks: _checks, ...repeated } = yes;
+      expect(await inHome(() => home.store(withWaitingRule(f)).approvalsCreate({ artifactId, request: { ...repeated, status: 'open', decision: undefined } })))
+        .toMatchObject({ artifactId, request: { status: 'open', automaticChecks: { phase: 'override' } } });
+      expect(home.artifacts.rows.size).toBe(1);
+
+      if (answers === 'guest') {
+        expect(await inHome(() => home.guest.approvalsUpdate({ artifactId, request: yes, expectedStatus: 'open' }))).toEqual({ ok: true });
+      } else if (answers) {
+        // Everybody can seal a yes to the guest's public key. Only this question's key is out of their reach.
+        const asked = home.artifacts.rows.get(artifactId)!;
+        home.artifacts.rows.delete(artifactId);
+        await inHome(() => home.store(withWaitingRule(f, answers)).approvalsCreate({ request: yes, artifactId }));
+        home.artifacts.rows.set(artifactId, { ...home.artifacts.rows.get(artifactId)!, headerVersion: Number(asked.headerVersion) + 1, bodyVersion: Number(asked.bodyVersion) + 1 });
+        // The guest's own devices don't take it for the question either.
+        await expect(inHome(() => home.guest.approvalsGet({ artifactId }))).rejects.toThrow();
+      }
+      // The Home delivers a yes in the guest's name to the waiting step, as the decision's own owner does on this computer.
+      expect(await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({ artifactId, request: yes,
+        decision: 'approve', decisionAuthority: 'present_user' })).toEqual({ resolved: true });
+      expect(await startup).toBe(answers === 'guest' ? 'started' : 'ended');
+      expect(f.births).toHaveLength(answers === 'guest' ? 1 : 0);
+    });
+  });
+
+  it('ends an Action step that must ask in the person\'s own scheduled Run, whose answer this computer could never read', async () => {
+    await withGuestRun('guest', async f => {
+      const home = await serveWaitingRule(f, 'failed');
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v2/account/settings'
+        ? { status: 200, data: { content: null, version: 0 } } : get(url, config));
+      const recipient = { recipientAccountId: 'bob', publicKey: f.guest.accountXWingPublicKey!, bindingFingerprint: f.recipientFingerprint };
+      const credentials = bindRestrictedStartToCredentials({ token: f.guest.token, encryption: null }, runId, { runDataKey: f.runDataKey,
+        launchFacts: f.held.heldWorkflowRun!.birth.launchFacts, ownerWriteRecipient: { kind: 'other', bindingFingerprint: f.recipientFingerprint, publicKey: encodeBase64(recipient.publicKey) },
+        recipientKeyEnvelopes: [await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'workflow-run', dataKey: f.runDataKey, randomBytes })] });
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createTestWorkflowCoordinator({ store,
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+        executeStep: async () => { throw new Error('No Agent step here'); },
+        action: { observeRun: async () => { throw new Error('No child Run here'); },
+          executor: createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverApiUrl: 'http://home.test', serverIdentityId: homeId, machineId }),
+          buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: configuration.activeServerId, serverIdentityId: homeId,
+            runtimeAccountId: 'bob', expectedAccountId: 'bob' }) } });
+      const ended = await runWithServerHttpBaseUrl('http://home.test', () => coordinator.run({ runId, inputs: {}, executionTarget: { kind: 'session' }, hasApprovedOperation: false,
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'remove', actionId: 'projects.sources.delete', input: {
+          serverId: { kind: 'literal', value: configuration.activeServerId }, sourceId: { kind: 'literal', value: 'source-1' }, expectedRevision: { kind: 'literal', value: 1 } } }] },
+        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'due', requester: { accountId: 'bob', serverId: homeId } } },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1', triggerRevision: 1, occurredAt: 1,
+          evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43) }) }));
+      expect(ended).toMatchObject({ reason: 'approvals_not_supported' });
+      expect(store.list()).toMatchObject([{ blockId: 'remove', lifecycle: 'failed' }]);
+      expect(home.artifacts.rows.size).toBe(0);
+    });
+  });
+
+  it('asks nothing in a Run whose start brought no value for questions', async () => {
+    await withGuestRun('guest', async f => {
+      const home = await serveWaitingRule(f, 'failed');
+      const credentials = withWaitingRule(f, null);
+      await expect(f.prepare(credentials).then(started => runStartup(f, started, credentials))).rejects.toThrow();
+      expect(home.artifacts.rows.size).toBe(0);
+      expect(f.births).toHaveLength(0);
     });
   });
 

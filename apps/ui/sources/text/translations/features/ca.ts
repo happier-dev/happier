@@ -4582,6 +4582,8 @@ const artifactsBrowserTranslations = { ca: {
             body: 'Això està xifrat i el teu compte encara no en té la clau. La rebràs quan algú que gestioni aquest element l’obri a Happier.',
             deleteTitle: 'Vols eliminar aquest element?',
             deleteBody: 'Aquest element no es pot obrir aquí, així que no pots comprovar què conté. Si l’elimines, desapareix per a tothom i no es pot desfer.',
+            questionTitle: 'No es pot confirmar la pregunta',
+            questionBody: 'No es pot confirmar que aquesta pregunta sigui del teu flux de treball. Si vas substituir la clau de recuperació després que es fes, torna a iniciar el flux de treball.',
         },
         open: {
             document: 'Obre el document',
@@ -26054,7 +26056,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         scheduledDeliveryStopped: 'Permet que Happier torni a fer servir la clau del bot. Si això no ho resol, torna-ho a crear amb una vista nova i desactiva aquest.',
         scheduledKeyNotAllowed: 'Happier ja no pot fer servir aquesta clau. Torna-la a permetre o tria’n una altra.',
         automationResourceConsentRequired: 'Un recurs compartit necessita permís per executar-se sense supervisió. Demana al propietari o a un administrador de l’equip que permeti les automatitzacions de l’equip.',
-        encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió encara no hi funciona.',
+        encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió només hi funciona si ho inicies tu a l’app de Happier.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',
         custodyPending: 'Happier encara espera la confirmació de la màquina.',
         executionNotStarted: 'Encara no ha començat cap pas.',

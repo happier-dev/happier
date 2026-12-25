@@ -654,6 +654,9 @@ async function buildDecryptedArtifactListItem(params: {
                 reason: 'decryption_failed',
             });
         }
+        if (!await encryption.confirmsWorkflowQuestion({ artifactId: artifact.id, header: rawHeader!, dataKey })) {
+            return createLockedArtifactView({ artifact, reason: 'question_not_confirmed' });
+        }
 
         return retainArtifactListProjection(previous, {
             id: artifact.id,
@@ -750,6 +753,9 @@ export async function decryptArtifactWithBody(params: {
         }
 
         requireArtifactBodyKind(rawHeader!, body?.body ?? null);
+        if (!await encryption.confirmsWorkflowQuestion({ artifactId: artifact.id, header: rawHeader!, body: body?.body, dataKey: decryptedKey })) {
+            return createLockedArtifactView({ artifact, reason: 'question_not_confirmed' });
+        }
         return {
             id: artifact.id,
             header,
@@ -2444,6 +2450,9 @@ export async function decryptSocketNewArtifactUpdate(params: {
             decryptedBody = decrypted.body;
             requireArtifactBodyKind(rawHeader!, decryptedBody);
         }
+        if (!await encryption.confirmsWorkflowQuestion({ artifactId, header: rawHeader!, body: decryptedBody, dataKey: decryptedKey })) {
+            return createLockedArtifactView({ artifact, reason: 'question_not_confirmed' });
+        }
 
         return {
             id: artifactId,
@@ -2474,6 +2483,7 @@ export async function decryptSocketNewArtifactUpdate(params: {
 
 export async function applySocketArtifactUpdate(params: {
     existingArtifact: DecryptedArtifact;
+    encryption?: Encryption | null;
     createdAt: number;
     dataEncryptionKey: Uint8Array | null;
     provenanceDataKey?: Uint8Array | null;
@@ -2575,6 +2585,11 @@ export async function applySocketArtifactUpdate(params: {
         requireArtifactBodyKind(updatedArtifact.rawHeader ?? {}, updatedArtifact.body ?? null);
     } catch {
         return lockedUpdate('invalid_stored_content');
+    }
+    const { rawHeader } = updatedArtifact;
+    if (dataEncryptionKey && rawHeader?.workflowQuestion !== undefined && !await params.encryption?.confirmsWorkflowQuestion({
+        artifactId: existingArtifact.id, header: rawHeader, body: updatedArtifact.body, dataKey: dataEncryptionKey })) {
+        return lockedUpdate('question_not_confirmed');
     }
 
     return updatedArtifact;
@@ -2694,6 +2709,7 @@ export async function handleUpdateArtifactSocketUpdate(params: {
                     ?? artifactDataKeys.get(artifactId)?.provenanceEnvelope },
                 encryption: params.encryption ?? null, artifactDataKeys }),
             existingArtifact,
+            encryption: params.encryption,
             createdAt,
             dataEncryptionKey,
             header,

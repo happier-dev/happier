@@ -4503,7 +4503,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const census = WorkflowRunRecipientCensusResponseV1Schema.parse(raw.keyCensus);
       const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census,
         ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
-      if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+      if (resolved.kind !== 'available') {
+        // The row alone decides a check. Only its explanation stays closed to a computer without the check's key.
+        if (automaticObservation) return automaticObservation;
+        throw workflowError(resolved.reason);
+      }
       await prepareRunRecipients(args.input.runId, resolved.encryption, census,
         () => readSealedTeamId(args.input.runId, resolved.encryption, census.ownerAccountId, args.context.signal), args.context.signal);
       const envelope = parseWorkflowStoredContentEnvelopeV1(raw.resultEnvelope);

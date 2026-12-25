@@ -3018,6 +3018,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { requesterWorkAttributionV1: liveWorkflowContext.requesterWorkAttributionV1 } : {}),
       ...(liveWorkflowContext?.admittedHostWorkflowRequester
         ? { admittedHostWorkflowRequester: liveWorkflowContext.admittedHostWorkflowRequester } : {}),
+      // A step's Session on another person's computer starts on a signature made for it alone, which its question doesn't store.
+      ...(liveWorkflowContext?.externalActionExecutionAuthorization && origin?.success && !origin.data.externalActionExecutionAuthorization
+        ? { externalActionExecutionAuthorization: liveWorkflowContext.externalActionExecutionAuthorization,
+          externalActionTarget: liveWorkflowContext.externalActionTarget,
+          originalActionEnvelope: liveWorkflowContext.originalActionEnvelope } : {}),
       // The exact live Artifact write keeps its private one-use upload reader.
       // Approval storage and detached decision callers never carry the bytes.
       ...((actionId === ARTIFACT_CREATE_ACTION_ID_V1 || actionId === ARTIFACT_UPDATE_ACTION_ID_V1)

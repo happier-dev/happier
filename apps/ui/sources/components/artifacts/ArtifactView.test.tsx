@@ -1577,6 +1577,8 @@ describe('Artifact composed view reads', () => {
         for (const [artifact, title, body] of [
             [{ ...locked, access: 'edit' as const, owner: { kind: 'team' as const, teamId: 'team-1' } }, t('artifacts.browser.locked.title'), t('artifacts.browser.locked.body')],
             [{ ...locked, access: 'owner' as const, ownerAccountId: 'account' }, t('settingsAccount.restoreRequiredTitle'), t('settingsAccount.secretKeyMissing')],
+            [{ ...locked, access: 'owner' as const, ownerAccountId: 'account', availability: { kind: 'locked' as const, reason: 'question_not_confirmed' as const } },
+                t('artifacts.browser.locked.questionTitle'), t('artifacts.browser.locked.questionBody')],
         ] as const) {
             const screen = await renderScreen(<ArtifactView artifactId="keyless" artifact={artifact} presentation="page" />);
             expect(screen.findByTestId('artifact:locked')).toBeTruthy();

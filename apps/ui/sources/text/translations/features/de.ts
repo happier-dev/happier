@@ -4594,6 +4594,8 @@ const artifactsBrowserTranslations = { de: {
             body: 'Das hier ist verschlüsselt, und dein Konto hat den Schlüssel noch nicht. Du bekommst ihn, sobald jemand, der dieses Element verwaltet, es in Happier öffnet.',
             deleteTitle: 'Dieses Element löschen?',
             deleteBody: 'Dieses Element lässt sich hier nicht öffnen, du kannst also nicht prüfen, was darin steht. Beim Löschen verschwindet es für alle, und das lässt sich nicht rückgängig machen.',
+            questionTitle: 'Frage lässt sich nicht bestätigen',
+            questionBody: 'Es lässt sich nicht bestätigen, dass diese Frage von deinem Workflow stammt. Wenn du deinen Wiederherstellungsschlüssel danach ersetzt hast, starte den Workflow neu.',
         },
         open: {
             document: 'Dokument öffnen',
@@ -25553,7 +25555,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         scheduledDeliveryStopped: 'Erlaube Happier wieder, den Schlüssel des Bots zu verwenden. Wenn das nicht hilft, lege es mit einer neuen Ansicht noch einmal an und schalte dieses hier aus.',
         scheduledKeyNotAllowed: 'Happier darf diesen Schlüssel nicht mehr verwenden. Erlaube es wieder oder wähle einen anderen.',
         automationResourceConsentRequired: 'Für die unbeaufsichtigte Nutzung einer freigegebenen Ressource ist eine Freigabe erforderlich. Bitte den Eigentümer oder einen Team-Admin, Team-Automatisierungen zuzulassen.',
-        encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung noch nicht, die vor dem Start einer Session auf deine Antwort wartet.',
+        encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung, die vor dem Start einer Session auf deine Antwort wartet, nur, wenn du dies selbst in der Happier-App startest.',
         runMovedOn: 'Der Lauf ist weitergelaufen. Aktualisiere und versuche es noch einmal.',
         custodyPending: 'Happier wartet noch auf die Bestätigung des Rechners.',
         executionNotStarted: 'Es wurde noch kein Schritt gestartet.',

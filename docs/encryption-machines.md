@@ -162,7 +162,17 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   the saved Workflows this start uses (`WorkflowRunBirthV1Schema`,
   `workflowRunSourcesV1.ts`). The conditions of the guest's own Automations for
   starting a Session go along too (`sessionStartRules`), so that Machine can check
-  them before each step's Session; its owner can read them. No Account or recovery key goes along. The
+  them before each step's Session; its owner can read them. No Account or recovery key goes along.
+  A start in the guest's App also brings a key for this Run's questions, derived
+  from the guest's content root for this Home and Run
+  (`deriveWorkflowRunQuestionKeyV1`). When one of those Automations waits for an
+  answer, each question gets its own key derived from it, and the guest's App
+  derives the same key before it shows the question or seals the answer. A
+  question under another key, or from before the guest renewed their Account key,
+  stays closed and the guest starts the Workflow again. The Machine counts an
+  answer only when it opens with that key. The Run's record and its Team never
+  get the key. A scheduled Run on the person's own Restricted Machine has no such
+  key, so a step that needs an answer ends there. A guest can't schedule one. The
   requester custody of that one Run keeps the sign-in, the Run key and the
   guest's public key named in the sealed start until the Run ends. A different
   key named by Home later ends the step with `recipient_changed`. The held Run

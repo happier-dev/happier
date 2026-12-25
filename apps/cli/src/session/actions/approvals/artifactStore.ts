@@ -114,9 +114,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       return getAccountEncryptionMode({ signal, usage: 'fresh-authority', throwOnTransportError: true });
     }
   });
+  const { heldWorkflowRun: heldRun } = params.credentials;
   const rawAccountArtifactStore = createAccountArtifactStore({
     credentials: params.credentials,
     ...(params.openedAsk ? { reviewKey: params.openedAsk } : {}),
+    ...(heldRun?.birth.questionKey && params.serverIdentityId
+      ? { workflowQuestions: { key: heldRun.birth.questionKey, run: { homeId: params.serverIdentityId, runId: heldRun.runId } } } : {}),
     serverIdentityId: params.serverIdentityId,
     readOnlyAccountEncryptionMode,
     resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot

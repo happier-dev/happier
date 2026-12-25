@@ -1143,6 +1143,12 @@ export function createCliWorkflowFamily(
     }
   };
 
+  /** A step's start signature is for its Session alone. The check is the person's own Run, read with the sign-in they gave this Run. */
+  const ownCheckContext = (context: ActionExecutorContext): ActionExecutorContext => {
+    if (!params.credentials?.heldWorkflowRun) return context;
+    const { externalActionExecutionAuthorization: _stepStart, externalActionTarget: _stepTarget, ...own } = context;
+    return own;
+  };
   const actionAutomationChecks: CliWorkflowFamily['actionAutomationChecks'] = workflowTriggers && actorAccountId
     ? { ...createWorkflowActorConsentPortV1({ actions: workflowTriggers, accountId: actorAccountId,
       resolveProject: async context => {
@@ -1154,13 +1160,15 @@ export function createCliWorkflowFamily(
               ? (await resolveTriggerSession(context.defaultSessionId, context)).project
               : undefined;
       } }),
-      wait: async args => {
+      wait: async ({ run, context }) => {
+        const args = { run, context: ownCheckContext(context) };
         if (!createOwnedWorkflowExecutor) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         const owner = await createOwnedWorkflowExecutor({ actionId: 'workflow.run.wait', context: args.context }, undefined, args.context);
         if (!owner.waitAutomaticCheck) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return owner.waitAutomaticCheck(args);
       },
-      cancel: async args => {
+      cancel: async ({ run, context }) => {
+        const args = { run, context: ownCheckContext(context) };
         if (!createOwnedWorkflowExecutor) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         const owner = await createOwnedWorkflowExecutor({ actionId: 'workflow.run.cancel', context: args.context }, undefined, args.context);
         if (!owner.cancelAutomaticCheck) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
