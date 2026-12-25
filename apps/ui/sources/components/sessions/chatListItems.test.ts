@@ -63,6 +63,30 @@ function buildToolCallMessage(params: {
 }
 
 describe('buildChatListItems', () => {
+    it.each(['full', 'cached'] as const)('gives one row to words that Voice heard and sent, or read out from the answer above, through %s', (path) => {
+        const voice = { happier: { kind: 'conversation_turn.v1', payload: { v: 1, deviceDisplayName: 'Chrome' },
+            conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } };
+        const messages = ([
+            ['user-text', 'heard', 'Please discard my changes', voice],
+            ['user-text', 'sent', 'Please discard my changes.'],
+            ['agent-text', 'told', "I've sent that to the session.", voice],
+            ['agent-text', 'answer', 'The ledger total is 42.'],
+            ['agent-text', 'read-out', 'The ledger total is 42.', voice],
+            ['user-text', 'heard-again', 'Please discard my changes.', voice],
+            ['agent-text', 'asked', 'Really?', voice],
+            ['user-text', 'heard-yes', 'Yes, all of them.', voice],
+            ['user-text', 'sent-in-other-words', 'Discard every change.'],
+            ['agent-text', 'answer-2', 'Done.'],
+            ['agent-text', 'summed-up', 'All your changes are gone.', voice],
+        ] as const).map(([kind, id, text, meta], index): Message => ({ kind, id, localId: null, createdAt: index, seq: index, text, ...(meta ? { meta } : {}) }));
+        const opts = { messageIdsOldestFirst: messages.map(({ id }) => id), pendingMessages: [],
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])) };
+        const items = path === 'full' ? buildChatListItems(opts) : buildChatListItemsCached({ ...opts,
+            cache: buildChatListItemsCached({ ...opts, messageIdsOldestFirst: ['heard'], cache: null }).cache }).items;
+        expect(items.map(item => 'messageId' in item ? item.messageId : item.kind)).toEqual([
+            'sent', 'told', 'answer', 'heard-again', 'asked', 'heard-yes', 'sent-in-other-words', 'answer-2', 'summed-up']);
+    });
+
     it.each(['full', 'cached-rebuild', 'cached-append'] as const)(
         'docks blocked retry custody with the queue in one tail section after its failure through %s',
         (path) => {

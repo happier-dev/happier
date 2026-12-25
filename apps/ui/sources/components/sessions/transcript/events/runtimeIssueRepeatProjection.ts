@@ -11,6 +11,7 @@ import {
   isRuntimeIssueMessageMeta,
   readRuntimeIssueMessageMeta,
 } from './runtimeIssueMessage';
+import { createSpokenTurnRepeatReader } from './spokenTurnRepeat';
 
 export type TranscriptRuntimeIssueRepeatCountByMessageId = Readonly<
   Record<string, number>
@@ -67,11 +68,14 @@ function collectHiddenTranscriptRows(
   let previousKey: string | null = null;
   let previousId: string | null = null;
   let runLength = 0;
+  const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
     if (isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
+    const spokenRepeat = readSpokenTurnRepeat(message);
+    if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     const key = readRuntimeIssueRepeatKey(message);
     if (key !== null && key === previousKey && previousId !== null) {
       (hidden ??= new Set()).add(previousId);
@@ -108,6 +112,7 @@ function resolveTranscriptVisibilityProjection(
   let previousKey: string | null = null;
   let previousId: string | null = null;
   let runLength = 0;
+  const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
 
   for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
     const messageId = messageIdsOldestFirst[index]!;
@@ -119,6 +124,8 @@ function resolveTranscriptVisibilityProjection(
     if (isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
+    const spokenRepeat = readSpokenTurnRepeat(message);
+    if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     const key = readRuntimeIssueRepeatKey(message);
     if (key !== null && key === previousKey && previousId !== null) {
       (hidden ??= new Set()).add(previousId);
