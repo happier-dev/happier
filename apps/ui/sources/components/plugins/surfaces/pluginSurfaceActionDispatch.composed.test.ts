@@ -3761,9 +3761,19 @@ describe('Board task controls through the contributed Action front door', () => 
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             await vi.waitFor(() => expect(requests).toHaveLength(2));
             await vi.waitFor(() => expect(said).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description')));
+            // The plugin listing is read again while a press is on its way: the same Action, so the press goes through.
+            await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)?.props.disabled).toBe(false));
+            said.mockClear();
+            const pressed: unknown = screen.findHostByTestId(transitionId)!.props.onPress();
+            await screen.update(render({ ...owner, pluginUiProjection: { ...projection,
+                actionsById: { [`${pluginId}/transition`]: { ...action } } } }));
+            await act(async () => { await pressed; });
+            await vi.waitFor(() => expect(said).toHaveBeenCalledOnce());
+            expect(said).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+            expect(requests).toHaveLength(3);
             lifetime.retire();
             await act(async () => screen.findHostByTestId(transitionId)?.props.onPress());
-            expect(requests).toHaveLength(2);
+            expect(requests).toHaveLength(3);
         } finally {
             said.mockRestore();
             await standardCleanup(); await composition.unload(); await producer.dispose();

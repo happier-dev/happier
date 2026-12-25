@@ -39,10 +39,6 @@ export async function dispatchBoardTaskTransition(input: Readonly<{
         || !input.card.body.item.transitions?.some(transition => transition.id === input.transitionId)) {
         return { ok: false, code: 'unavailable', reason: 'plugin_ui_action_unavailable' };
     }
-    const isCurrent = () => {
-        const current = readBoardTaskTransitionAction(input.card, input.readCurrentView());
-        return current !== null && current.source === selected.source && current.action === selected.action && current.lifetime === selected.lifetime;
-    };
     const launched = await launchPluginSurfaceAction({
         // Host-rendered intent: no plugin caller or autonomous invocation carrier.
         action: selected.identity,
@@ -55,7 +51,8 @@ export async function dispatchBoardTaskTransition(input: Readonly<{
             machineId: selected.machineId!, serverId: input.card.ref.qualifiedId.serverId, accountLifetime: selected.lifetime,
         } } : { clientAction: {} }),
         pluginUiProjection: input.readCurrentView().pluginUiProjection,
-        signal: input.signal, isCurrent,
+        // A listing read again mid-press names the same Action; the dispatcher stops on a retired plugin itself.
+        signal: input.signal, isCurrent: () => selected.lifetime.isCurrent(),
     });
     return launched.outcome;
 }
