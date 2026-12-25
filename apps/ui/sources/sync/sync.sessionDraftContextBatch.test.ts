@@ -38,9 +38,16 @@ const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { storage } = await import('./domains/state/storage');
 const { profileDefaults } = await import('./domains/profiles/profile');
-const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+
+/** Sync prepares drafts when something on screen needs them; an opened page does it like this. */
+async function openDraftPage(sync: typeof import('./syncEngine').sync) {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the real active draft Account');
+    expect(await sync.prepareSessionDraftSurface(lifetime, [])).toBe(true);
+}
 
 beforeEach(() => network.resetRequests());
 
@@ -139,6 +146,7 @@ describe('Session draft collection context batching', () => {
             await sync.encryption.initializeSessions(new Map([['draft-context-retained', keys.get('draft-context-retained')!]]), { serverId: scope.serverId });
         }
         storage.getState().applySessions([createSessionFixture({ id: 'draft-context-retained', serverId: scope.serverId, encryptionMode: accountMode })]);
+        await openDraftPage(sync);
         sync.reconfigureSessionDraftRepositoryForAccountMode(credentials, accountMode);
         await drafts.ensureSessionDraftRepositoryHydrated(scope);
         expect(records.map(record => drafts.getExistingSessionDraftProjection(scope, record.address.kind === 'session' ? record.address.sessionId : '')?.text))
@@ -245,6 +253,7 @@ describe('Session draft collection context batching', () => {
         const document = author.getSessionDraftSnapshot(scope, address)!.document;
         records = [{ address, content: await cipher.seal(address, document), revision: 0, createdAt: 1, updatedAt: 1 }];
         const { sync } = await import('./syncEngine');
+        await openDraftPage(sync);
         sync.reconfigureSessionDraftRepositoryForAccountMode(credentials, 'plain');
         await drafts.ensureSessionDraftRepositoryHydrated(scope);
         expect(drafts.listNewSessionDraftEncryptionMigrationCandidates(scope)).toMatchObject([{ address, baseRevision: 0 }]);

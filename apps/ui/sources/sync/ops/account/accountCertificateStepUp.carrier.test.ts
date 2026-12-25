@@ -162,16 +162,24 @@ function expectGatewayEvidence(
     purpose: 'account_encryption_first_key' | 'account_password_enrollment',
     requestDigest: string,
 ) {
-    expect(gatewayRequests).toEqual([
-        expect.objectContaining({ path: '/home/v1/features', token: null }),
-        expect.objectContaining({ path: '/home/v1/auth/ping', token: `Bearer ${fixture.currentCredentials.token}` }),
-        expect.objectContaining({ path: '/home' + evidencePath, token: `Bearer ${fixture.currentCredentials.token}` }),
-    ]);
-    const proofRequest = gatewayRequests.find(request => request.path === '/home' + evidencePath);
-    expect(JSON.parse(String(proofRequest?.init?.body))).toEqual({
+    const bearer = `Bearer ${fixture.currentCredentials.token}`;
+    // Other reads of the signed-in App may use the approved gateway as well; each verifies the Home first.
+    expect(gatewayRequests[0]).toMatchObject({ path: '/home/v1/features', token: null });
+    for (const request of gatewayRequests) {
+        expect(request).toMatchObject({ token: request.path === '/home/v1/features' ? null : bearer });
+    }
+    const proofRequests = gatewayRequests.filter(request => request.path === '/home' + evidencePath);
+    expect(proofRequests).toHaveLength(1);
+    expect(JSON.parse(String(proofRequests[0]?.init?.body))).toEqual({
         purpose, requestDigest, proofHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(homes.requestsFor(evidencePath)).toEqual([]);
+}
+
+/** Any reader may ask which Home answers; nothing else leaves for a gateway that is not this Home. */
+function expectOnlyPublicVerification({ gatewayRequests }: Awaited<ReturnType<typeof prepareStepUp>>) {
+    expect(gatewayRequests.length).toBeGreaterThan(0);
+    for (const request of gatewayRequests) expect(request).toMatchObject({ path: '/home/v1/features', token: null });
 }
 
 describe('Account certificate step-up carrier', () => {
@@ -230,14 +238,14 @@ describe('Account certificate step-up carrier', () => {
     it('sends no proof or bearer when the gateway answers for another Home', async () => {
         const fixture = await prepareStepUp('srv_other_home');
         await expect(startFirstKey(fixture)).rejects.toMatchObject({ code: 'first-key-external-auth-unavailable' });
-        expect(fixture.gatewayRequests).toEqual([expect.objectContaining({ path: '/home/v1/features', token: null })]);
+        expectOnlyPublicVerification(fixture);
         expect(homes.requestsFor(evidencePath)).toEqual([]);
     });
 
     it('sends no proof or bearer when the gateway redirects public Home verification', async () => {
         const fixture = await prepareStepUp(serverIdentityId, true);
         await expect(startFirstKey(fixture)).rejects.toThrow();
-        expect(fixture.gatewayRequests).toEqual([expect.objectContaining({ path: '/home/v1/features', token: null })]);
+        expectOnlyPublicVerification(fixture);
         expect(homes.requestsFor(evidencePath)).toEqual([]);
     });
 });
