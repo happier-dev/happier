@@ -1072,7 +1072,29 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     );
 });
 
-export const SessionActionRail = React.memo(() => {
+/** The Session's work reaches the rail as its few counted facts: work that changes none of them doesn't draw the rail. */
+export const SessionActionRail = React.memo(function SessionActionRail() {
+    const workSources = useSessionWorkSources();
+    const workProjection = workSources?.projection;
+    const workStatus = workProjection ? readWorkSummaryPresentation(workProjection.summary) : null;
+    const workAttention = workStatus?.bucket === 'needs_you' || workStatus?.bucket === 'offline' ? workStatus : null;
+    return <SessionActionRailView
+        runningWorkCount={workSources?.runningWorkCount ?? 0}
+        workAttentionBucket={workAttention?.bucket ?? null}
+        workAttentionCount={workAttention?.count ?? 0}
+        // Scripts counts this Session's own finite runs that are still working (the same Work operations).
+        runningScripts={workProjection ? workProjection.projectCommands.filter((item) => item.status.bucket === 'working').length : null}
+    />;
+});
+
+const SessionActionRailView = React.memo(function SessionActionRailView(props: Readonly<{
+    runningWorkCount: number;
+    workAttentionBucket: 'needs_you' | 'offline' | null;
+    workAttentionCount: number;
+    /** Null until the Session's work is known. */
+    runningScripts: number | null;
+}>) {
+    const { runningWorkCount, workAttentionBucket, workAttentionCount } = props;
     const model = useSessionRightSidebar();
     const sessionTarget = usePluginSessionSurfaceTarget({ sessionId: model.sessionId,
         serverId: model.pluginRuntime.serverId, authority: model.pluginRuntime.accountLifetime });
@@ -1088,23 +1110,17 @@ export const SessionActionRail = React.memo(() => {
     usePublishRightSidebarActions(sideActions);
     const executeNavigation = model.executeNavigation;
     const { terminal, computer } = model;
-    const workSources = useSessionWorkSources();
-    const workProjection = workSources?.projection;
-    const runningWorkCount = workSources?.runningWorkCount ?? 0;
-    const workStatus = workProjection ? readWorkSummaryPresentation(workProjection.summary) : null;
-    const workAttention = workStatus?.bucket === 'needs_you' || workStatus?.bucket === 'offline' ? workStatus : null;
-    const workBadgeCount = runningWorkCount || workAttention?.count;
+    const workBadgeCount = runningWorkCount || (workAttentionBucket ? workAttentionCount : undefined);
     const workLabel = runningWorkCount > 0
         ? t('sessionWork.strip.a11y', { summary: t('sessionWork.strip.stillWorking', { count: runningWorkCount }) })
-        : workAttention ? t('sessionWork.strip.a11y', { summary:
-            workAttention.bucket === 'needs_you' ? t('sessionWork.strip.needsYou', { count: workAttention.count })
-                : `${workAttention.count} · ${t('status.offline')}`,
+        : workAttentionBucket ? t('sessionWork.strip.a11y', { summary:
+            workAttentionBucket === 'needs_you' ? t('sessionWork.strip.needsYou', { count: workAttentionCount })
+                : `${workAttentionCount} · ${t('status.offline')}`,
         }) : t('sessionWork.title');
-    // Scripts counts this Session's own finite runs that are still working (the same Work operations).
-    const runningScripts = workProjection?.projectCommands.filter((item) => item.status.bucket === 'working').length ?? 0;
+    const runningScripts = props.runningScripts ?? 0;
     const contentFacts = useRightSidebarContentFacts({
         scopeId: model.scopeId, runningServices: model.hasRunningServices,
-        boardItems: model.boardHasItems, runningScripts: workProjection ? runningScripts > 0 : null,
+        boardItems: model.boardHasItems, runningScripts: props.runningScripts === null ? null : runningScripts > 0,
     });
     // The rail reads only the one summary bit; the dot itself subscribes in its own leaf.
     const collaborationMentioned = useSessionConversationMentioned(model.collaborationAddress);

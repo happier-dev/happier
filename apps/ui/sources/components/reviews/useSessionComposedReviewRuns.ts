@@ -5,7 +5,7 @@ import { useStableValueBySignature } from '@/components/sessions/transcript/item
 import type { SessionComposedReviewRun } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-import { useReviewList } from './useReviewList';
+import { useReviewListItems } from './useReviewList';
 
 const NO_RUNS: readonly SessionComposedReviewRun[] = Object.freeze([]);
 
@@ -27,8 +27,8 @@ export function useSessionComposedReviewRuns(params: Readonly<{
     const scope = binding?.scope ?? null;
     const request = React.useMemo(() => ({ sourceSessionId: params.sessionId, sourceKind: 'direct' as const,
         limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 }), [params.sessionId]);
-    const list = useReviewList(request, { scope, enabled: params.enabled && scope !== null });
-    const runs = React.useMemo(() => selectComposedReviewRuns(list.items, params.sessionId), [list.items, params.sessionId]);
+    const items = useReviewListItems(request, { scope, enabled: params.enabled && scope !== null });
+    const runs = React.useMemo(() => selectComposedReviewRuns(items, params.sessionId), [items, params.sessionId]);
     // Equal lists keep one identity, so an equal push does not re-derive the transcript membership.
     return useStableValueBySignature(runs, runs.map(run => `${run.runId}@${run.sourceSessionSeq}`).join('\n'));
 }
