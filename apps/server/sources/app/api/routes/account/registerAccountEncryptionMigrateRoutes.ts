@@ -198,6 +198,13 @@ function logMigrationFailure(request: Readonly<{ method: string; routeOptions?: 
         errorName: error instanceof Error ? error.name : typeof error, frames }, "Account encryption change failed");
 }
 
+/** A refusal the client gets no reason for leaves its check here: fixed names only, never content, keys or ids. */
+function refuseWithoutReason(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, check: string) {
+    log({ module: "account-encryption", level: "error", route: `${request.method} ${request.routeOptions?.url ?? ""}`, check },
+        "Account encryption change refused");
+    return { error: "invalid-params" as const };
+}
+
 function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     keyProof: AccountEncryptionMigrateKeyProof;
     signingInput: Uint8Array | null;
@@ -280,8 +287,9 @@ class AccountEncryptionMigrationAutomationRejectedError extends Error {
             | "migration_too_large"
             | "workflow_admission_approval_pending"
             | "invalid_content",
+        check?: string,
     ) {
-        super(`Automation migration rejected: ${status}`);
+        super(`Automation migration rejected: ${check ?? status}`);
         this.name = "AccountEncryptionMigrationAutomationRejectedError";
     }
 }
@@ -1083,11 +1091,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
         if (toMode === "plain") {
             if (settingsContent && settingsContent.t !== "plain") {
-                return reply.code(400).send({ error: "invalid-params" });
+                return reply.code(400).send(refuseWithoutReason(request, "settings content mode"));
             }
         } else {
             if (settingsContent && settingsContent.t !== "encrypted") {
-                return reply.code(400).send({ error: "invalid-params" });
+                return reply.code(400).send(refuseWithoutReason(request, "settings content mode"));
             }
             if (!keyProof) {
                 return reply
@@ -1551,7 +1559,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     && !isFirstKeyEnrollment
                     && !(currentMode === "plain" && toMode === "e2ee")
                 ) {
-                    return { type: "invalid-params" as const };
+                    return { type: "invalid-params" as const, check: "external sign-in proof not expected" };
                 }
                 if (
                     isFirstKeyEnrollment
@@ -1582,7 +1590,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         sourceMode: currentMode,
                     });
                     if (!verifiedKeyProof) {
-                        return { type: "invalid-params" as const };
+                        return { type: "invalid-params" as const, check: "key proof" };
                     }
                     if (
                         account.publicKey
@@ -1624,14 +1632,14 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         where: { id: userId }, select: { pqSigningPublicKey: true },
                     });
                     if (pqSigningPublicKey !== null) {
-                        if (!keyProof || !("proofSuite" in keyProof)) return { type: "invalid-params" as const };
+                        if (!keyProof || !("proofSuite" in keyProof)) return { type: "invalid-params" as const, check: "key proof without the Account's newer key" };
                         migrationProof = await readMigrationAccountContinuationProof({
                             tx, accountId: userId, requestDigest: protocolRequestDigest,
                             keyProof, pqSigningPublicKey, env: requestHomeEnv,
                         });
-                        if (!migrationProof) return { type: "invalid-params" as const };
+                        if (!migrationProof) return { type: "invalid-params" as const, check: "key proof of the Account's newer key" };
                     } else if (keyProof && "proofSuite" in keyProof) {
-                        return { type: "invalid-params" as const };
+                        return { type: "invalid-params" as const, check: "key proof for a newer key the Account lacks" };
                     }
                 }
 
@@ -1647,7 +1655,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 });
                 const requestedPasswordCredential = migrationRequest.passwordCredential;
                 if (Boolean(currentPasswordCredential) !== Boolean(requestedPasswordCredential)) {
-                    return { type: "invalid-params" as const };
+                    return { type: "invalid-params" as const, check: "password present on one side only" };
                 }
                 if (currentPasswordCredential && requestedPasswordCredential) {
                     if (currentPasswordCredential.revision !== requestedPasswordCredential.expectedRevision
@@ -1657,7 +1665,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     }
                     if (currentMode === "e2ee") {
                         if (!requestedPasswordCredential.proof) {
-                            return { type: "invalid-params" as const };
+                            return { type: "invalid-params" as const, check: "password proof missing" };
                         }
                         const { passwordCredential: _passwordCredential, ...requestWithoutPasswordCredential } = migrationRequest;
                         const transitionRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
@@ -1684,7 +1692,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             proof: requestedPasswordCredential.proof,
                             env: requestHomeEnv,
                         });
-                        if (!accepted) return { type: "invalid-params" as const };
+                        if (!accepted) return { type: "invalid-params" as const, check: "password proof" };
                     }
                 }
 
@@ -1702,7 +1710,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     && !isFirstKeyEnrollment
                     && !requiresCurrentPasswordProof
                 ) {
-                    return { type: "invalid-params" as const };
+                    return { type: "invalid-params" as const, check: "external sign-in proof not expected" };
                 }
                 if (isFirstKeyEnrollment || requiresCurrentPasswordProof) {
                     if (
@@ -2081,6 +2089,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (automationMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationAutomationRejectedError(
                         automationMigration.status,
+                        "check" in automationMigration ? automationMigration.check : undefined,
                     );
                 }
 
@@ -2249,11 +2258,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {
-                return reply.code(400).send(
-                    result.reason
-                        ? { error: "invalid-params", reason: result.reason }
-                        : { error: "invalid-params" },
-                );
+                return "check" in result
+                    ? reply.code(400).send(refuseWithoutReason(request, result.check))
+                    : reply.code(400).send({ error: "invalid-params", reason: result.reason });
             }
             if (result.type === "version-mismatch") {
                 return reply.code(409).send({ error: "version-mismatch", currentVersion: result.currentVersion });
@@ -2302,7 +2309,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         } catch (error) {
             if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
             if (error instanceof MigrationAccountProofRejected) {
-                return reply.code(400).send({ error: "invalid-params", ...(error.reason ? { reason: error.reason } : {}) });
+                return error.reason ? reply.code(400).send({ error: "invalid-params", reason: error.reason })
+                    : reply.code(400).send(refuseWithoutReason(request, error.message));
             }
             if (error instanceof AccountRecipientKeyUnavailableError) {
                 return reply.code(400).send({ error: "invalid-params", reason: error.code });
@@ -2346,9 +2354,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                                 .def.entries.migration_inventory_changed,
                     });
                 }
-                return reply.code(400).send({
-                    error: "invalid-params",
-                });
+                return reply.code(400).send(refuseWithoutReason(request, error.message));
             }
             if (
                 error
@@ -2389,15 +2395,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (error.status === "home_computers_present") {
                     return reply.code(400).send({ error: "invalid-params", reason: error.status });
                 }
-                if (error.status === "invalid_content") {
-                    return reply.code(400).send({
-                        error: "invalid-params",
-                    });
-                }
-                if (error.status === "unsupported_machine_kind") {
-                    return reply.code(400).send({
-                        error: "invalid-params",
-                    });
+                if (error.status === "invalid_content" || error.status === "unsupported_machine_kind") {
+                    return reply.code(400).send(refuseWithoutReason(request, error.message));
                 }
 
                 if (error.domain === "connected_services") {
@@ -2512,9 +2511,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     return reply.code(400).send({ error: "invalid-params", reason: error.status });
                 }
                 if (error.status === "invalid_content") {
-                    return reply.code(400).send({
-                        error: "invalid-params",
-                    });
+                    return reply.code(400).send(refuseWithoutReason(request, error.message));
                 }
                 if (error.status === "migration_too_large") {
                     return reply.code(400).send({
@@ -2526,7 +2523,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 });
             }
             if (error instanceof WorkflowRunAccessError) {
-                return reply.code(400).send({ error: "invalid-params" });
+                return reply.code(400).send(refuseWithoutReason(request, `Workflow Run access: ${error.code}`));
             }
             if (
                 error

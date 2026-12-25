@@ -123,7 +123,7 @@ async function readSessionOwnerMetadataAccountModeTx(params: {
     return account.encryptionMode;
 }
 
-export async function validateExistingSessionAutomationTargetTx(params: {
+type ExistingSessionAutomationTarget = Readonly<{
     tx: Tx;
     accountId: string;
     targetType: AutomationTargetType | null;
@@ -136,9 +136,21 @@ export async function validateExistingSessionAutomationTargetTx(params: {
     strictExistingSessionId?: string;
     accountMode?: "e2ee" | "plain";
     legacyExistingSessionId?: string;
-}): Promise<void> {
+}>;
+
+/**
+ * The part of a target an Account encryption change decides: the Session's own encryption fits the template.
+ * Whether a Run can start there stays with the definition writers and the Run claim, so a Session or computer
+ * that is gone never keeps an Account from changing its encryption.
+ */
+export async function validateConvertedExistingSessionAutomationTargetTx(params: ExistingSessionAutomationTarget): Promise<void> {
+    await readExistingSessionAutomationTargetTx(params);
+}
+
+/** The Account's own target Session: null when it is gone, undefined when the template names none the Home may read. */
+async function readExistingSessionAutomationTargetTx(params: ExistingSessionAutomationTarget) {
     if (params.targetType !== "existing_session") {
-        return;
+        return undefined;
     }
 
     const template = params.strictExistingSessionId === undefined
@@ -163,7 +175,7 @@ export async function validateExistingSessionAutomationTargetTx(params: {
         }
         // Existing-session identity stays in the authenticated E2EE payload.
         // The server must neither disclose nor validate that private content.
-        return;
+        return undefined;
     }
     const session = await params.tx.session.findFirst({
         where: {
@@ -178,9 +190,7 @@ export async function validateExistingSessionAutomationTargetTx(params: {
             ownerMetadata: true,
         }),
     }).then(decodeSessionStoredContent);
-    if (!session) {
-        throw new AutomationValidationError("existing session target does not exist");
-    }
+    if (!session) return null;
     if (
         params.accountMode === "plain"
         && template.envelopeKind === AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND
@@ -190,12 +200,14 @@ export async function validateExistingSessionAutomationTargetTx(params: {
             "encrypted templates in a plain account require an e2ee existing session",
         );
     }
+    return session;
+}
+
+export async function validateExistingSessionAutomationTargetTx(params: ExistingSessionAutomationTarget): Promise<void> {
+    const session = await readExistingSessionAutomationTargetTx(params);
+    if (session === undefined) return;
+    if (!session) throw new AutomationValidationError("existing session target does not exist");
     if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
-        // `params.accountMode` describes the Automation template candidate.
-        // During an Account transition that may already be the target mode,
-        // while this Session row still contains source-mode owner bytes. The
-        // persisted Account remains the sole authority for those current
-        // Session bytes until the transition owner flips it.
         const accountMode = await readSessionOwnerMetadataAccountModeTx(params);
         const ownerEnvelope = parsePersistedSessionOwnerMetadataEnvelopeV1({
             metadataLayoutVersion: session.metadataLayoutVersion,

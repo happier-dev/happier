@@ -8,7 +8,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { projectVerifiedOtherResourceRecipientV1, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { decryptSecretValueForAccount, SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -34,7 +34,10 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationSourceSelectorIdV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
+    serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
@@ -64,6 +67,12 @@ import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources
 import { inTx } from '../../../../../server/sources/storage/inTx';
 import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
 import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
+import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../server/sources/testkit/workflowAcceptedSnapshot';
+import { encodeAutomationRunCause } from '../../../../../server/sources/app/automations/automationRunCauseCodec';
+import { claimAutomationRun } from '../../../../../server/sources/app/automations/automationClaimService';
+import { runAutomationNow } from '../../../../../server/sources/app/automations/automationCrudService';
+import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
+import { encryptLegacy } from '../../../../../cli/src/api/encryption';
 import { db } from '../../../../../server/sources/storage/db';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
@@ -1517,6 +1526,145 @@ it.each([
                 canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
             expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: scope.accountId });
         }, signIn);
+    } finally { prompt.mockRestore(); database.resetEnv(); }
+});
+
+async function createPlainSession({ credentials, request }: CurrentAccount, name: string) {
+    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: { token: credentials.token, encryption: null },
+        accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null, metadata: { name, path: `/workspace/${name}` },
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) });
+    const response = await request('/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag: name, encryptionMode: 'plain', dataEncryptionKey: null, ...fields }) });
+    const body = await response.json();
+    expect(response.status, JSON.stringify({ error: body.error, code: body.code })).toBe(200);
+    return { id: V2SessionByIdResponseSchema.parse(body).session.id, path: `/workspace/${name}` };
+}
+
+/** A 0.2 schedule that writes to a Session, stored in the Account's own mode, with the Runs it already had on this version. */
+async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'plain' | 'e2ee', ranAs: readonly ('trigger' | 'manual')[]) {
+    const { credentials, request, scope: { accountId } } = fixture;
+    if (!isLegacyAuthCredentials(credentials)) throw new Error('The released schedule requires the fixture Recovery Key');
+    const session = await (mode === 'e2ee' ? createLayoutOneSession : createPlainSession)(fixture, 'scheduled');
+    const secret = decodeBase64(credentials.secret, 'base64url');
+    const machineId = randomUUID();
+    const machine = { host: 'scheduled-computer', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' };
+    await db.machine.create({ data: { id: machineId, accountId, installationId: randomUUID(), metadataVersion: 1,
+        ...(mode === 'e2ee' ? { metadata: encodeBase64(encryptLegacy(machine, secret)) } : { metadata: encodePlainMachineStoredContent(machine),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) }) } });
+    await db.accessKey.create({ data: { accountId, machineId, sessionId: session.id, data: 'opaque-access' } });
+    const payload = { directory: session.path, prompt: 'Scheduled message', agent: 'claude', existingSessionId: session.id };
+    const template = JSON.stringify(mode === 'plain' ? { kind: 'happier_automation_template_plain_v1', existingSessionId: session.id, payload }
+        : { kind: 'happier_automation_template_encrypted_v1', existingSessionId: session.id,
+        payloadCiphertext: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material: { type: 'legacy', secret },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: nacl.randomBytes,
+            payload }) });
+    const automation = await db.automation.create({ data: { accountId, name: 'Scheduled message', targetType: 'existing_session',
+        templateVersion: 1, templateCiphertext: template, assignments: { create: { machineId } },
+        triggers: { create: { id: randomUUID(), kind: 'schedule', scheduleKind: 'cron', scheduleExpr: '* * * * *' } } }, include: { triggers: true } });
+    const triggerId = AutomationTriggerIdSchema.parse(automation.triggers[0]?.id);
+    const { signedXWingRecipient } = await fetchAccountEncryptionCurrentness(credentials, { request });
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            blocks: [{ kind: 'step', id: 'message', document: { text: 'Scheduled message', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: session.path, checkoutRootPath: session.path } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+    const at = Date.now() - 60_000;
+    const runs: string[] = [];
+    const causes = [
+        { kind: 'trigger' as const, triggerId, triggerRevision: 0, triggerKind: 'schedule' as const, occurredAt: at, evidence: { scheduledFor: at },
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: at } }) },
+        { kind: 'manual' as const, invokedAt: at },
+    ];
+    for (const cause of causes.filter(cause => ranAs.includes(cause.kind))) {
+        const runId = randomUUID();
+        const [rootId, stepId] = [randomUUID(), randomUUID()];
+        const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: { token: credentials.token,
+            encryption: { type: 'legacy' as const, secret } }, mode, suite: 'self', purpose: 'workflow-run' });
+        const sealing = key?.mode === 'e2ee' ? { mode: 'e2ee' as const, runDataKey: key.dataKey, randomBytes: nacl.randomBytes }
+            : { mode: 'plain' as const };
+        const accepted = sealWorkflowRunAcceptedEnvelopesV1({ ...sealing, accountId, runId, acceptedSnapshot });
+        const checkpoint = encodeStoredText(serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ ...sealing,
+            binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '2', frontier: { nextBlockOrdinal: 1, paused: false } } })));
+        const invocation = (id: string, sequence: number, parentRecordId: string | null) => ({ id, sequence: BigInt(sequence), parentRecordId,
+            memberOrdinal: 0n, attempt: 0n, contentRevision: 3n, lifecycle: 'completed',
+            contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...sealing,
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence: String(sequence), parentRecordId, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: parentRecordId ? 'message' : '$root', scope: [] },
+                    blockKind: parentRecordId ? 'step' : 'root', attempt: '0', logicalInvocationRecordId: id } })) });
+        await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, state: 'succeeded',
+            scheduledAt: new Date(at), dueAt: new Date(at), finishedAt: new Date(), workflowCustodyState: 'settled', revision: 6,
+            ...encodeAutomationRunCause(cause), claimedByMachineId: machineId,
+            executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1', targetType: 'existing_session',
+                templateVersion: 1, templateCiphertext: template,
+                origin: cause.kind === 'manual' ? { kind: 'manual', invokedAt: at } : { kind: 'scheduled', scheduledFor: at } }),
+            workflowAcceptedSnapshotEnvelope: accepted.acceptedEnvelope, workflowDisplaySummaryEnvelope: accepted.displayEnvelope,
+            workflowHasCleanup: accepted.hasCleanup,
+            workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes,
+            workflowInvocations: { create: [invocation(rootId, 0, null), invocation(stepId, 1, rootId)] } } });
+        if (key?.mode === 'e2ee' && signedXWingRecipient) await db.workflowRunDataKeyEnvelope.create({ data: { runId, recipientAccountId: accountId,
+            recipientContentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint,
+            encryptedDataKey: new Uint8Array(decodeBase64(key.dataEncryptionKey)) } });
+        runs.push(runId);
+    }
+    const readContent = async () => ({
+        template: (await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext,
+        snapshots: (await db.automationRun.findMany({ where: { id: { in: runs } } }))
+            .map(run => JSON.parse(run.workflowAcceptedSnapshotEnvelope ?? 'null')?.t),
+        runKeys: await db.workflowRunDataKeyEnvelope.count({ where: { runId: { in: runs } } }),
+    });
+    /** The next Run as the assigned computer gets it from the Home. */
+    const startNextRun = async () => {
+        const run = await runAutomationNow({ accountId, automationId: automation.id });
+        if (!run) throw new Error('The schedule did not start a Run');
+        const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow',
+            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const { state, errorCode } = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+        if (claimed.run) await db.automationRun.update({ where: { id: claimed.run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+        return { started: claimed.run?.id === run.id, state, errorCode };
+    };
+    return { sessionId: session.id, template, readContent, startNextRun };
+}
+
+it.each([
+    { from: 'e2ee', ranAs: [], session: 'kept', password: false },
+    { from: 'e2ee', ranAs: ['trigger'], session: 'kept', password: false },
+    { from: 'e2ee', ranAs: ['trigger', 'manual'], session: 'kept', password: true },
+    { from: 'e2ee', ranAs: ['trigger'], session: 'deleted', password: false },
+    { from: 'e2ee', ranAs: [], session: 'archived', password: false },
+    { from: 'plain', ranAs: [], session: 'kept', password: false },
+    { from: 'plain', ranAs: ['trigger'], session: 'kept', password: false },
+] as const)('switches encryption both ways with a 0.2 schedule for a Session: from $from, Runs $ranAs, Session $session, password $password', async ({ from, ranAs, session, password }) => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            if (password) await enrollPassword(fixture);
+            const schedule = await createReleasedSessionSchedule(fixture, from, ranAs);
+            if (session === 'deleted') {
+                expect((await fixture.request(`/v1/sessions/${schedule.sessionId}`, { method: 'DELETE' })).status).toBe(200);
+            }
+            if (session === 'archived') await db.session.update({ where: { id: schedule.sessionId }, data: { archivedAt: new Date() } });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                const directions = from === 'e2ee' ? ['plain', 'e2ee'] as const : ['e2ee', 'plain'] as const;
+                for (const [index, mode] of directions.entries()) {
+                    await toggle(mode === 'e2ee');
+                    expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) }))
+                        .toEqual(directions.slice(0, index + 1).map(() => 200));
+                    const content = await schedule.readContent();
+                    expect(content).toMatchObject({ snapshots: ranAs.map(() => mode === 'e2ee' ? 'encrypted' : 'plain'),
+                        runKeys: mode === 'e2ee' ? ranAs.length : 0 });
+                    // An encrypted Session keeps its message encrypted in every Account mode.
+                    if (from === 'e2ee') expect(content.template).toBe(schedule.template);
+                    if (session !== 'kept') continue;
+                    // On an unencrypted Account that message waits until the person saves the schedule again.
+                    expect(await schedule.startNextRun()).toEqual(from === 'e2ee' && mode === 'plain'
+                        ? { started: false, state: 'failed', errorCode: 'automation_rearm_required' }
+                        : { started: true, state: 'claimed', errorCode: null });
+                }
+            });
+        }, from === 'e2ee' ? 'recovery' : 'plain-created');
     } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 

@@ -267,7 +267,10 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         }
         return null;
     };
-    const convertLegacyTemplate = (id: string, templateCiphertext: string, resolveSession = params.resolveSession) =>
+    // A Session deleted since then opens nothing any more, so its schedule or Run keeps the encrypted message as it is.
+    const resolveSession: MigrationTemplateSessionResolver = async sessionId =>
+        await params.resolveSession?.(sessionId) ?? { sessionId, encryptionMode: 'e2ee' };
+    const convertLegacyTemplate = (id: string, templateCiphertext: string) =>
         convertAccountEncryptionMigrationTemplate({ id, templateCiphertext, toMode: params.toMode,
             decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
                 const opened = await history.openPredecessor({ kind: 'automation_template_payload',
@@ -290,11 +293,8 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         }
         const retained = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(raw);
         if (!retained.success) return await convert(serialized, 'automation_template_payload');
-        // A finished Run never opens its input again, so a Session deleted since then leaves it as it is.
-        const resolveSession: MigrationTemplateSessionResolver = async sessionId =>
-            await params.resolveSession?.(sessionId) ?? { sessionId, encryptionMode: 'e2ee' };
         return JSON.stringify({ ...retained.data,
-            templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext, resolveSession) });
+            templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext) });
     };
     try {
         const templates: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['templates'] = [];

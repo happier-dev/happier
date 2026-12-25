@@ -1347,7 +1347,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "plain",
                 directive: { action: "clear" },
             }),
-        )).resolves.toEqual({ status: "invalid_content" });
+        )).resolves.toMatchObject({ status: "invalid_content" });
         await expect(db.automation.findUnique({
             where: { id: automation.id },
             select: { id: true },
@@ -1549,7 +1549,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "invalid_content" });
+        )).resolves.toMatchObject({ status: "invalid_content" });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: seeded.eventRun.id },
             select: { revision: true, errorMessage: true },
@@ -1913,7 +1913,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive: invalidTarget,
             }),
-        )).resolves.toEqual({ status: "invalid_content" });
+        )).resolves.toMatchObject({ status: "invalid_content" });
         await expect(db.automation.findUniqueOrThrow({
             where: { id: automation.id },
             select: {
@@ -2207,7 +2207,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive: invalidDirective,
             }),
-        )).resolves.toEqual({ status: "invalid_content" });
+        )).resolves.toMatchObject({ status: "invalid_content" });
 
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: seeded.eventRun.id },

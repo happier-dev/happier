@@ -176,27 +176,6 @@ describe("validateExistingSessionAutomationTargetTx", () => {
         expect(machineAccess.accessKey.findMany).toHaveBeenCalled();
     });
 
-    it("validates layout-one Session owner bytes against persisted source mode during a target-mode transition", async () => {
-        const sessionFindFirst = vi.fn(async () => layoutOneSessionFixture({
-            ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }),
-        }));
-
-        await expect(validateExistingSessionAutomationTargetTx({
-            tx: {
-                session: { findFirst: sessionFindFirst },
-                // The Automation transition candidate is already e2ee, while
-                // the persisted Account and Session owner bytes are still the
-                // plain source state until the transition owner applies them.
-                account: { findUnique: vi.fn(async () => ({ encryptionMode: "plain" })) },
-                ...ownerMachineAccessBoundary(),
-            } as any,
-            accountId: "owner",
-            targetType: "existing_session",
-            accountMode: "e2ee",
-            strictExistingSessionId: "session-1",
-        })).resolves.toBeUndefined();
-    });
-
     it("fails typed when no available Account machine currently holds the layout-one target", async () => {
         const accessKeyFindMany = vi.fn(async () => []);
         const sessionFindFirst = vi.fn(async () => layoutOneSessionFixture({

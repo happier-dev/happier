@@ -455,7 +455,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
                     templates: [{ automationId: automation.id, expectedTemplateVersion: 1, templateCiphertext: template(toMode), triggerDefinitionEnvelopes: [] }],
                     runs: [{ runId, expectedRunRevision: 0, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
                         executionInputEnvelope, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null }] } }));
-            expect(await migrate(input(fromMode))).toEqual({ status: "invalid_content" });
+            expect(await migrate(input(fromMode))).toMatchObject({ status: "invalid_content" });
             expect(await migrate(input(toMode))).toEqual({ status: "applied" });
             expect((await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).executionInputEnvelope).toBe(input(toMode));
         });

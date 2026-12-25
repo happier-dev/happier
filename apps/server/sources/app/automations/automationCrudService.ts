@@ -121,7 +121,7 @@ import type { StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
+import { validateConvertedExistingSessionAutomationTargetTx, validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness, fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
@@ -1518,7 +1518,7 @@ export type AutomationAccountEncryptionMigrationResult =
     | Readonly<{ status: "not_empty" }>
     | Readonly<{ status: "migration_incomplete" }>
     | Readonly<{ status: "migration_too_large" }>
-    | Readonly<{ status: "invalid_content" }>
+    | Readonly<{ status: "invalid_content"; /** The refusing check, for the log. */ check: string }>
     | Readonly<{ status: "workflow_admission_approval_pending" }>;
 
 export class AutomationAccountEncryptionMigrationApprovalPendingError extends Error {
@@ -1874,7 +1874,7 @@ function assertAutomationRunTransitionTargetForMode(
     assertAutomationRunStoredContentForAccountMode({ row, mode, content, writes });
 }
 
-function isAutomationTransitionInvalidContentError(error: unknown): boolean {
+function isAutomationTransitionInvalidContentError(error: unknown): error is AutomationValidationError | WorkflowStoredContentError {
     return error instanceof AutomationValidationError
         || error instanceof WorkflowStoredContentError;
 }
@@ -2472,7 +2472,7 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
                 sourceMode: params.fromMode,
                 target,
             });
-            await validateExistingSessionAutomationTargetTx({
+            await validateConvertedExistingSessionAutomationTargetTx({
                 tx: params.tx,
                 accountId: params.accountId,
                 targetType: row.targetType,
@@ -3497,7 +3497,8 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                     "Workflow definition envelope does not match the Account mode",
                 );
             }
-            if (retained.templateCiphertext !== null) {
+            if (retained.templateCiphertext !== null
+                && !isCarriedOverTemplateCiphertext(params.row.executionInputEnvelope, retained.templateCiphertext)) {
                 params.writes?.push({ kind: "automation_template_payload", ciphertext: retained.templateCiphertext });
             }
         }
@@ -3564,7 +3565,8 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                     ? "scheduled"
                     : undefined,
         });
-        if (executionInput?.templateCiphertext) {
+        if (executionInput?.templateCiphertext
+            && !isCarriedOverTemplateCiphertext(params.row.executionInputEnvelope, executionInput.templateCiphertext)) {
             params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.templateCiphertext });
         }
         if (executionInput?.evidenceCiphertext) {
@@ -3661,7 +3663,7 @@ type AutomationMigrationTemplateClassification =
     }>
     | Readonly<{
         kind: "legacy";
-        encryptedCiphertext: string | null;
+        replacedCiphertext: string | null;
         legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
     }>;
 
@@ -3672,7 +3674,7 @@ function collectAutomationMigrationDefinitionWrites(
 ): void {
     const envelope = template.kind === "strict" ? template.recipe.template
         : template.kind === "workflow" ? template.recipe.workflow : null;
-    const ciphertext = template.kind === "legacy" ? template.encryptedCiphertext
+    const ciphertext = template.kind === "legacy" ? template.replacedCiphertext
         : envelope?.t === "encrypted" ? envelope.c : null;
     if (ciphertext !== null) writes.push({ kind: "automation_template_payload", ciphertext });
     for (const trigger of triggerDefinitions) {
@@ -3791,7 +3793,13 @@ function classifyAutomationMigrationTemplate(params: Readonly<{
         legacyTemplateEnvelopeAdmission,
     );
     return { kind: "legacy", legacyTemplateEnvelopeAdmission,
-        encryptedCiphertext: "payloadCiphertext" in envelope ? envelope.payloadCiphertext : null };
+        replacedCiphertext: "payloadCiphertext" in envelope
+            && !isCarriedOverTemplateCiphertext(params.row.templateCiphertext, envelope.payloadCiphertext) ? envelope.payloadCiphertext : null };
+}
+
+/** A 0.2 schedule for an encrypted Session keeps its message through both changes; bytes already stored are no new write. */
+function isCarriedOverTemplateCiphertext(stored: string | null, ciphertext: string): boolean {
+    return stored?.includes(ciphertext) === true;
 }
 
 function assertAutomationMigrationSourcePreserved(params: Readonly<{
@@ -3970,7 +3978,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<AutomationAccountEncryptionMigrationResult> {
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
-    if (accountFence.status !== "ready") return { status: "invalid_content" };
+    if (accountFence.status !== "ready") return { status: "invalid_content", check: "Account is not ready" };
     if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
         return { status: "workflow_admission_approval_pending" };
     }
@@ -4084,7 +4092,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             && row.workflowAcceptedSnapshotEnvelope !== null;
         if (hasCurrentWorkflow && !workflow) return { status: "migration_incomplete" };
         if (!workflow) continue;
-        if (!hasCurrentWorkflow) return { status: "invalid_content" };
+        if (!hasCurrentWorkflow) return { status: "invalid_content", check: "Run holds no Workflow content" };
         if (workflow.sourceAcceptedSnapshotEnvelope !== row.workflowAcceptedSnapshotEnvelope
             || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope) {
             throw new AutomationAccountEncryptionMigrationConflictError();
@@ -4104,7 +4112,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
         const census = workflowKeyCensusByRunId.get(row.id)!;
         if (census.encryptionMode === "e2ee" && census.dataEncryptionKey === null) {
-            return { status: "invalid_content" };
+            return { status: "invalid_content", check: "Workflow Run key is missing" };
         }
         if (census.dataEncryptionKey !== workflow.expectedDataEncryptionKey) {
             throw new AutomationAccountEncryptionMigrationConflictError();
@@ -4130,7 +4138,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 sourceMode: accountFence.account.currentness.encryptionMode,
                 target: template,
             });
-            await validateExistingSessionAutomationTargetTx({
+            await validateConvertedExistingSessionAutomationTargetTx({
                 tx: params.tx,
                 accountId: params.accountId,
                 targetType: row.targetType,
@@ -4188,13 +4196,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
     } catch (error) {
         if (isAutomationTransitionInvalidContentError(error)) {
-            return { status: "invalid_content" };
+            // What follows a colon may quote the stored content, so only the fixed part is kept.
+            return { status: "invalid_content", check: error.message.split(":", 1)[0]! };
         }
         throw error;
     }
 
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, accountFence)) {
-        return { status: "invalid_content" };
+        return { status: "invalid_content", check: "target write format" };
     }
     for (const row of rows) {
         const item = templatesById.get(row.id)!;
@@ -4446,7 +4455,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                 expectedTemplateVersion: item.expectedTemplateVersion,
                 toMode: params.toMode,
             });
-            await validateExistingSessionAutomationTargetTx({
+            await validateConvertedExistingSessionAutomationTargetTx({
                 tx: params.tx,
                 accountId: params.accountId,
                 targetType: row.targetType,
