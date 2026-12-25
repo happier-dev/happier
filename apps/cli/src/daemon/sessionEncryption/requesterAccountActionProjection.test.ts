@@ -1304,24 +1304,21 @@ describe('admitted requester Action projection', () => {
 
   it.each(['own', 'foreign'] as const)('uses installed custody when opening an E2EE archive on an %s receiver', async placement => {
     const [{ callExactMachineRpc }, { socketRpcCodec }, { SOCKET_RPC_EVENTS }, { sealEncryptedDataKeyEnvelopeV1 },
-      { createMachineContentCodec }, { createDeploymentChildRequesterHarness }, { admitDeploymentArchiveChildForHost }] = await Promise.all([
+      { openWorkspaceSyncTargetContent }, { createDeploymentChildRequesterHarness }, { admitDeploymentArchiveChildForHost }] = await Promise.all([
       import('@/session/transport/rpc/machineRpc'), import('@happier-dev/sync-client'),
       import('@happier-dev/protocol/socketRpc'), import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
-      import('@/api/machine/machineStoredContent'), import('@/testkit/backends/deploymentChildRequesterHarness'),
+      import('@/api/rpc/workspaceSyncTargetContent'), import('@/testkit/backends/deploymentChildRequesterHarness'),
       import('@/api/deploymentChildExecutionAuthorization'),
     ]);
-    const fixture = await createDeploymentChildRequesterHarness(placement === 'own' ? { requesterOwnsReceiver: true } : {});
+    const fixture = await createDeploymentChildRequesterHarness(placement === 'own' ? { requesterOwnsReceiver: true } : { switchedRoot: true });
     const { receiver, installed, secret, bob, receivingCredentials, machineKey, job, root, envelope } = fixture;
     const archiveOrigin = { environmentId: 'environment', deploymentId: 'deployment',
       holderMachineId: 'holder', holderInstallationId: 'holder-installation' };
-    const holderKey = new Uint8Array(32).fill(75);
-    const holderCodec = createMachineContentCodec({ encryptionKey: holderKey, encryptionVariant: 'dataKey' });
-    if (holderCodec.mode !== 'e2ee') throw new Error('Expected private holder codec');
-    const content = { mode: 'e2ee' as const, cipher: {
-      encryptRaw: async (value: unknown) => holderCodec.encodeRpc(value),
-      decryptRaw: async (value: string) => holderCodec.decodeRpc(value),
-    } };
-    const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: holderKey,
+    const holder = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
+    const holderInstallation = { version: 1 as const, createdAt: 1, installationId: 'holder-installation',
+      publicKey: Buffer.from(holder.publicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
+    // The Home hands over the requester's key copy, which this computer doesn't use.
+    const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(77),
       recipientPublicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, randomBytes: nacl.randomBytes })).toString('base64');
     let machineMode: 'e2ee' | undefined = 'e2ee';
     let machineReads = 0;
@@ -1330,8 +1327,13 @@ describe('admitted requester Action projection', () => {
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: fixture.settingsContent, version: 1 } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: fixture.currentness };
       if (url.endsWith('/v1/machines/holder')) {
-        machineReads++;
         const headers = options?.headers;
+        // The receiver's owner asks for the holder's key themself; the holder is hidden from them.
+        if (headers?.Authorization === `Bearer ${receivingCredentials.token}`) {
+          throw new axios.AxiosError('Machine not found', 'ERR_BAD_REQUEST', undefined, undefined, { status: 404,
+            data: { error: 'Machine not found' }, statusText: 'Not Found', headers: {}, config: { headers: new axios.AxiosHeaders() } });
+        }
+        machineReads++;
         expect(headers?.Authorization).toBeUndefined();
         expect(headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(root.token);
         const proof = decodeDeploymentChildExecutionV1(String(headers?.[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER] ?? ''),
@@ -1343,6 +1345,7 @@ describe('admitted requester Action projection', () => {
           method: 'GET', path: '/v1/machines/holder', deploymentChildExecution: proof ?? undefined,
           signature: String(headers?.['x-happier-action-machine-signature'] ?? ''), publicKey: receiver.publicKey })).toBe(true);
         return { status: 200, data: { machine: { id: 'holder', kind: 'persistent', installationId: 'holder-installation',
+          installationPublicKey: Buffer.from(holder.publicKey).toString('base64'),
           storageMode: machineMode, dataEncryptionKey: publishedKey } } };
       }
       throw new Error(`Unexpected private archive read: ${new URL(url).pathname}`);
@@ -1365,6 +1368,10 @@ describe('admitted requester Action projection', () => {
           // The unchanged controller signature retains its receiver-only sealed
           // box in the parent proof; the holder receives no new requester box.
           expect(payload.externalActionExecution?.authorization.requesterAccountContext).toBeUndefined();
+          const routing = payload.externalActionExecution?.deploymentChildExecution;
+          const content = routing && typeof payload.params === 'string' && openWorkspaceSyncTargetContent({ ciphertext: payload.params,
+            installation: holderInstallation, machineId: 'holder', method: payload.method, routing });
+          if (!content) throw new Error('Expected a request sealed to the holder');
           const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
           expect(decoded.params).toEqual(request);
           archiveCalls++;
@@ -1375,14 +1382,7 @@ describe('admitted requester Action projection', () => {
     const context = { externalActionExecutionAuthorization: prepared.authorization,
       externalActionTarget: root.binding.target, originalActionEnvelope: ExternalActionRequestEnvelopeSchema.parse(envelope) };
     try {
-      const admitReceiver = () => admitDeploymentArchiveChildForHost({ context, machineId: job.machineId, installationId: installed.installationId });
-      if (placement === 'foreign') {
-        await expect(admitReceiver()).rejects.toMatchObject({ code: 'action_forbidden' });
-        expect(machineReads).toBe(0);
-        expect(archiveCalls).toBe(0);
-        return;
-      }
-      const admittedReceiver = await admitReceiver();
+      const admittedReceiver = await admitDeploymentArchiveChildForHost({ context, machineId: job.machineId, installationId: installed.installationId });
       const call = (signal?: AbortSignal) => callExactMachineRpc({ credentials: receivingCredentials, machineId: 'holder',
         serverUrl: 'https://requester-home.test', method: RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, request,
         externalAction: { context: { ...context, ...(signal ? { signal } : {}) },

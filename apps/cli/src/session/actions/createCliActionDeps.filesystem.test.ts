@@ -21,7 +21,7 @@ import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpB
 import { createCliActionDeps } from './createCliActionDeps';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
-import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FILESYSTEM_MUTATION_ACTION_IDS, FilesystemCopyOutputSchema, FilesystemDownloadOutputSchema, FilesystemReadFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FILESYSTEM_MUTATION_ACTION_IDS, FilesystemCopyOutputSchema, FilesystemDownloadInputSchema, FilesystemDownloadOutputSchema, FilesystemReadFileOutputSchema, type FilesystemDownloadInput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -745,7 +745,8 @@ describe('exact-machine filesystem Actions', () => {
       const trustRoot = { keyId: 'archive-home', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
       const nativeFetch = globalThis.fetch;
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args: Parameters<typeof fetch>) => {
-        if (new URL(String(args[0])).pathname.startsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
+        const url = new URL(String(args[0]));
+        if (url.origin === new URL(fixture.serverHttpBaseUrl).origin && url.pathname.startsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
           serverIdentity: { serverIdentityId: fixture.homeIdentityId }, machines: { peerMediation: { grantSigningKeys: [trustRoot] } } },
           homeConnectionDescriptor: descriptor });
         return nativeFetch(...args);
@@ -797,6 +798,7 @@ describe('exact-machine filesystem Actions', () => {
       const originalBytes = await readFile(archive.holder.path);
       const accepted: unknown[] = [];
       const terminal: unknown[] = [];
+      const downloads: { input: FilesystemDownloadInput; context: RpcActionExecutorContext }[] = [];
       const effects = new Map<string, ReturnType<ApiMachineClient['createFilesystemActionExecutor']>>();
       const operations = new Map<string, ReturnType<typeof createHostActionOperationRuntime>>();
       for (const machineId of [archive.holder.machineId, job.machineId]) {
@@ -804,7 +806,7 @@ describe('exact-machine filesystem Actions', () => {
         lifecycles.set(machineId, lifecycle);
         const client = new ApiMachineClient(fixture.ann.token, { id: machineId, encryptionKey: new Uint8Array(32),
           encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-        undefined, { directPeerServerLifecycle: lifecycle });
+        undefined, { directPeerServerLifecycle: lifecycle, resolveCurrentServerIdentityId: () => fixture.homeIdentityId });
         clients.push(client);
         const effect = client.createFilesystemActionExecutor(fixture.profileId);
         const owner = createCliActionExecutor({ token: fixture.ann.token, sessionId: '', mode: 'plain', ctx: null,
@@ -855,8 +857,10 @@ describe('exact-machine filesystem Actions', () => {
           if (actionId !== 'daemon.filesystem.download' && actionId !== 'daemon.filesystem.copy') throw new Error('Unexpected finite archive phase');
           const result = await runtime.observeExecution({ actionId, input, rpcContext,
             execute: async operation => {
-              const value = await effect({ actionId, input, context: { ...context, ...rpcContext, ...operation,
-                serverId: fixture.profileId, runtimeAccountId: 'ann', externalActionTarget: { kind: 'machine', machineId } } });
+              const effectContext = { ...context, ...rpcContext, ...operation,
+                serverId: fixture.profileId, runtimeAccountId: 'ann', externalActionTarget: { kind: 'machine' as const, machineId } };
+              if (actionId === 'daemon.filesystem.download') downloads.push({ input: FilesystemDownloadInputSchema.parse(input), context: effectContext });
+              const value = await effect({ actionId, input, context: effectContext });
               const execution = ActionExecuteResultSchema.safeParse(value);
               if (execution.success) return execution.data;
               return projectPreparedFilesystemActionResult(actionId === 'daemon.filesystem.download'
@@ -972,7 +976,35 @@ describe('exact-machine filesystem Actions', () => {
       signedOrigin = origin;
       sourcePath = engineArchive;
       expect(await copy()).toMatchObject({ success: false, errorCode: 'filesystem_transfer_custody_required' });
+      // The archive's hash is known only from the sealed receipt. The right step with another hash gets nothing.
+      sourcePath = join(archive.holder.rootPath, `${'0'.repeat(64)}.tar`);
+      expect(await copy()).toMatchObject({ success: false });
       sourcePath = archive.holder.path;
+      // The Home alone names the caller. A step it makes up in the name of the computer's present owner opens no other file.
+      const [ownDownload] = downloads;
+      const step = ownDownload?.context.workspaceSyncSourceExecution;
+      const proof = step?.externalActionExecution.deploymentChildExecution;
+      if (!ownDownload?.context.machineAdmission || !step || !proof) throw new Error('Missing archive download');
+      const authorization = { ...fixture.root, binding: { ...fixture.root.binding, accountId: 'ann', custodianAccountId: 'ann',
+        machineId: origin.holderMachineId, installationId: origin.holderInstallationId } };
+      const ownerContext = { ...ownDownload.context, authority: 'present_user' as const, callerAuthority: 'present_user' as const,
+        callerInputAuthorization: authorization, externalActionExecutionAuthorization: authorization,
+        machineAdmission: { ...ownDownload.context.machineAdmission, custodianAccountId: 'ann', role: 'manage' as const },
+        workspaceSyncSourceExecution: { ...step, externalActionExecution: { ...step.externalActionExecution, authorization,
+          deploymentChildExecution: { ...proof, externalActionExecution: { ...proof.externalActionExecution, authorization } } } } };
+      const opensForOwner = async (path: string) => {
+        const abort = new AbortController();
+        let opened = false;
+        await effects.get(origin.holderMachineId)!({ actionId: 'daemon.filesystem.download', input: { ...ownDownload.input, path },
+          context: { ...ownerContext, signal: abort.signal, actionRequestId: `owner-download-${++sequence}`, operationAcceptance: {
+            operationId: `owner-operation-${sequence}`, accept: () => { opened = true; abort.abort(); } } } }).catch(() => undefined);
+        return opened;
+      };
+      const otherFile = join(archive.holder.rootPath, 'private.txt');
+      await writeFile(otherFile, 'private');
+      expect(await opensForOwner(archive.holder.path)).toBe(true);
+      expect(await opensForOwner(otherFile)).toBe(false);
+      await rm(otherFile);
       await writeFile(archive.holder.path, 'substituted archive bytes');
       expect(await copy()).toMatchObject({ success: false, errorCode: 'native_failed' });
       await writeFile(archive.holder.path, originalBytes);

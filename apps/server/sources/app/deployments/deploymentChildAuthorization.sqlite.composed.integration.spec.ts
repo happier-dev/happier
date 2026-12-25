@@ -54,6 +54,9 @@ import { createPrepareEnvironmentContentForHost } from '../../../../cli/src/depl
 import { resolvePrivateServiceExportAdmissionForHost } from '../../../../cli/src/deployments/targets/ownServer/privateServiceReference';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../cli/src/api/machine/machineRpcAuthorization';
 import { createRpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { admitDeploymentArchiveChildForHost } from '../../../../cli/src/api/deploymentChildExecutionAuthorization';
+import { callExactMachineRpc } from '../../../../cli/src/session/transport/rpc/machineRpc';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { createMachineServicesRuntime } from '../../../../cli/src/daemon/local/services/launch/machineServices';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '../../../../cli/src/rpc/handlers/daemonLocalServices';
 import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -14970,6 +14973,125 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await call(other.id, f.member.keys.secretKey)).toMatchObject({ ok: false });
         expect(await call(f.account.id, f.controller.keys.secretKey)).toMatchObject({ ok: false });
         expect(forwarded).toHaveLength(1);
+    });
+
+    // The receiving computer sends the image copy with its own person's sign-in. The Home hands out the key it really has.
+    it.each([
+        ["both computers are one other person's", 'member', 'member'],
+        ["the requester's own computer holds the image", 'requester', 'member'],
+        ["a third person's computer holds the image", 'third', 'member'],
+    ] as const)('copies an encrypted built image when %s', async (_name, holderOwner) => {
+        const f = await fixture('team', 'account', { contentMode: 'e2ee', separateMemberCustodian: true, separateControllerCustodian: true,
+            ...(holderOwner === 'requester' ? {} : { separateBuilderCustodian: true }) });
+        const receiverOwnerId = (await db.machine.findUniqueOrThrow({ where: { id: f.member.id } })).accountId;
+        const holderKeys = holderOwner === 'requester' ? f.accountKeys : holderOwner === 'member' ? f.memberContentKeys : nacl.box.keyPair();
+        const third = holderOwner === 'third' ? await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(holderKeys.publicKey) } }) : null;
+        // A published computer names its own installation key inside its private content.
+        for (const [machine, ownerKeys, accountId] of [[f.member, f.memberContentKeys, receiverOwnerId],
+            [f.builder, holderKeys, third?.id ?? f.builder.accountId]] as const) {
+            const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machine.contentKey,
+                recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes });
+            await db.machine.update({ where: { id: machine.id }, data: { accountId, dataEncryptionKey,
+                metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Child', platform: 'linux',
+                    happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier',
+                    installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url') }, machine.contentKey))) } });
+            await db.machineKeyEnvelope.updateMany({ where: { machineId: machine.id },
+                data: { machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(dataEncryptionKey) } });
+        }
+        const signIn = async (accountId: string) => await auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const receiverCredentials = { token: await signIn(receiverOwnerId), encryption: { type: 'dataKey' as const,
+            publicKey: f.memberContentKeys.publicKey, machineKey: f.memberContentKeys.secretKey } };
+        const packet = f.rpc();
+        const archiveOrigin = { environmentId: f.environment.id, deploymentId: f.receipt.id,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId };
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app); artifactsRoutes(app); machinesRoutes(app);
+            registerAccountEncryptionRoutes(app); registerAccountProfileRoute(app); registerAccountSettingsRoutes(app);
+            changesRoutes(app); featuresRoutes(app);
+        }, async app => {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            const channel = await createRequesterCurrentnessSocketHarness();
+            let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+            let installed = f.member;
+            const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({ version: 1,
+                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.publicKey).toString('base64url'),
+                privateKey: Buffer.from(installed.keys.secretKey).toString('base64url') }));
+            try {
+                requester = await admitRequesterAccountActionContext({ authorization: f.authorization,
+                    credentials: { token: await signIn(f.account.id), encryption: null },
+                    deploymentChild: f.job, deploymentChildExecution: packet,
+                    serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, isCurrent: async () => true });
+                if (!requester) throw new Error('Expected the admitted requester without Account keys');
+                const received: unknown[] = [], wire: string[] = [];
+                const computers = new Map(await Promise.all([f.member, f.builder].map(async machine => {
+                    const owner = (await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).accountId;
+                    const daemonToken = await signIn(owner);
+                    // The owner shared this computer with the requester; a deployment there already needs that.
+                    const contentRoot = nacl.randomBytes(32);
+                    let metadata: Record<string, unknown> = {};
+                    if (owner !== f.account.id) expect(await updateMachineOwnerShareStatementV1({ contentRoot, randomBytes: nacl.randomBytes,
+                        identity: { homeId: serverId, accountId: owner, machineId: machine.id, installationId: machine.installationId },
+                        change: { principal: { kind: 'account', accountId: f.account.id }, role: 'manage' },
+                        port: { read: async () => ({ status: 'ready', metadata, metadataVersion: 1 }),
+                            compareAndSwap: async next => ({ status: 'applied', metadata: metadata = next.metadata, metadataVersion: 2 }) } })).toBe('applied');
+                    const manager = createRpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
+                        encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: machine.contentKey, logger: () => {},
+                        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: machine.id,
+                            resolveCustodianAccountId: async () => owner, resolveInstallationId: () => machine.installationId,
+                            resolveHomeServerIdentityId: async () => serverId,
+                            readOwnerShareCustody: () => ({ installed: { token: daemonToken }, read: async () => ({ accountId: owner, contentRoot,
+                                statement: metadata.ownerShareStatement }) }),
+                            verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission,
+                                privateKey: machine.keys.secretKey, daemonToken, serverHttpBaseUrl: origin }) }, source) });
+                    for (const method of [RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, RPC_METHODS.DAEMON_FILESYSTEM_COPY]) manager.registerHandler(method, params => {
+                        received.push(params);
+                        return { taken: machine.id };
+                    });
+                    const target = { id: `computer-${machine.id}`, data: { clientType: 'machine-scoped', machineId: machine.id,
+                        verifiedMachineInstallationId: machine.installationId }, timeout: () => ({
+                        emitWithAck: async (_event: string, payload: Parameters<typeof manager.handleRequest>[0]) => {
+                            wire.push(JSON.stringify(payload));
+                            installed = machine;
+                            try {
+                                const reply = await manager.handleRequest(payload, undefined, 'authenticated_home_socket');
+                                wire.push(JSON.stringify(reply));
+                                return reply;
+                            } finally { installed = f.member; }
+                        } }) };
+                    qualifyCurrentAccountStoredContentSocket(target);
+                    return [`rpc:${owner}:${machine.id}:`, target] as const;
+                })));
+                const sender = Object.assign(createAuthenticatedFakeSocket({ id: 'image-receiver', data: { userId: receiverOwnerId,
+                    clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account' } }),
+                    { handshake: { auth: { token: receiverCredentials.token } } });
+                qualifyCurrentAccountStoredContentSocket(sender);
+                registerSocketRpcHandlers({ userId: receiverOwnerId, socket: sender as unknown as Socket,
+                    io: createSocketRoomDiscoveryHarness(async room => [...computers].filter(([methods, target]) =>
+                        room === target.id || room.startsWith(methods)).map(([, target]) => target)) });
+                channel.server.on('connection', socket => {
+                    socket.on(SOCKET_RPC_EVENTS.CALL, (request: unknown, acknowledge: (result: unknown) => void) =>
+                        void triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, request, acknowledge));
+                });
+                const context = { externalActionExecutionAuthorization: requester.authorization,
+                    externalActionTarget: f.authorization.binding.target, originalActionEnvelope: f.originalActionEnvelope };
+                const receiver = await admitDeploymentArchiveChildForHost({ context, machineId: f.member.id,
+                    installationId: f.member.installationId });
+                for (const [machine, method, actionId] of [
+                    [f.builder, RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, 'daemon.filesystem.download'],
+                    [f.member, RPC_METHODS.DAEMON_FILESYSTEM_COPY, 'daemon.filesystem.copy']] as const) {
+                    const request = { path: `/private/${actionId}/image.tar` };
+                    expect(await callExactMachineRpc({ credentials: receiverCredentials, machineId: machine.id, serverUrl: origin,
+                        method, request, timeoutMs: null, externalAction: { context, effectActionId: actionId,
+                            installationId: f.member.installationId, privateKey: f.member.keys.secretKey,
+                            deploymentArchive: { origin: archiveOrigin, receiver } } })).toEqual({ taken: machine.id });
+                    expect(received.at(-1)).toEqual(request);
+                }
+                expect(wire).toHaveLength(4);
+                for (const message of wire) for (const secret of ['image.tar', 'taken']) expect(message).not.toContain(secret);
+            } finally { installation.mockRestore(); await requester?.dispose(); await channel.close(); }
+        }, { authentication: 'real' });
     });
 
     it('follows only immutable rollback archive origins rather than predecessor or unrelated receipts', async () => {

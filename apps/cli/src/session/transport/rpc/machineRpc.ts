@@ -96,6 +96,9 @@ import { readRequesterAccountActionContext, readRequesterAccountActionTransportC
 import { reportRequesterMachineUse } from '@/api/machine/requesterMachineNotice';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createWorkspaceSyncSourceOperationContinuation } from '@/api/rpc/workspaceSyncOperationContinuation';
+import { createWorkspaceSyncTargetContent } from '@/api/rpc/workspaceSyncTargetContent';
+import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
+import { createDeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
@@ -367,12 +370,6 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   if (params.externalAction && (!externalAuthorization || !externalTarget)) {
     throw new Error('External Action Machine HTTP authorization is unavailable');
   }
-  // Only the already-verified finite archive branch may use its original
-  // requester's private codec custody. Socket authentication stays receiver-owned.
-  const contentCredentials = params.deploymentArchiveExecution
-    ? readRequesterAccountActionContext(externalAuthorization)?.credentials
-    : params.credentials;
-  if (!contentCredentials) throw new MachineRpcTargetNotCurrentError(params.machineId, 'requester_unavailable');
   const referenceHeaders = referenceServiceList && params.externalAction
     ? await resolveExternalActionRequesterServerRequestHeaders({ context: params.externalAction.context,
       effectActionId: params.externalAction.effectActionId,
@@ -504,9 +501,12 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     ) });
     if (mode.kind === 'resolved') expectedAccountMode = mode.mode;
   }
-  if (expectedAccountMode !== 'plain') assertAccountContentKeysAvailable(contentCredentials);
-  const codec = await resolvePublishedMachineContentCodec({
-    credentials: contentCredentials,
+  // An image copy is sealed to the installation itself: its two computers can belong to different people,
+  // so neither has the other's content key, and the request brings no Account keys.
+  const sealsToInstallation = params.deploymentArchiveExecution !== undefined && expectedAccountMode === 'e2ee';
+  if (expectedAccountMode !== 'plain' && !sealsToInstallation) assertAccountContentKeysAvailable(params.credentials);
+  const codec = sealsToInstallation ? null : await resolvePublishedMachineContentCodec({
+    credentials: params.credentials,
     machineId: params.machineId,
     expectedAccountMode,
     access: raw?.access,
@@ -801,6 +801,20 @@ export async function callExactMachineRpc(call: Readonly<{
         ...(params.reattachOnReconnect ? { reattachOnReconnect: true } : {}),
       }, (socket, connect, attemptSignal) => runner(socket, connect, attemptSignal));
     };
+    // The box of a Sync link between two people's computers, bound to this deployment step and image.
+    const createImageCopyContent = async (target: Awaited<ReturnType<typeof resolveMachineRpcContentCodec>>, attemptSignal?: AbortSignal) => {
+      const { installationId, installationPublicKey } = target;
+      if (!deploymentArchive || !installationId || typeof installationPublicKey !== 'string')
+        throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
+      const serverHttpBaseUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
+      const readOptions = attemptSignal ? { signal: attemptSignal } : {};
+      const executorKeyPin = await readRecipientMachineExecutorKeyPin({ credentials: params.credentials, machineId, serverHttpBaseUrl,
+        readRow: () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readPublishedMachineRow(machineId, params.credentials, readOptions)),
+        readHomeId: () => externalAction?.context.externalActionExecutionAuthorization?.binding.serverIdentityId, ...readOptions });
+      return createWorkspaceSyncTargetContent({ method: `${machineId}:${params.method}`, executorKeyPin,
+        destination: { machineId, installationId, installationPublicKey: encodeBase64(decodeBase64(installationPublicKey, 'base64'), 'base64url') },
+        routing: createDeploymentChildExecutionProofV1(deploymentArchive.receiver.execution, deploymentArchive.origin) });
+    };
     const operation = runWithSocket(async (socket, connect, attemptSignal, reusedTarget) => {
       const machineTarget = reusedTarget ? await reusedTarget : await resolveMachineRpcContentCodec({
         credentials: params.credentials,
@@ -848,7 +862,7 @@ export async function callExactMachineRpc(call: Readonly<{
       const machineCodec = machineTarget.codec;
       if (deploymentChild && (deploymentChild.machineId !== machineId
         || deploymentChild.installationId !== machineTarget.installationId)) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch');
-      if (params.expectedEncryptionMode !== undefined && machineCodec.mode !== params.expectedEncryptionMode) {
+      if (params.expectedEncryptionMode !== undefined && (machineCodec?.mode ?? 'e2ee') !== params.expectedEncryptionMode) {
         throw new MachineRpcEncryptionModeMismatchError(machineId);
       }
       // Some private payloads are meaningful only after the exact Machine
@@ -909,14 +923,14 @@ export async function callExactMachineRpc(call: Readonly<{
         }
         if ('kind' in bootstrap) {
           if (bootstrap.installationId !== machineTarget.installationId) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch');
-        } else if (machineCodec.mode === 'plain' || privateRequest.kind === 'requester_session_handoff_preflight_bootstrap_v1'
+        } else if (machineCodec?.mode === 'plain' || privateRequest.kind === 'requester_session_handoff_preflight_bootstrap_v1'
           || privateRequest.kind === 'requester_session_handoff_workspace_capture_v1') {
           const installationId = machineTarget.installationId;
           const encodedKey = machineTarget.installationPublicKey;
           if (!installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
           const publicKey = decodeBase64(encodedKey, 'base64');
           if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
-          const executorKeyPin = machineCodec.mode === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
+          const executorKeyPin = machineCodec?.mode === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
             credentials: params.credentials, machineId, serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(),
             readRow: async () => ({ ...machineTarget, id: machineId }),
             readHomeId: () => params.externalAction?.context.externalActionExecutionAuthorization?.binding.serverIdentityId
@@ -935,7 +949,8 @@ export async function callExactMachineRpc(call: Readonly<{
         }
       }
       await connect();
-      const content: SocketRpcContent = machineCodec.mode === 'plain' ? { mode: 'plain' } : {
+      const content: SocketRpcContent = !machineCodec ? await createImageCopyContent(machineTarget, attemptSignal)
+        : machineCodec.mode === 'plain' ? { mode: 'plain' } : {
         mode: 'e2ee',
         responseContentVersion: 1,
         cipher: {

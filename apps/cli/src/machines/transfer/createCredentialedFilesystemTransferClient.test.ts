@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
@@ -16,7 +16,9 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { openWorkspaceSyncTargetContent } from '@/api/rpc/workspaceSyncTargetContent';
 import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -63,14 +65,23 @@ describe('credentialed deployment archive byte transport', () => {
             accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot, destinationRoot, join(directory, 'receiver-deployments')] } });
         const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
         const trustRoot = { keyId: 'archive-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
-        const holderKey = new Uint8Array(32).fill(82);
-        const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: holderKey,
+        // The Home hands Ann the requester's key copy, which her computer can't open.
+        const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(82),
             recipientPublicKey: nacl.box.keyPair.fromSecretKey(fixture.machineKey).publicKey,
             randomBytes: nacl.randomBytes })).toString('base64');
-        const codec = createMachineContentCodec({ encryptionKey: holderKey, encryptionVariant: 'dataKey' });
-        if (codec.mode !== 'e2ee') throw new Error('Expected private finite payload codec');
-        const content = { mode: 'e2ee' as const, cipher: { encryptRaw: async (value: unknown) => codec.encodeRpc(value),
-            decryptRaw: async (value: string) => codec.decodeRpc(value) } };
+        const holder = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+        const holderInstallation = { version: 1 as const, createdAt: 1, installationId: 'holder-installation',
+            publicKey: Buffer.from(holder.publicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
+        // Ann's own computer as her own read shows it.
+        if (fixture.receiverEncryption.encryptionMode === 'plain' || fixture.ann.encryption?.type !== 'legacy') throw new Error('Expected encrypted custody');
+        const annRow = { id: fixture.job.machineId, installationId: fixture.installed.installationId,
+            installationPublicKey: Buffer.from(fixture.receiver.publicKey).toString('base64'), storageMode: 'e2ee',
+            metadata: createMachineContentCodec(fixture.receiverEncryption).encodeStored({ host: 'receiver', platform: 'linux', happyCliVersion: '0.3.0',
+                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', installationPublicKey: fixture.installed.publicKey }), metadataVersion: 1,
+            daemonState: null, daemonStateVersion: 0,
+            dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: fixture.receiverEncryption.encryptionKey,
+                recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(fixture.ann.encryption.secret)).publicKey,
+                randomBytes: nacl.randomBytes })).toString('base64') };
         const archiveOrigin = { environmentId: fixture.job.input.environmentId, deploymentId: 'deployment',
             holderMachineId: 'holder', holderInstallationId: 'holder-installation' };
         let expectedSignedOrigin = archiveOrigin;
@@ -122,6 +133,12 @@ describe('credentialed deployment archive byte transport', () => {
             if (path === '/v2/account/settings') return { status: 200, data: { content: fixture.settingsContent, version: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: fixture.currentness };
             if (path === '/v1/machines' || path === '/v1/machines/holder' || path === `/v1/machines/${fixture.job.machineId}`) {
+                // Ann's own reads confirm a computer's key: hers is there, the holder is hidden from her.
+                const annReads = options?.headers?.Authorization === `Bearer ${fixture.ann.token}`;
+                if (annReads && path === `/v1/machines/${fixture.job.machineId}`) return { status: 200, data: { machine: annRow } };
+                if (annReads && path === '/v1/machines/holder')
+                    throw new AxiosError('Machine not found', 'ERR_BAD_REQUEST', undefined, undefined,
+                        { status: 404, data: { error: 'Machine not found' }, statusText: 'Not Found', headers: {}, config: { headers: new AxiosHeaders() } });
                 machineReads.push(path);
                 // Ann is not a member of the Source Team and has no ambient holder grant.
                 if (path === '/v1/machines') throw Object.assign(new Error('Ann cannot list the holder'), { code: 'action_forbidden' });
@@ -129,6 +146,7 @@ describe('credentialed deployment archive byte transport', () => {
                 const machineId = path.split('/').at(-1)!;
                 return { status: 200, data: { machine: { id: machineId, kind: 'persistent', active: true,
                     installationId: machineId === 'holder' ? archiveOrigin.holderInstallationId : fixture.installed.installationId,
+                    installationPublicKey: Buffer.from(machineId === 'holder' ? holder.publicKey : fixture.receiver.publicKey).toString('base64'),
                     storageMode: 'e2ee', dataEncryptionKey: publishedKey,
                     revokedAt: null, replacedByMachineId: null,
                     operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
@@ -260,8 +278,12 @@ describe('credentialed deployment archive byte transport', () => {
                 if (socket.handshake.auth.token !== fixture.ann.token) return;
                 socket.on(SOCKET_RPC_EVENTS.CALL, (packet: SocketRpcRequestPayload, ack: (result: unknown) => void) => {
                     void (async () => {
-                        const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
                         const machineId = packet.method.slice(0, packet.method.indexOf(':'));
+                        const routing = packet.externalActionExecution?.deploymentChildExecution;
+                        const content = routing && typeof packet.params === 'string' && openWorkspaceSyncTargetContent({ ciphertext: packet.params,
+                            installation: machineId === 'holder' ? holderInstallation : fixture.installed, machineId, method: packet.method, routing });
+                        if (!content) throw new Error('Expected a request sealed to this computer');
+                        const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
                         const method = packet.method.slice(packet.method.indexOf(':') + 1);
                         const runtime = operations.get(machineId);
                         if (!runtime || !packet.externalActionExecution) throw new Error('Unexpected finite receiver');

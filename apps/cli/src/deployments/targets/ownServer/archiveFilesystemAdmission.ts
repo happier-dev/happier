@@ -62,6 +62,8 @@ export async function readDeploymentArchiveOperationIdentityForHost(
  * disclosed; local cancellation remains on the finite custody. */
 export async function admitDeploymentArchiveFilesystemForHost(input: Readonly<{
     actionId: string; value: unknown; context: RpcActionExecutorContext; machineId: string; happierHomeDir: string; serverId: string;
+    /** Keep the checked file open for the transfer. Only a requester without rights of their own on this computer needs it. */
+    retainReadFile: boolean;
 }>) {
     const context = input.context;
     if (!context.signal) return context.workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution ? forbidden() : null;
@@ -83,9 +85,9 @@ export async function admitDeploymentArchiveFilesystemForHost(input: Readonly<{
         const verified = await verifyOwnServerImageArchiveForHost({ deploymentRoot: identity.deploymentRoot, serverId: identity.homeServerIdentityId,
             environmentId: origin.environmentId,
             selectedDeploymentId: origin.deploymentId,
-            source: { rootPath: source.rootPath, path: source.path }, retainReadFile: true });
+            source: { rootPath: source.rootPath, path: source.path }, retainReadFile: input.retainReadFile });
         readFile = verified.readFile;
-        if (!readFile) return forbidden();
+        if (input.retainReadFile && !readFile) return forbidden();
     } else if (input.actionId === 'daemon.filesystem.copy') {
         const copy = FilesystemPreparedCopyInputSchema.parse(input.value);
         const match = /^([a-f0-9]{64})\.tar$/u.exec(basename(copy.destination.path));

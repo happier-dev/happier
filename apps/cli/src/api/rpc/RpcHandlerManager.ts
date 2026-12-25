@@ -648,12 +648,15 @@ export class RpcHandlerManager {
             || request.method !== `${this.scopePrefix}:${targetMethod}`)) {
             return await deny('workspace_writer_target_routing');
         }
+        const archiveExecution = workspaceSyncSourceExecution?.success ? workspaceSyncSourceExecution.data.externalActionExecution : undefined;
+        const archiveProof = archiveExecution?.deploymentChildExecution;
         if (isWorkspaceSyncTargetInstalledContent(request.params)) {
             const installation = readInstallationIdentityIfExistsSync();
             const installedRouting = workspaceSyncSeedRouting?.success ? workspaceSyncSeedRouting.data
                 : workspaceSyncSourceWriterTargetRouting?.success ? workspaceSyncSourceWriterTargetRouting.data
                 : isWorkspaceSourcePhase && workspaceSyncSourceRouting?.success ? workspaceSyncSourceRouting.data
-                : isWorkspaceTargetPhase && workspaceSyncTargetRouting?.success ? workspaceSyncTargetRouting.data : undefined;
+                : isWorkspaceTargetPhase && workspaceSyncTargetRouting?.success ? workspaceSyncTargetRouting.data
+                : archiveProof?.archiveOrigin && readDeploymentArchiveRpcEffectV1(targetMethod) ? archiveProof : undefined;
             const content = installation && installedRouting && typeof request.params === 'string'
                 ? openWorkspaceSyncTargetContent({ ciphertext: request.params, installation, machineId: this.scopePrefix,
                     method: request.method, routing: installedRouting }) : null;
@@ -686,8 +689,6 @@ export class RpcHandlerManager {
         }
         const parsedInputAuthorization = request.callerInputAuthorization === undefined
             ? null : ExternalActionExecutionAuthorizationV1Schema.safeParse(request.callerInputAuthorization);
-        const archiveExecution = workspaceSyncSourceExecution?.success ? workspaceSyncSourceExecution.data.externalActionExecution : undefined;
-        const archiveProof = archiveExecution?.deploymentChildExecution;
         const archiveRouting = archiveProof?.externalActionExecution.deploymentChildRouting;
         const deploymentArchiveChild = Boolean(parsedInputAuthorization?.success && archiveExecution && archiveProof?.archiveOrigin && archiveRouting
             && (archiveRouting.kind === 'build' || archiveRouting.kind === 'member' && archiveRouting.phase !== 'cleanup')
@@ -1130,7 +1131,11 @@ export class RpcHandlerManager {
                     ...(sessionActionOrigin?.success ? { sessionActionOrigin: sessionActionOrigin.data } : {}),
                     method: request.method,
                     params: decryptedParams,
-                    ...(this.isContentFreeRequest(request) ? { contentFree: true as const } : {}),
+                    // The receiving computer fetches a built image in its own person's name. The requester's build here already
+                    // passed the owner's share record, and the archive handler serves only the image of the signed step.
+                    ...(this.isContentFreeRequest(request) || deploymentArchiveChild && targetMethod === RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD
+                        && archiveProof?.archiveOrigin?.holderMachineId === this.scopePrefix && isWorkspaceSyncTargetInstalledContent(request.params)
+                        ? { contentFree: true as const } : {}),
                     authorization: request.authorization,
                     transportResponseEnvelopeVersion: request.transportResponseEnvelopeVersion,
                     ...(machineAdmission?.success ? { machineAdmission: markTrustedMachineRpcStruct(machineAdmission.data, 'machineAdmission') } : {}),

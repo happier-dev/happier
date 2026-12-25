@@ -8,6 +8,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RpcHandlerManager } from './RpcHandlerManager';
+import { createWorkspaceSyncTargetContent } from './workspaceSyncTargetContent';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
@@ -485,6 +486,18 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     { ...request('receiver', { homeId, machineId: 'receiver', mode: 'effects' }, reviewedChild(plan('receiver'))) },
   ]) expect(await receiver('receiver').handleRequest(refused)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(await receiver('elsewhere').handleRequest(request('elsewhere'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  // Anybody can seal to a computer's public key, so the box of a built image carries no other work.
+  const { installed, packet } = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain' });
+  const image = createDeploymentChildExecutionProofV1(packet, { environmentId: 'environment', deploymentId: 'deployment',
+    holderMachineId: 'receiver', holderInstallationId: installed.installationId });
+  const setup = request('receiver');
+  const params = await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ method: setup.method, routing: image,
+    destination: { machineId: 'receiver', installationId: installed.installationId, installationPublicKey: installed.publicKey } }),
+  plan('receiver'), { method: setup.method, callId: '72'.repeat(16) });
+  expect(await receiver('receiver').handleRequest({ ...setup, params, workspaceSyncSourceExecution: {
+    ...setup.workspaceSyncSourceExecution, params, externalActionExecution: {
+      ...setup.workspaceSyncSourceExecution.externalActionExecution, deploymentChildExecution: image } } }))
+    .toMatchObject({ errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
   expect(effects).toBe(1);
 });
 

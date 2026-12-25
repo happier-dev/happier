@@ -39,7 +39,7 @@ vi.mock('@happier-dev/cli-common/tempDirs', async importOriginal => {
 });
 
 describe('installed receipt image archive copy', () => {
-    it.each(['explicit', 'compact_match', 'compact_mismatch', 'carrier_refusal', 'encrypted_carrier_refusal', 'staging_full'] as const)('settles admitted archive copies with exact byte custody and typed refusals (%s)', async kind => {
+    it.each(['explicit', 'compact', 'carrier_refusal', 'encrypted_carrier_refusal', 'staging_full'] as const)('settles admitted archive copies with exact byte custody and typed refusals (%s)', async kind => {
         const channel = await createRequesterCurrentnessSocketHarness();
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-image-copy-'));
         let prepared: Awaited<ReturnType<typeof prepareInstalledRequesterAccountActionContext>> = null;
@@ -52,7 +52,7 @@ describe('installed receipt image archive copy', () => {
             const storedCredentials = vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credentials);
             const primary = createDeploymentReceiptDetailV1().content;
             if (primary.sourceIntent.kind !== 'repository') throw new Error('Expected repository receipt fixture');
-            primary.sourceIntent.sha = (kind === 'compact_mismatch' ? 'b' : 'a').repeat(40);
+            primary.sourceIntent.sha = 'a'.repeat(40);
             const sourceReads: string[] = [];
             vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
                 if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -176,13 +176,7 @@ describe('installed receipt image archive copy', () => {
                 expect(readDeploymentFailureRecoveryV1(receipt.code, { failure: receipt })).toMatchObject({
                     nextAction: { kind: 'navigate', destination: 'machines' },
                 });
-                if (encryptedCarrier) expect(openRoot, 'the receiver opens the signed root only at transfer admission').toHaveBeenCalledOnce();
-                return;
-            }
-            if (kind === 'compact_mismatch') {
-                await expect(copy({ archive, destination, context, signal: new AbortController().signal, async assertCurrent() {} }))
-                    .rejects.toMatchObject({ code: 'target_mismatch' });
-                expect(sourceReads).toHaveLength(1);
+                expect(openRoot, 'the copy does not open the signed root again').not.toHaveBeenCalled();
                 return;
             }
             let loads = 0;
@@ -215,11 +209,11 @@ describe('installed receipt image archive copy', () => {
             expect(loads).toBe(1);
             const fullHashReads = () => vi.mocked(createReadStream).mock.calls.filter(([file, options]) =>
                 file === destination.path && typeof options === 'object' && options.start === 0 && options.end === archive.sizeBytes - 1);
-            // The finite child already holds exact signed custody. Local byte
-            // verification and the authorized source read do not re-admit it.
+            // The finite child already holds exact signed custody, and its executor
+            // compared the reviewed source. Local byte verification does not re-admit it.
             expect(custodyReads).toBe(admittedCustodyReads);
             expect(storedCredentials.mock.calls.length - admittedCredentialReads).toBe(0);
-            expect(sourceReads).toHaveLength(kind === 'explicit' ? 0 : 1);
+            expect(sourceReads).toEqual([]);
             const successfulLoadHashReads = fullHashReads().length;
             await writeFile(destination.path, Buffer.alloc(archive.sizeBytes, 'x'));
             await expect(acquire()).rejects.toMatchObject({ details: { reason: 'deployment_image_archive_identity_mismatch' } });

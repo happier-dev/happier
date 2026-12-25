@@ -31,6 +31,11 @@ list:
   reads, which are sealed to the installation. Home's Environment admission
   decides them.
 
+The download of a built image to another person's computer, sealed to the
+installation, isn't asked either. The requester's build on this computer already
+passed the record, and the archive handler serves only the image of the signed
+deployment step.
+
 Every other call of an Environment member needs the owner to share the computer
 with them or their Team: live health, drift, build and runtime logs, the
 database list, database pages, queries and edits, data size, changes to
@@ -406,6 +411,17 @@ envelope can then read the substituted installation key.
   once per workspace step on an encrypted Account. An own destination needs the
   binding. For a destination the Home reports as another person's, the pin comes
   from its content, or from the Home when that content cannot be opened.
+- **Built image of an encrypted deployment.** The computer that receives the
+  image seals its calls in the same box (`createImageCopyContent` in
+  `machineRpc.ts`), bound to the signed deployment step and the image's origin.
+  The two computers can belong to different people, and the request carries no
+  Account keys. The box doesn't prove who sent it. So the holder opens it only
+  for the image calls and hands out only the file whose exact hash the request
+  names, also when the Home says that its owner asks. That hash is kept in the
+  sealed deployment receipt, which the Home can't read. When the receiving
+  computer belongs to a plain Account, its own calls aren't sealed, so there the
+  Home learns the hash and with it could fetch that one image. A computer with an
+  older Happier asks to be updated.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
 Machine or Environment content are server-readable by contract. A Machine whose

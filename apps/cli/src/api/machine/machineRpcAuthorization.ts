@@ -1547,7 +1547,7 @@ function selectRequesterWorkspacePlacement(
 type MachineRpcRequest = Readonly<{
     method: string;
     params: unknown;
-    /** On the RPC owner's one list (`isContentFreeRequest`): it carries nothing under this Machine's key and its own
+    /** Decided by the RPC owner (`isContentFreeRequest`, or an image download sealed to this installation): it carries nothing under this Machine's key and its own
      * handler decides it, so the owner's share record isn't asked. */
     contentFree?: true;
     callerAuthority?: import('@/api/rpc/types').RpcHandlerContext['callerAuthority'];

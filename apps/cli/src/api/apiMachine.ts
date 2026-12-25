@@ -3676,9 +3676,12 @@ export class ApiMachineClient {
             runWithWorkspaceSourceDemand(await this.filesystemEffectAdmission.selectWorkspaceSource(request.context, request.input), async () => {
             const requester = await this.filesystemEffectAdmission.resolveActionRequester?.(request.context);
             const source = currentWorkspaceSource();
+            // Anybody can seal a request to this computer and the Home alone names who asks,
+            // so the image step of a deployment opens only that image, also for the owner.
+            const imageStep = Boolean(request.context.workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution?.archiveOrigin);
             // A member of a target Session is served by the target's source (owner ruling 2026-11-12);
             // the admission below checks the Session access. Only this Machine's disk uses the native channel.
-            if (requester && source.kind === 'local' && requester.identity.kind === 'isolated' && !isHostRequesterUnrestrictedOwner(requester.identity)
+            if (!imageStep && requester && source.kind === 'local' && requester.identity.kind === 'isolated' && !isHostRequesterUnrestrictedOwner(requester.identity)
                 && resolveHostRequesterAgentPlacementForHost({ identity: requester.identity,
                     snapshot: this.lifecycleDependencies.agentIsolation?.read() }) !== 'daemon') {
                 let channel: Awaited<ReturnType<typeof prepareNativeFilesystemEffect>> | undefined;
@@ -3736,9 +3739,9 @@ export class ApiMachineClient {
             // A present physical owner already holds ordinary host IO rights on
             // every supported platform. Only a protected requester needs the
             // separately retained exact archive descriptor/typed destination.
-            const deploymentArchive = custodyFailure ? await admitDeploymentArchiveFilesystemForHost({ actionId: request.actionId,
+            const deploymentArchive = custodyFailure || imageStep ? await admitDeploymentArchiveFilesystemForHost({ actionId: request.actionId,
                 value: request.input, context: request.context, machineId: this.machine.id,
-                serverId, happierHomeDir: configuration.happyHomeDir }) : null;
+                serverId, happierHomeDir: configuration.happyHomeDir, retainReadFile: custodyFailure !== null }) : null;
             try {
             if (custodyFailure && !deploymentArchive) return { ok: false, ...custodyFailure };
             // The immutable invocation's Home was checked above. Each physical

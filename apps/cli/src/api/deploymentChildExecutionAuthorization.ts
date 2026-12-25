@@ -3,10 +3,9 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { DeploymentDeployActionInputV1Schema, type DeploymentDeployActionInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readReviewedDeploymentChildRoot, readReviewedDeploymentDeployInput } from './externalActionExecutionAuthorization';
+import { readReviewedDeploymentDeployInput } from './externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { assertReviewedDeploymentSource } from '@/deployments/reviewedSource';
 
@@ -35,12 +34,6 @@ async function assertReviewedLocalArchiveSource(input: Readonly<{
 }>): Promise<void> {
     if (input.authorization.binding.actionId !== 'deployments.deploy') return;
     const root = await readReviewedDeploymentDeployInput(input);
-    await assertReviewedArchiveSource(input, root);
-}
-
-async function assertReviewedArchiveSource(input: Readonly<{
-    authorization: ExternalActionExecutionAuthorizationV1; contentArtifactId: string; signal?: AbortSignal;
-}>, root: DeploymentDeployActionInputV1 | null) {
     const refuse = (code = 'action_forbidden'): never => { throw Object.assign(new Error(code), { code }); };
     if (!root) return refuse();
     // Explicit roots already pin the exact prepared Artifact. Legacy semantic
@@ -96,21 +89,15 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
     if (!authorization || !execution || !job || (job.kind !== 'build' && job.kind !== 'member')
         || job.kind === 'member' && job.phase === 'cleanup'
         || job.machineId !== input.machineId || job.installationId !== input.installationId) return refuse();
-    const source = { authorization, envelope: execution.originalActionEnvelope, contentArtifactId: job.input.contentArtifactId, signal: input.context.signal };
     if (local) {
-        await assertReviewedLocalArchiveSource(source);
+        await assertReviewedLocalArchiveSource({ authorization, envelope: execution.originalActionEnvelope,
+            contentArtifactId: job.input.contentArtifactId, signal: input.context.signal });
     } else {
         if (execution.externalActionExecution.authorization.token !== authorization.token
             || !sameStrictJsonValue(execution.externalActionExecution.authorization.binding, authorization.binding)
             || !sameStrictJsonValue(execution.externalActionExecution.deploymentChildRouting, projectDeploymentChildRoutingV1(job))) return refuse();
-        const reviewed = await readReviewedDeploymentChildRoot({ authorization, envelope: execution.originalActionEnvelope,
-            actionId: job.actionId, machineId: job.machineId, params: job, signal: input.context.signal,
-            reviewedChild: execution.externalActionExecution.reviewedChild });
-        if (!reviewed) return refuse();
-        if (reviewed.actionId === 'deployments.deploy') {
-            const root = DeploymentDeployActionInputV1Schema.safeParse(reviewed.input);
-            await assertReviewedArchiveSource(source, root.success ? root.data : null);
-        }
+        // This computer's socket admitted the step and its executor checked the reviewed source. An encrypted
+        // requester's request can't be opened here again: it carries no Account keys.
     }
     input.context.signal?.throwIfAborted();
     return { job, execution, placement: local ? 'local' : 'rpc' };
