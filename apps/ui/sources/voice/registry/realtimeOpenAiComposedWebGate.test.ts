@@ -675,6 +675,52 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('says why a Hosted Start failed: the Home refuses the call for now, or the App has no connection', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      composed = await environment.createRuntime(browser);
+      const { adapter } = composed;
+      const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+      const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+      const { t } = await import('@/text');
+      const present = (snapshot: ReturnType<typeof adapter.getSnapshot>) => projectVoiceAttemptPresentation({
+        control: resolveVoiceAttemptControl({ status: snapshot.status, sessionId: snapshot.sessionId, canStop: snapshot.canStop,
+          muted: false, capturing: false, startAdmitted: false, hasRecovery: true, canDismissFailedAttempt: true, surfaceState: 'error', tone: 'error' }),
+        attemptId: 'attempt', ended: false,
+        errorCode: snapshot.errorCode, errorMessage: snapshot.errorMessage, errorFailureCause: snapshot.errorFailureCause,
+        recoveryAction: snapshot.errorRecoveryAction ?? null,
+        recoveryContext: { connectRecoveryTarget: { kind: 'unavailable' }, runtimeRecoveryTarget: null,
+          attemptSessionId: snapshot.sessionId, startSessionId: null, globalStartAuthorized: false },
+        serviceTitle: 'Happier', agentTitle: null, agentMachineLabel: null,
+      });
+      voiceRequest.mockImplementation(path => path === '/v1/voice/token' ? Response.json({ error: 'not ready' }, { status: 503 }) : undefined);
+      await adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' }).catch(() => {});
+      const refused = adapter.getSnapshot();
+      expect(present(refused)).toMatchObject({ failureMessage: t('errors.voiceServiceUnavailable'), recovery: { action: 'retry' } });
+
+      // Without a connection the App sends nothing. This is its real refusal, as a Start gets it.
+      const { resolveServerAccountRequestContext } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
+      const { readSafeVoiceRuntimeFailureFacts } = await import('@/voice/runtime/voiceRuntimeFailureCode');
+      storage.setState({ endpointStatus: 'offline' });
+      const away = await resolveServerAccountRequestContext({ serverId: environment.accountConnection.home.id, preferScoped: true, timeoutMs: 1_000 })
+        .then(() => null, error => error);
+      expect(away).toMatchObject({ code: 'transport_unavailable' });
+      expect(present({ ...refused, errorCode: 'provider_error', errorMessage: away.code,
+        errorFailureCause: readSafeVoiceRuntimeFailureFacts(away).failureCause }).failureMessage)
+        .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+    } finally {
+      storage.setState({ endpointStatus: 'online' });
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([200, 503])('preserves the final Hosted balance decline when lease release returns %s', async releaseStatus => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
