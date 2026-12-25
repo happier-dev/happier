@@ -31,7 +31,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
         await fixture.assertKnownGoodMachineControl(account, collector);
         expect(collector.target.machineId).not.toBe(machine.target.machineId);
         const roles = await account.execute('machines.roles.get', { serverId: fixture.serverId, machineId: collector.target.machineId });
-        if (!roles.ok) throw new Error(`F15 collector roles refused (${roles.errorCode})`);
+        if (!roles.ok) throw new Error(`F15 collector roles refused (${JSON.stringify(roles)})`);
         const policy = MachineRolesGetResultV1Schema.parse(roles.result);
         if (policy.status !== 'ready') throw new Error(`F15 collector roles unavailable (${policy.status})`);
         expect(await account.executeReviewed('machines.roles.set', { serverId: fixture.serverId, machineId: collector.target.machineId,
@@ -47,7 +47,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
         }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
             presentUserConfirmation: { actionId: 'deployments.environments.create' } });
         expect(created.ok, JSON.stringify(created)).toBe(true);
-        if (!created.ok) throw new Error(`F15 Environment create refused (${created.errorCode})`);
+        if (!created.ok) throw new Error(`F15 Environment create refused (${JSON.stringify(created)})`);
         const environment = DeploymentActionOutputSchemasV1['deployments.environments.create'].parse(created.result);
         if (!environment.ok) throw new Error(`F15 Environment unavailable (${environment.error})`);
         const identity = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')));
@@ -57,7 +57,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
             machines: [{ machineId: machine.target.machineId, installationId: identity.installationId }],
         }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
             presentUserConfirmation: { actionId: 'deployments.targets.link' } });
-        if (!linked.ok) throw new Error(`F15 runtime link refused (${linked.errorCode})`);
+        if (!linked.ok) throw new Error(`F15 runtime link refused (${JSON.stringify(linked)})`);
         const target = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result);
         if (!target.ok) throw new Error(`F15 runtime link unavailable (${target.error})`);
         const selected = await account.executeReviewed(DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, {
@@ -66,7 +66,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
         }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
             presentUserConfirmation: { actionId: 'deployments.environments.telemetry.set' } });
         expect(selected, JSON.stringify(selected)).toMatchObject({ ok: true, result: { ok: true, state: 'redeploy_required' } });
-        if (!selected.ok) throw new Error(`F15 Telemetry setup refused (${selected.errorCode})`);
+        if (!selected.ok) throw new Error(`F15 Telemetry setup refused (${JSON.stringify(selected)})`);
         const configured = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1].parse(selected.result);
         if (!configured.ok) throw new Error(`F15 Telemetry setup unavailable (${configured.error})`);
 
@@ -82,7 +82,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
                 decide: artifactId => account.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }),
             });
         const updated = await executeSetup(change);
-        if (!updated.ok) throw new Error(`F15 Session Telemetry setup refused (${updated.errorCode})`);
+        if (!updated.ok) throw new Error(`F15 Session Telemetry setup refused (${JSON.stringify(updated)})`);
         const setup = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1].parse(updated.result);
         expect(setup).toMatchObject({ ok: true, environmentId: environment.environmentId, state: 'redeploy_required' });
         if (!setup.ok) throw new Error(`F15 Session Telemetry setup unavailable (${setup.error})`);
@@ -90,7 +90,7 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
         expect(await executeSetup({ ...change, environmentId: randomUUID() }))
             .toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
         const current = await account.execute('deployments.environments.get', { serverId: fixture.serverId, environmentId: environment.environmentId });
-        if (!current.ok) throw new Error(`F15 selected Environment read refused (${current.errorCode})`);
+        if (!current.ok) throw new Error(`F15 selected Environment read refused (${JSON.stringify(current)})`);
         expect(current.result).toMatchObject({ ok: true, environment: { id: environment.environmentId,
             revision: setup.revision, telemetryMachineId: collector.target.machineId } });
         const collectorIdentity = MachineInstallationIdentityV1Schema.parse(JSON.parse(
