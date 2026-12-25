@@ -62,7 +62,8 @@ async function admitCaptureSource({ source, databaseTarget, evidence, kind }: Ca
    || (actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1 && kind !== 'log')
    || (actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 && evidence !== 'application');
   if (readsDatabaseEvidence && isDelegatedActionRequesterV1(context)) {
-   throw new PluginError({ code: 'database_target_required' });
+   throw new PluginError({ code: 'database_target_required',
+    message: 'Name the database these queries belong to in "databaseTarget". An Agent or a script reads them with that database’s own access.' });
   }
   return { source, partition };
  }
