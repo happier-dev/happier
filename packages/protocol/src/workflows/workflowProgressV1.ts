@@ -1164,7 +1164,7 @@ const workflowProblemCopy = {
   admission_unavailable: { key: 'session.startFailure.cause.admission_unavailable', text: "The requested work cannot be admitted right now." },
   subtreeDenied: { key: 'workflows.problem.subtreeDenied', text: "An agent can only start work in its own session or in sessions it leads." },
   roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "This role cannot be used here." },
-  rolePolicyUnenforceable: { key: 'errors.rolePolicyUnenforceable', text: "The selected runtime cannot enforce this role’s policy." },
+  rolePolicyUnenforceable: { key: 'errors.rolePolicyUnenforceable', text: "This Agent can’t be limited to reading files. Choose another Agent." },
   roleRunsAsMismatch: { key: 'workflows.problem.roleRunsAsMismatch', text: "This role runs in a way this step cannot use. Choose another role or change how the step runs." },
   policyDeniedField: { key: 'workflows.problem.policyDeniedField', text: "Your agent settings do not allow the requested setting for work an agent starts." },
   permissionExceedsCeiling: { key: 'workflows.problem.permissionExceedsCeiling', text: "This needs more permission than the agent that started it has." },

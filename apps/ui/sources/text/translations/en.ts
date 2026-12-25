@@ -9165,7 +9165,7 @@ const enErrors = {
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',
-  rolePolicyUnenforceable: "This Agent cannot enforce this role's access restrictions. Choose another Agent for this role.",
+  rolePolicyUnenforceable: "This Agent can’t be limited to reading files. Choose another Agent.",
   machineAdminAccessRequired: 'Set up administrator access for this machine, then try adding the domain again.',
   machineNetworkReviewRequired: "Review this machine’s Network settings, then try adding the domain again.",
   machineManagedCliUnavailable: "Install or update Happier on this machine, then try adding the domain again.",

@@ -3529,7 +3529,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }
                 });
                 if (openRequest.configuration?.workspaceWrites === 'deny' && !supportsAgentWorkspaceWriteDenial(sessionCapabilities)) {
-                    throw Object.assign(new Error('This Role must not change files, and this Agent cannot be kept from changing them. Use another Agent or another Role.'), { code: 'role_policy_unenforceable' });
+                    throw Object.assign(new Error('This Agent can’t be limited to reading files. Choose another Agent.'), { code: 'role_policy_unenforceable' });
                 }
                 const continuationDeclaration =
                     sessionCapabilities.continuationVerification;

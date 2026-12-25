@@ -7608,7 +7608,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
         secretSaveClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試儲存機密資料。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',
-        rolePolicyUnenforceable: "此代理無法落實此角色的存取限制。請為此角色選擇其他代理。",
+        rolePolicyUnenforceable: "無法將此 Agent 限制為只讀取檔案。請選擇其他 Agent。",
         machineAdminAccessRequired: '請為這台機器設定管理員存取權限，然後重新嘗試新增網域。',
         machineNetworkReviewRequired: "請檢查這台機器的網路設定，然後重新嘗試新增網域。",
         machineManagedCliUnavailable: "請在此機器上安裝或更新 Happier，然後重試新增網域。",

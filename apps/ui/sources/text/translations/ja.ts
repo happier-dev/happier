@@ -9113,7 +9113,7 @@ localTailscale: {
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',
-    rolePolicyUnenforceable: "このエージェントは、このロールのアクセス制限を適用できません。このロールには別のエージェントを選んでください。",
+    rolePolicyUnenforceable: "このエージェントは、ファイルの読み取りだけに制限できません。別のエージェントを選んでください。",
     machineAdminAccessRequired: 'このマシンの管理者アクセスを設定してから、ドメインの追加をもう一度お試しください。',
     machineNetworkReviewRequired: "このマシンのネットワーク設定を確認してから、ドメインの追加をもう一度お試しください。",
     machineManagedCliUnavailable: "このマシンに Happier をインストールまたは更新してから、ドメインの追加をもう一度試してください。",

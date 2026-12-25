@@ -8523,7 +8523,7 @@ export const zhHans: TranslationStructure = {
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',
-    rolePolicyUnenforceable: "此代理无法落实此角色的访问限制。请为此角色选择其他代理。",
+    rolePolicyUnenforceable: "无法将此 Agent 限制为只读取文件。请选择其他 Agent。",
     machineAdminAccessRequired: '请为这台机器配置管理员访问权限，然后重新尝试添加域名。',
     machineNetworkReviewRequired: "请检查这台机器的网络设置，然后重新尝试添加域名。",
     machineManagedCliUnavailable: "请在此机器上安装或更新 Happier，然后重试添加域名。",

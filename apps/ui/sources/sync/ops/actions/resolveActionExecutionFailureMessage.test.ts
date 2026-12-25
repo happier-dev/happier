@@ -610,8 +610,8 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionFailureMessage(result, 'fallback')).toBe(expected);
         }
     });
-    it('explains an unenforceable role policy and offers another Agent', () => {
-        const expected = "This Agent cannot enforce this role's access restrictions. Choose another Agent for this role.";
+    it('says that the Agent can’t only read, without blaming a Role nobody chose', () => {
+        const expected = 'This Agent can’t be limited to reading files. Choose another Agent.';
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'role_policy_unenforceable', error: 'role_policy_unenforceable' }, 'fallback')).toBe(expected);
         expect(resolveActionExecutionErrorMessage(Object.assign(new Error('role_policy_unenforceable'), { code: 'role_policy_unenforceable' }), 'fallback')).toBe(expected);
     });
