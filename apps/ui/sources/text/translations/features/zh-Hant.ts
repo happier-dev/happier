@@ -374,6 +374,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: '傳送給代理程式',
     investigateFailed: '無法開啟發現的問題摘要',
+    databaseNotLinked: '這些查詢不屬於與此環境關聯的任何資料庫，因此暫時無法監看。請開啟環境並關聯其資料庫。',
     back: '所有追蹤',
     backToCalls: '所有 LLM 呼叫',
     waterfall: '瀑布圖',

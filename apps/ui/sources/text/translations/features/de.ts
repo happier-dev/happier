@@ -368,6 +368,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: 'An Agenten senden',
     investigateFailed: 'Der Befund konnte nicht geöffnet werden',
+    databaseNotLinked: 'Diese Abfragen gehören zu keiner Datenbank, die mit dieser Umgebung verknüpft ist. Deshalb kann sie noch nichts beobachten. Öffne die Umgebung und verknüpfe ihre Datenbank.',
     back: 'Alle Traces',
     backToCalls: 'Alle LLM-Aufrufe',
     waterfall: 'Wasserfalldiagramm',

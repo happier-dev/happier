@@ -374,6 +374,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: '发送给代理',
     investigateFailed: '无法打开发现的问题摘要',
+    databaseNotLinked: '这些查询不属于与此环境关联的任何数据库，因此暂时无法监视。请打开环境并关联其数据库。',
     back: '所有链路追踪',
     backToCalls: '所有 LLM 调用',
     waterfall: '瀑布图',

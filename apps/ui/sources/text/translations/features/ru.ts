@@ -382,6 +382,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: 'Отправить агенту',
     investigateFailed: 'Не удалось открыть описание найденной проблемы',
+    databaseNotLinked: 'Эти запросы не относятся ни к одной базе данных, привязанной к этому окружению, поэтому следить за ними пока нельзя. Откройте окружение и привяжите его базу данных.',
     back: 'Все трассировки',
     backToCalls: 'Все вызовы LLM',
     waterfall: 'Каскадная диаграмма',

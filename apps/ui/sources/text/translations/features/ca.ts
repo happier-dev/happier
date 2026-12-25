@@ -374,6 +374,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: 'Envia a un agent',
     investigateFailed: 'No s’ha pogut obrir l’informe de la troballa',
+    databaseNotLinked: 'Aquestes consultes no pertanyen a cap base de dades vinculada a aquest entorn, així que encara no es poden vigilar. Obre l’entorn i vincula’n la base de dades.',
     back: 'Totes les traces',
     backToCalls: 'Totes les crides a LLM',
     waterfall: 'Diagrama en cascada',

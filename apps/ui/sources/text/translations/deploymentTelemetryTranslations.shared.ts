@@ -278,6 +278,7 @@ export type Copy = Readonly<{
     unavailable: string;
     investigate: string;
     investigateFailed: string;
+    databaseNotLinked: string;
     queries: (p: Readonly<{ count: number }>) => string;
   }>;
   addCheck: string;
@@ -489,6 +490,7 @@ const en: Copy = {
   request: {
     investigate: 'Send to agent',
     investigateFailed: 'Could not open the finding brief',
+    databaseNotLinked: 'These queries don’t belong to a database linked to this Environment, so nothing can watch them yet. Open the Environment and link its database.',
     back: 'All traces',
     backToCalls: 'All LLM calls',
     waterfall: 'Waterfall',

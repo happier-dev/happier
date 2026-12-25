@@ -374,6 +374,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: 'エージェントに送る',
     investigateFailed: '検出内容のレポートを開けませんでした',
+    databaseNotLinked: 'これらのクエリは、この環境にリンクされたデータベースのものではないため、まだ監視できません。環境を開いて、データベースをリンクしてください。',
     back: 'すべてのトレース',
     backToCalls: 'すべての LLM 呼び出し',
     waterfall: 'ウォーターフォール図',

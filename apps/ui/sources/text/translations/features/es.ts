@@ -374,6 +374,7 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
   request: {
     investigate: 'Enviar a un agente',
     investigateFailed: 'No se pudo abrir el informe del hallazgo',
+    databaseNotLinked: 'Estas consultas no pertenecen a ninguna base de datos vinculada a este entorno, así que aún no se pueden vigilar. Abre el entorno y vincula su base de datos.',
     back: 'Todas las trazas',
     backToCalls: 'Todas las llamadas a LLM',
     waterfall: 'Diagrama en cascada',
