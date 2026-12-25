@@ -2110,7 +2110,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const pageCaller = personPluginStart && args.context.actionCaller?.kind === 'plugin' ? args.context.actionCaller.initiatingCaller : undefined;
       const requestedActionId = pageCaller?.kind === 'plugin' && pageCaller.startedBy === 'user'
         ? ACTION_INVOKE_ACTION_ID_V1 : 'workflow.run.start';
-      const directPerson = !args.context.actionRequestAttributionV1
+      // For one Session the receiving host records that same press as the request behind the Run. Any other recorded request is another cause.
+      const recordedRequest = args.context.actionRequestAttributionV1;
+      const recordsThisPress = requestedActionId === ACTION_INVOKE_ACTION_ID_V1 && recordedRequest?.origin === null
+        && requesterAccountId !== null && recordedRequest.requestRef === callerBinding?.requestId
+        && recordedRequest.requester?.accountId === requesterAccountId
+        && recordedRequest.requester.serverId === callerBinding.serverIdentityId;
+      const directPerson = (!recordedRequest || recordsThisPress)
         && (directPersonSurface && args.context.actionCaller?.kind === 'host' || personPluginStart);
       const authenticatedStarter = directPerson
         ? callerBinding?.actionId === (combined?.parent.actionId

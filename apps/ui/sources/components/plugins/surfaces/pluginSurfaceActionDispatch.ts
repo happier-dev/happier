@@ -2926,7 +2926,7 @@ function projectHostActionFailure(result: ActionExecuteFailure, actionRequestId?
 function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, caller: MountedPluginActionCaller | null,
     clientCaller: Extract<NonNullable<DispatchPluginSurfaceActionInput['invocation']>, { kind: 'clientPluginAction' }>['clientActionBinding'] | null,
     actionId: ActionId, originSurface?: ReturnType<typeof readActionOriginSurface>,
-    /** A person's press began this call. A Workflow Start says so, as the CLI's does. */
+    /** A person's press began this call. A Workflow Start says so, as the CLI's does, and so does an Account Action that the computer runs for the page. */
     personBegan = input[startedByPersonPress] === true && actionId === WORKFLOW_RUN_START_ACTION_ID_V1): ActionExecutorContext {
     const declarationBinding = caller?.mountedBinding ?? clientCaller;
     const sourceCustody = input.callerSourceCustody ?? declarationBinding?.sourceCustody;
@@ -3254,7 +3254,8 @@ async function executeContributedAction(
         const execution = action.execution;
         const run = async (input: DispatchPluginSurfaceActionInput): Promise<PluginSurfaceActionDispatchOutcome> => {
             const context = mountedHostActionContext(input, caller,
-                input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null, 'action.invoke');
+                input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null, 'action.invoke',
+                undefined, isOwnActivePage(input, identity, input.hostAction?.context));
             const authority = await contributedInvocationAuthority(input, accountScope.serverId);
             try {
                 input.onInvocationAdmitted?.();

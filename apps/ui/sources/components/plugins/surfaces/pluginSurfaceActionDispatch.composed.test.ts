@@ -1718,6 +1718,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'executes the exact bundled approved mutation once', change: 'bundled' },
         { name: 'honors the hosted UI confirmation default through the Account relay', change: 'hosted-web' },
         { name: 'keeps the person who pressed a hosted card control as the requester of its Session Action', change: 'hosted-session' },
+        { name: 'keeps the press on a hosted card whose plugin code is not loaded in the App', change: 'hosted-session-unloaded' },
         { name: 'honors the mounted React Native UI confirmation default through the Account relay', change: 'react-native' },
         { name: 'prompts for a contributed control whose Action does not declare a mounted review', change: 'contributed-control' },
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
@@ -1760,7 +1761,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const usesInlineReview = mountedReview || change === 'contributed-control';
         const pluginId = 'acme.reviewed-picker';
         const localId = 'assign';
-        const hostedSession = change === 'hosted-session';
+        const hostedSession = change === 'hosted-session' || change === 'hosted-session-unloaded';
         const sessionTarget = hostedSession ? { field: 'sessionId', cardinality: 'one' as const } : undefined;
         const input = { issue: 'ISSUE-42', assignee: 'alice', ...(hostedSession ? { sessionId: 'linked-session' } : {}) };
         const carriedReview = addressed || change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired' || askStop;
@@ -2025,7 +2026,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         };
         if (activation) {
             await activation.composition.unload();
-            await activation.composition.reconcile([activation.activation]);
+            if (change !== 'hosted-session-unloaded') await activation.composition.reconcile([activation.activation]);
         }
         if (isControl) daemonRpc.mockImplementation(async (request: { method: string; payload?: unknown }) => {
             if (operationHost && request.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
@@ -2165,7 +2166,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 if (!hostedSession) expect(confirmations).toBe(0);
                 expect(receivedAuthority).toBe('account_automation');
                 // The computer runs this Action: a Workflow that it starts there is the person's own start.
-                if (change === 'hosted-web') expect(receivedCaller).toMatchObject({ kind: 'plugin', pluginId, startedBy: 'user' });
+                expect(receivedCaller).toMatchObject({ kind: 'plugin', pluginId, startedBy: 'user' });
             } finally {
                 await carrier.dispose();
                 unregisterSessionPort();

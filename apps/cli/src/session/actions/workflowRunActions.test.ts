@@ -143,9 +143,20 @@ describe('workflow Run Actions', () => {
     { startedBy: undefined, person: false, page: 'pressed' },
     // An Action that the pressed Action calls is not what the person pressed.
     { startedBy: 'user', person: false, page: 'called by the pressed Action' },
-  ] as const)('lets a plugin Run begun by $startedBy ($page) on another Account’s Machine ask its requester for a save: $person', async row => {
+    // For one Session the receiving host records the press itself as the request behind the Run.
+    { startedBy: 'user', person: true, page: 'pressed', cause: 'this press' },
+    { startedBy: undefined, person: false, page: 'pressed', cause: 'this press' },
+    { startedBy: 'user', person: false, page: 'called by the pressed Action', cause: 'this press' },
+    { startedBy: 'user', person: false, page: 'pressed', cause: 'another request' },
+    { startedBy: 'user', person: false, page: 'pressed', cause: 'another person' },
+    { startedBy: 'user', person: false, page: 'pressed', cause: 'another Home' },
+    { startedBy: 'user', person: false, page: 'pressed', cause: 'a message' },
+    { startedBy: 'user', person: false, page: 'pressed', cause: 'nobody named' },
+    { startedBy: 'user', person: false, cause: 'this press' },
+  ] as const)('lets a plugin Run begun by $startedBy ($page, recorded: $cause) on another Account’s Machine ask its requester for a save: $person', async row => {
     const { startedBy, person } = row;
     const page = 'page' in row ? row.page : undefined;
+    const cause = 'cause' in row ? row.cause : undefined;
     const pageCaller = { kind: 'plugin' as const, pluginId: 'acme.panel', contributionLocalId: 'page', ...(startedBy ? { startedBy } : {}) };
     const runId = '77777777-7777-4777-8777-777777777790';
     const target = { kind: 'machine' as const, machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } };
@@ -173,6 +184,13 @@ describe('workflow Run Actions', () => {
       blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } } }, context: {
       surface: 'plugin', authority: 'account_automation', callerPermissionMode: 'default', serverId: 'home', serverIdentityId: 'home',
       runtimeAccountId: 'account-1', actionRequestId: 'plugin-start', externalActionTarget: target,
+      ...(cause ? { actionRequestAttributionV1: {
+        requestRef: cause === 'another request' ? 'earlier-request' : 'plugin-start',
+        requester: cause === 'nobody named' ? null : { serverId: cause === 'another Home' ? 'other-home' : 'home',
+          accountId: cause === 'another person' ? 'account-2' : 'account-1' },
+        persona: { serverId: 'home', sessionId: 'session-1' },
+        origin: cause === 'a message' ? { kind: 'session' as const, session: { serverId: 'home', sessionId: 'session-1' }, messageId: 'message-1' } : null,
+      } } : {}),
       actionCaller: { kind: 'plugin', pluginId: 'acme.panel', contributionLocalId: 'start',
         sourceCustody: { kind: 'development', registeredRootId: 'panel' },
         ...(page === undefined ? startedBy ? { startedBy } : {} : { initiatingCaller: page === 'pressed' ? pageCaller
@@ -191,7 +209,9 @@ describe('workflow Run Actions', () => {
     expect(authorization.principal).toMatchObject({ kind: 'plugin', pluginId: 'acme.panel' });
     expect(origin?.authenticatedStarterV1?.requester).toEqual(person ? { serverId: 'home', accountId: 'account-1' } : undefined);
     const step = buildWorkflowActionContext({ runId, authorization, origin });
-    expect(resolveApprovalRequesterConfirmationV1({ actionId: 'artifact.create', required: false, input: {},
+    expect('startApprovedByOwner' in step.actionCaller).toBe(person);
+    // A recorded request names whom a question goes to, whether or not they pressed.
+    if (!cause) expect(resolveApprovalRequesterConfirmationV1({ actionId: 'artifact.create', required: false, input: {},
       context: { ...step, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account-1' } }).ok).toBe(person);
   });
 
