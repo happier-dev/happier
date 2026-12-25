@@ -150,7 +150,6 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
             series = projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: selected.projection });
         }
     }
-    const metricSeries = series && !('unavailable' in series)
-        ? { ...series, periods: series.periods.filter(({ period }) => comparable(period.from)) } : series;
-    return { status: 200, body: { ok: true, projection, rowCount, ...(metricSeries ? { metricSeries } : {}) } };
+    if (series && !('unavailable' in series)) series.periods = series.periods.filter(({ period }) => comparable(period.from));
+    return { status: 200, body: { ok: true, projection, rowCount, ...(series ? { metricSeries: series } : {}) } };
 }

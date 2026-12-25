@@ -34,7 +34,7 @@ export function projectAutomationPullRequestWatches<
 >(item: TItem & Readonly<{ triggers: readonly TTrigger[] }>): Omit<TItem, "triggers"> & { triggers: TTrigger[] } {
     const deadlines = new Map(item.triggers.filter(trigger => isPullRequestWatchDeadlineId(trigger.id))
         .map(trigger => [trigger.id, trigger]));
-    if (!deadlines.size) return item as Omit<TItem, "triggers"> & { triggers: TTrigger[] };
+    if (!deadlines.size) return { ...item, triggers: [...item.triggers] };
     const triggers = item.triggers.flatMap((trigger): TTrigger[] => {
         if (isPullRequestWatchDeadlineId(trigger.id)) return [];
         if (trigger.kind !== "prComment" && trigger.kind !== "ciFailed") return [trigger];
