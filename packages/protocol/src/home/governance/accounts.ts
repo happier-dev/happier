@@ -228,6 +228,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     now: z.nullable(z.string()),
     periodEnd: z.optional(z.nullable(z.string())),
   })),
+  polarRefundRetrySubscriptionId: z.optional(z.string()),
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
@@ -262,6 +263,7 @@ export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictOb
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   timing: z.optional(z.enum(['now', 'period_end'])),
   refundLastOrder: z.optional(z.boolean()),
+  retryRefundForSubscriptionId: z.optional(z.string().check(z.minLength(1))),
 }));
 export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('grant'), revoked: z.number().check(z.int(), z.minimum(0)), providerRecoveryNeeded: z.boolean() }),

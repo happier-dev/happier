@@ -406,6 +406,17 @@ export function HomeBillingPersonView(
                 onPress={() => showHomeBillingCancelSheet({ subject, target: 'polar' })}
               />
             ) : null}
+            {person?.polarRefundRetrySubscriptionId ? (
+              <RoundButton
+                testID="home-billing-person-refund-retry"
+                size="small"
+                display="secondary"
+                title={t('homeGovernance.billing.sheets.refund')}
+                disabled={held || plans === null}
+                onPress={() => showHomeBillingCancelSheet({ subject, target: 'polar',
+                  retryRefundForSubscriptionId: person.polarRefundRetrySubscriptionId })}
+              />
+            ) : null}
             {cancelTargets?.includes('grant') ? (
               <RoundButton
                 testID="home-billing-person-end-grant"

@@ -72,10 +72,31 @@ describe('native customer referral offers', () => {
                 play: { [playProductId]: { basePlanId: 'monthly', offerId: 'fixture-friend-play' } },
             }),
         };
+        const rewardDiscountId = randomUUID();
+        const subscriptionId = randomUUID();
+        const polarProductId = '11111111-1111-4111-8111-111111111101';
+        let subscription = {
+            id: subscriptionId, product_id: polarProductId, status: 'active', recurring_interval: 'month',
+            currency: 'usd', cancel_at_period_end: false, discount_id: null as string | null,
+            current_period_end: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+            metadata: { reference_id: appleReferrer.id }, product: { metadata: { happier_kind: 'plus' } },
+        };
+        let rejectDiscountRemoval = false;
         const app = createAuthenticatedTestApp();
-        billingRoutes(app, { env, fetchImpl: async (input) => {
+        billingRoutes(app, { env, fetchImpl: async (input, init) => {
             const url = new URL(String(input));
-            if (url.pathname === '/v1/orders/' || url.pathname === '/v1/subscriptions/') return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            if (url.pathname === '/v1/discounts/' && init?.method === 'POST') return Response.json({ id: rewardDiscountId });
+            if (url.pathname === `/v1/subscriptions/${subscriptionId}` && init?.method === 'PATCH') {
+                const { discount_id } = JSON.parse(String(init.body));
+                if (rejectDiscountRemoval && discount_id === null) return new Response(null, { status: 503 });
+                subscription = { ...subscription, discount_id };
+                return Response.json(subscription);
+            }
+            if (url.pathname === '/v1/orders/' || url.pathname === '/v1/subscriptions/') {
+                const items = url.pathname === '/v1/subscriptions/' && url.searchParams.get('metadata[reference_id]') === appleReferrer.id
+                    ? [subscription] : [];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
             if (url.pathname === `/v1/subscribers/${paidInStore.id}`) return Response.json({ subscriber: {
                 entitlements: {}, non_subscriptions: {},
                 subscriptions: { [appleProductId]: {
@@ -101,12 +122,12 @@ describe('native customer referral offers', () => {
         const claimAppleReward = (accountId: string) => post(accountId, '/v1/billing/referral-offer', {
             purpose: 'reward', store: 'app_store',
         });
-        const notify = async (event: object) => {
+        const notify = async (event: object, status = 200) => {
             const response = await app.inject({
                 method: 'POST', url: '/v1/billing/revenuecat', payload: { event },
                 headers: { authorization: 'Bearer fixture-revenuecat-webhook' },
             });
-            expect(response.statusCode, response.body).toBe(200);
+            expect(response.statusCode, response.body).toBe(status);
         };
         try {
             const unearned = await claimAppleReward(referrer.id);
@@ -163,9 +184,18 @@ describe('native customer referral offers', () => {
                 event_timestamp_ms: appleRenewal.purchased_at_ms + 2_000 };
             await notify(reversal);
             await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
+            const refreshReferrer = await post(appleReferrer.id, '/v1/billing/refresh', {});
+            expect(refreshReferrer.statusCode, refreshReferrer.body).toBe(200);
+            expect(subscription.discount_id).toBe(rewardDiscountId);
+
             const laterRefund = { ...appleRefund, id: 'apple-refund-again', event_timestamp_ms: appleRenewal.purchased_at_ms + 3_000 };
+            rejectDiscountRemoval = true;
+            await notify(laterRefund, 502);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
+            expect(subscription.discount_id).toBe(rewardDiscountId);
+            rejectDiscountRemoval = false;
             await notify(laterRefund);
-            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked' })]);
+            expect(subscription.discount_id).toBeNull();
             await notify({ ...reversal, id: 'apple-refund-reversed-again', event_timestamp_ms: appleRenewal.purchased_at_ms + 4_000 });
             await notify(laterRefund);
             await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);

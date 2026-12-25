@@ -3,7 +3,7 @@ import { isPrismaErrorCode } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from "./polarCheckoutReceipt";
-import { isPolarSettledOrderStatus, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
+import { isPolarSettledOrderStatus, PolarRefundNotSubmittedError, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
 
 export type PolarLastOrderRefundResult =
     | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; providerStatus: "pending" | "succeeded" }>
@@ -94,13 +94,10 @@ export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, 
         return { status: "submitted", orderId: order.id, refundId: refund.id,
             amountCents, providerStatus: refund.status };
     } catch (error) {
-        if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
-            if (error.status === 422) {
-                // A validation rejection happens before submission and allows another explicit request.
-                await inTx(tx => tx.simpleCache.deleteMany({ where: { key: attemptKey } })).catch(() => {
-                    log({ module: "billing", level: "warn" }, "Could not release a rejected Polar refund attempt");
-                });
-            }
+        if (error instanceof PolarRefundNotSubmittedError) {
+            await inTx(tx => tx.simpleCache.deleteMany({ where: { key: attemptKey } })).catch(() => {
+                log({ module: "billing", level: "warn" }, "Could not release a rejected Polar refund attempt");
+            });
             return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
         }
         return { status: "outcome_unknown", orderId: order.id };

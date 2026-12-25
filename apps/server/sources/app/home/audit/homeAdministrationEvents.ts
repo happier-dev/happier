@@ -46,6 +46,20 @@ export async function recordHomeAdministrationEventInTx(
     });
 }
 
+/** The most recent cancellation must prove this Home ended the Account's Polar subscription. */
+export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, accountId: string): Promise<string | undefined> {
+    const action = "billing.plan.cancel";
+    const event = await tx.homeAdministrationEvent.findFirst({
+        where: { action, targetKind: "account", targetId: accountId },
+        orderBy: [{ at: "desc" }, { id: "desc" }],
+        select: { summary: true },
+    });
+    const detail = event && parseHomeAdministrationEventDetailV1(action, event.summary);
+    if (detail?.action === action && detail.summary.timing === "now" && detail.summary.refundStatus === "refused") {
+        return detail.summary.subscriptionId;
+    }
+}
+
 /** Batches multiple Home administration audit rows within one transaction via chunked createMany. */
 export async function recordHomeAdministrationEventsBatchInTx(
     tx: Tx,

@@ -606,16 +606,23 @@ export async function schedulePlayReferralCredits(
 
 /** Replayed webhooks can finish provider removal after the ledger has committed. */
 export async function removeRevokedPolarReferralCredits(
-    polar: Pick<PolarClient, 'listSubscriptionsForRef'> & Pick<PolarReferralDiscountClient, 'setReferralDiscount'>,
-    orderId: string,
+    polar: Partial<Pick<PolarClient, 'listSubscriptionsForRef' | 'setReferralDiscount'>> | null | undefined,
+    orderIds: readonly string[],
 ): Promise<void> {
-    const rewards = await db.customerReferralReward.findMany({
-        where: { state: 'revoked', polarDiscountId: { not: null }, OR: [{ firstOrderId: orderId }, { renewalOrderId: orderId }] },
-        select: { referrerId: true, polarDiscountId: true },
-    });
-    await runBoundedReferralCreditWorkers(rewards, async ({ referrerId, polarDiscountId }) => {
-        const subscriptions = await polar.listSubscriptionsForRef(referrerId);
-        const applied = subscriptions.find(subscription => subscription.discount_id === polarDiscountId);
-        if (applied) await polar.setReferralDiscount(applied.id, null);
-    });
+    const listSubscriptionsForRef = polar?.listSubscriptionsForRef;
+    const setReferralDiscount = polar?.setReferralDiscount;
+    if (!listSubscriptionsForRef || !setReferralDiscount) return;
+    for (const chunk of portableQueryChunks({ values: [...new Set(orderIds)], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const ids = [...chunk];
+        const rewards = await db.customerReferralReward.findMany({
+            where: { state: 'revoked', polarDiscountId: { not: null },
+                OR: [{ firstOrderId: { in: ids } }, { renewalOrderId: { in: ids } }] },
+            select: { referrerId: true, polarDiscountId: true },
+        });
+        await runBoundedReferralCreditWorkers(rewards, async ({ referrerId, polarDiscountId }) => {
+            const subscriptions = await listSubscriptionsForRef(referrerId);
+            const applied = subscriptions.find(subscription => subscription.discount_id === polarDiscountId);
+            if (applied) await setReferralDiscount(applied.id, null);
+        });
+    }
 }

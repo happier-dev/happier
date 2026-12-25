@@ -44,6 +44,7 @@ type Refund = Extract<
 type RefusedReason = Extract<Refund, { status: 'refused' }>['reason'];
 type CancelSheetProps = HomeBillingSheetProps & Readonly<{
   target: NonNullable<HomeBillingPlanCancelInputV1['target']>;
+  retryRefundForSubscriptionId?: string;
 }>;
 
 function refundReason(reason: RefusedReason): string {
@@ -99,7 +100,7 @@ function refundLine(
 export function HomeBillingCancelSheet(
   props: CancelSheetProps & CustomModalInjectedProps,
 ) {
-  const { subject, target, onClose, setChrome } = props;
+  const { subject, target, retryRefundForSubscriptionId, onClose, setChrome } = props;
   const { person } = subject;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
@@ -114,7 +115,7 @@ export function HomeBillingCancelSheet(
     : grant?.planId ?? person.effective.planId;
   const plan = homeBillingPlanName(planId, subject.plans);
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
-    target === 'polar' ? 'period_end' : 'now',
+    target === 'polar' && !retryRefundForSubscriptionId ? 'period_end' : 'now',
   );
   const remainingPlanId = target === 'polar'
     ? timing === 'now' ? person.polarCancellationPlans?.now : person.polarCancellationPlans?.periodEnd
@@ -126,7 +127,7 @@ export function HomeBillingCancelSheet(
     recovery: boolean;
   }> | null>(null);
   const write = useHomeBillingWrite(subject, onClose);
-  const refunds = target === 'polar' && timing === 'now' && refund;
+  const refunds = target === 'polar' && timing === 'now' && (refund || retryRefundForSubscriptionId !== undefined);
   const plans = React.useMemo(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
@@ -158,6 +159,7 @@ export function HomeBillingCancelSheet(
         target,
         timing,
         ...(refunds ? { refundLastOrder: true } : {}),
+        ...(retryRefundForSubscriptionId ? { retryRefundForSubscriptionId } : {}),
         ...homeBillingReason(note),
       }),
     );
@@ -178,6 +180,7 @@ export function HomeBillingCancelSheet(
     locale,
     note,
     refunds,
+    retryRefundForSubscriptionId,
     subject.accountId,
     subject.plans,
     subject.scope,
@@ -186,7 +189,7 @@ export function HomeBillingCancelSheet(
     write,
   ]);
 
-  const primary =
+  const primary = retryRefundForSubscriptionId ? t('common.retry') :
     target === 'grant'
       ? t('homeGovernance.billing.sheets.endGrantAction')
       : timing === 'period_end'
@@ -194,7 +197,7 @@ export function HomeBillingCancelSheet(
         : refunds
           ? t('homeGovernance.billing.sheets.cancelNowAndRefund')
           : t('homeGovernance.billing.sheets.cancelNow');
-  const title = done
+  const title = retryRefundForSubscriptionId ? t('homeGovernance.billing.sheets.refund') : done
     ? target === 'grant'
       ? t('homeGovernance.billing.sheets.grantEndedTitle')
       : t('homeGovernance.billing.sheets.cancelledTitle')
@@ -231,7 +234,7 @@ export function HomeBillingCancelSheet(
           primary={primary}
           primaryDisplay="destructive"
           cancelLabel={
-            target === 'polar'
+            target === 'polar' && !retryRefundForSubscriptionId
               ? t('homeGovernance.billing.sheets.keepSubscription')
               : undefined
           }
@@ -246,6 +249,7 @@ export function HomeBillingCancelSheet(
     done,
     onClose,
     primary,
+    retryRefundForSubscriptionId,
     setChrome,
     submit,
     subtitle,
@@ -272,7 +276,7 @@ export function HomeBillingCancelSheet(
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-cancel-body">
       <HomeBillingSheetWho subject={subject} />
-      {target === 'polar' ? (
+      {target === 'polar' && !retryRefundForSubscriptionId ? (
         <HappierField
           label={t('homeGovernance.billing.sheets.whenLabel')}
           theme={pluginTheme}
@@ -320,7 +324,7 @@ export function HomeBillingCancelSheet(
           />
         </HappierField>
       ) : null}
-      {currentPlan && remainingPlan && remainingPlan.id !== currentPlan.id ? (
+      {!retryRefundForSubscriptionId && currentPlan && remainingPlan && remainingPlan.id !== currentPlan.id ? (
         <HomeBillingPlanChanges
           from={currentPlan}
           to={remainingPlan}

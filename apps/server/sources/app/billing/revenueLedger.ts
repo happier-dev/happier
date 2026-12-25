@@ -464,7 +464,7 @@ export async function recordVerifiedPolarTeamOrders(
 }
 
 /** RevenueCat's authenticated event ID distinguishes charged renewals sharing a transaction ID. */
-export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv): Promise<void> {
+export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv): Promise<string | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || event.environment === 'SANDBOX' || event.store === 'TEST_STORE') return;
     const id = event.id && `revenuecat:event:${event.id}`;
     const transactionId = event.transaction_id;
@@ -488,7 +488,7 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
     if (absoluteCents === 0 && !nativeReferral?.appleOffer) return;
     const candidateId = event.app_user_id;
     const accountId = candidateId && isAccountIdForStorageKey(candidateId) ? candidateId : null;
-    await inTx(async tx => {
+    return inTx(async tx => {
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
         if (presentAccountId && nativeReferral?.appleOffer && purchaseTime) {
             await settleAppleReferralCreditInTx(tx, presentAccountId, nativeReferral.appleOffer, purchaseTime);
@@ -547,6 +547,7 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             });
             if (purchase?.corrections[0]?.kind === 'refund') {
                 await revokeUnusedReferralRewardsForOrderInTx(tx, correctedPurchaseId);
+                return correctedPurchaseId;
             } else if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
                 await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
             }

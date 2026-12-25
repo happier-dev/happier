@@ -73,12 +73,13 @@ describe('settled customer referral rewards', () => {
         { source: 'app_store', scenario: 'revokes an unused reward on a lost dispute', dispute: true },
         { source: 'polar', scenario: 'keeps a Polar credit until an invoice is eligible', dispute: false },
         { source: 'polar', scenario: 'removes its unused Polar credit after a lost dispute', dispute: true },
+        { source: 'polar', scenario: 'removes its unused Polar credit on refund readback', dispute: false, refundReadback: true },
         { source: 'play', scenario: 'defers Play once when RevenueCat loses the response', dispute: false },
         { source: null, scenario: 'keeps a credit until the referrer starts a paid subscription', dispute: false },
         { source: null, scenario: 'allows the twelfth reward across calendar years', dispute: false, priorRewards: 11 },
         { source: null, scenario: 'expires the thirteenth reward within the calendar year', dispute: false, priorRewards: 12 },
         { source: null, scenario: 'earns from a reused Polar customer its subscription proves', dispute: false, reusedCustomer: true },
-    ])('$scenario after the second settled month', async ({ source, dispute, priorRewards, reusedCustomer }) => {
+    ])('$scenario after the second settled month', async ({ source, dispute, refundReadback, priorRewards, reusedCustomer }) => {
         const paidEndsAt = new Date(Date.now() + 10 * dayMs);
         const [referrer, friend, previous] = await Promise.all([
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: source ? 'max' : null, planSource: source, planEndsAt: source ? paidEndsAt : null, planRenews: source === 'polar' } }),
@@ -276,8 +277,14 @@ describe('settled customer referral rewards', () => {
             }
             expect(discounts.at(-1)).toMatchObject({ amounts: { usd: 1_900 }, type: 'fixed', duration: 'once', max_redemptions: 1 });
             await expect(rewards()).resolves.toEqual([expect.objectContaining({ deliveredAt: null })]);
-            if (source === 'polar' && dispute) {
-                await loseDispute(renewal);
+            if (source === 'polar' && (dispute || refundReadback)) {
+                if (dispute) {
+                    await loseDispute(renewal);
+                } else {
+                    orders[orders.length - 1] = { ...renewal, status: 'refunded', refunded_amount: renewal.net_amount };
+                    await refreshAsFriend();
+                    await refreshAsFriend();
+                }
                 await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
                 expect(scheduledCredits).toEqual([{ discount_id: creditId }, { discount_id: null }]);
                 return;

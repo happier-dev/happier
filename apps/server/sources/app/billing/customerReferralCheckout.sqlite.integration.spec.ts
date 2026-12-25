@@ -213,7 +213,8 @@ describe('customer referral admission and first-month checkout', () => {
                 expect.objectContaining({ firstOrderId: firstOrder.id, state: 'pending', deliveredAt: null }),
                 expect.objectContaining({ firstOrderId: personalOrder.id, state: 'pending', deliveredAt: null }),
             ]));
-            orders.push(paidOrder('subscription_cycle', '2026-10-10T00:00:00Z'));
+            const teamRenewal = paidOrder('subscription_cycle', '2026-10-10T00:00:00Z');
+            orders.push(teamRenewal);
             await sendUpdate({ team_id: team.id });
             await sendUpdate({ team_id: team.id });
             expect(await rewards()).toHaveLength(2);
@@ -224,6 +225,13 @@ describe('customer referral admission and first-month checkout', () => {
             expect(discounts).toHaveLength(3);
             expect(discounts[2]).toMatchObject({ amounts: { usd: 1_900 }, products: expect.arrayContaining([plusProductId, maxProductId]), max_redemptions: 1 });
             expect(scheduledCredits).toEqual([{ discount_id: rewardDiscountId }]);
+
+            orders[1] = { ...teamRenewal, status: 'refunded', refunded_amount: teamRenewal.net_amount };
+            await sendUpdate({ team_id: team.id });
+            await sendUpdate({ team_id: team.id });
+            await expect(db.customerReferralReward.findUnique({ where: { firstOrderId: firstOrder.id } }))
+                .resolves.toMatchObject({ state: 'revoked', deliveredAt: null });
+            expect(scheduledCredits).toEqual([{ discount_id: rewardDiscountId }, { discount_id: null }]);
         } finally {
             await app.close();
         }
@@ -261,8 +269,8 @@ describe('customer referral admission and first-month checkout', () => {
             method: 'POST', url, payload, headers: { 'x-test-user-id': accountId, ...(cookie ? { cookie } : {}) },
         });
         const claim = (accountId: string, referralCode: string) => request(accountId, '/v1/account/referral-code', { referralCode });
-        const checkout = (accountId: string, product: string) => request(accountId, '/v1/billing/checkout', {
-            product, returnUrl: 'https://app.happier.dev/settings/plan',
+        const checkout = (accountId: string, product: string, returnUrl = 'https://app.happier.dev/settings/plan') => request(accountId, '/v1/billing/checkout', {
+            product, returnUrl,
         }, 'affonso_referral=trusted-browser-first-touch');
         try {
             const link = await request(referrer.id, '/v1/account/referral-link', {});
@@ -272,7 +280,13 @@ describe('customer referral admission and first-month checkout', () => {
             expect((await request(referrer.id, '/v1/account/referral-link', {})).json()).toEqual({ code, url });
             expect((await claim(referrer.id, code)).statusCode).toBe(404);
             expect((await claim(friend.id, code)).statusCode).toBe(200);
-            expect((await checkout(friend.id, 'plan:max:month')).statusCode).toBe(200);
+            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: friend.id } }))
+                .resolves.toMatchObject({ referralCode: code, source: 'customer' });
+            expect((await checkout(friend.id, 'plan:max:month', 'happier:///settings/plan')).statusCode).toBe(200);
+            expect(checkouts[0]).toMatchObject({
+                discount_id: discountId, success_url: 'https://cloud.happier.dev/settings/plan',
+                metadata: { reference_id: friend.id },
+            });
             expect((await checkout(friend.id, 'plan:plus:month')).statusCode).toBe(200);
             expect(discounts).toEqual([
                 expect.objectContaining({ duration: 'once', type: 'fixed', amounts: { usd: 1000 }, products: [maxProductId], max_redemptions: 1 }),

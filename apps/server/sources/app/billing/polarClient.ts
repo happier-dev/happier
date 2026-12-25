@@ -42,6 +42,13 @@ export class PolarRequestError extends Error {
 /** Polar gave no clear answer to a change, so it may have been made and charged. */
 export class PolarChangeUnconfirmedError extends PolarRequestError {}
 
+/** Polar refused the refund before it asked the card processor, so nothing was paid back. */
+export class PolarRefundNotSubmittedError extends PolarRequestError {
+    constructor(readonly status: number) {
+        super("Polar refused the refund before submitting it", status);
+    }
+}
+
 const MetadataSchema = z.nullish(z.record(z.string(), z.unknown()));
 const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarCatalogProductSchema = z.object({
@@ -112,6 +119,14 @@ const MissingCustomerSchema = z.object({
         msg: z.literal("Customer does not exist."),
     })),
 });
+const RefundRequestValidationSchema = z.object({
+    detail: z.array(z.object({
+        loc: z.tuple([z.literal("body")], z.union([z.string(), z.int()])),
+        msg: z.string(),
+        type: z.string(),
+    })).check(z.minLength(1)),
+});
+const RefundRefusedBeforeSubmissionSchema = z.object({ error: z.enum(["insufficient_scope", "RefundsBlocked"]) });
 const PolarUnitChangeSchema = z.object({ units: z.int().check(z.minimum(1)) });
 
 const PolarOrderSchema = z.object({
@@ -285,6 +300,16 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             if (path === "/v1/customer-sessions/" && response.status === 422) {
                 const error = MissingCustomerSchema.safeParse(await response.json().catch(() => null));
                 if (error.success && error.data.detail.length > 0) throw new PolarRequestError("Polar customer not found", 404);
+            }
+            if (path === "/v1/refunds/" && options.method === "POST") {
+                // Polar checks the token, its rights, the body and a blocked order before it calls the card processor.
+                // Every other refusal, an unnamed 403 included, can follow a refund that was made.
+                const body: unknown = await response.json().catch(() => null);
+                if (response.status === 401
+                    || (response.status === 403 && RefundRefusedBeforeSubmissionSchema.safeParse(body).success)
+                    || (response.status === 422 && RefundRequestValidationSchema.safeParse(body).success)) {
+                    throw new PolarRefundNotSubmittedError(response.status);
+                }
             }
             throw new PolarRequestError(`Polar answered ${response.status}`, response.status);
         }

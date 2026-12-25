@@ -430,8 +430,8 @@ export function registerPolarSessions(
                 if (plan && !await makeAccountSubscriberAdmission(env, plan.id, productId)(undefined)) {
                     return reply.code(409).send({ error: "plan_capacity_reached" });
                 }
-                if (returnUrl && isWebDestination && isServerFeatureEnabledForRequest('plans', requestEnv)) {
-                    affonsoReferral = await readAccountReferral(request.userId);
+                if (returnUrl && isServerFeatureEnabledForRequest('plans', requestEnv)) {
+                    if (isWebDestination) affonsoReferral = await readAccountReferral(request.userId);
                     if (!affonsoReferral && price?.interval === 'month') discountId = await preparePolarCustomerFirstMonthDiscount(polar, plansConfig, {
                         accountId: request.userId, productId, amountMinor: price.amountMinor, currency: price.currency,
                     });

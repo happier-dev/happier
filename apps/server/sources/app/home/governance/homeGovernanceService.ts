@@ -52,6 +52,7 @@ import { resolveLimitTable } from "@/app/plans/accountLimits";
 
 import {
     listHomeAdministrationEventsInTx,
+    readHomePolarRefundRetrySubscriptionIdInTx,
     recordHomeAdministrationEventInTx,
 } from "@/app/home/audit/homeAdministrationEvents";
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
@@ -370,8 +371,10 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
             : undefined;
         return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
     })() : undefined;
+    const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId);
     return { status: "ok", result: {
         accountId: account.accountId,
+        ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
@@ -620,13 +623,23 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Extract<HomeBillingPlanCancelResultV1, { kind: 'grant' }>
-    | Readonly<{ kind: 'polar'; accountId: string }>>> {
+    | Readonly<{ kind: 'polar'; accountId: string; retrySubscriptionId?: string }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
+    if (input.retryRefundForSubscriptionId !== undefined) {
+        if (input.target !== 'polar' || !input.refundLastOrder || input.timing === 'period_end') {
+            return { status: "rejected", code: "home_billing_operation_unsupported" };
+        }
+        const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, target.id);
+        if (retrySubscriptionId !== input.retryRefundForSubscriptionId) {
+            return { status: "rejected", code: "home_billing_provider_managed" };
+        }
+        return { status: "ok", result: { kind: "polar", accountId: target.id, retrySubscriptionId } };
+    }
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     if (input.target === undefined
         && (target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {

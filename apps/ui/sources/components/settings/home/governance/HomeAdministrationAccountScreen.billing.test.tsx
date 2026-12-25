@@ -518,6 +518,33 @@ describe('the billing sheets', () => {
     );
   });
 
+  it('opens the refund retry after cancellation and sends the ended subscription', async () => {
+    const home = await addHome({ person: {
+      ...polarPerson(),
+      effective: { planId: 'free', source: 'default', endsAt: null },
+      providerPlans: [],
+      polarRefundRetrySubscriptionId: 'sub-ended',
+    } });
+    harness.answer(home, CANCEL_PATH, {
+      body: {
+        kind: 'polar', subscriptionId: 'sub-ended', providerRecoveryNeeded: false,
+        refund: { status: 'submitted', orderId: 'order-ended', refundId: 'refund-ended', amountCents: 500, providerStatus: 'succeeded' },
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-refund-retry', 'home-billing-cancel-body');
+    expect(hasTestId(screen, 'home-billing-cancel-timing:now')).toBe(false);
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
+    );
+    expect(harness.requestsFor(CANCEL_PATH).map(request => request.input)).toEqual([
+      { accountId: 'ada', target: 'polar', timing: 'now', refundLastOrder: true, retryRefundForSubscriptionId: 'sub-ended' },
+    ]);
+  });
+
   it('shows a Home grant a Polar plan outranks, and ends only the grant (J08)', async () => {
     const GRANT_ENDS = Date.UTC(2027, 0, 4);
     const home = await addHome({

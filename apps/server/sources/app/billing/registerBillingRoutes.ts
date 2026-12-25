@@ -176,7 +176,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             env: deps.env,
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,
-            removeRevokedReferralCredits: (orderId) => removeRevokedPolarReferralCredits(polar, orderId),
+            removeRevokedReferralCredits: (orderId) => removeRevokedPolarReferralCredits(polar, [orderId]),
             reconcile: async (ref, request, paidCheckout, paidOrder) => await reconcileBillingForRef(ref, {
                 polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request), paidCheckout, paidOrder,
             }),
@@ -186,7 +186,8 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         });
     }
     if (config.revenueCat?.webhookAuth) {
-        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile, deps.env);
+        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile,
+            (orderId) => removeRevokedPolarReferralCredits(polar, [orderId]), deps.env);
     }
 
     // Check again on Cloud, with an optional receipt for the exact authorized hosted checkout.
@@ -236,7 +237,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
 type BillingReconcile = (ref: string, request: object, transferFrom?: readonly string[]) => Promise<unknown>;
 
 /** RevenueCat sends a configured Authorization header. Its events only identify records to re-read. */
-function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, reconcile: BillingReconcile, env?: NodeJS.ProcessEnv): void {
+function registerRevenueCatWebhookRoute(
+    app: Fastify, authorization: string, reconcile: BillingReconcile,
+    removeRevokedReferralCredits: (orderId: string) => Promise<void>, env?: NodeJS.ProcessEnv,
+): void {
     const expected = createHash("sha256").update(authorization).digest();
     app.post("/v1/billing/revenuecat", async (request, reply) => {
         const received = readHeader(request.headers.authorization);
@@ -258,7 +262,8 @@ function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, rec
                 }
             } else if (type !== "TEST" && app_user_id) {
                 await reconcile(app_user_id, request);
-                await recordRevenueCatEvent(parsed.data.event, env ?? await readRequestHomeEnv(request));
+                const revokedOrderId = await recordRevenueCatEvent(parsed.data.event, env ?? await readRequestHomeEnv(request));
+                if (revokedOrderId) await removeRevokedReferralCredits(revokedOrderId);
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;

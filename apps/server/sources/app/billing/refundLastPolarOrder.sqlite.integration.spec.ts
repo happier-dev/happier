@@ -183,7 +183,7 @@ describe("refund last verified Polar order", () => {
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
                 if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
-                    if (reject) return Response.json({ detail: "Invalid refund" }, { status: 422 });
+                    if (reject) return Response.json({ detail: [{ loc: ["body", "amount"], msg: "Invalid refund amount", type: "value_error" }] }, { status: 422 });
                     return Response.json({ id: randomUUID(), order_id: orderId, status: "pending", amount: 500,
                         tax_amount: 0, currency: "usd", created_at: "2026-12-05T00:00:00Z" }, { status: 201 });
                 }
@@ -203,7 +203,7 @@ describe("refund last verified Polar order", () => {
             grossCents: 500, netCents: 500, currency: "usd", occurredAt: new Date("2026-12-03T00:00:00Z"),
         } });
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
-            async () => Response.json({ detail: "Missing scope" }, { status: 403 }));
+            async () => Response.json({ error: "insufficient_scope" }, { status: 403 }));
         expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar })).toEqual({
             status: "refused", reason: "provider_rejected", providerStatus: 403,
         });

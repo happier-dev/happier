@@ -22,13 +22,15 @@ import { isStorePlanRenewalUnconfirmed } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { findAccountPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
+    isReversedPolarReferralOrder,
+    removeRevokedPolarReferralCredits,
     schedulePlayReferralCredits,
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
@@ -432,6 +434,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
 
     const apply = async () => {
         const lapsedAddOnChanges: ObservedAlwaysOnAddOnChanges[] = [];
+        const revokedReferralOrderIds: string[] = [];
         const referralCreditReferrers = new Map<string, readonly PolarSubscription[] | null>();
         const playCreditReferrers = new Map<string, RevenueCatSubscriber | null>();
         const canceledBackupVaultLapses = new Map<string, { lapsedAt: string; orders: PolarOrder[] }>();
@@ -490,6 +493,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     const referrer = await earnCustomerReferralRewardInTx(tx, { accountId: account.id, orders, config: table.config, customer });
                     if (referrer?.source === 'polar' && !referralCreditReferrers.has(referrer.id)) referralCreditReferrers.set(referrer.id, null);
                     if (referrer?.source === 'play' && !playCreditReferrers.has(referrer.id)) playCreditReferrers.set(referrer.id, null);
+                    for (const order of orders) {
+                        if (isReversedPolarReferralOrder(order) && isPolarOrderOfCustomer(customer, order)) revokedReferralOrderIds.push(order.id);
+                    }
                     if (subscriptions.length) referralCreditReferrers.set(account.id, subscriptions);
                     if (facts.plan?.source === 'play' && subscriber) playCreditReferrers.set(account.id, subscriber);
                 }
@@ -561,6 +567,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         if (polar && config && result.verifiedPolarSubscriptions?.length) {
             await deps.onVerifiedYearlyRenewalReadback?.(destination.id, result.verifiedPolarSubscriptions, config);
         }
+        await removeRevokedPolarReferralCredits(polar, revokedReferralOrderIds);
         if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers, deps.env);
         if (config && deps.revenueCat) await schedulePlayReferralCredits(deps.revenueCat, config, playCreditReferrers, now);
         if (polar) {

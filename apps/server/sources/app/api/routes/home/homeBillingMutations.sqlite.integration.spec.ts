@@ -299,6 +299,110 @@ describe("Home billing mutations", () => {
         }
     });
 
+    it.each(["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+        "retries only the cancelled subscription's verified refund: %s", async (failure) => {
+        const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({ ...plan,
+                prices: plan.prices.map(price => ({ ...price, ...(plan.id === "plus" && { polarProductId: productId }) })),
+            })),
+        }));
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        const target = await db.account.create({ data: {
+            publicKey: `billing-refund-retry-target-${failure}`, encryptionMode: "plain", plan: "plus", planSource: "polar",
+        } });
+        const owner = await db.account.create({ data: {
+            publicKey: `billing-refund-retry-owner-${failure}`, encryptionMode: "plain", homeRole: "owner",
+        } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const subscription = { product_id: productId, id: "original-subscription", status: "active", customer_id: "existing-customer",
+            recurring_interval: "month", product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: target.id } };
+        const order = { id: `refund-retry-order-${failure}`, status: "paid", paid: true, net_amount: 1200,
+            refundable_amount: 1200, refundable_tax_amount: 200, currency: "usd",
+            created_at: "2026-12-01T00:00:00Z", subscription_id: subscription.id,
+            metadata: subscription.metadata, customer_id: subscription.customer_id };
+        const replacement = { ...subscription, id: "replacement-subscription" };
+        const replacementOrder = { ...order, id: "replacement-order", subscription_id: replacement.id, created_at: "2026-12-02T00:00:00Z" };
+        const list = (items: unknown[]) => Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        const cancelled: string[] = [];
+        const refunds: string[] = [];
+        let providerRefunded = 0;
+        let boughtAgain = false;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") return list([
+                { ...subscription, status: cancelled.length ? "canceled" : "active" },
+                ...(boughtAgain ? [replacement] : []),
+            ]);
+            if (path.startsWith("/v1/subscriptions/") && init?.method === "DELETE") {
+                cancelled.push(path.split("/").at(-1)!);
+                return new Response(null, { status: 204 });
+            }
+            if (path === "/v1/orders/") return list(boughtAgain ? [replacementOrder, order] : [order]);
+            if (path === `/v1/orders/${order.id}`) return Response.json(order);
+            if (path === `/v1/orders/${replacementOrder.id}`) return Response.json(replacementOrder);
+            if (path === "/v1/refunds/" && init?.method !== "POST") return list([]);
+            if (path === "/v1/refunds/") {
+                const { order_id } = JSON.parse(String(init.body));
+                refunds.push(order_id);
+                if (refunds.length === 1) {
+                    if (failure === "validation" || failure === "bought-again") {
+                        return Response.json({ detail: [{ loc: ["body", "amount"], msg: "Invalid amount", type: "value_error" }] }, { status: 422 });
+                    }
+                    if (failure === "token-rejected") return Response.json({ error: "Unauthorized", detail: "Not authenticated" }, { status: 401 });
+                    if (failure === "missing-right") return Response.json({ error: "insufficient_scope" }, { status: 403 });
+                    if (failure === "refunds-blocked") return Response.json({ error: "RefundsBlocked", detail: "Refunds are blocked" }, { status: 403 });
+                    if (failure === "unnamed-403") return new Response("forbidden", { status: 403 });
+                    if (failure === "unproven-422") return new Response("unreadable error", { status: 422 });
+                    // The payment was returned even though the provider's reads have yet to show it.
+                    providerRefunded++;
+                    if (failure === "timeout") throw new DOMException("Timed out", "TimeoutError");
+                    if (failure === "server-error") return new Response(null, { status: 503 });
+                    return new Response("unreadable", { status: 201 });
+                }
+                providerRefunded++;
+                return Response.json({ id: "refund-retry-success", order_id, status: "succeeded",
+                    amount: 1200, tax_amount: 200, currency: "usd", created_at: order.created_at }, { status: 201 });
+            }
+            throw new Error(`unexpected Polar call: ${path}`);
+        });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const post = (url: string, payload: object) => app.inject({ method: "POST", url,
+                headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, ...payload },
+            });
+            const cancel = (payload: object) => post("/v1/home/billing/plan/cancel", { target: "polar", refundLastOrder: true, ...payload });
+            const first = await cancel({});
+            const retryable = ["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked"].includes(failure);
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toMatchObject({ kind: "polar", subscriptionId: subscription.id,
+                refund: { status: retryable ? "refused" : "outcome_unknown" } });
+            const person = await post("/v1/home/billing/people/get", {});
+            expect(person.statusCode, person.body).toBe(200);
+            boughtAgain = failure === "bought-again";
+            const retry = await cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
+            expect(retry.statusCode, retry.body).toBe(retryable ? 200 : 409);
+            if (retryable) expect(retry.json()).toMatchObject({ subscriptionId: subscription.id,
+                refund: { status: "submitted", orderId: order.id } });
+            expect(cancelled).toEqual([subscription.id]);
+            expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
+            expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
+            expect(person.json().polarRefundRetrySubscriptionId).toBe(retryable ? subscription.id : undefined);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
     it("changes a Polar payer's plan through the live subscription", async () => {
         const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
         const savedToken = process.env.POLAR_ACCESS_TOKEN;

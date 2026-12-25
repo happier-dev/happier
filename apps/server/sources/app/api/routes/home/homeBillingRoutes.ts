@@ -175,17 +175,29 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         }));
         if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
         if (outcome.result.kind === 'polar') {
-            const { accountId } = outcome.result;
+            const { accountId, retrySubscriptionId } = outcome.result;
             const config = readPlansConfig(env);
             const billingConfig = readBillingConfig(env);
             if (!config.ok || !config.config || !billingConfig.polar) {
                 return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
             }
             const polar = createPolarClient(billingConfig.polar);
-            let mutation: Awaited<ReturnType<typeof cancelPolarAccountPlanSubscription>>;
+            let subscription: { subscriptionId: string; customerId: string | null };
             try {
-                mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
-                    config.config, request.body.timing ?? 'now', env);
+                if (retrySubscriptionId) {
+                    const ended = (await polar.listSubscriptionsForRef(accountId)).find(item =>
+                        item.id === retrySubscriptionId && item.status === 'canceled'
+                        && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
+                    if (!ended) return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
+                    subscription = { subscriptionId: ended.id, customerId: ended.customer_id ?? null };
+                } else {
+                    const mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
+                        config.config, request.body.timing ?? 'now', env);
+                    if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
+                        return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
+                    }
+                    subscription = mutation;
+                }
             } catch (error) {
                 if (error instanceof PolarRequestError) {
                     const refusal = polarMutationError(error);
@@ -193,12 +205,9 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
-            if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
-                return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
-            }
             const refund = request.body.refundLastOrder
-                ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: mutation.subscriptionId,
-                    subscriptionCustomerId: mutation.customerId, polar })
+                ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: subscription.subscriptionId,
+                    subscriptionCustomerId: subscription.customerId, polar })
                 : { status: 'not_requested' as const };
             let providerRecoveryNeeded = false;
             try {
@@ -213,11 +222,11 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: accountId },
                 detail: { action: 'billing.plan.cancel', summary: {
-                    reason: request.body.reason, revoked: 0, subscriptionId: mutation.subscriptionId,
+                    reason: request.body.reason, revoked: 0, subscriptionId: subscription.subscriptionId,
                     timing: request.body.timing ?? 'now', refundStatus: refund.status,
                 } },
             }));
-            return await reply.send({ kind: 'polar' as const, subscriptionId: mutation.subscriptionId, providerRecoveryNeeded, refund });
+            return await reply.send({ kind: 'polar' as const, subscriptionId: subscription.subscriptionId, providerRecoveryNeeded, refund });
         }
         return await reply.send(outcome.result);
     });
