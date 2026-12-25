@@ -590,6 +590,21 @@ describe('connectHomeAtAddress', () => {
         },
     );
 
+    it.each([false, true])('recognises an entry without an identity at the address that answers (using the main address: %s)', async (useMainAddress) => {
+        const { operation, profiles } = await owner();
+        const saved = await profiles.upsertServerProfile({ serverUrl: enteredUrl, source: 'stack-env' });
+        await profiles.setActiveServerId(saved.id, { scope: 'device' });
+        const count = profiles.listServerProfiles().length;
+        const request = { ...input(), useMainAddress };
+        await expect(operation.connectHomeAtAddress(request)).resolves.toMatchObject({ kind: 'connected' });
+        expect(profiles.listServerProfiles()).toHaveLength(count);
+        expect(profiles.resolveServerProfileForPortableIdentity(homeIdentity)).toMatchObject({ kind: 'resolved', profile: { id: saved.id } });
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        expect(resolveHomeConnectionAddress(profiles.getServerProfileById(saved.id)!)).toBe(useMainAddress ? canonicalUrl : enteredUrl);
+        // Only a move away from the address in use needs the person's consent.
+        expect(request.confirmCanonicalUrl).toHaveBeenCalledTimes(useMainAddress ? 1 : 0);
+    });
+
     it('keeps the entered URL when canonical adoption is declined', async () => {
         const { operation, profiles, before } = await owner();
         const attempt = input({ confirmCanonicalUrl: async () => false });

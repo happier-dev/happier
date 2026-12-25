@@ -16,6 +16,7 @@ import {
     isActiveServerSelectionExplicit,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
+    setServerProfileIdentityForUrl,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -199,7 +200,10 @@ async function connectAtPreparedAddress(
 
     const resolution = learnedIdentity ? resolveServerProfileForPortableIdentity(learnedIdentity) : null;
     // A saved Home may not know its identity yet. Another address must not become its identity without a question.
-    const existing = resolution?.kind === 'resolved' ? resolution.profile
+    // The entry of the address that just answered is that Home, whatever main address the Home names.
+    const answeredEntry = resolution?.kind === 'missing' && advertisedUrl !== enteredUrl
+        ? findServerProfileAwaitingIdentity(enteredUrl) : null;
+    const existing = resolution?.kind === 'resolved' ? resolution.profile : answeredEntry ? answeredEntry
         : resolution?.kind === 'missing' && advertisedUrl !== enteredUrl ? findServerProfileAwaitingIdentity(advertisedUrl) : null;
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
@@ -272,7 +276,9 @@ async function connectAtPreparedAddress(
                 && !existing.canonicalServerUrl
                 && !existing.homeConnectionDescriptor
                 && (existing.source === 'stack-env' || existing.source === 'url' || existing.source === 'preconfigured');
-            if (!unusedStartupHint) {
+            // The entry goes on being reached at the address it already has.
+            const keepsItsAddress = answeredEntry !== null && !useCanonical;
+            if (!unusedStartupHint && !keepsItsAddress) {
                 // Typing or opening an address does not grant permission to route a saved Home's
                 // future sign-in to an origin claiming its identity, even while signed out.
                 const accepted = await input.confirmCanonicalUrl({ previousUrl, nextUrl: enteredUrl });
@@ -337,6 +343,11 @@ async function connectAtPreparedAddress(
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+        if (answeredEntry) {
+            // Adoption finds the entry by its identity; by the main address alone it would add a second one.
+            throwIfAborted(signal);
+            await setServerProfileIdentityForUrl(enteredUrl, learnedIdentity);
+        }
         if (migration) {
             const profile = await adoptHomeProfileWithCredentials({
                 ...migration,

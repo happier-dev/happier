@@ -83,19 +83,22 @@ async function startApp(
     identities: Readonly<Record<string, string>>,
     approveResponse = () => Response.json({ success: true }),
     declineResponse = () => Response.json({ declined: true }),
+    /** A first visit: this device hasn't learned the Home's identity, and the Home names this address as its own. */
+    firstVisitAnnouncing?: string,
 ) {
     connection = await restoreServerAccountForTest({
         serverUrl: TRUSTED,
         credentials,
         additionalRequestOrigins: [LINK],
-        prepareHome: async home => { await profiles.setServerProfileIdentityForUrl(home.serverUrl, OWN); },
+        prepareHome: async home => { if (!firstVisitAnnouncing) await profiles.setServerProfileIdentityForUrl(home.serverUrl, OWN); },
         request: async (input, init) => {
             const url = new URL(String(input));
             const bearer = new Headers(init?.headers as HeadersInit | undefined).get('authorization');
             sent.push({ origin: url.origin, path: url.pathname, bearer });
             if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { encryption: { plaintextStorage: { enabled: true } } } as never,
-                capabilities: { serverIdentity: { serverIdentityId: identities[url.origin]! } },
+                capabilities: { serverIdentity: { serverIdentityId: identities[url.origin]! },
+                    ...(firstVisitAnnouncing ? { server: { canonicalServerUrl: firstVisitAnnouncing } } : {}) },
             }));
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
@@ -498,6 +501,38 @@ describe('a computer link that carries another address', () => {
         await settle();
         await approveWhileOffered(screen);
         expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: LINK })]);
+        await screen.unmount();
+    });
+
+    it('never adds an entry for the Home in use when that Home names another address as its own', async () => {
+        await startApp({ [TRUSTED]: OWN }, undefined, undefined, 'http://happier-main-live.localhost:19500');
+        await settle();
+        // A fresh browser: signed out, and the App knows its own Home by address only.
+        await signOutHere();
+        await profiles.removeServerProfile(profiles.resolveUniqueServerProfileByUrl(TRUSTED)!.id);
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const own = await upsertAndActivateServer({ serverUrl: TRUSTED, source: 'stack-env', scope: 'device' });
+        const entries = () => profiles.listServerProfiles().map(home => home.id);
+        const before = entries();
+        expect(profiles.getServerProfileById(own.id)?.serverIdentityId).toBeFalsy();
+
+        let screen = await openApp(printedLink(TRUSTED, OWN));
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in'), JSON.stringify(state(screen))).not.toBeNull());
+        expect(entries()).toEqual(before);
+        await screen.pressByTestIdAsync('terminal-connect-reject');
+        await settle();
+        expect(entries()).toEqual(before);
+        await screen.unmount();
+
+        screen = await openApp(printedLink(TRUSTED, OWN, SECOND_KEY));
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in'), JSON.stringify(state(screen))).not.toBeNull());
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
+        await settle();
+        expect(entries()).toEqual(before);
+        expect(profiles.getServerProfileById(profiles.getActiveServerSnapshot().serverId)?.id).toBe(own.id);
+        expect(confirmSpy).not.toHaveBeenCalled();
+        // The address the Home names was never reached, so everything stays at the one that answers.
+        expect(new Set(sent.map(request => request.origin))).toEqual(new Set([TRUSTED]));
         await screen.unmount();
     });
 
