@@ -14464,11 +14464,11 @@ function ConnectionsContent(props: Readonly<{
       {nothingConnected && canConnect ? (
         <>
           {announceDeletedConnection ? (
-            <Status
+            <ContentInset><Status
               testID="channels-connection-deleted-announcement"
               tone="secondary"
               label={props.t('plugins.channels.surface.connectionDeleted', 'Connection deleted.')}
-            />
+            /></ContentInset>
           ) : null}
           <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
         </>
@@ -14493,11 +14493,11 @@ function ConnectionsContent(props: Readonly<{
       >
         <Stack gap="medium">
           {announceDeletedConnection ? (
-            <Status
+            <ContentInset><Status
               testID="channels-connection-deleted-announcement"
               tone="secondary"
               label={props.t('plugins.channels.surface.connectionDeleted', 'Connection deleted.')}
-            />
+            /></ContentInset>
           ) : null}
           <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
           {props.connectionState === 'loading' ? (
