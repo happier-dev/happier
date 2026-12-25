@@ -555,7 +555,8 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
                 state: executed.kind === 'outcome_uncertain' ? 'outcome_uncertain' : executed.result.ok ? 'succeeded'
                     : executed.result.errorCode === 'cancelled' ? 'cancelled' : 'failed' } : row);
             input.operation.operationOwnerUpdate.update({ domainRef: { ...attachment,
-                cwd: launch.cwd ?? plan.workspace.rootPath, ...observation, steps } });
+                cwd: launch.cwd ?? plan.workspace.rootPath, ...observation, steps },
+                ...(executed.result.ok ? { progress: { phase: plan.purpose, label: 'Running project command', current: step + 1, total: plan.commands.length } } : {}) });
             if (!executed.result.ok) return executed.result.errorCode === 'project_command_step_failed'
                 ? failure('project_setup_step_failed', executed.result.details) : finish(executed.result);
             if (!await checkpoint(step + 1, step + 1 === plan.commands.length)) return failure('project_setup_success_unavailable');

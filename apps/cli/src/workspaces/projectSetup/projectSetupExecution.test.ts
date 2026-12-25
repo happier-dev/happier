@@ -312,6 +312,7 @@ describe('finite Project setup execution', () => {
         expect(await f.store.read(f.target)).toMatchObject({ confirmedCommandCount: 1 });
         f.spawned[1]!.pty.exit(0);
         expect(await run.completion).toMatchObject({ ok: true, result: { kind: 'success', reviewedEffectDigest: f.plan.reviewedEffectDigest } });
+        expect(f.updates.findLast(update => update.progress)?.progress).toMatchObject({ phase: 'setup', current: 2, total: 2 });
         expect(await f.store.matches(f.target, f.plan.successBasis)).toBe(true);
         expect((await run.execution).kind).toBe('process_settled');
         expect(await f.start().completion).toMatchObject({ ok: true, result: { kind: 'success' } });
