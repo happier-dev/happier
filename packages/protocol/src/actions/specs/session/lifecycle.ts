@@ -793,7 +793,13 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     machineRuntimeDemandForInput: input => {
-      const target = readRecord(readRecord(input).executionTarget);
+      const request = readRecord(input);
+      const placement = readRecord(request.sessionPlacement);
+      const workspace = readRecord(placement.workspace);
+      // An Agent may name the Machine by its placement alone. Where both are given, admission makes them match.
+      const target = request.executionTarget !== undefined ? readRecord(request.executionTarget)
+        : placement.kind === 'machine' ? readRecord(placement.target)
+          : placement.kind === 'in_place' ? { serverId: workspace.serverId, machineId: readRecord(workspace.controller).machineId } : {};
       const machineId = readNonEmptyString(target.machineId);
       const serverId = readNonEmptyString(target.serverId);
       return machineId ? { target: { kind: 'machine', machineId }, ...(serverId ? { serverId } : {}) } : null;

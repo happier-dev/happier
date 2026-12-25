@@ -1,3 +1,4 @@
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
@@ -1001,6 +1002,21 @@ describe('daemon Session Account authority', () => {
       directory: { kind: 'path', path: '/home/happier' }, initialInput: { text: 'say hi' },
       executionTarget: { serverId: 'alice-home', machineId: 'other-machine' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    }), minted);
+  });
+
+  const otherMachine = { serverId: 'alice-home', machineId: 'other-machine' };
+  it.each([
+    { sessionPlacement: { kind: 'machine', target: otherMachine }, machineReach: { kind: 'own_machine' }, minted: false },
+    { sessionPlacement: { kind: 'machine', target: otherMachine }, machineReach: { kind: 'any' }, minted: true },
+  ] as const)('routes a Session start whose placement alone names another Machine under $machineReach.kind reach', async ({ sessionPlacement, machineReach, minted }) => {
+    expectDecidedBeforeSigning(await startAgentWorkOnAnotherMachine(machineReach, 'session.spawn_new', {
+      directory: { kind: 'path', path: '/home/happier' }, initialInput: { text: 'say hi' }, sessionPlacement,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    }, {
+      // The Account's saved defaults are a Home read. It answers with the placement's Machine as the target.
+      prepareSessionSpawnNewInput: async input => ({ input: { ...input, executionTarget: otherMachine },
+        defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } }),
     }), minted);
   });
 

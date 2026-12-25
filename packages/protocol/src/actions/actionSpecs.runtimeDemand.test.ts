@@ -37,6 +37,10 @@ it('classifies explicit runtime work at its original Action declaration and keep
   const machine = { target: { kind: 'machine', machineId: 'guest' }, serverId: 'home' };
   expect(getActionSpec('execution.run.start').machineRuntimeDemandForInput?.({ sessionId: null }, context)).toEqual(machine);
   expect(getActionSpec('session.spawn_new').machineRuntimeDemandForInput?.({ executionTarget: { serverId: 'home', machineId: 'guest' } }, context)).toEqual(machine);
+  for (const sessionPlacement of [
+    { kind: 'machine', target: { serverId: 'home', machineId: 'guest' } },
+    { kind: 'in_place', workspace: { serverId: 'home', workspaceId: 'workspace', controller: { machineId: 'guest' } } },
+  ]) expect(getActionSpec('session.spawn_new').machineRuntimeDemandForInput?.({ sessionPlacement }, context)).toEqual(machine);
   expect(getActionSpec('machines.terminal.open').machineRuntimeDemandForInput?.({ serverId: 'home', machineId: 'guest' }, context)).toEqual(machine);
   expect(getActionSpec('machines.terminal.restart').machineRuntimeDemandForInput?.({ serverId: 'home', machineId: 'guest' }, context)).toEqual(machine);
   expect(getActionSpec('daemon.filesystem.readFile').machineRuntimeDemandForInput?.({}, context)).toEqual(machine);
