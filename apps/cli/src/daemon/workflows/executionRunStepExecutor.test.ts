@@ -1362,7 +1362,9 @@ describe('workflow detached Execution Run step executor', () => {
       .toMatchObject({ ok: false, errorCode: 'action_disabled' });
 
     // Their App sent what they chose. An Off for Agents stops the step here as on their own computer.
-    rememberRequesterActionChoices('withheld-step-person', { settingsVersion: 2, settings: { v: 1, actions: { 'execution.run.start': { disabledSurfaces: ['agent'] } } } });
+    rememberRequesterActionChoices('withheld-step-person', { settingsVersion: 2, settings: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'execution.run.start': { disabledSurfaces: ['agent'] } },
+    }) });
     await operation.replaceAccountSettings(createWithheldRequesterAccountSettings(credentials, 2));
     expect(await step(baseParams())).toMatchObject({ kind: 'failed', code: 'action_disabled' });
     expect(executionRunStart).toHaveBeenCalledTimes(1);

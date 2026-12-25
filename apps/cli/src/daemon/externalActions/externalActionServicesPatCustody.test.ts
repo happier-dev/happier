@@ -393,6 +393,9 @@ describe('External Action PAT custody', () => {
         capturedProjection = context?.externalActionExecutionAuthorization?.requesterAccountProjection;
         const machineContext = await capturedProjection?.resolveMachineContentEncryptionContext?.({
           id: machineId,
+          managedMachineRef: null,
+          metadata: null, metadataVersion: 0,
+          daemonState: null, daemonStateVersion: 0,
           kind: 'persistent',
           installationId: 'machine-installation-1',
           storageMode: mode,

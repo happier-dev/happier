@@ -111,7 +111,9 @@ it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_gi
           targetMachineId: 'machine', credentials: { token: 'fixture', encryption: null },
           // Home admitted this copy, so its files come with the signed route, not the Account's own sign-in.
           getTargetPhaseContext: () => ({ signal: new AbortController().signal, workspaceSyncTargetRouting: { v: 1, phase: 'release',
-            operationId: 'sync-op', accountServerId: 'canonical-home', targetMachineId: 'machine' } }),
+            operationId: 'sync-op', accountServerId: 'canonical-home', targetMachineId: 'machine', targetRootPath: rootPath,
+            targetContext: { callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'member',
+              custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } } }),
         }, {
           openMachineCarrierTunnel: dialSeedCarrier,
           callMachineRpc: async () => { transfers?.clearPublishedTransfer('sync-op'); return { success: true }; },

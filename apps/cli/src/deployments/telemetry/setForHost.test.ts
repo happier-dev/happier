@@ -13,7 +13,11 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
+const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1' | 'installationPublicKey'> = {
+  rolesV1: { active: ['happier.telemetry/telemetry'] },
+};
 const rowKey = tweetnacl.sign.keyPair().publicKey;
 const contentKey = tweetnacl.sign.keyPair().publicKey;
 const selectedDomain = { domainId: 'collector-domain', environmentId: 'collector-environment', targetLinkId: 'collector-target' };
@@ -425,7 +429,7 @@ describe('Vercel collector exporter', () => {
         encryptionMode: 'plain',
         deploymentApp: collectorApp,
         installationPublicKey: Buffer.from(rowKey).toString('base64'),
-        metadata: { rolesV1: { active: ['happier.telemetry/telemetry'] } },
+        metadata: collectorRoleMetadata,
       }),
       publicCollectorDomain: {
         async get({ domainId, environmentId }) {
@@ -681,7 +685,7 @@ describe('Cloudflare collector exporter', () => {
           encryptionMode: 'plain',
           deploymentApp: collectorApp,
           installationPublicKey: Buffer.from(rowKey).toString('base64'),
-          metadata: { rolesV1: { active: ['happier.telemetry/telemetry'] } },
+          metadata: collectorRoleMetadata,
         };
       },
     });

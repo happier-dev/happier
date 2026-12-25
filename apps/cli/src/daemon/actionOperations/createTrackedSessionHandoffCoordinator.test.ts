@@ -25,7 +25,7 @@ import { createSessionHandoffPrepareTargetResultGetActionHandler } from '@/api/m
 import { isTerminalHandoffStatus, readPersistedPrepareJob } from '@/api/machine/sessionHandoff/prepareTargetState';
 import { readRpcObservation } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot,
-  withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+  withdrawActiveProjectAccountRowsSnapshot, type ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDaemonWorkspaceSyncRuntime } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
@@ -1008,7 +1008,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         sourceRootPath: '/source/packages/app', sessionStorageMode: 'persisted',
       }),
       refreshProjectSnapshot: async () => ({
-        source: 'network', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 1,
+        source: 'network', accountMode: 'plain', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 1,
         workspaceRefs: [
           { id: 'source', serverId: 'server-1', machineId: 'machine-source', rootPath: '/source', createdAtMs: 1 },
           { id: 'target', serverId: 'server-1', machineId: 'machine-target', rootPath: '/target', createdAtMs: 1 },
@@ -1069,7 +1069,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       readCredentials: async () => ({ token: 'token', encryption: null }),
       resolveSource: async () => ({ ok: true, sourceMachineId: 'machine-c', sourceRootPath: '/source/packages/app', sessionStorageMode: 'persisted' }),
       refreshProjectSnapshot: async () => ({
-        source: 'network', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 1,
+        source: 'network', accountMode: 'plain', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 1,
         workspaceRefs: [
           { id: 'hub', serverId: 'server-1', machineId: 'machine-a', rootPath: '/hub', createdAtMs: 1 },
           { id: 'source', serverId: 'server-1', machineId: 'machine-c', rootPath: '/source', createdAtMs: 1 },
@@ -1692,8 +1692,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       relationshipOwner: { materializeEndpoints: vi.fn(), prepareCreate },
       bootstrap: vi.fn(async () => ({ release: vi.fn(async () => undefined) })),
     });
-    const refreshProjectSnapshot = vi.fn(async () => ({
-      source: 'network' as const, loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 8,
+    const refreshProjectSnapshot = vi.fn(async (): Promise<ActiveProjectAccountRowsSnapshot> => ({
+      source: 'network', accountMode: 'plain', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 8,
 
       workspaceRefs: [
         { id: 'source-ref', serverId: 'server-1', machineId: 'source-1', rootPath: '/source/workspace', createdAtMs: 1 },

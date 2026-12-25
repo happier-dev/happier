@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -216,12 +217,12 @@ it.each(['manual', 'person-started', 'person-started-machine-placed', 'scheduled
   const fixture = await import('../../../../../packages/plugin-sdk/fixtures/account-actions/src/index');
   const echoAction = { pluginId: fixture.manifest.id, localId: 'echo' };
   const features = registerAccountHomeHttp(app, { accountId, serverId,
-    ...(scenario === 'policy-disabled' ? { settings: { actionsSettingsV1: {
+    ...(scenario === 'policy-disabled' ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({
       v: 1, actions: { [formatQualifiedPluginActionId(echoAction)]: { enabled: false } },
-    } } } : {}),
-    ...(startsDirectly ? { settings: { actionsSettingsV1: {
+    }) } } : {}),
+    ...(startsDirectly ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({
       v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['cli'] },
-    } } } : {}),
+    }) } } : {}),
   });
   const triage = scenario === 'guest' ? await import('../../../../../packages/plugins/triage/src/manifest') : null;
   const authored = await registerAuthoredAccountActionRelease(app, accountId, triage ? { primary: {

@@ -90,7 +90,8 @@ async function dispatchClaudePendingTool(
     registerTool: (name, _meta, handler) => { tools.set(name, handler); },
   }, {
     sessionId, surface: 'agent', actionsSettings: settings,
-    deps: { ...bridge, changeTitle: async () => { throw new Error('Unexpected title change'); } },
+    deps: { ...bridge, resolveActionOptions: args => bridge.resolveActionOptions(args, sessionId),
+      changeTitle: async () => { throw new Error('Unexpected title change'); } },
   });
   const launch = { command: 'fixture-happier-mcp' };
   const readContext = () => ({ catalog: null, mcpServerIdentities: {}, hasManagedHappierMcp: true as const });
