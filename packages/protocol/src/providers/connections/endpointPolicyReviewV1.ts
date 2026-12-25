@@ -68,6 +68,15 @@ export function readShownProviderAddressChangeV1(preview: unknown) {
 
 export type ShownProviderAddressChangeV1 = NonNullable<ReturnType<typeof readShownProviderAddressChangeV1>>;
 
+/**
+ * An approved address counts after other changes of the connection while the address is still the one its question showed. What
+ * a reset leads to, and request headers the question also showed, could have changed since: both still need the connection as it was.
+ */
+export function approvedAddressChangeStandsV1(approved: ShownProviderAddressChangeV1 | undefined, currentBaseUrl: string | null | undefined,
+  patch: Pick<PolicyPatch, 'baseUrl' | 'publicHeaders'>): boolean {
+  return approved !== undefined && patch.baseUrl != null && patch.publicHeaders === undefined && approved.from === currentBaseUrl;
+}
+
 /** One text projection for the existing human confirmation and durable approval surfaces. */
 export function summarizeProviderEndpointPolicyReviewV1(review: ProviderEndpointPolicyReviewV1): string {
   const text = (value: PluginLocalizedStringV2) => typeof value === 'string' ? value : value.fallback;

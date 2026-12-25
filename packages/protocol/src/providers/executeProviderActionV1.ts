@@ -9,6 +9,7 @@ import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailu
 import { failProviderActionV1 } from './refusalTextV1.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionInputByIdV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
+import { approvedAddressChangeStandsV1 } from './connections/endpointPolicyReviewV1.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 import type { ProviderMachineGrantV1 } from './grants/v1.js';
 import type { ProviderConnectionId } from './ids.js';
@@ -216,8 +217,16 @@ export function createProviderActionExecuteV1(host: Readonly<{
       && context.approvedActionReplay?.approvedProviderAddress ? { machineId: request.input.machineId, connectionId: request.input.connectionId } : null;
     const current = approvedWhereOn && await describe(approvedWhereOn)
       .then(value => PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe'].safeParse(value).data, () => undefined);
-    const wasOn = current?.status === 'success'
-      && current.connections.some(row => row.connectionId === approvedWhereOn?.connectionId && row.grants.effectiveState === 'valid');
+    const connection = current?.status === 'success' ? current.connections.find(row => row.connectionId === approvedWhereOn?.connectionId) : undefined;
+    const wasOn = connection?.grants.effectiveState === 'valid';
+    if (connection && request.actionId === 'providers.connections.endpoint.set') {
+      const { endpointTemplateId } = request.input;
+      if (approvedAddressChangeStandsV1(context.approvedActionReplay?.approvedProviderAddress,
+        connection.endpoints.find(endpoint => endpoint.endpointTemplateId === endpointTemplateId)?.baseUrl, request.input)) {
+        // The Machine still saves only at this revision, so a change after this read is not overwritten.
+        request = { ...request, input: { ...request.input, expectedRevision: connection.revision } };
+      }
+    }
     let result: unknown;
     try {
       if (!request.input.machineId) return { ok: false, errorCode: 'provider_machine_required', error: 'provider_machine_required' };

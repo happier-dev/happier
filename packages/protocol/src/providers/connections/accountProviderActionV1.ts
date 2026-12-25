@@ -31,6 +31,7 @@ import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
 import { readAccountProviderDeclarationDemandV1 } from './declarationDemandV1.js';
 import { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
+import { approvedAddressChangeStandsV1 } from './endpointPolicyReviewV1.js';
 import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import type { ProviderWireProtocol } from '../capabilities/v1.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
@@ -760,10 +761,14 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           output = { status: 'success', action: request.input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.endpoint.set': {
-          const input = request.input; const previous = find(input.connectionId); requireRevision(previous, input.expectedRevision);
+          const input = request.input; const previous = find(input.connectionId);
           const source = requireSource(previous);
           const template = source.definition.endpointTemplates.find(endpoint => endpoint.id === input.endpointTemplateId);
           if (!template) refuse('provider_connection_invalid', previous.id);
+          const approved = context.approvedActionReplay?.approvedProviderAddress;
+          if (!approvedAddressChangeStandsV1(approved, resolveEffectiveProviderEndpointV1({ connection: previous, template }).baseUrl, input)) {
+            requireRevision(previous, input.expectedRevision);
+          }
           const overrides = patchProviderEndpointOverrideV1(previous.endpointOverrides, input);
           if (JSON.stringify(overrides) === JSON.stringify(previous.endpointOverrides ?? [])) {
             mutation = false;
@@ -772,7 +777,6 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           }
           const connection = ProviderConnectionV1Schema.parse({ ...previous, endpointOverrides: overrides, revision: previous.revision + 1, updatedAt: now });
           const { baseUrl } = resolveEffectiveProviderEndpointV1({ connection, template });
-          const approved = context.approvedActionReplay?.approvedProviderAddress;
           if (approved && approved.to !== baseUrl) refuse('provider_connection_changed', connection.id);
           replace(connection); keepOnAfterOwnChange(previous, source, settings, connection);
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;

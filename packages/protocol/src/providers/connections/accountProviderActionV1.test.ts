@@ -1157,6 +1157,49 @@ describe('shared Provider Account Action producer', () => {
     expect(change.state()).toEqual(before);
   });
 
+  it.each([
+    { meanwhile: 'renamed', headers: false, saved: true }, { meanwhile: 'other address', headers: false, saved: false },
+    // The question shows the headers as they were, so a change of both waits for nothing else to change.
+    { meanwhile: 'renamed', headers: true, saved: false },
+  ] as const)('an approved address counts while the connection still has the address the question showed ($meanwhile, headers $headers)', async ({ meanwhile, headers, saved }) => {
+    const change = agentAddressChange(); await change.turnOn();
+    const connectionId = change.row.catalog.connections[0]!.id;
+    await change.executor.execute('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account', connectionId,
+      expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: 'https://next.example/v1', ...(headers ? { publicHeaders: { 'X-Region': 'eu' } } : {}) }, change.agent);
+    expect(change.stored()).toMatchObject({ status: 'open' });
+    expect(await change.row.execute(meanwhile === 'renamed'
+      ? parseProviderActionRequestV1('providers.connections.update', { action: 'update', connectionId, expectedRevision: 0, displayName: 'Home models' })
+      : parseProviderActionRequestV1('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account', connectionId,
+        expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: 'https://other.example/v1' }), {})).toMatchObject({ ok: true });
+    const before = change.state();
+    const answer = await change.approve();
+    expect(change.state(), JSON.stringify(answer)).toEqual(saved ? { address: 'https://next.example/v1', state: 'valid' } : before);
+    if (saved) expect(change.row.catalog.connections[0]).toMatchObject({ displayName: 'Home models', revision: 2 });
+  });
+
+  it.each([['https://old.example/v1', 'https://next.example/v1', 7], ['https://other.example/v1', 'https://next.example/v1', 0],
+    // A reset leads to the shared address, which can have changed since the question.
+    ['https://old.example/v1', null, 0]] as const)(
+    'saves one computer\'s approved address after other changes only while it still has the address shown (now %s, asked for %s)', async (baseUrl, asked, sentRevision) => {
+      const described = describeAccountProviderConnectionsV1(agentAddressChange().row.catalog, []).connections[0]!;
+      const connection = { ...described, scope: 'machine', revision: 7, endpoints: described.endpoints.map(endpoint => ({ ...endpoint, baseUrl })) };
+      const revisions: unknown[] = [];
+      // The daemon is the boundary: it saves only at the connection's present revision.
+      const execute = createProviderActionExecuteV1({ assertCurrent() {}, setDefault: async () => ({ status: 'unchanged' }), rpc: async ({ request }) => {
+        if (request.actionId === 'providers.connections.describe') return { status: 'success', available: [], availableTruncated: false, discoveryCandidates: [], diagnostics: [], diagnosticsTruncated: false, connections: [connection] };
+        if (request.actionId !== 'providers.connections.endpoint.set') throw new Error(request.actionId);
+        revisions.push(request.input.expectedRevision);
+        return request.input.expectedRevision === 7 ? { status: 'success', action: 'setEndpointOverride', connection }
+          : { status: 'error', error: createProviderErrorV1('provider_connection_changed', { connectionId: described.connectionId, machineId: 'machine' }) };
+      } });
+      const result = await execute(parseProviderActionRequestV1('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'machine',
+        machineId: 'machine', connectionId: described.connectionId, expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: asked }),
+      { approvedActionReplay: { artifactId: 'address', approvedProviderAddress: { connection: 'Work models', from: 'https://old.example/v1',
+        to: 'https://next.example/v1', keySaved: true } } });
+      expect(revisions).toEqual([sentRevision]);
+      expect(result).toMatchObject({ ok: true, result: { status: sentRevision === 7 ? 'success' : 'error' } });
+    });
+
   it.each(['on', 'off', 'refused', 'unreachable'] as const)('after its owner approves one computer\'s new address it is as before there (%s)', async before => {
     const connection = describeAccountProviderConnectionsV1(agentAddressChange().row.catalog, []).connections[0]!;
     const view = (state: 'valid' | 'stale' | 'absent', baseUrl: string) => ({ ...connection, scope: 'machine', endpoints: connection.endpoints
