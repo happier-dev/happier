@@ -104,6 +104,24 @@ describe('HomeSettingFieldRow', { timeout: 180_000 }, () => {
     expect(readOnly.getTextContent()).toContain('105\u00A0MB');
     expect(readOnly.getTextContent()).not.toContain('104857600');
   });
+  it.each(['url', 'string'] as const)('says "Not set" for an unset %s that this person can only read', async (type) => {
+    const { HomeSettingFieldRow } = await import('./HomeSettingFieldRow');
+    const screen = await renderScreen(
+      <HomeSettingFieldRow
+        testID="row"
+        entry={homeSettingEntryFixture('HAPPIER_WEBAPP_URL', { value: null, declaration: { type, section: 'server' } })}
+        title="Web address"
+        staged={undefined}
+        readOnly
+        disabled={false}
+        error={null}
+        onStage={vi.fn()}
+      />,
+    );
+    // An address is drawn in two runs, so its end always shows.
+    expect(screen.getTextContent().replace(/\s/gu, '')).toContain('homeSettings.row.notSet');
+  });
+
   it('says a refused list entry under that entry only, not again on the first entry', async () => {
     const { HomeSettingFieldRow } = await import('./HomeSettingFieldRow');
     const { act } = await import('react-test-renderer');

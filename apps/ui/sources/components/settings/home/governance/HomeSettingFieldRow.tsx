@@ -211,8 +211,8 @@ export const HomeSettingFieldRow = React.memo(function HomeSettingFieldRow(props
     if (declaration?.type === 'enum' && declaration.bounds?.values?.length === 1) return null;
     // An address is read and registered elsewhere character by character: mono, and never cut without an ellipsis.
     const address = declaration?.type === 'url';
+    const shown = (value.trim() === '' && props.emptyValue ? props.emptyValue : homeSettingShownValue(entry)) ?? t('homeSettings.row.notSet');
     if (kind === null && address) {
-        const shown = value.trim() === '' && props.emptyValue ? props.emptyValue : homeSettingShownValue(entry);
         return (
             <SchemaFieldRow
                 {...row}
@@ -226,7 +226,7 @@ export const HomeSettingFieldRow = React.memo(function HomeSettingFieldRow(props
             <SchemaFieldRow
                 {...row}
                 layout="inline"
-                value={value.trim() === '' && props.emptyValue ? props.emptyValue : homeSettingShownValue(entry)}
+                value={shown}
                 control={copy}
             />
         );
