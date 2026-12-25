@@ -56,6 +56,7 @@ import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/
 import { canPreviewInstalledMachineEnvironmentForHost, resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { applyAttachedPluginMcpTransport } from '@/mcp/runtime/applyAttachedPluginMcpTransport';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
 import { discoverMcpEventDefinitions } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
@@ -447,7 +448,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             if (!server || !item) throw new Error('materialize_missing_config');
             if (server.transport.kind === 'http' || server.transport.kind === 'sse') {
               resolution = { ...resolution, resolved: { ...resolution.resolved, serversByName: {
-                [resolution.serverName]: { ...item, config: { ...item.config, remote: { ...item.config.remote!, url: server.transport.url } } },
+                [resolution.serverName]: applyAttachedPluginMcpTransport(item, server.transport),
               } } };
             }
           }

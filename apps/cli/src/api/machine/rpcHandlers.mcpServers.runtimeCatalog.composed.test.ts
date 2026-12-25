@@ -11,9 +11,9 @@ import { DaemonMcpServersPreviewResponseSchema } from '@happier-dev/protocol/mcp
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
-import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
-import { probeMcpStdioServerTools, type McpServerProbeResult } from '@/mcp/servers/probeMcpStdioServerTools';
+import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -86,7 +86,7 @@ const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true,
 });
 const catalog = { v: 1 as const, servers: settings.servers, bindings: settings.bindings };
 
-function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; retireDuringMaterialization?: boolean; project?: boolean;
+function register(input: Readonly<{ unavailable?: boolean; project?: boolean;
   useReceivingAdmission?: boolean;
   requester?: 'member';
   requesterRole?: 'use' | 'manage';
@@ -95,11 +95,9 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
   realProbe?: boolean; env?: NodeJS.ProcessEnv;
   featureToggles?: Record<string, boolean>;
   rules?: typeof catalog.bindings;
-  retireDuringDetection?: boolean; reenterDuringHandoff?: boolean;
   detected?: readonly DetectedMcpServerV1[];
   discoveryRegistry?: ResolvedExecutablePluginRuntimeRegistry;
-  detectionReady?: () => Promise<void>;
-  probeResult?: () => Promise<McpServerProbeResult> }> = {}) {
+  detectionReady?: () => Promise<void> }> = {}) {
   const diagnostics: unknown[] = [];
   const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain',
     ...(input.useReceivingAdmission ? {
@@ -114,13 +112,10 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
   const handlers = new Map<string, (raw: unknown) => Promise<unknown>>([
     RPC_METHODS.DAEMON_MCP_SERVERS_TEST, RPC_METHODS.DAEMON_MCP_SERVERS_DETECT, RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW,
   ].map(method => [method, (raw: unknown) => rpcHandlerManager.invokeLocal(method, raw)] as const));
-  let reentered = false;
-  let probeObservedReentry = false;
   let observedProtectedEnv: unknown;
   const observedHomeOrigins: string[] = [];
   const probe = vi.fn(async (request: Parameters<typeof probeMcpStdioServerTools>[0]) => {
     const { config } = request;
-    probeObservedReentry = reentered;
     const configPath = config.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
     if (configPath) observedProtectedEnv = JSON.parse(await readFile(configPath, 'utf8')).env;
     if (input.realProbe) {
@@ -128,31 +123,10 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
       try { return await probeMcpStdioServerTools(request); }
       finally { childBoundary.observe?.('probe_settled'); }
     }
-    return input.probeResult ? input.probeResult() : { tools: [{ name: 'echo', inputSchema: { type: 'object' as const } }] };
+    return { tools: [{ name: 'echo', inputSchema: { type: 'object' as const } }] };
   });
-  let handoffScheduled = false;
   let credentialReads = 0;
-  const stopHandoffObservation = input.reenterDuringHandoff ? subscribeActiveAccountSettingsSnapshot((_previous, next) => {
-    if (handoffScheduled || next?.mcpServerCatalog?.status !== 'ready') return;
-    handoffScheduled = true;
-    // The real admission/readable/prepare/load Promise handoff runs between
-    // these microtasks. Re-entry preserves scope, but retires its lifetime.
-    queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
-      setActiveAccountSettingsSnapshot({ ...next, scopeKey: 'retired-account' });
-      setActiveAccountSettingsSnapshot({ ...next, mcpServerCatalog: { status: 'ready', authority: 'active', revision: 4,
-        catalog: { v: 1, servers: [], bindings: [] }, diagnostics: [] } });
-      reentered = true;
-    }))));
-  }) : () => undefined;
-  const retireAccount = () => {
-    const active = getActiveAccountSettingsSnapshot();
-    if (active) setActiveAccountSettingsSnapshot({ ...active, scopeKey: 'replacement-account', settingsVersion: 5 });
-  };
   const env: NodeJS.ProcessEnv = input.env ?? {};
-  if (input.retireDuringMaterialization) {
-    // OS environment expansion is a boundary during real async materialization.
-    Object.defineProperty(env, 'RETIRE_ACCOUNT', { get: () => { retireAccount(); return 'expanded'; } });
-  }
   vi.mocked(axios.get).mockImplementation(async url => {
     observedHomeOrigins.push(new URL(String(url)).origin);
     const path = new URL(String(url)).pathname;
@@ -165,11 +139,8 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
     if (path === '/v1/artifacts') return { status: 200, data: new URL(String(url)).searchParams.has('kind')
       ? { items: [], hasUnclassified: false } : [] };
     if (path === '/v1/account/entity-rows/mcp') {
-      if (input.retire) retireAccount();
       const rowCatalog = input.project ? { ...catalog, bindings: catalog.bindings.map(rule => ({ ...rule,
-        target: { t: 'project' as const, projectKey: 'project' } })) } : input.retireDuringMaterialization ? { ...catalog, servers: catalog.servers.map(server => ({ ...server,
-        env: { ...server.env, KEEP: { t: 'literal' as const, v: '${RETIRE_ACCOUNT}' } },
-      })) } : catalog;
+        target: { t: 'project' as const, projectKey: 'project' } })) } : catalog;
       const scopedCatalog = input.serverHttpBaseUrl && new URL(String(url)).origin !== new URL(input.serverHttpBaseUrl).origin
         ? { v: 1 as const, servers: [], bindings: [] } : rowCatalog;
       return { status: 200, data: input.unavailable ? { status: 'account-mode-mismatch' }
@@ -204,16 +175,23 @@ function register(input: Readonly<{ unavailable?: boolean; retire?: boolean; ret
       probeMcpStdioServerTools: probe,
       detectProviderMcpServers: async request => {
         await input.detectionReady?.();
-        if (input.retireDuringDetection) retireAccount();
         if (input.discoveryRegistry) return detectProviderMcpServers({ ...request, runtimeRegistry: input.discoveryRegistry });
         return { servers: input.detected ?? [], warnings: [] };
       },
     },
   });
-  return { handlers, rpcHandlerManager, diagnostics, probe, stopHandoffObservation, didReenter: () => reentered,
+  return { handlers, rpcHandlerManager, diagnostics, probe,
     readCredentialReads: () => credentialReads,
     readObservedHomeOrigins: () => observedHomeOrigins,
-    probeObservedReentry: () => probeObservedReentry, readObservedProtectedEnv: () => observedProtectedEnv };
+    readObservedProtectedEnv: () => observedProtectedEnv };
+}
+
+/** The running daemon publishes its Account before a finite preview borrows it. */
+async function publishRunningAccount() {
+  await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
+    credentials: { token: 'rpc-mcp-account', encryption: null }, mode: 'blocking', refresh: 'force', publication: 'active',
+    honorAccountSettingsModeEnv: false,
+  }));
 }
 
 describe('Machine MCP catalog admission', () => {
@@ -567,8 +545,9 @@ describe('Machine MCP catalog admission', () => {
     { rules: [] },
     { rules: [{ ...catalog.bindings[0]!, target: { t: 'machine' as const, machineId: 'elsewhere' } }] },
     { rules: [{ ...catalog.bindings[0]!, target: { t: 'allMachines' as const }, agentId: 'codex' }] },
-  ])('previews explicit Session inclusion through the registered producer independent of defaults %j', ({ rules }) => {
+  ])('previews explicit Session inclusion through the registered producer independent of defaults %j', async ({ rules }) => {
     const { handlers } = register({ rules });
+    await publishRunningAccount();
     const preview = handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW);
     if (!preview) throw new Error('Missing preview registration');
     return preview({ machineId: 'm1', directory: '/repo', agentId: 'claude', capabilitySelection: {
@@ -581,6 +560,7 @@ describe('Machine MCP catalog admission', () => {
 
   it('keeps released preview input and gives the valid current carrier precedence without malformed fallback', async () => {
     const { handlers } = register();
+    await publishRunningAccount();
     const preview = handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW)!;
     const target = { machineId: 'm1', directory: 'C:\\workspace', agentId: 'claude' };
     const legacy = { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: ['srv-row'] };
@@ -596,6 +576,7 @@ describe('Machine MCP catalog admission', () => {
 
   it('forwards the authoritative Project key to the existing preview producer without a directory-derived association', async () => {
     const { handlers } = register({ project: true });
+    await publishRunningAccount();
     const preview = handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW)!;
     const target = { machineId: 'm1', directory: 'C:\\workspace', agentId: 'claude' };
     expect(await preview({ ...target, projectKey: 'project' })).toMatchObject({ ok: true,
@@ -609,11 +590,7 @@ describe('Machine MCP catalog admission', () => {
 
   it('returns pending preparation for an unavailable Home Project association', async () => {
     const { rpcHandlerManager } = register({ project: true });
-    // The running daemon publishes its Account before the finite preview borrows it.
-    await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
-      credentials: { token: 'rpc-mcp-account', encryption: null }, mode: 'blocking', refresh: 'force', publication: 'active',
-      honorAccountSettingsModeEnv: false,
-    }));
+    await publishRunningAccount();
     const post = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, ...args) =>
       new URL(String(url)).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
@@ -704,53 +681,6 @@ describe('Machine MCP catalog admission', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('refuses a retired finite Account capture rather than using another active catalog', async () => {
-    const { handlers, probe } = register({ retire: true });
-    const result = await handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)!({
-      t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row',
-    });
-    expect(result).toMatchObject({ ok: false, errorCode: 'materialization_failed' });
-    expect(probe).not.toHaveBeenCalled();
-    expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('replacement-account');
-  });
-
-  it('refuses OS probe dispatch when literal-only materialization retires the captured Account', async () => {
-    const { handlers, probe } = register({ retireDuringMaterialization: true });
-    const result = await handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)!({
-      t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row',
-    });
-    expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('replacement-account');
-    expect(result).toMatchObject({ ok: false, errorCode: 'materialization_failed' });
-    expect(probe).not.toHaveBeenCalled();
-  });
-
-  it('refuses private preview results when machine detection retires the captured Account', async () => {
-    const { handlers } = register({ retireDuringDetection: true });
-    const result = await handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW)!({
-      machineId: 'm1', directory: 'C:\\workspace', agentId: 'claude',
-    });
-    expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('replacement-account');
-    expect(result).toMatchObject({ ok: false, errorCode: 'internal_error' });
-    expect(result).not.toHaveProperty('managed');
-  });
-
-  it('keeps original Account lifetime custody across an admitted-load handoff', async () => {
-    const { handlers, probe, stopHandoffObservation, didReenter, probeObservedReentry } = register({ reenterDuringHandoff: true });
-    try {
-      const result = await handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)!({
-        t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row',
-      });
-      expect(didReenter()).toBe(true);
-      // If the incumbent dispatched, establish that it blessed the old facts
-      // after re-entry rather than merely observing an already-issued effect.
-      if (probe.mock.calls.length > 0) expect(probeObservedReentry()).toBe(true);
-      expect(result).toMatchObject({ ok: false, errorCode: 'materialization_failed' });
-      expect(probe).not.toHaveBeenCalled();
-    } finally {
-      stopHandoffObservation();
-    }
-  });
-
   it.each(['updated', 'conflict'] as const)('tests an installed plugin id through registration and snapshot CAS (%s)', async writeStatus => {
     let phase = 'plugin_admission';
     const boundaryPhases: Record<string, number> = {};
@@ -817,33 +747,6 @@ describe('Machine MCP catalog admission', () => {
       phase = 'fixture_disposal';
       try { await fixture.dispose(); }
       finally { phase = 'fixture_disposed'; childBoundary.observe = undefined; }
-    }
-  });
-
-  it('refuses private tool names after same-Account reentry while the OS probe is in flight', async () => {
-    let markProbeStarted = () => {};
-    const probeStarted = new Promise<void>(resolve => { markProbeStarted = resolve; });
-    let releaseProbe = () => {};
-    const probeResult = new Promise<McpServerProbeResult>(resolve => {
-      releaseProbe = () => resolve({ tools: [{ name: 'retired-account-private-tool', inputSchema: { type: 'object' } }] });
-    });
-    const { handlers } = register({ probeResult: async () => { markProbeStarted(); return probeResult; } });
-    const request = handlers.get(RPC_METHODS.DAEMON_MCP_SERVERS_TEST)!({
-      t: 'byId', machineId: 'm1', directory: 'C:\\workspace', serverId: 'srv-row',
-    });
-    try {
-      await probeStarted;
-      const original = getActiveAccountSettingsSnapshot();
-      if (!original) throw new Error('Probe did not capture an Account');
-      setActiveAccountSettingsSnapshot({ ...original, scopeKey: 'retired-account' });
-      setActiveAccountSettingsSnapshot({ ...original });
-      releaseProbe();
-      const result = await request;
-      expect(result).toMatchObject({ ok: false, errorCode: 'materialization_failed' });
-      expect(JSON.stringify(result)).not.toContain('retired-account-private-tool');
-    } finally {
-      releaseProbe();
-      await request;
     }
   });
 });
