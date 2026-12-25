@@ -44,4 +44,13 @@ describe('Codex native startup instruction replacement', () => {
       expect(fixture.nativeProcessExits).toHaveLength(appServerTransport ? 0 : 4);
     }, options);
   });
+  it("gives a conversation in a person's own Codex its Session's name", async () => {
+    await withCodexNativeAttachFixture(async fixture => {
+      const session = await fixture.openConfiguredSession('retained-thread');
+      expect(fixture.requests.findLast(request => request.method === 'thread/resume')?.params.config)
+        .toMatchObject({ 'shell_environment_policy.set.HAPPIER_SESSION_MCP_CONTEXT_FILE': '/private/session-mcp.json' });
+      expect(fixture.nativeLaunches).toHaveLength(0);
+      await session.dispose();
+    }, { appServerTransport: 'daemonProxy', processEnv: { HAPPIER_SESSION_MCP_CONTEXT_FILE: '/private/session-mcp.json' } });
+  });
 });

@@ -97,7 +97,7 @@ import {
   readCodexAppServerResumeRecoveryTimeoutMs,
   readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
@@ -2767,10 +2767,11 @@ export function createCodexAppServerRuntime(
       });
       // The restricted server and its model probe need process-level confinement.
       // MCP values are thread-scoped even for that process. An existing daemon
-      // proxy retains its own configuration.
+      // proxy retains its own configuration; only the Session's name goes to the
+      // conversation's shell.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? buildCodexShellSessionConfig(processEnv) : {
         ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
         ...mcpConfig,
       };
