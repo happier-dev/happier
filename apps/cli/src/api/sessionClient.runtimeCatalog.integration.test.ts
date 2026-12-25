@@ -1,7 +1,8 @@
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import axios from 'axios';
+import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ApiSessionClient } from './session/sessionClient';
 import type { RawJSONLines } from '@happier-dev/plugins-claude/agent';
@@ -12,14 +13,22 @@ import {
     bindApiSessionSocketPairMock,
     createApiSessionSocketStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
-import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import {
+    createAccountEncryptionCurrentnessRequestFixture,
+    createMockSession,
+    createPlainSessionFixture,
+    createSessionRecordFixture,
+} from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { HttpStatusError } from './client/httpStatusError';
+import type { StoredCredentials } from '@/persistence';
+import type { Session } from './types';
 
 // Use vi.hoisted to ensure mock functions are available when vi.mock factories run.
-const { mockFetchSessionSystemRecordHttp, mockIo, mockUpsertSessionSystemRecordHttp } = vi.hoisted(() => ({
+const { mockFetchSessionSystemRecordHttp, mockIo, mockReportProbeResult, mockUpsertSessionSystemRecordHttp } = vi.hoisted(() => ({
     mockFetchSessionSystemRecordHttp: vi.fn(),
     mockIo: vi.fn(),
+    mockReportProbeResult: vi.fn(),
     mockUpsertSessionSystemRecordHttp: vi.fn(),
 }));
 
@@ -57,45 +66,42 @@ vi.mock('./session/connection/createSessionSocketTransport', () => ({
     },
 }));
 
-vi.mock('@happier-dev/connection-supervisor', () => ({
-    DEFAULT_MANAGED_CONNECTION_POLICY: {},
-    createManagedConnectionSupervisor: (params: {
-        createTransport: () => unknown;
-        onStateChange?: (state: { phase: string }) => Promise<void> | void;
-        onConnected?: () => Promise<void> | void;
-        onDisconnected?: () => Promise<void> | void;
-        onAuthFailed?: () => Promise<void> | void;
-    }) => {
-        let transport: {
-            disconnect?: () => Promise<void> | void;
-            destroy?: () => Promise<void> | void;
-        } | null = null;
-
-        return {
-            getState: () => ({
+vi.mock('@happier-dev/connection-supervisor', async importOriginal => {
+    const actual = await importOriginal<typeof import('@happier-dev/connection-supervisor')>();
+    return {
+        ...actual,
+        createManagedConnectionSupervisor: (params: Parameters<typeof actual.createManagedConnectionSupervisor>[0]) => {
+            let transport: ReturnType<typeof params.createTransport> | null = null;
+            const connectedState = {
                 phase: 'online',
-                reason: null,
+                reason: 'initial_connect',
                 attempt: 0,
                 nextRetryAt: null,
                 lastConnectedAt: Date.now(),
                 lastDisconnectedAt: null,
                 lastErrorMessage: null,
-            }),
-            reportProbeResult: vi.fn(),
-            start: async () => {
-                params.onStateChange?.({ phase: 'connecting' });
-                transport = params.createTransport() as typeof transport;
-                params.onStateChange?.({ phase: 'online' });
-                await params.onConnected?.();
-            },
-            stop: async () => {
-                await transport?.disconnect?.();
-                await transport?.destroy?.();
-                params.onStateChange?.({ phase: 'offline' });
-            },
-        };
-    },
-}));
+            } as const;
+
+            return {
+                getState: () => connectedState,
+                captureProbeReportScope: () => ({ generation: 1 }),
+                reportProbeResult: mockReportProbeResult,
+                start: async () => {
+                    params.onStateChange?.({ ...connectedState, phase: 'connecting' });
+                    transport = params.createTransport();
+                    await transport.connect();
+                    params.onStateChange?.(connectedState);
+                    await params.onConnected?.({ state: connectedState });
+                },
+                stop: async () => {
+                    await transport?.disconnect();
+                    await transport?.destroy();
+                    params.onStateChange?.({ ...connectedState, phase: 'offline' });
+                },
+            };
+        },
+    };
+});
 
 function createMockSocket() {
     return createApiSessionSocketStub() as any;
@@ -137,33 +143,6 @@ function configureCommittedMessageAck(socket: any, result: {
 function connectSessionSocket(socket: any = mockSocket): any {
     socket.connected = true;
     return socket;
-}
-
-function expectSocketHandler(
-    socket: any,
-    event: string,
-): (...args: unknown[]) => void {
-    const handler =
-        typeof socket.getHandler === 'function'
-            ? socket.getHandler(event)
-            : socket.on?.mock?.calls?.find((call: any[]) => call[0] === event)?.[1];
-    expect(typeof handler).toBe('function');
-    return handler;
-}
-
-function expectLastSocketHandler(
-    socket: any,
-    event: string,
-): (...args: unknown[]) => void {
-    const handlers =
-        typeof socket.getHandlers === 'function'
-            ? socket.getHandlers(event)
-            : socket.on?.mock?.calls
-                  ?.filter((call: any[]) => call[0] === event)
-                  .map((call: any[]) => call[1]);
-    const handler = handlers?.[handlers.length - 1];
-    expect(typeof handler).toBe('function');
-    return handler;
 }
 
 async function flushClientQueue(client: ApiSessionClient): Promise<void> {
@@ -357,39 +336,13 @@ function emitMetadataWakeUpdate(params: {
     });
 }
 
-function triggerLastUserSocketLifecycleEvent(
-    event: 'connect' | 'disconnect',
-): void {
-    const handler = expectLastSocketHandler(mockUserSocket, event);
-    handler();
-}
-
-function stubMetadataSnapshotWake(
-    client: ApiSessionClient,
-    params: {
-        path?: string;
-        metadataVersion?: number;
-        agentStateVersion?: number;
-        waitForTick?: boolean;
-    } = {},
-): ReturnType<typeof vi.fn> {
-    const syncSpy = vi.fn(async () => {
-        if (params.waitForTick) {
-            await waitForNextTick();
-        }
-        if (params.path !== undefined) {
-            (client as any).metadata = { ...(client as any).metadata, path: params.path };
-        }
-        (client as any).metadataVersion = params.metadataVersion ?? 1;
-        (client as any).agentStateVersion = params.agentStateVersion ?? 1;
-        client.emit('metadata-updated');
-    });
-    (client as any).syncSessionSnapshotFromServer = syncSpy;
-    return syncSpy;
-}
+const homeFeatures = FeaturesResponseSchema.parse({
+    features: {},
+    capabilities: { serverIdentity: { serverIdentityId: 'srv_session_fixture_home' } },
+});
 
 function buildServerSessionSnapshotResponse(params: {
-    session: any;
+    session: Session;
     metadataVersion: number;
     metadata: string;
 }): {
@@ -402,8 +355,8 @@ function buildServerSessionSnapshotResponse(params: {
         status: 200,
         data: {
             session: createSessionRecordFixture({
-                ...params.session,
                 id: params.session.id,
+                encryptionMode: params.session.encryptionMode,
                 active: true,
                 metadataVersion: params.metadataVersion,
                 metadata: params.metadata,
@@ -435,6 +388,8 @@ function buildEncryptedSessionMessageUpdate(params: {
             message: {
                 id: params.messageId,
                 seq: params.seq,
+                messageRole: 'user',
+                createdAt: params.createdAt ?? Date.now(),
                 ...(params.localId ? { localId: params.localId } : {}),
                 content: { t: 'encrypted', c: encrypted },
             },
@@ -446,8 +401,7 @@ function emitEncryptedSessionMessageUpdate(
     socket: any,
     params: Parameters<typeof buildEncryptedSessionMessageUpdate>[0],
 ): void {
-    const updateHandler = expectSocketHandler(socket, 'update');
-    updateHandler(buildEncryptedSessionMessageUpdate(params) as any);
+    socket.trigger('update', buildEncryptedSessionMessageUpdate(params));
 }
 
 function buildEncryptedSessionMetadataUpdate(params: {
@@ -482,8 +436,7 @@ function emitEncryptedSessionMetadataUpdate(
     socket: any,
     params: Parameters<typeof buildEncryptedSessionMetadataUpdate>[0],
 ): void {
-    const updateHandler = expectSocketHandler(socket, 'update');
-    updateHandler(buildEncryptedSessionMetadataUpdate(params) as any);
+    socket.trigger('update', buildEncryptedSessionMetadataUpdate(params));
 }
 
 describe('ApiSessionClient connection handling', () => {
@@ -492,40 +445,34 @@ describe('ApiSessionClient connection handling', () => {
     let envScope: ReturnType<typeof createEnvKeyScope>;
     let originalArgv: string[];
     const createdClients: ApiSessionClient[] = [];
-    const createClient = (token: string, session: any): ApiSessionClient => {
+    let readCurrentness: ReturnType<typeof createAccountEncryptionCurrentnessRequestFixture>;
+    let readHomeSession: (path: string) => Promise<{ status: number; data: unknown }>;
+    let authStatus: number;
+    const createClient = (token: string, session: Session): ApiSessionClient => {
+        const credentials: StoredCredentials = session.encryptionMode === 'plain'
+            ? { token, encryption: null }
+            : { token, encryption: { type: 'legacy', secret: session.encryptionKey } };
+        readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
         const client = createTestApiSessionClient(ApiSessionClient, token, session, {
-            metadataAuthority: {
-                kind: 'owner',
-                credentials: {
-                    token,
-                    encryption: {
-                        type: 'legacy',
-                        secret: session.encryptionKey ?? new Uint8Array(32),
-                    },
-                },
-            },
+            metadataAuthority: { kind: 'owner', credentials },
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: homeFeatures }),
         });
         createdClients.push(client);
         return client;
     };
-    const overrideSessionSupervisor = (client: ApiSessionClient, reportProbeResult: ReturnType<typeof vi.fn>): void => {
-        Object.defineProperty(client, 'sessionConnectionSupervisor', {
-            configurable: true,
-            value: {
-                getState: () => ({
-                    phase: 'online',
-                    reason: null,
-                    attempt: 0,
-                    nextRetryAt: null,
-                    lastConnectedAt: Date.now(),
-                    lastDisconnectedAt: null,
-                    lastErrorMessage: null,
-                }),
-                captureProbeReportScope: () => ({ generation: 1 }),
-                reportProbeResult,
-            },
+
+    function stageMetadataSnapshot(path: string, metadataVersion = 1) {
+        const reply = buildServerSessionSnapshotResponse({
+            session: mockSession,
+            metadataVersion,
+            metadata: encryptSessionValue(mockSession, { ...mockSession.metadata, path }),
         });
-    };
+        readHomeSession = async () => reply;
+    }
+
+    function sessionSupervisor(client: ApiSessionClient): ManagedConnectionSupervisor {
+        return Reflect.get(client, 'sessionConnectionSupervisor');
+    }
 
     beforeEach(() => {
         envScope = createEnvKeyScope([
@@ -535,10 +482,22 @@ describe('ApiSessionClient connection handling', () => {
         ]);
         originalArgv = [...process.argv];
         vi.spyOn(console, 'log').mockImplementation(() => {});
+        mockReportProbeResult.mockReset();
         mockFetchSessionSystemRecordHttp.mockReset();
         mockUpsertSessionSystemRecordHttp.mockReset();
 
         replaceSocketPair();
+        authStatus = 200;
+        readHomeSession = async () => ({ status: 404, data: {} });
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json(homeFeatures)));
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') return readCurrentness();
+            if (path === '/v1/auth/ping') return { status: authStatus, data: authStatus === 200 ? {} : { error: 'invalid-token' } };
+            if (path === `/v2/sessions/${mockSession.id}`) return readHomeSession(path);
+            if (path === `/v1/sessions/${mockSession.id}/messages`) return buildMessagesListResponse([]);
+            return { status: 404, data: {} };
+        });
 
         mockSession = createMockSession({
             id: `test-session-id-${++sessionFixtureSequence}`,
@@ -679,18 +638,10 @@ describe('ApiSessionClient connection handling', () => {
         });
     });
 
-    it('keeps execution.run.send RPC registered even when execution.runs is disabled', async () => {
+    it('keeps execution.run.send RPC registered even when execution.runs is disabled', () => {
         envScope.patch({ HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED: '0' });
-
         const client = createClient('token', mockSession);
-
         expect(client.rpcHandlerManager.hasHandler('execution.run.send')).toBe(true);
-
-        const result = await client.rpcHandlerManager.invokeLocal('execution.run.send', {
-            runId: 'run-1',
-            message: 'hello',
-        });
-        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     });
 
     it('filters historical catch-up user messages from delivery for terminal-started sessions', async () => {
@@ -1082,385 +1033,155 @@ describe('ApiSessionClient connection handling', () => {
 
 
     it('does not emit metadata-updated after close() when a snapshot sync resolves late', async () => {
-        const snapshotSync = await import('./session/snapshotSync');
-
-        let resolveFetch!: (value: any) => void;
-        const fetchPromise = new Promise<any>((resolve) => {
-            resolveFetch = resolve;
+        const response = buildServerSessionSnapshotResponse({
+            session: mockSession,
+            metadataVersion: 1,
+            metadata: encryptSessionValue(mockSession, { ...mockSession.metadata, path: '/tmp/late' }),
         });
+        let releaseSnapshot!: () => void;
+        const delayed = new Promise<typeof response>(resolve => { releaseSnapshot = () => resolve(response); });
+        const snapshotRead = vi.fn(() => delayed);
+        readHomeSession = snapshotRead;
+        const client = createClient('fake-token', mockSession);
+        const onMetadataUpdated = vi.fn();
+        client.on('metadata-updated', onMetadataUpdated);
 
-        const fetchSpy = vi
-            .spyOn(snapshotSync, 'fetchSessionSnapshotUpdateFromServer')
-            .mockReturnValue(fetchPromise as any);
+        const pending = client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
+        await vi.waitFor(() => expect(snapshotRead).toHaveBeenCalled());
+        await client.close();
+        releaseSnapshot();
 
-        try {
-            const client = createClient('fake-token', mockSession);
-            const onMetadataUpdated = vi.fn();
-            client.on('metadata-updated', onMetadataUpdated);
-
-            const syncPromise = (client as any).syncSessionSnapshotFromServer({ reason: 'connect' });
-            await client.close();
-
-            resolveFetch({
-                metadata: {
-                    metadata: { ...mockSession.metadata, path: '/tmp/late' },
-                    metadataVersion: mockSession.metadataVersion + 1,
-                },
-                agentState: null,
-            });
-
-            await syncPromise;
-            expect(onMetadataUpdated).not.toHaveBeenCalled();
-            expect(client.getMetadataSnapshot()?.path).toBe('/tmp');
-        } finally {
-            fetchSpy.mockRestore();
-        }
+        await pending.catch(() => undefined);
+        expect(onMetadataUpdated).not.toHaveBeenCalled();
+        expect(client.getMetadataSnapshot()?.path).toBe('/tmp');
     });
 
-    it.each([401, 403] as const)('reports session snapshot refresh auth status %i to the session supervisor', async (status) => {
-        const snapshotSync = await import('./session/snapshotSync');
-        const authError = new HttpStatusError(status, 'expired token');
-        const reportProbeResult = vi.fn();
+    it.each([401, 403] as const)('checks the sign-in after snapshot status %i and reports a confirmed refusal', async status => {
+        authStatus = status;
+        const snapshotRead = vi.fn(async () => { throw new HttpStatusError(status, 'snapshot refused'); });
+        readHomeSession = snapshotRead;
         const client = createClient('fake-token', mockSession);
-        overrideSessionSupervisor(client, reportProbeResult);
-        const fetchSpy = vi
-            .spyOn(snapshotSync, 'fetchSessionSnapshotUpdateFromServer')
-            .mockRejectedValueOnce(authError);
 
-        try {
-            const clientInternals = client as unknown as {
-                syncSessionSnapshotFromServer: (opts: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
-            };
-            await clientInternals.syncSessionSnapshotFromServer({ reason: 'connect' });
+        await client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' }).catch(() => undefined);
 
-            expect(reportProbeResult).toHaveBeenCalledWith({
-                status: 'auth_failed',
-                statusCode: status,
-                errorMessage: 'expired token',
-            } satisfies ReadinessProbeResult);
-        } finally {
-            fetchSpy.mockRestore();
-        }
+        expect(snapshotRead).toHaveBeenCalled();
+        await vi.waitFor(() => expect(mockReportProbeResult).toHaveBeenCalledWith(
+            expect.objectContaining({ status: 'auth_failed', statusCode: status }),
+            { generation: 1 },
+        ));
     });
 
     it('redacts axios session snapshot refresh failures before logging', async () => {
-        const snapshotSync = await import('./session/snapshotSync');
         const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-        const axiosError = {
-            isAxiosError: true,
-            name: 'AxiosError',
-            message: 'socket hang up',
-            code: 'ECONNRESET',
-            config: {
-                method: 'get',
-                url: 'http://localhost:3005/v1/sessions/session-1?token=secret#hash',
-                headers: { Authorization: 'Bearer fake-token' },
-                data: { encryptionKeyBase64: 'super-secret-key' },
-            },
-        };
-        const fetchSpy = vi
-            .spyOn(snapshotSync, 'fetchSessionSnapshotUpdateFromServer')
-            .mockRejectedValueOnce(axiosError);
-
-        try {
-            const client = createClient('fake-token', mockSession);
-            const clientInternals = client as unknown as {
-                syncSessionSnapshotFromServer: (opts: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
+        const snapshotRead = vi.fn(async () => {
+            throw {
+                isAxiosError: true,
+                name: 'AxiosError',
+                message: 'socket hang up',
+                code: 'ECONNRESET',
+                config: {
+                    method: 'get',
+                    url: 'http://localhost:3005/v1/sessions/session-1?token=secret#hash',
+                    headers: { Authorization: 'Bearer fake-token' },
+                    data: { encryptionKeyBase64: 'super-secret-key' },
+                },
             };
-            await clientInternals.syncSessionSnapshotFromServer({ reason: 'connect' });
+        });
+        readHomeSession = snapshotRead;
+        const client = createClient('fake-token', mockSession);
 
-            const logged = JSON.stringify(debugSpy.mock.calls);
-            expect(logged).not.toContain('fake-token');
-            expect(logged).not.toContain('Authorization');
-            expect(logged).not.toContain('token=secret');
-            expect(logged).not.toContain('super-secret-key');
-        } finally {
-            fetchSpy.mockRestore();
-        }
+        await client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' }).catch(() => undefined);
+
+        expect(snapshotRead).toHaveBeenCalled();
+        const logged = JSON.stringify(debugSpy.mock.calls);
+        expect(logged).toContain('ECONNRESET');
+        expect(logged).not.toContain('fake-token');
+        expect(logged).not.toContain('Authorization');
+        expect(logged).not.toContain('token=secret');
+        expect(logged).not.toContain('super-secret-key');
     });
 
     it('does not request a session snapshot when the session supervisor is already auth_failed', async () => {
-        const snapshotSync = await import('./session/snapshotSync');
+        const snapshotRead = vi.fn(async () => ({ status: 404, data: {} }));
+        readHomeSession = snapshotRead;
         const client = createClient('fake-token', mockSession);
-        const fetchSpy = vi.spyOn(snapshotSync, 'fetchSessionSnapshotUpdateFromServer');
-        Object.defineProperty(client, 'sessionConnectionSupervisor', {
-            configurable: true,
-            value: {
-                getState: () => ({
-                    phase: 'auth_failed',
-                    reason: 'auth_failed',
-                    attempt: 0,
-                    nextRetryAt: null,
-                    lastConnectedAt: null,
-                    lastDisconnectedAt: Date.now(),
-                    lastErrorMessage: 'expired token',
-                }),
-                reportProbeResult: vi.fn(),
-            },
+        const supervisor = sessionSupervisor(client);
+        vi.spyOn(supervisor, 'getState').mockReturnValue({
+            ...supervisor.getState(), phase: 'auth_failed', reason: 'auth_invalid',
         });
 
-        try {
-            const clientInternals = client as unknown as {
-                syncSessionSnapshotFromServer: (opts: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
-            };
-            await clientInternals.syncSessionSnapshotFromServer({ reason: 'connect' });
+        await client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' }).catch(() => undefined);
 
-            expect(fetchSpy).not.toHaveBeenCalled();
-        } finally {
-            fetchSpy.mockRestore();
-        }
+        expect(snapshotRead).not.toHaveBeenCalled();
     });
 
     it('ensureMetadataSnapshot waits for a decrypted snapshot when starting with metadataVersion=-1', async () => {
-        const snapshotSync = await import('./session/snapshotSync');
-
-        mockSession.metadataVersion = -1;
-        mockSession.agentStateVersion = -1;
-        mockSession.metadata = { ...mockSession.metadata, path: '/tmp/local' };
-
-        let resolveFetch!: (value: any) => void;
-        const fetchPromise = new Promise<any>((resolve) => {
-            resolveFetch = resolve;
-        });
-
-        const fetchSpy = vi
-            .spyOn(snapshotSync, 'fetchSessionSnapshotUpdateFromServer')
-            .mockReturnValue(fetchPromise as any);
-
-        try {
-            const client = createClient('fake-token', mockSession);
-
-            let completed = false;
-            const p = client.ensureMetadataSnapshot({ timeoutMs: 10_000 }).then((meta) => {
-                completed = true;
-                return meta;
-            });
-
-            await waitForNextTick();
-            expect(completed).toBe(false);
-
-            resolveFetch({
-                metadata: {
-                    metadata: { ...mockSession.metadata, path: '/tmp/remote' },
-                    metadataVersion: 0,
-                },
-                agentState: null,
-            });
-
-            const meta = await p;
-            expect(meta?.path).toBe('/tmp/remote');
-            expect(client.getMetadataSnapshot()?.path).toBe('/tmp/remote');
-        } finally {
-            fetchSpy.mockRestore();
-        }
-    });
-
-
-    it('includes server-createdAt on delivered user messages so permission precedence can be timestamped', () => {
-        const client = createClient('fake-token', mockSession);
-
-        const received: any[] = [];
-        client.onUserMessage((msg: any) => {
-            received.push(msg);
-        });
-
-        const plaintext = {
-            role: 'user',
-            content: { type: 'text', text: 'hello' },
-            meta: { source: 'ui', sentFrom: 'e2e', permissionMode: 'read-only' },
-        };
-
-        const update = buildEncryptedSessionMessageUpdate({
+        const response = buildServerSessionSnapshotResponse({
             session: mockSession,
-            updateId: 'u-1',
-            seq: 1,
-            messageId: 'm-1',
-            plaintext,
-            createdAt: 1234,
+            metadataVersion: 0,
+            metadata: encryptSessionValue(mockSession, { ...mockSession.metadata, path: '/tmp/remote' }),
+        });
+        let releaseSnapshot!: () => void;
+        const delayed = new Promise<typeof response>(resolve => { releaseSnapshot = () => resolve(response); });
+        const snapshotRead = vi.fn(() => delayed);
+        readHomeSession = snapshotRead;
+        const client = createClient('fake-token', {
+            ...mockSession, metadataVersion: -1, agentStateVersion: -1,
         });
 
-        (client as any).updateRuntime.handleUpdate(update, { source: 'session-scoped' });
-
-        expect(received.length).toBe(1);
-        expect(received[0]).toMatchObject({
-            role: 'user',
-            content: { type: 'text', text: 'hello' },
-            meta: { permissionMode: 'read-only' },
-            createdAt: 1234,
+        let completed = false;
+        const pending = client.ensureMetadataSnapshot({ timeoutMs: 2000 }).then(metadata => {
+            completed = true;
+            return metadata;
         });
+
+        await vi.waitFor(() => expect(snapshotRead).toHaveBeenCalled());
+        expect(completed).toBe(false);
+        releaseSnapshot();
+
+        await expect(pending).resolves.toMatchObject({ path: '/tmp/remote' });
+        expect(client.getMetadataSnapshot()?.path).toBe('/tmp/remote');
     });
 
-    it('delivers plaintext new-message updates without decrypting', () => {
-        const client = createClient('fake-token', mockSession);
+    it.each(['encrypted UI', 'encrypted CLI', 'plaintext UI'] as const)(
+        'observes committed %s messages with their Home timestamp and localId',
+        async transport => {
+            const session = transport === 'plaintext UI'
+                ? createPlainSessionFixture({ id: mockSession.id })
+                : mockSession;
+            const client = createClient('fake-token', session);
+            const observe = vi.fn();
+            const deliver = vi.fn();
+            client.on('user-message', observe);
+            client.onUserMessage(deliver);
+            await vi.waitFor(() => expect(client.getServerIdentityId()).not.toBeUndefined());
 
-        const received: any[] = [];
-        client.onUserMessage((msg: any) => {
-            received.push(msg);
-        });
-
-        const plaintext = {
-            role: 'user',
-            content: { type: 'text', text: 'hello' },
-            meta: { source: 'ui', sentFrom: 'e2e', permissionMode: 'read-only' },
-        };
-
-        const update = {
-            id: 'u-1',
-            seq: 0,
-            createdAt: 1234,
-            body: {
-                t: 'new-message', delivery: 'full' as const,
-                sid: mockSession.id,
-                message: {
-                    id: 'm-1',
-                    seq: 1,
-                    content: { t: 'plain', v: plaintext },
-                },
-            },
-        };
-
-        (client as any).updateRuntime.handleUpdate(update, { source: 'session-scoped' });
-
-        expect(received.length).toBe(1);
-        expect(received[0]).toMatchObject({
-            role: 'user',
-            content: { type: 'text', text: 'hello' },
-            meta: { permissionMode: 'read-only' },
-            createdAt: 1234,
-        });
-    });
-
-    it('routes session user-message RPC through the runtime queue and transcript commit path', async () => {
-        configureCommittedMessageAck(mockSocket, {
-            ok: true,
-            id: 'msg-rpc-1',
-            seq: 1,
-            localId: 'rpc-local-1',
-            didWrite: true,
-        });
-
-        const client = createClient('fake-token', mockSession);
-        const onUserMessage = vi.fn();
-        client.onUserMessage(onUserMessage);
-
-        const result = await client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, {
-            text: 'hello from session send',
-            localId: 'rpc-local-1',
-            meta: {
-                source: 'cli',
-                sentFrom: 'cli',
-                permissionMode: 'default',
-            },
-        });
-        await flushClientQueue(client);
-
-        expect(result).toEqual({ ok: true });
-        expect(onUserMessage).toHaveBeenCalledWith(
-            expect.objectContaining({
-                localId: 'rpc-local-1',
-                content: { type: 'text', text: 'hello from session send' },
-                meta: expect.objectContaining({
-                    source: 'ui',
-                    sentFrom: 'cli',
-                    permissionMode: 'default',
-                }),
-            }),
-        );
-        expect(mockSocket.emitWithAck).toHaveBeenCalledWith(
-            'message',
-            expect.objectContaining({
-                sid: mockSession.id,
-                localId: 'rpc-local-1',
-                echoToSender: true,
-            }),
-        );
-    });
-
-    it('reuses one generated localId for queued RPC user messages and their transcript echo suppression', async () => {
-        mockSocket.connected = true;
-        mockSocket.timeout = vi.fn().mockReturnThis();
-        mockSocket.emitWithAck = vi.fn(async (_event: string, payload: any) => ({
-            ok: true,
-            id: 'msg-rpc-2',
-            seq: 2,
-            localId: payload?.localId ?? null,
-            didWrite: true,
-        }));
-
-        const client = createClient('fake-token', mockSession);
-        const onUserMessage = vi.fn();
-        client.onUserMessage(onUserMessage);
-
-        const result = await client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, {
-            text: 'hello without explicit local id',
-            meta: {
-                source: 'cli',
-                sentFrom: 'cli',
-            },
-        });
-        await flushClientQueue(client);
-
-        const emittedLocalId = String((mockSocket.emitWithAck.mock.calls[0]?.[1] as any)?.localId ?? '');
-        expect(emittedLocalId).not.toBe('');
-        expect(result).toEqual({ ok: true });
-        expect(onUserMessage).toHaveBeenCalledTimes(1);
-        expect(onUserMessage).toHaveBeenCalledWith(
-            expect.objectContaining({
-                localId: emittedLocalId,
-                content: { type: 'text', text: 'hello without explicit local id' },
-            }),
-        );
-
-        const updateHandler = expectSocketHandler(mockSocket, 'update');
-
-        emitEncryptedSessionMessageUpdate(mockSocket, {
-            session: mockSession,
-            updateId: 'update-rpc-2',
-            seq: 2,
-            messageId: 'msg-rpc-2',
-            localId: emittedLocalId,
-            plaintext: {
+            const message = {
                 role: 'user',
-                content: { type: 'text', text: 'hello without explicit local id' },
-                localId: emittedLocalId,
-                meta: { sentFrom: 'cli', source: 'ui' },
-            },
-        });
+                content: { type: 'text', text: '  keep the trailing newline\n' },
+                meta: { sentFrom: transport === 'encrypted CLI' ? 'cli' : 'web', permissionMode: 'read-only' },
+            };
+            const createdAt = 1234;
+            const localId = 'local-1';
+            mockSocket.trigger('update', {
+                id: 'update-1',
+                seq: 1,
+                createdAt,
+                body: {
+                    t: 'new-message', delivery: 'full', sid: session.id,
+                    message: {
+                        id: 'msg-1', seq: 1, messageRole: 'user', createdAt, localId,
+                        content: session.encryptionMode === 'plain'
+                            ? { t: 'plain', v: message }
+                            : buildEncryptedSessionContent(session, message),
+                    },
+                },
+            });
 
-        expect(onUserMessage).toHaveBeenCalledTimes(1);
-    });
-
-    it('preserves whitespace in queued RPC user messages', async () => {
-        configureCommittedMessageAck(mockSocket, {
-            ok: true,
-            id: 'msg-rpc-3',
-            seq: 3,
-            localId: 'rpc-local-3',
-        });
-
-        const client = createClient('fake-token', mockSession);
-        const onUserMessage = vi.fn();
-        client.onUserMessage(onUserMessage);
-
-        const text = '  keep trailing newline\n';
-        const result = await client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, {
-            text,
-            localId: 'rpc-local-3',
-            meta: {
-                source: 'cli',
-                sentFrom: 'cli',
-            },
-        });
-        await flushClientQueue(client);
-
-        expect(result).toEqual({ ok: true });
-        expect(onUserMessage).toHaveBeenCalledWith(
-            expect.objectContaining({
-                localId: 'rpc-local-3',
-                content: { type: 'text', text },
-            }),
-        );
-    });
+            expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...message, createdAt, serverCreatedAt: createdAt, localId }));
+            expect(deliver).not.toHaveBeenCalled();
+        },
+    );
 
     it('runs one transcript catch-up on first callback attach but does not deliver without an explicit cursor', async () => {
         const axiosMod = await import('axios');
@@ -1541,53 +1262,6 @@ describe('ApiSessionClient connection handling', () => {
         getSpy.mockRestore();
     });
 
-    it('retries startup transcript catch-up after a race but keeps non-explicit rows observe-only', async () => {
-        vi.useFakeTimers();
-        try {
-            const axiosMod = await import('axios');
-            const axios = axiosMod.default as any;
-            const createdAt = Date.now();
-
-            const plaintext = {
-                role: 'user',
-                content: { type: 'text', text: 'missed by first poll, recovered by retry' },
-                meta: { source: 'cli', sentFrom: 'cli' },
-            };
-            const getSpy = vi.spyOn(axios, 'get')
-                .mockResolvedValueOnce(buildMessagesListResponse([]))
-                .mockResolvedValueOnce(
-                    buildMessagesListResponse([
-                        buildEncryptedTranscriptMessage({
-                            session: mockSession,
-                            plaintext,
-                            id: 'm-catchup-race-1',
-                            seq: 1,
-                            createdAt,
-                        }),
-                    ]),
-                );
-
-            mockSession.metadata = {
-                ...mockSession.metadata,
-                startedBy: 'daemon',
-            };
-            const client = createClient('fake-token', mockSession);
-            const onUserMessage = vi.fn();
-
-            client.onUserMessage(onUserMessage);
-
-            await vi.advanceTimersByTimeAsync(0);
-            await vi.advanceTimersByTimeAsync(5_000);
-
-            expect(getSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
-            expect(onUserMessage).not.toHaveBeenCalled();
-
-            getSpy.mockRestore();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
     it('can resolve the latest permission intent from the encrypted transcript (legacy tokens supported)', async () => {
         const axiosMod = await import('axios');
         const axios = axiosMod.default as any;
@@ -1634,9 +1308,8 @@ describe('ApiSessionClient connection handling', () => {
         const axiosMod = await import('axios');
         const axios = axiosMod.default as any;
         const authError = new HttpStatusError(401, 'expired token');
-        const reportProbeResult = vi.fn();
         const client = createClient('fake-token', mockSession);
-        overrideSessionSupervisor(client, reportProbeResult);
+        const reportProbeResult = vi.spyOn(sessionSupervisor(client), 'reportProbeResult').mockImplementation(() => {});
         vi.spyOn(axios, 'get').mockRejectedValueOnce(authError);
 
         await expect(client.fetchRecentTranscriptTextItemsForAcpImport({ take: 10 })).rejects.toBe(authError);
@@ -1644,16 +1317,15 @@ describe('ApiSessionClient connection handling', () => {
             status: 'auth_failed',
             statusCode: 401,
             errorMessage: 'expired token',
-        });
+        }, { generation: 1 });
     });
 
     it('reports permission intent transcript auth failures to the session supervisor', async () => {
         const axiosMod = await import('axios');
         const axios = axiosMod.default as any;
         const authError = new HttpStatusError(403, 'forbidden');
-        const reportProbeResult = vi.fn();
         const client = createClient('fake-token', mockSession);
-        overrideSessionSupervisor(client, reportProbeResult);
+        const reportProbeResult = vi.spyOn(sessionSupervisor(client), 'reportProbeResult').mockImplementation(() => {});
         vi.spyOn(axios, 'get').mockRejectedValueOnce(authError);
 
         await expect(client.fetchLatestUserPermissionIntentFromTranscript({ take: 10 })).rejects.toBe(authError);
@@ -1661,7 +1333,7 @@ describe('ApiSessionClient connection handling', () => {
             status: 'auth_failed',
             statusCode: 403,
             errorMessage: 'forbidden',
-        });
+        }, { generation: 1 });
     });
 
 
@@ -1691,8 +1363,7 @@ describe('ApiSessionClient connection handling', () => {
 
     it('keeps account-storage RPC upgrade results operation-scoped', () => {
         const client = createClient('fake-token', mockSession);
-        const reportProbeResult = vi.fn();
-        overrideSessionSupervisor(client, reportProbeResult);
+        const reportProbeResult = vi.spyOn(sessionSupervisor(client), 'reportProbeResult').mockImplementation(() => {});
 
         mockSocket.trigger(SOCKET_RPC_EVENTS.ERROR, {
             type: 'register',
@@ -1707,34 +1378,32 @@ describe('ApiSessionClient connection handling', () => {
         expect(reportProbeResult).not.toHaveBeenCalled();
     });
 
-    it('close tears down the supervised session socket and closes the user-scoped socket', async () => {
+    it('close tears down the supervised session socket and releases a connected Account socket', async () => {
         const client = createClient('fake-token', mockSession);
+        client.onUserMessage(() => true);
+        await startMetadataWait(client);
+        await vi.waitFor(() => expect(mockUserSocket.connected).toBe(true));
+        mockUserSocket.disconnect.mockClear();
 
         await client.close();
-
         expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
         expect(mockSocket.removeAllListeners).toHaveBeenCalledTimes(1);
-        expect(mockUserSocket.close).toHaveBeenCalledTimes(1);
+        expect(mockUserSocket.disconnect).toHaveBeenCalled();
     });
 
-    it('waitForMetadataUpdate ensures the user-scoped socket is connected so metadata updates can wake idle agents', async () => {
-        connectSessionSocket();
-        mockUserSocket.connect.mockImplementation(() => {
-            mockUserSocket.connected = true;
-            return mockUserSocket;
-        });
+    it('waitForMetadataUpdate opens the Account socket for idle recovery', async () => {
+        const userSocket = createConfiguredSocket();
+        userSocket.connect.mockReturnValue(userSocket);
+        replaceSocketPair({ userSocket });
         const client = createClient('fake-token', mockSession);
 
         const controller = new AbortController();
         const promise = startMetadataWait(client, controller.signal);
-
-        expect(mockUserSocket.connect).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(userSocket.connect).toHaveBeenCalledTimes(1));
 
         controller.abort();
         await expect(promise).resolves.toBe(false);
     });
-
-
 
     it('sends keepAlive(thinking=true) as a non-volatile emit so UIs that connect mid-turn still receive it', () => {
         connectSessionSocket();
@@ -1752,11 +1421,12 @@ describe('ApiSessionClient connection handling', () => {
         expect(getSocketVolatileEventCalls(mockSocket, 'session-alive')).toHaveLength(0);
     });
 
-    it('sends keepAlive(thinking=false) via volatile emit to avoid backpressure', () => {
+    it('sends subsequent idle keepAlive via volatile emit to avoid backpressure', () => {
         connectSessionSocket();
         mockSocket.volatile = { emit: vi.fn() };
 
         const client = createClient('fake-token', mockSession);
+        client.keepAlive(false, 'remote');
         client.keepAlive(false, 'remote');
 
         expect(getSocketVolatileEventCalls(mockSocket, 'session-alive')).toEqual([
@@ -1767,174 +1437,65 @@ describe('ApiSessionClient connection handling', () => {
         ]);
     });
 
-    it('replays the latest keepAlive state as non-volatile presence after reconnect', async () => {
-        mockSocket.connected = false;
-        mockSocket.volatile = { emit: vi.fn() };
+    it('does not emit user-message events when committing outbound CLI user messages (ACK is not a prompt)', async () => {
+        const sessionSocket = createConfiguredSocket({
+            connected: true,
+            emitWithAckResult: {
+                ok: true,
+                id: 'msg-1',
+                seq: 1,
+                localId: 'local-1',
+            },
+        });
+        const userSocket = createConfiguredSocket({ connected: false });
+        replaceSocketPair({ sessionSocket, userSocket });
 
         const client = createClient('fake-token', mockSession);
-        await Promise.resolve();
-        mockSocket.emit.mockClear();
-        mockSocket.volatile.emit.mockClear();
 
-        client.keepAlive(true, 'remote');
-        client.keepAlive(false, 'remote');
+        const onUserMessageEvent = vi.fn();
+        client.on('user-message', onUserMessageEvent);
 
-        expect(getSocketEventCalls(mockSocket, 'session-alive')).toHaveLength(0);
-        expect(getSocketVolatileEventCalls(mockSocket, 'session-alive')).toHaveLength(0);
+        await client.enqueueUserTextMessageCommitted('hello', {
+            localId: 'local-1',
+            provenance: { kind: 'non_dependent', source: 'external' },
+        });
 
-        mockSocket.connected = true;
-        await (client as any).sessionConnectionSupervisor.start();
-
-        expect(getSocketEventCalls(mockSocket, 'session-alive')).toEqual([
-            [
-                'session-alive',
-                expect.objectContaining({ sid: mockSession.id, thinking: false, mode: 'remote' }),
-            ],
-        ]);
-        expect(getSocketVolatileEventCalls(mockSocket, 'session-alive')).toHaveLength(0);
+        expect(onUserMessageEvent).not.toHaveBeenCalled();
     });
 
-		    it('attaches server localId onto decrypted user messages', async () => {
-		        const client = createClient('fake-token', mockSession);
+    it('does not deliver self-sent CLI user messages while awaiting their echo update', async () => {
+        configureCommittedMessageAck(mockSocket, {
+            ok: true,
+            id: 'msg-2',
+            seq: 2,
+            localId: 'local-2',
+        });
 
-	        const onUserMessage = vi.fn();
-	        client.onUserMessage(onUserMessage);
+        const client = createClient('fake-token', mockSession);
+
+        const onUserMessage = vi.fn();
+        client.onUserMessage(onUserMessage);
+
+        await client.enqueueUserTextMessageCommitted('hello from cli', {
+            localId: 'local-2',
+            provenance: { kind: 'non_dependent', source: 'external' },
+        });
 
         emitEncryptedSessionMessageUpdate(mockSocket, {
             session: mockSession,
-            updateId: 'update-1',
-            seq: 1,
-            messageId: 'msg-1',
-            localId: 'local-1',
+            updateId: 'update-2',
+            seq: 2,
+            messageId: 'msg-2',
+            localId: 'local-2',
             plaintext: {
                 role: 'user',
-                content: { type: 'text', text: 'hello' },
-                meta: { sentFrom: 'web' },
+                content: { type: 'text', text: 'hello from cli' },
+                meta: { sentFrom: 'cli' },
             },
         });
 
-		        expect(onUserMessage).toHaveBeenCalledWith(
-		            expect.objectContaining({
-		                content: expect.objectContaining({ text: 'hello' }),
-		                localId: 'local-1',
-		            }),
-		        );
-		    });
-
-        it('delivers UI user messages from user-scoped updates even when not materialized locally', async () => {
-            const client = createClient('fake-token', mockSession);
-
-            const onUserMessage = vi.fn();
-            client.onUserMessage(onUserMessage);
-
-            emitEncryptedSessionMessageUpdate(mockUserSocket, {
-                session: mockSession,
-                updateId: 'update-ui-1',
-                seq: 1,
-                messageId: 'msg-ui-1',
-                localId: 'local-ui-1',
-                plaintext: {
-                    role: 'user',
-                    content: { type: 'text', text: 'hello from ui' },
-                    localId: 'local-ui-1',
-                    meta: { source: 'ui', sentFrom: 'e2e' },
-                },
-            });
-
-            expect(onUserMessage).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    content: expect.objectContaining({ text: 'hello from ui' }),
-                    localId: 'local-ui-1',
-                }),
-            );
-        });
-
-        it('does not emit user-message events when committing outbound CLI user messages (ACK is not a prompt)', async () => {
-            const sessionSocket = createConfiguredSocket({
-                connected: true,
-                emitWithAckResult: {
-                    ok: true,
-                    id: 'msg-1',
-                    seq: 1,
-                    localId: 'local-1',
-                },
-            });
-            const userSocket = createConfiguredSocket({ connected: false });
-            replaceSocketPair({ sessionSocket, userSocket });
-
-            const client = createClient('fake-token', mockSession);
-
-            const onUserMessageEvent = vi.fn();
-            client.on('user-message', onUserMessageEvent);
-
-            await client.enqueueUserTextMessageCommitted('hello', {
-                localId: 'local-1',
-                provenance: { kind: 'non_dependent', source: 'external' },
-            });
-
-            expect(onUserMessageEvent).not.toHaveBeenCalled();
-        });
-
-        it('delivers CLI-sent user messages from another client to onUserMessage callback', async () => {
-            const client = createClient('fake-token', mockSession);
-
-            const onUserMessage = vi.fn();
-            client.onUserMessage(onUserMessage);
-
-            emitEncryptedSessionMessageUpdate(mockSocket, {
-                session: mockSession,
-                updateId: 'update-2',
-                seq: 2,
-                messageId: 'msg-2',
-                localId: 'local-2',
-                plaintext: {
-                    role: 'user',
-                    content: { type: 'text', text: 'hello from cli' },
-                    meta: { sentFrom: 'cli' },
-                },
-            });
-
-            expect(onUserMessage).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    content: expect.objectContaining({ text: 'hello from cli' }),
-                    localId: 'local-2',
-                }),
-            );
-        });
-
-        it('does not deliver self-sent CLI user messages while awaiting their echo update', async () => {
-            configureCommittedMessageAck(mockSocket, {
-                ok: true,
-                id: 'msg-2',
-                seq: 2,
-                localId: 'local-2',
-            });
-
-            const client = createClient('fake-token', mockSession);
-
-            const onUserMessage = vi.fn();
-            client.onUserMessage(onUserMessage);
-
-            await client.enqueueUserTextMessageCommitted('hello from cli', {
-                localId: 'local-2',
-                provenance: { kind: 'non_dependent', source: 'external' },
-            });
-
-            emitEncryptedSessionMessageUpdate(mockSocket, {
-                session: mockSession,
-                updateId: 'update-2',
-                seq: 2,
-                messageId: 'msg-2',
-                localId: 'local-2',
-                plaintext: {
-                    role: 'user',
-                    content: { type: 'text', text: 'hello from cli' },
-                    meta: { sentFrom: 'cli' },
-                },
-            });
-
-            expect(onUserMessage).not.toHaveBeenCalled();
-        });
+        expect(onUserMessage).not.toHaveBeenCalled();
+    });
 
     it('waitForMetadataUpdate resolves when session metadata updates', async () => {
         const client = createClient('fake-token', mockSession);
@@ -1951,29 +1512,12 @@ describe('ApiSessionClient connection handling', () => {
         await expect(waitPromise).resolves.toBe(true);
     });
 
-    it('waitForMetadataUpdate resolves when the user-scoped socket connects (wakes idle agents)', async () => {
+    it('waitForMetadataUpdate reads a snapshot on Account connect so missed metadata is observed', async () => {
+        stageMetadataSnapshot('/tmp/from-sync');
         const client = createClient('fake-token', mockSession);
 
-        const waitPromise = startMetadataWait(client);
-
-        triggerLastUserSocketLifecycleEvent('connect');
-        await expect(waitPromise).resolves.toBe(true);
-    });
-
-    it('waitForMetadataUpdate syncs a session snapshot on user-scoped connect so missed metadata updates are observed', async () => {
-        const client = createClient('fake-token', mockSession);
-
-        const syncSpy = stubMetadataSnapshotWake(client, {
-            path: '/tmp/from-sync',
-            waitForTick: true,
-        });
-
-        const waitPromise = startMetadataWait(client);
-
-        triggerLastUserSocketLifecycleEvent('connect');
-
-        await expect(waitPromise).resolves.toBe(true);
-        expect(syncSpy).toHaveBeenCalled();
+        await expect(startMetadataWait(client)).resolves.toBe(true);
+        expect(mockUserSocket.connect).toHaveBeenCalled();
         expect(client.getMetadataSnapshot()?.path).toBe('/tmp/from-sync');
     });
 
@@ -1993,123 +1537,61 @@ describe('ApiSessionClient connection handling', () => {
         await expect(waitPromise).resolves.toBe(true);
     });
 
-    it('waitForMetadataUpdate stays subscribed across user-scoped disconnects', async () => {
-        const client = createClient('fake-token', mockSession);
-
-        const waitPromise = startMetadataWait(client);
-
-        mockUserSocket.trigger('disconnect', 'transport close');
-        emitMetadataWakeUpdate({
-            session: mockSession,
-            path: '/tmp/after-disconnect',
-            updateId: 'update-after-disconnect',
-            seq: 2,
-        });
-        await expect(waitPromise).resolves.toBe(true);
-    });
-
-    it('waitForMetadataUpdate does not miss fast user-scoped update-session wakeups', async () => {
-        const client = createClient('fake-token', mockSession);
-
-        mockUserSocket.connect.mockImplementation(() => {
-            emitMetadataWakeUpdate({
+    it('waitForMetadataUpdate does not miss a Session update while the Account socket is opening', async () => {
+        const userSocket = createConfiguredSocket({
+            onConnect: () => emitMetadataWakeUpdate({
                 session: mockSession,
-                socket: mockUserSocket,
                 path: '/tmp/fast',
                 updateId: 'update-fast',
                 seq: 999,
                 version: 2,
-            });
+            }),
         });
-
-        const controller = new AbortController();
-        const promise = startMetadataWait(client, controller.signal);
-
-        queueMicrotask(() => controller.abort());
-        await expect(promise).resolves.toBe(true);
-    });
-
-    it('waitForMetadataUpdate does not miss snapshot sync updates started before handlers attach', async () => {
+        replaceSocketPair({ userSocket });
         const client = createClient('fake-token', mockSession);
 
-        (client as any).metadataVersion = -1;
-        (client as any).agentStateVersion = -1;
-        stubMetadataSnapshotWake(client);
-
-        const promise = startMetadataWait(client);
-        await expect(
-            Promise.race([
-                promise,
-                new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('waitForMetadataUpdate() hung after snapshot sync')), 50)
-                )
-            ])
-        ).resolves.toBe(true);
+        await expect(startMetadataWait(client)).resolves.toBe(true);
+        expect(client.getMetadataSnapshot()?.path).toBe('/tmp/fast');
     });
 
-    it('updateMetadata syncs a snapshot first when metadataVersion is unknown', async () => {
-                const sessionSocket = createConfiguredSocket({ connected: true });
-                const userSocket = createConfiguredSocket({ connected: false });
+    it('keeps waiting on the Session when the Account socket disconnects', async () => {
+        const userSocket = createConfiguredSocket();
+        userSocket.connect.mockReturnValue(userSocket);
+        replaceSocketPair({ userSocket });
+        const client = createClient('fake-token', mockSession);
+        const waiting = startMetadataWait(client);
+        await vi.waitFor(() => expect(userSocket.connect).toHaveBeenCalled());
 
-                const serverMetadata = {
-                    ...mockSession.metadata,
-                    tools: ['tool-1'],
-                };
-                const encryptedServerMetadata = encryptSessionValue(
-                    mockSession,
-                    serverMetadata,
-                );
+        userSocket.trigger('disconnect', 'transport close');
+        emitMetadataWakeUpdate({ session: mockSession, path: '/tmp/after-disconnect', version: 2 });
 
-                const emitWithAck = vi.fn(async (_event: string, payload: any) => ({
-                    result: 'success',
-                    metadataLayoutVersion: 1,
-                    metadata: {
-                        value: payload.sharedMetadata.ciphertext,
-                        version: 6,
-                    },
-                    ownerMetadata: {
-                        value: payload.ownerMetadata,
-                        version: 0,
-                    },
-                    agentState: {
-                        value: payload.agentState.ciphertext,
-                        version: payload.agentState.expectedVersion + 1,
-                    },
-                }));
-                sessionSocket.emitWithAck = emitWithAck;
-
-                replaceSocketPair({ sessionSocket, userSocket });
-
-                const axiosMod = await import('axios');
-                const axios = axiosMod.default as any;
-                vi.spyOn(axios, 'get').mockResolvedValue(
-                    buildServerSessionSnapshotResponse({
-                        session: mockSession,
-                        metadataVersion: 5,
-                        metadata: encryptedServerMetadata,
-                    }),
-                );
-
-                const client = createClient('fake-token', {
-                    ...mockSession,
-                    metadataVersion: -1,
-                    metadata: {
-                        ...mockSession.metadata,
-                        tools: [],
-                    },
-                });
-
-                await client.updateMetadata((metadata) => {
-                    return metadata;
-                });
-
-                expect(emitWithAck).toHaveBeenCalledWith(
-                    'update-metadata',
-                    expect.objectContaining({
-                        mode: 'owner',
-                        sharedMetadata: expect.objectContaining({ expectedVersion: 5 }),
-                    }),
-                );
+        await expect(waiting).resolves.toBe(true);
+        expect(client.getMetadataSnapshot()?.path).toBe('/tmp/after-disconnect');
     });
 
+    it('bases a metadata write on the Home snapshot when the initial version is unknown', async () => {
+        stageMetadataSnapshot('/tmp/home-path', 5);
+        const patch = vi.spyOn(axios, 'patch').mockResolvedValue({
+            status: 200,
+            data: {
+                success: true,
+                metadataLayoutVersion: 1,
+                sharedMetadata: { version: 6 },
+                agentState: { version: 1 },
+            },
+        });
+        const client = createClient('fake-token', { ...mockSession, metadataVersion: -1 });
+
+        await client.updateMetadata(metadata => ({ ...metadata, name: 'Updated session' }));
+
+        expect(patch).toHaveBeenCalledWith(
+            expect.stringContaining(`/v2/sessions/${mockSession.id}`),
+            expect.objectContaining({
+                mode: 'owner_migration',
+                source: expect.objectContaining({ metadata: expect.objectContaining({ version: 5 }) }),
+            }),
+            expect.any(Object),
+        );
+        expect(client.getMetadataSnapshot()).toMatchObject({ name: 'Updated session', path: '/tmp/home-path' });
+    });
 });

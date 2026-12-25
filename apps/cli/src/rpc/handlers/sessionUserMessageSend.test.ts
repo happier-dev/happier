@@ -159,6 +159,24 @@ describe('session user message send', () => {
     expect(handleUserMessage).toHaveBeenCalledOnce();
   });
 
+  it('preserves prompt whitespace and assigns a local ID before handing input to Pending', async () => {
+    const { handlers, registrar } = createHarness();
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+    registerSessionUserMessageSendHandler(registrar, {
+      workingDirectory: process.cwd(),
+      enqueueSessionUserMessage,
+    });
+
+    const send = handlers.get(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND)!;
+    const text = '  keep the trailing newline\n';
+
+    await expect(send({ text })).resolves.toEqual({ ok: true });
+    expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      localId: expect.stringMatching(/\S/),
+      text,
+    }));
+  });
+
   it('forwards a selected r1.0 composer attachment to the shared pre-persistence admission path', async () => {
     const { handlers, registrar } = createHarness();
     const enqueueSessionUserMessage = vi.fn();
