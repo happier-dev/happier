@@ -296,7 +296,9 @@ export function createSessionMessageDelivery(params: Readonly<{
           // The Home has the message. A start that fails here leaves it waiting, and the computer's page says why.
           await args.context.hostReviewedChild?.invoke(start).catch(() => undefined);
         }
-        return waiting;
+        // The Home keeps it. Whether the Session starts for a guest is up to its owner's computer, so nobody can call it sent yet.
+        return isRecipient && target.stopped && 'status' in waiting && waiting.status === 'accepted'
+          ? { status: 'held' as const, localId: waiting.localId, code: 'session_input_target_unavailable' as const } : waiting;
       }
       // The Home knew before the app that this Machine is away. It handed the message to nobody, so it waits there.
       const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => !isApprovalResult && canWaitAtHome && mayWaitForMachine

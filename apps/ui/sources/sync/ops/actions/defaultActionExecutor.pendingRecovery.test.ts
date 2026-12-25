@@ -213,6 +213,22 @@ describe('registered UI Pending recovery Action delivery', () => {
             expect(stopEnded()).toBe(false);
         }
     });
+    it.each([[false, 'held'], [true, 'accepted']] as const)('tells a guest that a message to a stopped Session waits (running: %s)', async (active, status) => {
+        const { serverId } = await targetFixture('session.pending.action.set');
+        const session = createSessionFixture({ id: 'session', serverId, encryptionMode: 'plain', active, accessLevel: 'edit', ownerMetadataView: null });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ sessions: { session } });
+        homes.answer(serverId, 'GET /v2/sessions/session', { body: createPlainSessionByIdResponseFixture({ ...session, ownerMetadataView: session.metadata }) });
+        homes.answer(serverId, 'POST /v2/sessions/session/pending', { select: body => {
+            const { localId, requestedAction } = body as { localId: string; requestedAction: unknown };
+            return { body: { didWrite: true, pending: { localId, requestedAction }, requestedAction } };
+        } });
+        // Only the owner's computer decides whether the Session starts for it, so Voice may not say that it was sent.
+        const sent = await createDefaultActionExecutor().execute('session.message.send', { sessionId: 'session', message: 'Paint the van' },
+            { surface: 'voice', authority: 'present_user', serverId, expectedAccountId: 'pending-owner' });
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status } });
+        expect(homes.requestsFor('/v2/sessions/session/pending')).toHaveLength(1);
+    });
     it.each([
         { stopAt: 10, shared: false, expected: { ok: true, result: { type: 'retry_scheduled' } } },
         { stopAt: 30, shared: false, expected: { ok: false, errorCode: 'held_by_person' } },
