@@ -25,6 +25,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "Ta lista może być niepełna",
   "plugins.triage.sourceSettings.incomplete.description": "Nie udało się odczytać niektórych kont, więc oczekiwanego konta może brakować.",
   "plugins.triage.sourceSettings.empty.title": "Brak konta {source} do dodania",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} jest połączone, ale nie jest tu jeszcze używane",
   "plugins.triage.sourceSettings.empty.description": "Połącz swoje konto {source}, a następnie odśwież.",
   "plugins.triage.sourceSettings.scopesLabel": "Konta {source}",
   "plugins.triage.sourceSettings.failures.title": "Konta, których nie udało się odczytać",

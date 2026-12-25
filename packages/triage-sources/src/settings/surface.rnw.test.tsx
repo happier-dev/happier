@@ -1154,6 +1154,19 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(unnamed.queryByText('account-2')).resolves.toBeUndefined();
   });
 
+  it('leads to choosing an account that is connected but not used here, instead of saying there is none', async () => {
+    const empty = { kind: 'complete', candidates: [], failures: [] } as const;
+    const harness = createHarness({ discovery: empty, accountNames: { 'account-2': 'Bakery tracker' } });
+    const page = await mountSettings(harness);
+    await expect(page.getByText(`${SOURCE_DISPLAY_NAME} is connected, but not used here yet`)).resolves.toBeDefined();
+    await expect(page.queryByText(`No ${SOURCE_DISPLAY_NAME} account to add`)).resolves.toBeUndefined();
+    await expect(page.getByRole('button', { name: 'Choose account' })).resolves.toBeDefined();
+
+    const none = await mountSettings(createHarness({ discovery: empty }));
+    await expect(none.getByText(`No ${SOURCE_DISPLAY_NAME} account to add`)).resolves.toBeDefined();
+    await expect(none.getByRole('button', { name: 'Connect account' })).resolves.toBeDefined();
+  });
+
   it('reports a source that could not be reached rather than an empty list', async () => {
     const harness = createHarness({
       discovery: { kind: 'failed', failure: { class: 'transient', code: 'provider-unreachable' } },

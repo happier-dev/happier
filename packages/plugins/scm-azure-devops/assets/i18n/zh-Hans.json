@@ -24,6 +24,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "此列表可能不完整",
   "plugins.triage.sourceSettings.incomplete.description": "部分账户无法读取，因此你预期的某个账户可能缺失。",
   "plugins.triage.sourceSettings.empty.title": "没有可添加的 {source} 账户",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} 已连接，但此处尚未使用",
   "plugins.triage.sourceSettings.empty.description": "连接你的 {source} 账户，然后刷新。",
   "plugins.triage.sourceSettings.scopesLabel": "{source} 账户",
   "plugins.triage.sourceSettings.failures.title": "无法读取的账户",

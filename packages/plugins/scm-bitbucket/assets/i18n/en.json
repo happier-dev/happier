@@ -24,6 +24,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "This list may be incomplete",
   "plugins.triage.sourceSettings.incomplete.description": "Some accounts could not be read, so one you expect may be missing.",
   "plugins.triage.sourceSettings.empty.title": "No {source} account to add",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} is connected, but not used here yet",
   "plugins.triage.sourceSettings.empty.description": "Connect your {source} account, then refresh.",
   "plugins.triage.sourceSettings.scopesLabel": "{source} accounts",
   "plugins.triage.sourceSettings.failures.title": "Accounts that could not be read",

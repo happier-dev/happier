@@ -409,9 +409,13 @@ export function createTriageSourceSettingsSurface(
     // A failed read carries only the account's id: its saved name is read when one is to be named.
     const namesFailedAccounts = createSavedAccountDraft === undefined && state.kind === 'listed'
       && state.failures.some((entry) => entry.accountId !== null && entry.localInstanceKey === null);
+    // Discovery lists only accounts chosen for this source: before saying there is none, ask whether one is connected.
+    const seeksConnectedAccount = createSavedAccountDraft === undefined && state.kind === 'listed' && state.complete
+      && state.candidates.length === 0 && state.failures.length === 0;
+    const readsSavedAccounts = namesFailedAccounts || seeksConnectedAccount;
     React.useEffect(() => {
-      if (namesFailedAccounts) void readSavedAccounts({ service: connectedAccountService });
-    }, [namesFailedAccounts, readSavedAccounts]);
+      if (readsSavedAccounts) void readSavedAccounts({ service: connectedAccountService });
+    }, [readsSavedAccounts, readSavedAccounts]);
     const savedAccountName = (accountId: string | null): string | undefined => savedRead.status === 'success'
       ? savedRead.result.accounts.find(({ account }) => account.ref.accountId === accountId)?.account.displayName ?? undefined
       : undefined;
@@ -426,6 +430,9 @@ export function createTriageSourceSettingsSurface(
       inventory: createSavedAccountDraft ? 'savedAccounts' : 'sourceDiscovery',
       text,
     });
+
+    const awaitsConnectedAccount = seeksConnectedAccount && (savedRead.status === 'idle' || savedRead.status === 'pending');
+    const connectedElsewhere = seeksConnectedAccount && savedRead.status === 'success' && savedRead.result.accounts.length > 0;
 
     // Each configured-read notice except "not admitted" warns that a row may
     // wrongly offer Add. With no Add on the page it would only repeat a failure
@@ -508,7 +515,7 @@ export function createTriageSourceSettingsSurface(
             accessibilityLabel={text('plugins.triage.sourceSettings.scopesLabel', '{source} accounts', { source: sourceDisplayName })}
             action={refreshControl}
           >
-            {state.kind === 'loading' && rows.length === 0 ? (
+            {(state.kind === 'loading' || awaitsConnectedAccount) && rows.length === 0 ? (
               <LoadingState
                 rows={2}
                 title={text('plugins.triage.sourceSettings.loading.title', 'Reading {source} accounts', { source: sourceDisplayName })}
@@ -543,11 +550,14 @@ export function createTriageSourceSettingsSurface(
               </>
             ) : null}
 
-            {rows.length === 0 && state.kind === 'listed' ? (
+            {rows.length === 0 && state.kind === 'listed' && !awaitsConnectedAccount ? (
               <EmptyState
                 layout="line"
-                title={text('plugins.triage.sourceSettings.empty.title', 'No {source} account to add', { source: sourceDisplayName })}
-                action={<Button title={text('plugins.triage.sourceSettings.connectAccount', 'Connect account')} variant="primary" size="small" onPress={() => openConnectedAccounts()} />}
+                title={connectedElsewhere
+                  ? text('plugins.triage.sourceSettings.empty.notUsed', '{source} is connected, but not used here yet', { source: sourceDisplayName })
+                  : text('plugins.triage.sourceSettings.empty.title', 'No {source} account to add', { source: sourceDisplayName })}
+                action={<Button title={connectedElsewhere ? text('plugins.triage.sourceSettings.hostingSignIn', 'Choose account')
+                  : text('plugins.triage.sourceSettings.connectAccount', 'Connect account')} variant="primary" size="small" onPress={() => openConnectedAccounts()} />}
               />
             ) : null}
 

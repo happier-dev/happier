@@ -317,14 +317,8 @@ describe('the mounted PostHog PRs & Issues settings page', () => {
       }));
     });
 
-    await expect(page.getByRole('radio', {
-      name: 'Exact scan window',
-      state: { checked: true },
-    })).resolves.toBeDefined();
-    await expect(page.getByRole('radio', {
-      name: 'Exact detail window',
-      state: { checked: true },
-    })).resolves.toBeDefined();
+    expect([...document.querySelectorAll('[role="radio"][aria-checked="true"]')]
+      .filter(radio => (radio.getAttribute('aria-label') ?? radio.textContent) === 'Between two dates')).toHaveLength(2);
 
     await act(async () => {
       await page.press(await page.findByRole('button', { name: 'Save selection' }));
@@ -452,7 +446,7 @@ describe('the mounted PostHog PRs & Issues settings page', () => {
         name: 'Add Example organization to PRs & Issues',
       }));
     });
-    const field = document.querySelector('input[aria-label="Scan window (days)"]');
+    const field = document.querySelector('input[aria-label="Days to look back for issues"]');
     if (!(field instanceof HTMLInputElement)) throw new Error('Scan window input was not mounted');
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     if (!setValue) throw new Error('Browser input value setter missing');

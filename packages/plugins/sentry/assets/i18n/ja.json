@@ -25,6 +25,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "この一覧は不完全な可能性があります",
   "plugins.triage.sourceSettings.incomplete.description": "一部のアカウントを読み込めなかったため、想定しているアカウントが表示されていない可能性があります。",
   "plugins.triage.sourceSettings.empty.title": "追加できる {source} アカウントがありません",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} は接続済みですが、ここではまだ使われていません",
   "plugins.triage.sourceSettings.empty.description": "ご自身の {source} アカウントを接続してから更新してください。",
   "plugins.triage.sourceSettings.scopesLabel": "{source} アカウント",
   "plugins.triage.sourceSettings.failures.title": "読み取れなかったアカウント",

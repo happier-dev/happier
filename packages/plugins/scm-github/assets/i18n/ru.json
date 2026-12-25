@@ -32,6 +32,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "Этот список может быть неполным",
   "plugins.triage.sourceSettings.incomplete.description": "Не удалось прочитать некоторые аккаунты, поэтому ожидаемый аккаунт может отсутствовать.",
   "plugins.triage.sourceSettings.empty.title": "Нет аккаунта {source}, который можно добавить",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} подключён, но здесь пока не используется",
   "plugins.triage.sourceSettings.empty.description": "Подключите свой аккаунт {source}, затем обновите страницу.",
   "plugins.triage.sourceSettings.scopesLabel": "Аккаунты {source}",
   "plugins.triage.sourceSettings.failures.title": "Аккаунты, которые не удалось прочитать",

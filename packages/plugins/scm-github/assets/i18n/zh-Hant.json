@@ -32,6 +32,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "此清單可能不完整",
   "plugins.triage.sourceSettings.incomplete.description": "部分帳戶無法讀取，因此你預期的某個帳戶可能遺漏。",
   "plugins.triage.sourceSettings.empty.title": "沒有可新增的 {source} 帳戶",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} 已連線，但此處尚未使用",
   "plugins.triage.sourceSettings.empty.description": "連結你的 {source} 帳戶，然後重新整理。",
   "plugins.triage.sourceSettings.scopesLabel": "{source} 帳戶",
   "plugins.triage.sourceSettings.failures.title": "無法讀取的帳戶",

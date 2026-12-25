@@ -32,6 +32,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "Diese Liste ist möglicherweise unvollständig",
   "plugins.triage.sourceSettings.incomplete.description": "Einige Konten konnten nicht gelesen werden. Daher fehlt möglicherweise eines, das du erwartest.",
   "plugins.triage.sourceSettings.empty.title": "Kein {source}-Konto zum Hinzufügen",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} ist verbunden, wird hier aber noch nicht verwendet",
   "plugins.triage.sourceSettings.empty.description": "Verbinde dein {source}-Konto und aktualisiere anschließend die Seite.",
   "plugins.triage.sourceSettings.scopesLabel": "{source}-Konten",
   "plugins.triage.sourceSettings.failures.title": "Konten, die nicht gelesen werden konnten",

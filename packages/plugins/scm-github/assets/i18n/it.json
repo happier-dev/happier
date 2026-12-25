@@ -32,6 +32,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "Questo elenco potrebbe essere incompleto",
   "plugins.triage.sourceSettings.incomplete.description": "Non è stato possibile leggere alcuni account, quindi potrebbe mancarne uno che ti aspettavi di trovare.",
   "plugins.triage.sourceSettings.empty.title": "Nessun account {source} da aggiungere",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} è connesso, ma qui non è ancora in uso",
   "plugins.triage.sourceSettings.empty.description": "Collega il tuo account {source}, quindi aggiorna.",
   "plugins.triage.sourceSettings.scopesLabel": "Account {source}",
   "plugins.triage.sourceSettings.failures.title": "Account che non è stato possibile leggere",

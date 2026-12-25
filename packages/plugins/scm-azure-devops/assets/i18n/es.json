@@ -24,6 +24,7 @@
   "plugins.triage.sourceSettings.incomplete.title": "Puede que esta lista esté incompleta",
   "plugins.triage.sourceSettings.incomplete.description": "No se pudieron leer algunas cuentas, por lo que puede faltar alguna que esperabas encontrar.",
   "plugins.triage.sourceSettings.empty.title": "No hay ninguna cuenta de {source} que añadir",
+  "plugins.triage.sourceSettings.empty.notUsed": "{source} está conectado, pero aún no se usa aquí",
   "plugins.triage.sourceSettings.empty.description": "Conecta tu cuenta de {source} y, después, actualiza.",
   "plugins.triage.sourceSettings.scopesLabel": "Cuentas de {source}",
   "plugins.triage.sourceSettings.failures.title": "Cuentas que no se pudieron leer",

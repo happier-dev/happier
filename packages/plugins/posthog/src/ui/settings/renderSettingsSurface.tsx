@@ -95,20 +95,20 @@ function readWindowPolicy(draft: WindowDraft): PosthogWindowPolicy | null {
 }
 
 function WindowPolicyEditor(props: Readonly<{
-  name: string;
+  label: string;
+  daysLabel: string;
   value: WindowDraft;
   onChange: (value: WindowDraft) => void;
   disabled: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const lower = props.name.toLocaleLowerCase();
   return (
     <Stack gap="small">
       <Form.Select
-        label={text('plugins.posthog.ui.settings.windowMode', '{name} window mode', { name: props.name })}
+        label={props.label}
         options={[
-          { value: 'relative', label: text('plugins.posthog.ui.settings.relativeWindow', 'Relative {name} window', { name: lower }) },
-          { value: 'exact', label: text('plugins.posthog.ui.settings.exactWindow', 'Exact {name} window', { name: lower }) },
+          { value: 'relative', label: text('plugins.posthog.ui.settings.relativeWindow', 'From the last days') },
+          { value: 'exact', label: text('plugins.posthog.ui.settings.exactWindow', 'Between two dates') },
         ]}
         value={props.value.mode}
         onChange={(next) => {
@@ -120,7 +120,7 @@ function WindowPolicyEditor(props: Readonly<{
       />
       {props.value.mode === 'relative' ? (
         <Form.TextField
-          label={text('plugins.posthog.ui.settings.windowDays', '{name} window (days)', { name: props.name })}
+          label={props.daysLabel}
           value={props.value.relativeDays}
           onChange={(relativeDays) => props.onChange({ ...props.value, relativeDays })}
           keyboardType="numeric"
@@ -129,13 +129,13 @@ function WindowPolicyEditor(props: Readonly<{
       ) : (
         <>
           <Form.TextField
-            label={text('plugins.posthog.ui.settings.windowStart', '{name} window start (ISO 8601)', { name: props.name })}
+            label={text('plugins.posthog.ui.settings.windowStart', 'From (for example 2026-07-01)')}
             value={props.value.exactFrom}
             onChange={(exactFrom) => props.onChange({ ...props.value, exactFrom })}
             disabled={props.disabled}
           />
           <Form.TextField
-            label={text('plugins.posthog.ui.settings.windowEnd', '{name} window end (ISO 8601)', { name: props.name })}
+            label={text('plugins.posthog.ui.settings.windowEnd', 'Until (for example 2026-07-01)')}
             value={props.value.exactTo}
             onChange={(exactTo) => props.onChange({ ...props.value, exactTo })}
             disabled={props.disabled}
@@ -223,9 +223,11 @@ function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraft
       }} />
     {next === undefined ? null : <Button title="Load more organizations" titleKey="plugins.posthog.ui.settings.loadMoreOrganizations"
       variant="secondary" disabled={busy || loading} busy={loading} onPress={() => { void loadOrganizations(next); }} />}
-    <WindowPolicyEditor name={text('plugins.posthog.ui.settings.scan', 'Scan')} value={scanWindow}
+    <WindowPolicyEditor label={text('plugins.posthog.ui.settings.scanWindow', 'Look for issues')}
+      daysLabel={text('plugins.posthog.ui.settings.scanDays', 'Days to look back for issues')} value={scanWindow}
       onChange={(value) => changeWindows(value, detailWindow)} disabled={busy} />
-    <WindowPolicyEditor name={text('plugins.posthog.ui.settings.detail', 'Detail')} value={detailWindow}
+    <WindowPolicyEditor label={text('plugins.posthog.ui.settings.detailWindow', 'Inside an issue, show events')}
+      daysLabel={text('plugins.posthog.ui.settings.detailDays', 'Days of events to show')} value={detailWindow}
       onChange={(value) => changeWindows(scanWindow, value)} disabled={busy} />
   </Stack>;
 }
