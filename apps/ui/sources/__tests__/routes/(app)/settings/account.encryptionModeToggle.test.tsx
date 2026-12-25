@@ -1135,7 +1135,7 @@ describe('Account encryption current Home authority', () => {
             expect(home.migrations[0]).toMatchObject({ toMode: 'plain', expectedAccountVersion: 4,
                 expectedSettingsVersion: 0, settingsContent: { t: 'plain' } });
             expect(home.mode).toBe('plain');
-            const historicalCredentials = { ...home.credentials, custody: 'historical' };
+            const historicalCredentials = { ...home.credentials, custody: 'historical', encryptionOffAtMs: expect.any(Number) };
             expect(home.credentialWrites).toEqual([historicalCredentials]);
             const { getCurrentAuth } = await import('@/auth/context/currentAuth');
             const { TokenStorage: currentTokens } = await import('@/auth/storage/tokenStorage');
