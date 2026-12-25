@@ -148,6 +148,41 @@ it('replays the committed probe vantage in both health Event paths', async () =>
     }]);
 });
 
+describe('the history of a saved check that a person edits', () => {
+    type Check = Record<string, unknown>;
+    const check = (change: Check) => (source: { checks: Check[] }) => ({ ...source, checks: [{ ...source.checks[0], ...change }] });
+    it.each([
+        { edit: 'the name', change: check({ name: 'Shop' }), kept: true },
+        { edit: 'the interval', change: check({ periodMs: 60_000 }), kept: true },
+        { edit: 'the threshold', change: check({ consecutiveFailuresBeforeAlerting: 3 }), kept: true },
+        { edit: 'who is told', change: (source: object) => ({ ...source, alerts: { channels: [{ channelId: 'email' }], phases: ['open'] } }), kept: true },
+        { edit: 'another check beside it', change: (source: { checks: Check[] }) => ({ ...source,
+            checks: [...source.checks, { ...source.checks[0], checkId: 'check-2', config: { url: 'https://example.test/api' } }] }), kept: true },
+        { edit: 'the address', change: check({ config: { url: 'https://other.test/health' } }), kept: false },
+        { edit: 'the kind', change: check({ kind: { pluginId: 'happier.machine.services', localId: 'tcp' } }), kept: false },
+        { edit: 'the expected answer', change: check({ config: { url: 'https://example.test/health', expectStatus: 204 } }), kept: false },
+        { edit: 'the computer that checks', change: (source: object) => source, machineId: 'm2', kept: false },
+    ])('changing $edit keeps it: $kept', async ({ change, machineId, kept }) => {
+        const fx = makeFixture();
+        await fx.adapter.observe({ context: fx.context, definition: fx.definition, definitions: [fx.definition], source: fx.source });
+        fx.advance(30_000);
+        fx.setResult({ status: 'down' });
+        const read = fx.context.services.healthChecks.read;
+        fx.context.services.healthChecks.read = async ({ checkIds }: { checkIds: string[] }) => {
+            const [answer] = await read();
+            return checkIds.map(checkId => ({ ...answer, checkId }));
+        };
+        const source = change(fx.source) as typeof fx.source;
+        const definition = { ...fx.definition, triggerRevision: 2, sourceConfig: source };
+        const context = machineId ? { ...fx.context, materialization: { ...fx.context.materialization, machineId } } : fx.context;
+        await fx.adapter.observe({ context, definition, definitions: [definition], source });
+        const stored = [...fx.rows.values()][0]!.value as { current: { checks: unknown[] } };
+        expect(stored.current.checks[0]).toMatchObject({ checkId: 'check-1', result: { status: 'down' },
+            history: { days: [{ up: kept ? 1 : 0, down: 1 }] } });
+        expect((stored.current.checks[0] as { recentResults: unknown[] }).recentResults).toHaveLength(kept ? 2 : 1);
+    });
+});
+
 describe('healthObserver performance (W3-8)', () => {
     it('commits current + transitions + pending in 1 storage.set on transition and uses 0 KV calls on unchanged steady-state warm ticks', async () => {
         const fx = makeFixture();

@@ -35,6 +35,20 @@ function checkUnavailable(): PluginError {
     return new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
 }
 
+/** Results belong to what is checked and from where. A new name, interval, threshold or recipient keeps them. */
+function resultsAfterEdit(stored: Cursor | undefined, basis: string): Pick<Cursor, 'current'> {
+    if (!stored?.current) return {};
+    const checked = (saved: string) => {
+        const { sourceConfig, materialization }: { sourceConfig: HealthCheckSourceConfigV1; materialization: unknown } = JSON.parse(saved);
+        return new Map(sourceConfig.checks.map(({ checkId, kind, binding, config }) => [checkId,
+            createCanonicalJsonSigningInput({ subject: sourceConfig.subject, kind, binding, config, materialization })]));
+    };
+    const before = checked(stored.basis);
+    const after = checked(basis);
+    const checks = stored.current.checks.filter(({ checkId }) => after.has(checkId) && after.get(checkId) === before.get(checkId));
+    return checks.length ? { current: { ...stored.current, checks } } : {};
+}
+
 /** The shared SDK runner owns lifecycle/adoption/wakes/admission. This finite
  * adapter owns only due times, incomplete live streaks and transition custody. */
 function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
@@ -106,8 +120,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                     parsed = retained && !('deleted' in retained) ? cursorStoredSchema.parse(retained.value) : undefined;
                     version = retained?.version ?? 'absent';
                 }
-                const previous: Cursor = { ...(parsed?.basis === basis ? parsed : { basis, checks: [] }), source: savedSource };
-                const sourceChanged = version === 'absent' || !parsed?.source
+                const previous: Cursor = { ...(parsed?.basis === basis ? parsed : { basis, checks: [], ...resultsAfterEdit(parsed, basis) }), source: savedSource };
+                const sourceChanged = version === 'absent' || !parsed?.source || parsed.basis !== basis
                     || createCanonicalJsonSigningInput(parsed.source) !== createCanonicalJsonSigningInput(savedSource);
                 const offeredChecks = new Map(previous.checks.map(value => [value.checkId, value]));
                 const transitions = new Map((previous.transitions ?? []).map(value => [value.checkId, value]));
