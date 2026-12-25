@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -16,11 +16,12 @@ import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { inTx } from '@/storage/inTx';
 import { markAutomationChangedTx } from './automationCrudService';
+import type { AutomationMutationPublication } from './automationSharedWorkflowSummaries';
 import { eventRouter, type ClientConnection, type UpdatePayload } from '@/app/events/eventRouter';
 import type { Socket } from 'socket.io';
 import { updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { applyArtifactRecipientKeyEnvelopesInTx, removeArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
-import { automationActionIndexSelect, projectAutomationActionIndexRows } from './automationActionIndex';
+import { projectAutomationActionIndexRows } from './automationActionIndex';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index seed (PostgreSQL)', () => {
@@ -137,10 +138,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
             try {
                 // Use the already-loaded snapshots that the CRUD owner publishes.
                 const publicationSnapshot = () => db.automation.findUniqueOrThrow({ where: { id: sharedAutomationId },
-                    include: { triggers: true } });
+                    include: { triggers: true, assignments: true } });
                 const initial = await publicationSnapshot();
                 await inTx(tx => markAutomationChangedTx(tx, { accountId: ownerId, automationId: sharedAutomationId,
-                    publication: { previous: null, current: initial } }));
+                    publication: { previous: null, current: initial } as AutomationMutationPublication }));
                 expect(pushed).toHaveLength(1);
                 expect(pushed[0]?.body).toMatchObject({ t: 'automation-upsert', actionIndex: {
                     automationId: sharedAutomationId,
@@ -149,9 +150,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                 } });
                 pushed.length = 0;
                 const renamed = await db.automation.update({ where: { id: sharedAutomationId }, data: { name: 'renamed' },
-                    include: { triggers: true } });
+                    include: { triggers: true, assignments: true } });
                 await inTx(tx => markAutomationChangedTx(tx, { accountId: ownerId, automationId: sharedAutomationId,
-                    publication: { previous: initial, current: renamed } }));
+                    publication: { previous: initial, current: renamed } as AutomationMutationPublication }));
                 expect(pushed).toHaveLength(0);
                 expect(await updateArtifact({ actorUserId: ownerId, artifactId: workflowId,
                     body: { expectedVersion: 9, bytes: Buffer.from(encodePlainArtifactStoredContent({ changed: true }), 'base64') },
@@ -164,9 +165,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                 await inTx(async tx => {
                     const previous = await publicationSnapshot();
                     const current = await tx.automation.update({ where: { id: sharedAutomationId }, data: { enabled: false },
-                        include: { triggers: true } });
+                        include: { triggers: true, assignments: true } });
                     await markAutomationChangedTx(tx, { accountId: ownerId, automationId: sharedAutomationId,
-                        publication: { previous, current } });
+                        publication: { previous, current } as AutomationMutationPublication });
                 });
                 expect(pushed).toHaveLength(1);
                 expect(pushed[0]?.body).toMatchObject({ t: 'automation-upsert', actionIndex: {
@@ -175,9 +176,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                 await inTx(async tx => {
                     const previous = await publicationSnapshot();
                     const current = await tx.automation.update({ where: { id: sharedAutomationId }, data: { enabled: true },
-                        include: { triggers: true } });
+                        include: { triggers: true, assignments: true } });
                     await markAutomationChangedTx(tx, { accountId: ownerId, automationId: sharedAutomationId,
-                        publication: { previous, current } });
+                        publication: { previous, current } as AutomationMutationPublication });
                 });
                 pushed.length = 0;
                 expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, { actorAccountId: ownerId,
@@ -190,7 +191,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                     const previous = await tx.automation.findUniqueOrThrow({ where: { id: ownId }, include: { triggers: true, assignments: true } });
                     await tx.automation.update({ where: { id: ownId }, data: { enabled: false, deletedAt: new Date() } });
                     await markAutomationChangedTx(tx, { accountId: actorId, automationId: ownId,
-                        publication: { previous, current: null } });
+                        publication: { previous, current: null } as AutomationMutationPublication });
                     // A later ordinary mark coalesces away any old structural hint.
                     await markAccountChanged(tx, { accountId: actorId, kind: 'artifact', entityId: workflowId });
                     await markAccountChanged(tx, { accountId: actorId, kind: 'automation', entityId: ownId });
@@ -215,15 +216,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
     });
 
     it('publishes newly readable custody once and leaves matching facts unchanged on repeated wraps', async () => {
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
-        const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
         accounts.push(owner.id, recipient.id);
         const key = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: key,
-            recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         const workflow = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
-            dataEncryptionKey: wrap(owner.contentPublicKey!) } });
+            dataEncryptionKey: privacyKit.decodeBase64((await sealEnrolledRecipientKey(owner.id, key, 'artifact')).encryptedDataKey) } });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: workflow.id,
             accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const automation = await db.automation.create({ data: { accountId: owner.id, name: 'private',
@@ -238,8 +237,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
                 if (event === 'update' && payload.body.t === 'automation-upsert') updates.push(payload);
             } } as unknown as Socket };
         eventRouter.addConnection(recipient.id, observer);
-        const entry = { recipientAccountId: recipient.id, encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey!)),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentPublicKey!) };
+        const entry = await sealEnrolledRecipientKey(recipient.id, key, 'artifact');
         const apply = (envelope = entry) => inTx(tx => applyArtifactRecipientKeyEnvelopesInTx(tx, {
             artifactId: workflow.id, recipientKeyEnvelopes: [envelope],
         }));
@@ -249,7 +247,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
             expect(updates[0]?.body).toMatchObject({ actionIndex: { automationId: automation.id } });
             updates.length = 0;
             await apply();
-            await apply({ ...entry, encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey!)) });
+            await apply(await sealEnrolledRecipientKey(recipient.id, key, 'artifact'));
             expect(updates).toEqual([]);
         } finally { eventRouter.removeConnection(recipient.id, observer); }
     });
@@ -263,7 +261,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
             triggers: { create: { id: randomUUID(), kind: 'action', actionIdsJson: JSON.stringify(['session.stop']),
                 phase: 'after', definitionEnvelope: 'private inline definition', reachesOthers: true,
                 subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject) } },
-        }, select: automationActionIndexSelect });
+        }, include: { triggers: true, assignments: true } });
         expect(definition.workflowDefinitionId).toBeNull();
         const artifactCursorsBefore = await db.accountChange.count({ where: { kind: 'artifact' } });
         const updates: UpdatePayload[] = [];
@@ -276,7 +274,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Action index se
         registerAutomationActionIndexRoutes(app);
         try {
             await inTx(tx => markAutomationChangedTx(tx, { accountId, automationId: definition.id,
-                publication: { previous: null, current: { ...definition, assignments: [] } } }));
+                publication: { previous: null, current: definition } as AutomationMutationPublication }));
             expect(updates.map(update => update.body)).toEqual([expect.objectContaining({ t: 'automation-upsert',
                 actionIndex: { automationId: definition.id, rows: [expect.objectContaining({
                     automationId: definition.id, workflowId: definition.id, workflowRevision: 4, reachesOthers: true,

@@ -54,7 +54,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         } }, data: { releaseLessDeclaration: { schemaVersion: 2,
             machines: Array.from({ length: 490 }, (_, index) => ({
                 machineId: index === 489 ? shared.machine.id : `unrelated-machine-${index}`,
-                machineInstallationId: `installation-${index}`, declaration,
+                machineInstallationId: index === 489 ? shared.input.actionAdmission.installationId : `installation-${index}`, declaration,
             })), legacyDeclaration: null } } });
         const results: Array<{ held: boolean; value: unknown }> = [];
         let fences = 0;
@@ -92,7 +92,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         try {
             const opened = await openTeamCredentialActionBroker({
                 actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
-                initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.machine.installationId! },
+                initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
                 request: { v: 3, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
                     consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
