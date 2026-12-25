@@ -86,7 +86,9 @@ describe('a use-case page as a how-to', () => {
         expect(item.tagName).toBe('LI');
         expect(item.querySelector('h3')?.textContent).toBe(`Step ${i + 1}${useCase.steps[i].title}`);
         expect(item.querySelector('.ed-spot__text > p')?.textContent).toBe(useCase.steps[i].detail);
-        expect(item.querySelectorAll('figure .ed-spot__pic > *').length).toBe(1);
+        // One picture at any width: a step with its own phone frame swaps, it never shows both.
+        expect(item.querySelectorAll('figure .ed-spot__pic > :not(.only-narrow)').length).toBe(1);
+        expect(item.querySelectorAll('figure .ed-spot__pic > .only-narrow').length).toBe(item.querySelectorAll('figure .ed-spot__pic > .only-wide').length);
         expect(item.classList.contains('ed-spot--flip')).toBe(i % 2 === 1);
       });
       // The old step rail and its single screen are gone: the steps are the walkthrough.
