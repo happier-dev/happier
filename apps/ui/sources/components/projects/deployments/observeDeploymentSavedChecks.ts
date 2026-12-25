@@ -17,7 +17,7 @@ type Result = NonNullable<ReturnType<Awaited<ReturnType<typeof readHealthResultP
 type History = NonNullable<Result['projection']['checks'][number]['history']>;
 type StatusProjection = Readonly<{
     members: Result['projection']['members'];
-    checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status'] }>[];
+    checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status']; observedAt: number }>[];
 }>;
 type Source = WorkflowTriggerHealthSourceV1;
 type SharedResult = Awaited<ReturnType<typeof readSharedEnvironmentSavedHealth>>;
@@ -37,9 +37,10 @@ export type DeploymentSavedCheckSnapshot = Readonly<{
 const EMPTY = Object.freeze([]);
 const owners = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createOwner>>();
 
-export function observedSavedCheckStatus(result: StatusProjection | undefined, source: Source, checkId: string) {
+/** The latest result of one check of a running source, and when it was observed. */
+export function observedSavedCheck(result: StatusProjection | undefined, source: Source, checkId: string) {
     if (!result?.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member))) return null;
-    return result.checks.find(check => check.checkId === checkId)?.status ?? null;
+    return result.checks.find(check => check.checkId === checkId) ?? null;
 }
 
 function createOwner(lifetime: ServerAccountScopeLifetime) {
@@ -257,12 +258,12 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     if (!lifetime.isCurrent() || signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
                     target.memberBasis = basis;
                     const statusProjection = { members: basis,
-                        checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status })) };
+                        checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status, observedAt: result.observedAt })) };
                     const observations = target.snapshot.definitions.sources.flatMap(source => {
                         if (source.sourceInstanceId !== id || source.source.subject.kind !== 'environment'
                             || source.source.subject.environmentId !== target.environmentId) return [];
                         return source.source.checks.flatMap(check => {
-                            const status = observedSavedCheckStatus(statusProjection, source, check.checkId);
+                            const status = observedSavedCheck(statusProjection, source, check.checkId)?.status;
                             if (!status) return [];
                             const definition = projectServiceCheckDefinition(source.source, check);
                             return [{ environmentId: target.environmentId, sourceInstanceId: id,

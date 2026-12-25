@@ -36,8 +36,8 @@ import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Status } from '@happier-dev/plugin-ui';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { useDeploymentSavedChecks } from './useDeploymentSavedChecks';
-import { serviceCheckListFacts, serviceCheckStale, serviceCheckStatusTone, serviceCheckStatusWord, type ServiceCheckStatus } from './serviceCheckPresentation';
+import { useDeploymentSavedChecks, type DeploymentSavedCheck } from './useDeploymentSavedChecks';
+import { serviceCheckListFacts, serviceCheckStale, serviceCheckStatusTone, serviceCheckStatusWord, type ServiceCheckStatus, type WatchedServiceCheck } from './serviceCheckPresentation';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { SharedServiceCheckIssues } from './SharedServiceCheckState';
 import { serviceCheckRowForCheck, serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
@@ -50,7 +50,7 @@ import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkf
 import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
 import { AddCheckSetup } from './AddCheckSetup';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
@@ -723,13 +723,28 @@ function EnvironmentCheckRows(props: SectionProps) {
   );
 }
 
-/** One check as this section lists it: its name, its state when it speaks, what it is, and its own page. */
-function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; status: ServiceCheckStatus | null; meta: string | null; href: string }>) {
+/**
+ * One check as this section lists it: its name, its state, one more fact about it, and its own page. The person's own
+ * and a colleague's say alike when they are paused or when the computer that runs them has stopped checking.
+ */
+function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; status: ServiceCheckStatus | null; observedAt: number | null;
+  row: WatchedServiceCheck; scope: ServerAccountScope | null; detail: string | null; href: string }>) {
   const router = useRouter();
   const { theme } = useUnistyles();
-  const tone = props.status ? serviceCheckStatusTone(props.status) : null;
+  const { row, status } = props;
+  const rows = React.useMemo(() => [row], [row]);
+  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, props.scope));
+  const moment = props.observedAt === null ? null : formatServiceCheckMoment(props.observedAt);
+  const k = 'projects.deployments.monitoring' as const;
+  const tone = row.native.enabled && !stale && status ? serviceCheckStatusTone(status) : null;
+  const meta = [
+    !row.native.enabled ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
+      : status === 'notChecked' ? t(`${k}.waiting`) : status ? serviceCheckStatusWord(status) : null,
+    stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
+    props.detail,
+  ].filter(Boolean).join(' · ');
   return (
-    <Item testID={props.testID} title={props.title} subtitle={props.meta ?? undefined}
+    <Item testID={props.testID} title={props.title} subtitle={meta || undefined}
       subtitleLeading={tone ? <StatusDot size={6} color={tone === 'danger'
         ? theme.colors.state.danger.foreground : theme.colors.state.warning.foreground} /> : undefined}
       showChevron
@@ -742,20 +757,10 @@ function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; checkId: s
   const { checkId } = props;
   const row = React.useMemo(() => serviceCheckRowForCheck(props.row, checkId) ?? props.row, [props.row, checkId]);
   const facts = React.useMemo(() => serviceCheckListFacts(row), [row]);
-  const rows = React.useMemo(() => [row], [row]);
-  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, row.scope));
-  const observedAt = facts.recent.bars.at(-1)?.observedAt ?? null;
-  const moment = observedAt === null ? null : formatServiceCheckMoment(observedAt);
-  const k = 'projects.deployments.monitoring' as const;
   return (
     <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${checkId}`} title={facts.title} href={serviceCheckRowHref(row, checkId)}
-      status={!row.native.enabled || stale ? null : facts.status}
-      meta={[
-        !row.native.enabled ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
-          : facts.status === 'notChecked' ? t(`${k}.waiting`) : serviceCheckStatusWord(facts.status),
-        stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
-        row.setUpBy ? t(`${k}.setUpBy`, { name: row.setUpBy }) : null,
-      ].filter(Boolean).join(' · ')} />
+      row={row} scope={row.scope} status={facts.status} observedAt={facts.recent.bars.at(-1)?.observedAt ?? null}
+      detail={row.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: row.setUpBy }) : null} />
   );
 }
 
@@ -766,11 +771,18 @@ function SavedCheckRows(props: SectionProps) {
   const saved = useDeploymentSavedChecks(props.lifetime ?? null, environment.id, presented,
     props.environmentTitle(environment.id) ?? undefined);
   return saved.rows.map(row => (
-    <EnvironmentCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
-      testID={`${props.testID}.saved.${row.check.checkId}`} title={row.title} status={row.healthStatus}
-      meta={[row.healthStatus ? serviceCheckStatusWord(row.healthStatus) : null, row.targetLabel].filter(Boolean).join(' · ') || null}
-      href={row.href} />
+    <SavedCheckRow key={`${row.source.automationId}:${row.source.triggerId}:${row.check.checkId}`}
+      saved={row} scope={props.lifetime?.scope ?? null} testID={`${props.testID}.saved.${row.check.checkId}`} />
   ));
+}
+
+function SavedCheckRow({ saved, scope, testID }: Readonly<{ saved: DeploymentSavedCheck; scope: ServerAccountScope | null; testID: string }>) {
+  const { enabled, observer } = saved.source;
+  const observerMachineId = observer?.machineId ?? null;
+  const row = React.useMemo(() => ({ native: { enabled },
+    definitionFacts: { kind: 'available' as const, observerMachineId, checks: [] } }), [enabled, observerMachineId]);
+  return <EnvironmentCheckRow testID={testID} title={saved.title} href={saved.href} row={row} scope={scope}
+    status={saved.healthStatus} observedAt={saved.observedAt} detail={saved.targetLabel} />;
 }
 
 function ChecksRows(props: SectionProps) {

@@ -6,7 +6,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorUiActionExecutor, readActionApprovalRequestCreatedError, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { buildServiceCheckHref } from './deploymentNavigation';
-import { observeDeploymentSavedChecks, observedSavedCheckStatus, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
+import { observeDeploymentSavedChecks, observedSavedCheck, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
 import { projectServiceCheckDefinition, serviceCheckTitle } from './serviceCheckPresentation';
 
 type SavedSource = WorkflowTriggerHealthSourceV1;
@@ -15,7 +15,8 @@ export type DeploymentSavedCheck = Readonly<{
     check: SavedSource['source']['checks'][number];
     title: string;
     targetLabel: string | null;
-    healthStatus: ReturnType<typeof observedSavedCheckStatus>;
+    healthStatus: NonNullable<ReturnType<typeof observedSavedCheck>>['status'] | null;
+    observedAt: number | null;
     href: string;
 }>;
 
@@ -30,8 +31,10 @@ export function useDeploymentSavedChecks(
         const names = environmentName ? new Map([[environmentId, environmentName]]) : undefined;
         return sources?.flatMap(source => source.source.checks.map(check => {
             const definition = projectServiceCheckDefinition(source.source, check);
+            const observed = observedSavedCheck(result, source, check.checkId);
             return { source, check, title: serviceCheckTitle(definition, names).title, targetLabel: definition.targetLabel,
-                href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }), healthStatus: observedSavedCheckStatus(result, source, check.checkId) };
+                href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }),
+                healthStatus: observed?.status ?? null, observedAt: observed?.observedAt ?? null };
         })) ?? [];
     }, [sources, environmentId, environmentName, result]);
     return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry };

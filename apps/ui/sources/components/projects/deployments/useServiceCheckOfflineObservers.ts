@@ -1,13 +1,12 @@
 import * as React from 'react';
-import type { ServiceCheckRow } from './sharedServiceChecks';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
-import { NO_OFFLINE_OBSERVERS } from './serviceCheckPresentation';
+import { NO_OFFLINE_OBSERVERS, type WatchedServiceCheck } from './serviceCheckPresentation';
 
 /** The Machine presence owner's verdict supplies the stale-check decision on both list and detail. */
 export function useServiceCheckOfflineObservers(
-  rows: readonly ServiceCheckRow[],
+  rows: readonly WatchedServiceCheck[],
   scope: ServerAccountScope | null,
   includePaused = false,
 ): ReadonlySet<string> {

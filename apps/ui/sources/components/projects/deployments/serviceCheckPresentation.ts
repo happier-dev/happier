@@ -498,6 +498,9 @@ export function serviceCheckTodayUptime(history: History, nowMs: number): number
 type MonitoredCheck = Readonly<{ key: string; native: Readonly<{ enabled: boolean }>; lastResults: ConfiguredHealthResultsState;
   definitionFacts: ListedCheck['definitionFacts'] }>;
 
+/** What decides whether a check still speaks for now: whether it runs, and on which Machine. */
+export type WatchedServiceCheck = Pick<MonitoredCheck, 'native' | 'definitionFacts'>;
+
 export const NO_OFFLINE_OBSERVERS: ReadonlySet<string> = new Set();
 
 /**
@@ -506,7 +509,7 @@ export const NO_OFFLINE_OBSERVERS: ReadonlySet<string> = new Set();
  * passing. The one decision for the row, its bars, the glance line and Needs you.
  */
 export function serviceCheckStale(
-  row: Pick<MonitoredCheck, 'native' | 'definitionFacts'>,
+  row: WatchedServiceCheck,
   offlineObservers: ReadonlySet<string>,
 ): boolean {
   if (!row.native.enabled || row.definitionFacts.kind !== 'available') return false;

@@ -327,6 +327,20 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations'))).toMatchObject([
             { path: '/v3/automations/query?hostedWorkflowSite=1', input: { healthCheckSources: { environmentId } } },
         ]);
+
+        // The computer that runs the check goes offline: its last answer is no longer today's (live, 25 December).
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit');
+        const scope = { sourceServerId: lifetime.scope.serverId, sourceAccountId: lifetime.scope.accountId };
+        const seenAt = Date.now() - 3_600_000;
+        await act(async () => {
+            storage.getState().applyMachines([createMachineFixture({ id: 'alternate', active: false, activeAt: seenAt })], false, scope);
+            storage.getState().applyMachineActivityUpdates([{ id: 'alternate', active: false, activeAt: seenAt }], scope);
+        });
+        await waitForHomeGovernance(() => expect(checkText()).toContain('Not checked since'));
+        expect(checkText()).not.toContain(serviceCheckStatusWord('up'));
+        await act(async () => storage.getState().applyMachineActivityUpdates([{ id: 'alternate', active: true, activeAt: Date.now() }], scope));
+        await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
     });
 
     it('preserves an outstanding person approval without publishing a trigger write', async () => {
