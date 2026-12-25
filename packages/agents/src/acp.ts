@@ -31,6 +31,8 @@ export type BuiltInAcpConfig = Readonly<{
    * lists every advertised mode. Every agent with a permission mapping declares it.
    */
   agentModeIds?: readonly string[];
+  /** Native config option that offers the approval mode a second time. Happier hides it and never sends it. */
+  permissionModeConfigOptionId?: string;
 }>;
 
 function providerLauncherCommand(agentId: AgentId): string {
@@ -144,6 +146,19 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     supportsModels: 'yes',
     promptImageSupport: 'auto',
     mcpServers: 'pass',
+    approvalPresetPresentation: { 'read-only': 'manualApproval' },
+    // Droid 1.40.0 opens every ACP session in `auto-medium`. Default keeps that, so a person is not
+    // asked about every edit; Auto never asks more than Default does.
+    permissionModeMapping: {
+      default: null,
+      'read-only': 'normal',
+      'safe-yolo': ['auto-medium', 'auto-low'],
+      yolo: ['auto-high', 'auto-medium', 'auto-low'],
+      plan: 'spec',
+    },
+    // Its normal/auto-* modes are approval levels; Spec is the one agent mode.
+    agentModeIds: ['spec'],
+    permissionModeConfigOptionId: 'autonomy_level',
   },
   kimi: {
     agentId: 'kimi',

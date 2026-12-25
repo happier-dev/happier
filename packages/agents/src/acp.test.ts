@@ -282,6 +282,26 @@ describe('ACP session mode resolution', () => {
       .toEqual({ kind: 'mode', modeId: 'dontAsk' });
   });
 
+  it('keeps the own mode of Droid under Default, asks only where chosen, and keeps Spec as its agent mode', () => {
+    const droidModes = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'].map((id) => ({ id }));
+    for (const [permissionMode, modeId] of [
+      ['read-only', 'normal'], ['safe-yolo', 'auto-medium'], ['yolo', 'auto-high'], ['plan', 'spec'],
+    ] as const) {
+      expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode, availableModes: droidModes }))
+        .toEqual({ kind: 'mode', modeId });
+    }
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: 'spec', permissionMode: 'yolo', availableModes: droidModes }))
+      .toEqual({ kind: 'mode', modeId: 'spec' });
+    const withoutHigh = droidModes.filter(({ id }) => id !== 'auto-high');
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode: 'yolo', availableModes: withoutHigh }))
+      .toEqual({ kind: 'mode', modeId: 'auto-medium' });
+    // An approval level that an older build saved as a Mode override no longer opens Droid up.
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: 'auto-high', permissionMode: 'read-only', availableModes: droidModes }))
+      .toEqual({ kind: 'mode', modeId: 'normal' });
+    expect(resolveAcpSessionMode({ agentId: 'droid', agentModeId: null, permissionMode: 'default', availableModes: droidModes }))
+      .toEqual({ kind: 'provider-policy' });
+  });
+
   it('treats every Devin and FX mode as an approval level reached through the permission selector', () => {
     for (const devinMode of ['normal', 'accept-edits', 'bypass', 'dangerous']) expect(resolveAcpAgentModeId('devin', devinMode)).toBeNull();
     for (const fxMode of ['ask', 'auto', 'code', 'full-access']) expect(resolveAcpAgentModeId('fx', fxMode)).toBeNull();

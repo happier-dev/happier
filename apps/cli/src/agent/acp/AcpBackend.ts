@@ -868,6 +868,8 @@ export interface AcpBackendOptions {
 
   /** False hides and rejects mode controls when the provider's semantics are not supported. */
   sessionModesEnabled?: boolean;
+  /** Config option that repeats the approval mode. It is neither offered nor sent; the permission alone decides. */
+  permissionModeConfigOptionId?: string;
 
   /** Restrict native modes to the negotiated workflow and permission modes supported by the adapter. */
   isSessionModeAllowed?: (modeId: string, agentVersion: string | undefined) => boolean;
@@ -3439,7 +3441,8 @@ export class AcpBackend implements AgentBackend {
   }
 
   private normalizeSupportedSessionConfigOptions(raw: ReadonlyArray<unknown>): SessionConfigOption[] {
-    const options = normalizeSessionConfigOptions(raw);
+    const options = normalizeSessionConfigOptions(raw)
+      .filter((option) => option.id !== this.options.permissionModeConfigOptionId);
     return this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed
       ? options.filter((option) => !isAcpModeConfigOptionLike(option))
       : options;
@@ -3505,6 +3508,10 @@ export class AcpBackend implements AgentBackend {
     const normalizedConfigId = readNonBlankSessionControlIdentifier(configId) ?? '';
     if (!normalizedConfigId) {
       throw new Error('Config ID is required');
+    }
+    if (normalizedConfigId === this.options.permissionModeConfigOptionId) {
+      logger.debug('[AcpBackend] Ignored a saved approval option; the permission decides', { configId: normalizedConfigId });
+      return;
     }
     if ((this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed)
       && !(this.options.isSessionModeAllowed && normalizedConfigId === 'mode')

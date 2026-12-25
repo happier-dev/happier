@@ -22,8 +22,26 @@ happier droid
 
 Happier supports fresh and resumed sessions, cancellation, execution runs, MCP
 tools, and the models, reasoning choices, and autonomy modes Droid advertises
-through ACP. Happier does not copy a static model list or guess a mode that the
-running Droid version did not advertise.
+through ACP. Happier does not copy a static model list.
+
+## Permissions
+
+The permission you choose sets Droid's own mode when a session or execution run
+starts, when a session is resumed, and when you change the permission:
+
+| Permission | Droid mode |
+| --- | --- |
+| **Default** | Droid's own starting mode, Auto (Medium) |
+| **Ask for approval** | Auto (Off) |
+| **Auto** | Auto (Medium) |
+| **YOLO** | Auto (High) |
+
+With **Default**, Droid edits files, runs commands and fetches pages without
+asking. Choose **Ask for approval** if you want to confirm these steps; file
+reads and commands such as `git status` still run without a question. An
+execution run in read-only mode refuses edits and such commands. If your Droid
+does not offer Auto (High), **YOLO** uses the next lower mode it offers. If Droid
+does not accept the mode for **Ask for approval**, the session does not start.
 
 ## When it goes wrong
 
