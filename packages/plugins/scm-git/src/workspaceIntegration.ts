@@ -117,6 +117,11 @@ export function resolveGitRepoRoot(context: ScmBackendContext): string {
     return context.detection.rootPath;
 }
 
+/** New worktrees go beside each other in the main checkout, never inside the worktree they were started from. */
+async function resolveGitWorktreesRoot(repoRoot: string): Promise<string> {
+    return await inspectGitMainWorktreePath({ cwd: repoRoot, currentWorktreePath: repoRoot }) ?? repoRoot;
+}
+
 export async function createGitWorkspaceCheckout(
     input: ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput,
 ): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutCreationResult> {
@@ -125,8 +130,10 @@ export async function createGitWorkspaceCheckout(
         throw new Error(`Unsupported Git workspace checkout creation kind: ${checkoutKind}`);
     }
 
+    const repoRoot = resolveGitRepoRoot(input.context);
     const created = await createGitWorkspaceCheckoutAtDefaultPath({
-        repoRoot: resolveGitRepoRoot(input.context),
+        repoRoot,
+        worktreesRoot: await resolveGitWorktreesRoot(repoRoot),
         displayName: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationDisplayName(input.workspaceCheckoutCreation),
         baseRef: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBaseRef(input.workspaceCheckoutCreation),
         branchMode: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBranchMode(input.workspaceCheckoutCreation),
@@ -174,7 +181,7 @@ export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
 }>) {
     try {
         const prepared = await prepareGitReviewWorkspace({
-            repoRoot: resolveGitRepoRoot(input.context),
+            repoRoot: await resolveGitWorktreesRoot(resolveGitRepoRoot(input.context)),
             sourceTip: input.request.sourceTip,
             useConnectedAccount: input.request.connectedAccount !== undefined,
             signal: input.signal,

@@ -40,6 +40,8 @@ import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
 type GitWorkspaceCheckoutCreationInput = Readonly<{
     repoRoot: string;
+    /** The checkout whose `.dev/worktree` holds the new one, when `repoRoot` is itself a worktree. */
+    worktreesRoot?: string;
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
@@ -1007,7 +1009,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
 
     for (let attempt = 1; attempt <= GIT_WORKTREE_NAME_ATTEMPT_LIMIT; attempt += 1) {
         const candidateBranchName = gitWorktreeNameForAttempt(branchName, attempt);
-        const candidateTargetPath = buildWorktreeTargetPath(input.repoRoot, candidateBranchName);
+        const candidateTargetPath = buildWorktreeTargetPath(input.worktreesRoot ?? input.repoRoot, candidateBranchName);
         try {
             const materialized = await materializeGitWorkspaceCheckoutAtPath({
                 repoRoot: input.repoRoot,

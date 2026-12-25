@@ -327,6 +327,32 @@ describe('git workspace integration', { timeout: 20_000 }, () => {
         }
     });
 
+    it('puts a worktree started from another worktree beside it, on the commit it was started from', async () => {
+        const repoRoot = await realpath(await makeTempDir('git-workspace-integration-beside-'));
+
+        try {
+            await runGit(repoRoot, ['init']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['branch', '-M', 'main']);
+            await writeTrackedFile(repoRoot, 'README.md', 'main\n');
+            await runGit(repoRoot, ['commit', '-m', 'initial']);
+            const first = join(repoRoot, '.dev', 'worktree', 'first');
+            await runGit(repoRoot, ['worktree', 'add', '-b', 'first', first]);
+            await writeTrackedFile(first, 'README.md', 'first\n');
+            await runGit(first, ['commit', '-m', 'work in the first worktree']);
+
+            const created = await runWithRealGitScmRuntime(() => createGitWorkspaceCheckout({
+                context: { cwd: first, projectKey: `test:${first}`, detection: { isRepo: true, rootPath: first, mode: '.git' } },
+                workspaceCheckoutCreation: { kind: 'git_worktree', sourcePath: first, displayName: 'second', baseRef: null, branchMode: 'new' },
+            }));
+
+            expect(created.targetPath).toBe(join(repoRoot, '.dev', 'worktree', 'second'));
+            await expect(runGit(created.targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(await runGit(first, ['rev-parse', 'HEAD']));
+        } finally {
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it('reuses an existing branch worktree at a non-default path without creating a suffixed checkout', async () => {
         const repoRoot = await makeTempDir('git-workspace-integration-reuse-repo-');
         const existingWorktreeRoot = await makeTempDir('git-workspace-integration-reuse-existing-');
