@@ -22111,6 +22111,7 @@ const voiceReadinessTranslations = { ca: defineVoiceReadinessTranslation({
       sessionUnavailable: 'Sessió no disponible',
       audioBlocked: 'Àudio bloquejat',
       voiceInUse: 'En ús en un altre lloc',
+      outOfCredit: 'Sense crèdit',
     },
     actions: {
       select_provider: 'Triar un proveïdor',

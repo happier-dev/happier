@@ -21994,6 +21994,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
       sessionUnavailable: '工作階段無法使用',
       audioBlocked: '音訊遭封鎖',
       voiceInUse: '正在其他地方使用',
+      outOfCredit: '餘額不足',
     },
     actions: {
       select_provider: '選擇提供者',

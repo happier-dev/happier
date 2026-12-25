@@ -109,6 +109,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
         : failureKind === 'service_temporarily_unavailable' && input.errorMessage === 'audio_user_gesture_required'
             ? t('voice.readiness.short.audioBlocked')
         : failureKind === 'provider_error' && input.errorMessage === 'too_many_sessions' ? t('voice.readiness.short.voiceInUse')
+        : failureKind === 'provider_error' && input.errorMessage === 'voice_tts_provider_payment_required' ? t('voice.readiness.short.outOfCredit')
         // Its Home ended the call, for instance because the person moved it to another device.
         : failureKind === 'provider_error' && input.errorMessage === 'voice_lease_expired' ? t('voicePresence.ended')
         : failureKind === 'provider_error' && statusPresentation.labelKey === 'voiceAssistant.connectionError'

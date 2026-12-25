@@ -336,6 +336,8 @@ it.each([
   { transport: 'http', status: 402, expected: 'voice_tts_provider_payment_required' },
   { transport: 'http', status: 400, code: 'voice', expected: 'voice_tts_provider_configuration_invalid' },
 ] as const)('settles a permanent TTS $transport refusal ($status) before the model or client finishes', async ({ expected, ...ttsFailure }) => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
   const f = await fixture(120_000, ttsFailure.transport !== 'http', {}, false, { maxTokens: 10_000 }, undefined, false, { ttsFailure });
   const client = f.connect();
   await client.event('session.created');
@@ -357,6 +359,38 @@ it.each([
   if (ttsFailure.transport === 'cartesia_message') {
     await vi.waitFor(() => expect(f.cartesia.sockets.size).toBe(0));
   }
+  // The Home's operator reads why the call ended: the code once, nothing the provider or the person said.
+  expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', expected]]);
+});
+
+it('logs a failed reply without quoting an unreadable model frame', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const upstream = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end('data: private words\n\n');
+  });
+  const chatUrl = await listen(upstream);
+  const bridge = bridgeModule.createVoiceRealtimeBridge({
+    verifyLease: () => ({ leaseId: 'test-lease', exp: Date.now() / 1000 + 60, purpose: 'conversation' }),
+    async claimLease() { return { ok: true, reservedSeconds: 60 }; },
+    async heartbeatLease() {},
+    async closeLease() {},
+    stt: () => ({ append() {}, commit() {}, close() {} }),
+    llm: bridgeModule.createOpenAiCompatibleLlm({ url: chatUrl, model: 'fake' }),
+    async *tts() { throw new Error('No synthesis requested'); },
+  });
+  cleanup.push(() => bridge.close());
+  const url = await listen(bridge.server);
+  const socket = new WebSocket(url.replace('http', 'ws') + '/v1/realtime', { headers: { authorization: 'Bearer test-lease' } });
+  cleanup.push(() => socket.terminate());
+  const events: Wire[] = [];
+  socket.on('message', data => events.push(JSON.parse(data.toString())));
+  await vi.waitFor(() => expect(events.some(event => event.type === 'session.created')).toBe(true));
+  socket.send(JSON.stringify(user));
+  socket.send(JSON.stringify(create));
+  await vi.waitFor(() => expect(events.find(event => event.type === 'response.done')).toMatchObject({ response: { status: 'failed' } }));
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', '']]);
 });
 
 it('retains the hosted socket and reports model usage after a transient synthesis refusal', async () => {

@@ -1904,8 +1904,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   it.each([
-    { completionStatus: 200, code: 'voice_tts_provider_configuration_invalid', copy: 'settingsVoice.local.machineErrors.tts_failed' },
-    { completionStatus: 503, code: 'voice_tts_provider_configuration_invalid', copy: 'settingsVoice.local.machineErrors.tts_failed' },
+    { completionStatus: 200, code: 'voice_tts_provider_payment_required', copy: 'settingsVoice.local.machineErrors.hosted_out_of_credit' },
+    { completionStatus: 503, code: 'voice_tts_provider_configuration_invalid', copy: 'voice.readiness.hosted_voice_unconfigured' },
     { completionStatus: 200, code: 'voice_audio_buffer_limit', copy: 'settingsVoice.local.machineErrors.audio_buffer_limit' },
   ] as const)('shows $code in the mounted Voice dock after completion HTTP $completionStatus', async ({ completionStatus, code, copy }) => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');

@@ -16786,6 +16786,7 @@ settingsSession: {
         previous_session_stop_failed: 'Не удалось остановить предыдущий голосовой сеанс.',
         voice_in_use: 'Voice уже используется на другом устройстве или в другой вкладке.',
         conversation_full: 'В этом разговоре больше нет места. Начните новый.',
+        hosted_out_of_credit: 'В этом Home закончились средства на Happier Voice.',
         agent_selection_unavailable: 'Выбранный агент недоступен. Выберите агента в настройках голоса.',
         provider_agent_unavailable: ({ service }: { service: string }) => `Агент ${service} недоступен. Проверьте его настройки голоса.`,
         session_config_rejected: "Голосовой провайдер отклонил настройку этого разговора. Возможно, голосовые инструкции или Docs с промптами слишком длинные. Сократите их и начните заново.",

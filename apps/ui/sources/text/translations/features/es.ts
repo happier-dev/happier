@@ -22033,6 +22033,7 @@ const voiceReadinessTranslations = { es: defineVoiceReadinessTranslation({
       sessionUnavailable: 'Sesión no disponible',
       audioBlocked: 'Audio bloqueado',
       voiceInUse: 'En uso en otro lugar',
+      outOfCredit: 'Sin crédito',
     },
     actions: {
       select_provider: 'Elegir un proveedor',

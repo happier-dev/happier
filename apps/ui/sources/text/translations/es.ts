@@ -16944,6 +16944,7 @@ settingsSession: {
         previous_session_stop_failed: 'No se pudo detener la sesión de voz anterior.',
         voice_in_use: 'Voice ya se está usando en otro dispositivo o pestaña.',
         conversation_full: 'Esta conversación está llena. Empieza una nueva.',
+        hosted_out_of_credit: 'Happier Voice se ha quedado sin crédito en este Home.',
         agent_selection_unavailable: 'El agente seleccionado no está disponible. Elige un agente en los ajustes de voz.',
         provider_agent_unavailable: ({ service }: { service: string }) => `El agente de ${service} no está disponible. Revisa sus ajustes de voz.`,
         session_config_rejected: "El proveedor de voz ha rechazado la configuración de esta llamada. Puede que tus instrucciones de voz o tus Docs de prompt sean demasiado largos. Acórtalos y vuelve a empezar.",

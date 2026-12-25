@@ -1,5 +1,5 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
-import { isHostedVoiceConversationStopCause, isHostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -58,6 +58,10 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
     voice_provider_dollar_limit: 'session.usageLimitRecovery.banner.title',
+    // The Home's speech service refused it: only whoever runs the Home can repair that.
+    voice_tts_provider_payment_required: 'settingsVoice.local.machineErrors.hosted_out_of_credit',
+    voice_tts_provider_unauthorized: 'voice.readiness.hosted_voice_unconfigured',
+    voice_tts_provider_configuration_invalid: 'voice.readiness.hosted_voice_unconfigured',
     voice_capture_recovered: 'voice.readiness.voice_capture_recovered',
     empty_transcript: 'voiceAssistant.dictationNoSpeech',
     audio_user_gesture_required: 'settingsVoice.local.machineErrors.audio_user_gesture_required',
@@ -105,7 +109,6 @@ export function resolveVoiceMachineErrorTranslationKey(
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
-    if (kind === 'provider_error' && isHostedVoiceTtsStopCause(copyReason)) return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.tts_failed;
     if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')

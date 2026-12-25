@@ -165,6 +165,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       };
       const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number) => {
         if (finished) return;
+        console.warn('[voice-bridge] call ended:', code);
         try {
           finish(endedAt);
         } finally {

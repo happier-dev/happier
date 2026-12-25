@@ -470,7 +470,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         // One failed reply is not a reason to end the call. Count it at its authorized size.
         turn.reserveInterruptedUsage();
         streaming = false;
-        if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error.message, error.cause ?? '');
+        // A parse error quotes the provider's frame, so only its code is logged.
+        if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error instanceof SyntaxError ? 'voice_upstream_failed' : error.message, error.cause ?? '');
         abort.abort();
         // The client lets the model answer instead.
         if (exact) responseReady = true;

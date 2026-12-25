@@ -16818,6 +16818,7 @@ settingsSession: {
         previous_session_stop_failed: 'La session vocale précédente n’a pas pu être arrêtée.',
         voice_in_use: 'Voice est déjà utilisé sur un autre appareil ou dans un autre onglet.',
         conversation_full: 'Cette conversation est pleine. Commences-en une nouvelle.',
+        hosted_out_of_credit: 'Happier Voice n’a plus de crédit sur ce Home.',
         agent_selection_unavailable: 'L’agent sélectionné est indisponible. Choisissez un agent dans les réglages vocaux.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agent ${service} est indisponible. Vérifiez ses réglages vocaux.`,
         session_config_rejected: "Le fournisseur vocal a refusé la configuration de cet appel. Vos instructions vocales ou vos Docs de prompt sont peut-être trop longs. Raccourcissez-les et recommencez.",

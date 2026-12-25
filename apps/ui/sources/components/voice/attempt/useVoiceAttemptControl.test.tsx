@@ -2609,6 +2609,20 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     await hook.unmount();
   });
 
+  it('says that the Home is out of credit in the bar and the caption, without a Retry', async () => {
+    const hook = await renderControl({
+      adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,
+      errorCode: 'voice_tts_provider_payment_required', errorMessage: 'voice_tts_provider_payment_required',
+      errorPresentation: 'error', errorRecoveryAction: 'none',
+    });
+    expect(hook.getCurrent()).toMatchObject({
+      surfaceState: 'error', statusWord: t('voice.readiness.short.outOfCredit'),
+      captionLabel: t('settingsVoice.local.machineErrors.hosted_out_of_credit'),
+      recoveryAvailable: false, canDismissFailedAttempt: true,
+    });
+    await hook.unmount();
+  });
+
   it('says that the call ended on the device another one took it from', async () => {
     const hook = await renderControl({
       adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,

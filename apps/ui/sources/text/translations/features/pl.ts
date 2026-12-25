@@ -22126,6 +22126,7 @@ const voiceReadinessTranslations = { pl: defineVoiceReadinessTranslation({
       sessionUnavailable: 'Sesja niedostępna',
       audioBlocked: 'Dźwięk zablokowany',
       voiceInUse: 'Używany gdzie indziej',
+      outOfCredit: 'Brak środków',
     },
     actions: {
       select_provider: 'Wybierz dostawcę',

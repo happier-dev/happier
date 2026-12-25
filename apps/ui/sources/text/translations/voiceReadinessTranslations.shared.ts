@@ -79,6 +79,7 @@ export type VoiceReadinessCopy = {
     sessionUnavailable: string;
     audioBlocked: string;
     voiceInUse: string;
+    outOfCredit: string;
   };
   actions: {
     select_provider: string;
@@ -177,6 +178,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
       sessionUnavailable: 'Session unavailable',
       audioBlocked: 'Audio blocked',
       voiceInUse: 'In use elsewhere',
+      outOfCredit: 'Out of credit',
     },
     actions: {
       select_provider: 'Choose a provider',

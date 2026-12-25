@@ -22137,6 +22137,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
       sessionUnavailable: 'Сессия недоступна',
       audioBlocked: 'Звук заблокирован',
       voiceInUse: 'Используется в другом месте',
+      outOfCredit: 'Средства закончились',
     },
     actions: {
       select_provider: 'Выбрать провайдера',

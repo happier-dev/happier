@@ -30,6 +30,17 @@ describe('createVoiceMachineError', () => {
         });
         expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason)).toBe('session.usageLimitRecovery.banner.title');
     });
+    it.each([
+        ['voice_tts_provider_payment_required', 'settingsVoice.local.machineErrors.hosted_out_of_credit'],
+        ['voice_tts_provider_unauthorized', 'voice.readiness.hosted_voice_unconfigured'],
+        ['voice_tts_provider_configuration_invalid', 'voice.readiness.hosted_voice_unconfigured'],
+    ])('says what the Home has to repair after %s, without a retry', (reason, key) => {
+        const error = classifyVoiceMachineError(Object.assign(new Error(reason), { code: reason }));
+        expect(error).toMatchObject({
+            reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
+        });
+        expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason)).toBe(key);
+    });
     it.each(['voice_connection_failed', 'send_failed'])('retains unreachable transport in a generic %s outcome', reason => {
         const error = createVoiceMachineError({ kind: 'provider_error', reason, cause: new TypeError('Failed to fetch') });
         expect(error).toMatchObject({

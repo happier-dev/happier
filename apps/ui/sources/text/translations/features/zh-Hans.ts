@@ -21974,6 +21974,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
       sessionUnavailable: '会话不可用',
       audioBlocked: '音频被阻止',
       voiceInUse: '正在其他地方使用',
+      outOfCredit: '余额不足',
     },
     actions: {
       select_provider: '选择提供商',

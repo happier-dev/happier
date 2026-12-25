@@ -22034,6 +22034,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
       sessionUnavailable: 'セッションを利用できません',
       audioBlocked: '音声がブロックされています',
       voiceInUse: '別の場所で使用中',
+      outOfCredit: 'クレジット不足',
     },
     actions: {
       select_provider: 'プロバイダーを選択',
