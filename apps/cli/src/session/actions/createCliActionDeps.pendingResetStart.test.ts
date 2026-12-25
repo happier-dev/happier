@@ -45,6 +45,9 @@ function fixture(protocolVersion = 4, weeklyClock?: { observedAtMs: number; rese
   return { source, snapshot, reset, requestedAction, record, features, deps };
 }
 
+/** This host can't read the Account's Automations, and a change says so. */
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
 describe('CLI reset start admission', () => {
   it.each([undefined, 'run/one'])('restores discarded Pending through CLI composition for recipient %s', async targetExecutionRunId => {
     const { deps } = fixture();
@@ -53,7 +56,7 @@ describe('CLI reset start admission', () => {
     expect(await createActionExecutor(deps).execute('session.pending.requeue', {
       sessionId: 'session/one', localId: 'input/one', ...(targetExecutionRunId ? { targetExecutionRunId } : {}),
     }, { surface: 'cli', authority: 'present_user', signal: controller.signal,
-      presentUserConfirmation: { actionId: 'session.pending.requeue' } })).toEqual({ ok: true, result: { ok: true } });
+      presentUserConfirmation: { actionId: 'session.pending.requeue' } })).toEqual({ ok: true, result: { ok: true }, automationNotices });
     const recipient = targetExecutionRunId ? '/execution-runs/run%2Fone' : '';
     expect(post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/session%2Fone${recipient}/pending/input%2Fone/restore`), {},
       expect.objectContaining({ signal: controller.signal, headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
@@ -67,7 +70,7 @@ describe('CLI reset start admission', () => {
       sessionId: 'session/one', localId: 'input/one', requestedAction,
       ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}),
     }, { surface: 'ui', authority: 'present_user', presentUserConfirmation: { actionId: 'session.pending.action.set' } }))
-      .toEqual({ ok: true, result: { didUpdate: true, requestedAction } });
+      .toEqual({ ok: true, result: { didUpdate: true, requestedAction }, automationNotices });
     expect(patch).toHaveBeenCalledWith(expect.stringContaining('/v2/sessions/session%2Fone/pending/input%2Fone/action'),
       { requestedAction, ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}) },
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
@@ -81,7 +84,7 @@ describe('CLI reset start admission', () => {
       const input = { sessionId: 'session/one', localId: 'input/one', ...(targetExecutionRunId ? { targetExecutionRunId } : {}) };
       expect(await createActionExecutor(deps).execute(actionId, input, { surface: 'ui', authority: 'present_user',
         presentUserConfirmation: { actionId } })).toEqual({ ok: true,
-          result: actionId === 'session.pending.sendAsNew' ? { newLocalId: 'replacement' } : { ok: true } });
+          result: actionId === 'session.pending.sendAsNew' ? { newLocalId: 'replacement' } : { ok: true }, automationNotices });
       const action = actionId === 'session.pending.markHandled' ? 'handled' : actionId === 'session.pending.dismiss' ? 'dismiss' : 'send-as-new';
       const owner = targetExecutionRunId ? '/execution-runs/run%2Fone' : '';
       expect(post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/session%2Fone${owner}/pending/input%2Fone/delivery/${action}`), {},

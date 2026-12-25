@@ -28,6 +28,9 @@ function executor() {
   }));
 }
 
+/** This host can't read the Account's Automations, and a change says so. */
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
 describe('CLI model transition Actions through the real dependency', () => {
   beforeEach(() => {
     boundary.get.mockReset();
@@ -54,7 +57,7 @@ describe('CLI model transition Actions through the real dependency', () => {
     });
     const result = await executor().execute('session.model.unarm', { sessionId }, { surface: 'cli' });
     expect(armed).toBe(false);
-    expect(result).toEqual({ ok: true, result: output });
+    expect(result).toEqual({ ok: true, result: output, automationNotices });
     if (!result.ok) throw new Error(result.error);
     expect(getActionSpec('session.model.unarm').outputSchema?.parse(result.result)).toEqual(output);
   });
@@ -66,6 +69,6 @@ describe('CLI model transition Actions through the real dependency', () => {
     });
     boundary.callSessionRpc.mockResolvedValue(output);
     expect(await executor().execute('session.model.unarm', { sessionId }, { surface: 'cli' }))
-      .toEqual({ ok: true, result: output });
+      .toEqual({ ok: true, result: output, automationNotices });
   });
 });

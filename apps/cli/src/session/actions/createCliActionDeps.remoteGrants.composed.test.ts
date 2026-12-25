@@ -24,6 +24,9 @@ class GrantPermissionHandler extends BasePermissionHandler {
   handleToolCall: ProviderEnforcedPermissionHandler['handleToolCall'] = async () => { throw new Error('Unexpected tool request'); };
 }
 
+/** This host can't read the Account's Automations, and a change says so. */
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
 describe('CLI remote grant Actions at the real current-Session permission owner', () => {
   it.each([
     { surface: 'agent', placement: 'local' },
@@ -105,15 +108,15 @@ describe('CLI remote grant Actions at the real current-Session permission owner'
         surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'acme.other' } }))
         .toEqual({ ok: true, result: { grants: [], nextCursor: null } });
       expect(await executor.execute('session.permission.remote.grants.revoke', { ...identity, grantId: 'grant' }, context))
-        .toEqual({ ok: true, result: { status: 'revoked', grantId: 'grant' } });
+        .toEqual({ ok: true, result: { status: 'revoked', grantId: 'grant' }, automationNotices });
       expect(stored.record.revoked).toMatchObject({ actor: { kind: 'accountUser', accountId: 'account-owner' } });
       expect(await executor.execute('session.permission.remote.grants.revoke', { ...identity, grantId: 'grant' }, context))
-        .toEqual({ ok: true, result: { status: 'alreadyRevoked', grantId: 'grant' } });
+        .toEqual({ ok: true, result: { status: 'alreadyRevoked', grantId: 'grant' }, automationNotices });
       lifetime.abort();
       expect(await executor.execute('session.permission.remote.grants.list', { sessionId }, context))
         .toMatchObject({ ok: false, errorCode: 'ownerMachineUnavailable' });
       expect(await executor.execute('session.permission.remote.grants.revoke', { ...identity, grantId: 'grant' }, context))
-        .toEqual({ ok: true, result: { status: 'rejected', code: 'ownerMachineUnavailable' } });
+        .toEqual({ ok: true, result: { status: 'rejected', code: 'ownerMachineUnavailable' }, automationNotices });
       const deliveries = network.io.mock.calls.length;
       expect(await executor.execute('session.permission.remote.grants.list', { sessionId }, { ...context,
         rpcSessionAuthorization: { kind: 'session.write', sessionId } }))

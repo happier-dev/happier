@@ -5,12 +5,18 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { McpServerCatalogRowMutationV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+
+/** A Home without Workflows has no Automations to check. */
+const resolveServerFeaturesSnapshot = async () => ({ status: 'ready' as const, provenance: 'authenticated' as const,
+  features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) });
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -40,13 +46,17 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
         throw new Error('Unexpected Home read');
       });
       const destinations: string[] = [];
+      // Connected account commands reach every Machine through Home, this computer's own daemon included.
+      vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+        const parsed = ConnectedAccountControlCommandRequestSchema.parse(request.request);
+        destinations.push(parsed.machineId);
+        return { status: 'unavailable', code: 'connected_account_service_unavailable' };
+      });
       const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'mcp-home', serverApiUrl: base,
         serverIdentityId: 'stable-home', machineId: 'selected-machine',
         actionsSettingsProvider: { getActionsSettings: () => settings.actionsSettingsV1, getAccountSettings: () => settings },
-        machineActionDirectTargetTransport: { machineId: 'selected-machine', async invoke(_method, request) {
-          const parsed = ConnectedAccountControlCommandRequestSchema.parse(request);
-          destinations.push(parsed.machineId);
-          return { status: 'unavailable', code: 'connected_account_service_unavailable' };
+        machineActionDirectTargetTransport: { machineId: 'selected-machine', async invoke(method) {
+          throw new Error(`Unexpected direct call: ${method}`);
         } },
       });
       const result = await executor.execute('mcp.servers.signIn.start', { serverId: 'server' }, {
@@ -85,7 +95,7 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
         return failure;
       });
       const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
-        serverId: 'mcp-home', serverHttpBaseUrl: base, sessionId: 'session', mode: 'plain', ctx: null }));
+        serverId: 'mcp-home', serverHttpBaseUrl: base, sessionId: 'session', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot }));
       const result = await executor.execute('mcp.servers.delete', { serverId: entry.id, removeBindings: true, expectedRevision: 1 }, {
         surface: 'cli', authority: 'present_user', serverId: 'mcp-home', actionCaller: { kind: 'host' },
         actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'mcp.servers.delete': ['cli'] } }),
@@ -127,7 +137,7 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
         return { status: 200, data: { status: 'updated', revision: ++revision, cursor: revision } };
       });
       const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
-        serverId: 'mcp-home', serverHttpBaseUrl: base, sessionId: 'session', mode: 'plain', ctx: null }));
+        serverId: 'mcp-home', serverHttpBaseUrl: base, sessionId: 'session', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot }));
       const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
         'mcp.servers.create': ['cli'], 'mcp.servers.update': ['cli'], 'mcp.servers.delete': ['cli'],
         'mcp.servers.duplicate': ['cli'], 'mcp.rules.set': ['cli'],

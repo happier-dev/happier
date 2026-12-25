@@ -29,6 +29,9 @@ function createRestartExecutor(options: Readonly<{ waitResult?: unknown; waitErr
   return { executor, calls };
 }
 
+/** This host can't read the Account's Automations, and a change says so. */
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
 describe('CLI connected Machine Home restart Action', () => {
   it('waits for the exact admitted task and retains its terminal result', async () => {
     const { executor, calls } = createRestartExecutor();
@@ -37,7 +40,7 @@ describe('CLI connected Machine Home restart Action', () => {
       machineId: 'machine', channel: 'preview', mode: 'system',
     }, { surface: 'cli', authority: 'present_user', serverId: 'home', signal,
       presentUserConfirmation: { actionId: 'home.runtime.restart' },
-    })).toEqual({ ok: true, result: { status: 'completed', taskId: terminal.taskId, result: terminal } });
+    })).toEqual({ ok: true, result: { status: 'completed', taskId: terminal.taskId, result: terminal }, automationNotices });
     expect(calls).toEqual([
       { method: 'capabilities.detect', request: { requests: [{ id: 'tool.systemTasks' }] }, signal },
       { method: 'capabilities.invoke', request: { id: 'tool.systemTasks', method: 'start', params: {
@@ -55,7 +58,7 @@ describe('CLI connected Machine Home restart Action', () => {
       expect(await executor.execute(ActionIdSchema.parse('home.runtime.restart'), { machineId: 'machine', channel: 'stable' }, {
         surface: 'cli', authority: 'present_user', serverId: 'home',
         presentUserConfirmation: { actionId: 'home.runtime.restart' },
-      })).toEqual({ ok: true, result: { status: 'outcome_unknown', taskId: terminal.taskId } });
+      })).toEqual({ ok: true, result: { status: 'outcome_unknown', taskId: terminal.taskId }, automationNotices });
     }
   });
 
