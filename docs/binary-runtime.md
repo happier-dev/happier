@@ -2188,7 +2188,9 @@ revision outside the generated ref’s history produces a warning in the
 existing reload log. A revision that is refused, or that fails at a restart so
 that the previous one comes back, isn't tried again by itself. The next move of
 the ref or a restart does that. `stack info` shows it with the reason in
-`runtime.committedHead`, and `HAPPIER_STACK_BOARD` gets one entry.
+`runtime.committedHead`, and `HAPPIER_STACK_BOARD` gets one entry. The note named
+by `HAPPIER_STACK_NOTE`, relative to the primary checkout like the board, has a
+line about it until the Server runs what the ref names.
 
 ```sh
 git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>

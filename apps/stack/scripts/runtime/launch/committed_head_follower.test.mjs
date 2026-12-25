@@ -106,7 +106,7 @@ test('a refused advance keeps the loaded revision, reports once on the board, an
   const follower = await startCommittedHeadFollower({ repoDir, loadedRevision: incumbent, logger: quiet,
     stackName: 'repo-dev-sample',
     onState: async state => { states.push({ phase: state.phase, loaded: state.loaded, head: state.head }); },
-    report: refusal => postCommittedAdvanceRefusal({ repoDir, board, stackName: 'repo-dev-sample', ...refusal }),
+    report: refusal => postCommittedAdvanceRefusal({ repoDir, board, stackName: 'repo-dev-sample', env: { HAPPIER_STACK_OPERATOR: 'OPERATOR' }, ...refusal }),
     advance: async rev => {
       reloads.push(rev);
       if (failNext > 0) {
@@ -130,7 +130,7 @@ test('a refused advance keeps the loaded revision, reports once on the board, an
   const text = await readFile(board, 'utf8');
   const posts = text.match(/^### .*$/gm);
   assert.equal(posts.length, 2, 'one refusal post while refusals continue, beside the lane post');
-  assert.match(posts[0], /repo-dev-sample.*→ Systemic, LANE-X — URGENT — /);
+  assert.match(posts[0], /repo-dev-sample.*→ OPERATOR, LANE-X — URGENT — /);
   assert.match(text, new RegExp(incumbent.slice(0, 11)));
   assert.match(text, /source_reload_refused/);
 });
@@ -206,7 +206,8 @@ test('after a fallback repo-dev says so, leaves the failed version alone and tak
   const { baseDir: stackBaseDir } = resolveStackBaseDir(stackName, env);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
   const board = sandbox.path('board.md');
-  await writeFile(board, '# Board\n');
+  const note = sandbox.path('NOW.md');
+  for (const file of [board, note]) await writeFile(file, '# Board\n');
   const runtimeStatePath = sandbox.path('runtime.json');
   const readCommitted = async () => {
     const { at, ...shown } = JSON.parse(await readFile(runtimeStatePath, 'utf8')).committedHead;
@@ -230,7 +231,7 @@ test('after a fallback repo-dev says so, leaves the failed version alone and tak
   assert.deepEqual(failure, { revision: failed, code: 'ESERVERTOPOLOGYINCONCLUSIVE', message: 'port 3050 could not be checked' });
 
   const follower = await startCommittedStackFollower({ worktree: await prepareCommittedStackWorktree({ worktreeDir, logger: quiet }),
-    stackName, runtimeStatePath, env: { HAPPIER_STACK_BOARD: board }, logger: quiet });
+    stackName, runtimeStatePath, env: { HAPPIER_STACK_BOARD: board, HAPPIER_STACK_NOTE: note, HAPPIER_STACK_OPERATOR: 'OPERATOR' }, logger: quiet });
   t.after(() => follower.close());
   const { descriptor } = await resolveCommittedServingRevision({ repoDir, stackName, logger: quiet });
   const prepared = [];
@@ -254,6 +255,8 @@ test('after a fallback repo-dev says so, leaves the failed version alone and tak
   assert.deepEqual(await readCommitted(), { phase: 'refused', loaded: incumbent, head: failed,
     refusal: { code: 'ESERVERTOPOLOGYINCONCLUSIVE', reason: 'port 3050 could not be checked' } });
 
+  assert.match(await readFile(note, 'utf8'), new RegExp(`^# Board\\n- \\d\\d:\\d\\dZ ${stackName} .*FALLBACK since .* runs ${incumbent.slice(0, 11)}, ${failed.slice(0, 11)} failed \\(ESERVERTOPOLOGYINCONCLUSIVE: port 3050 could not be checked\\)\\. OPERATOR repairs it\\.`));
+
   await git('update-ref', servingRef, refused);
   await waitFor(async () => (await readCommitted()).head === refused, 'the refused move');
   assert.deepEqual([taken, (await readCommitted()).refusal], [[], { code: 'EBUILD', reason: 'the Server did not build' }]);
@@ -261,6 +264,7 @@ test('after a fallback repo-dev says so, leaves the failed version alone and tak
   await waitFor(() => taken.length === 2, 'the next move');
   await waitFor(async () => (await readCommitted()).phase === 'following', 'the end of the refusal');
   assert.deepEqual(taken, [['server', next], ['daemon', next]]);
+  await waitFor(async () => await readFile(note, 'utf8') === '# Board\n', 'the end of the line in the note');
   const posts = (await readFile(board, 'utf8')).split('\n### ').slice(1).reverse();
   assert.equal(posts.length, 2, 'said once each');
   for (const [i, [head, reason]] of [[failed, 'port 3050 could not be checked'], [refused, 'the Server did not build']].entries()) {
@@ -616,7 +620,7 @@ test('repo-dev follows published commits during a pending runtime build and coal
   });
   const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
     runtimeStatePath, env: { HAPPIER_STACK_BOARD: board },
-    readActiveRefresh: reloadWatcher.readActiveRefresh, requestRuntimeReconcile: reloadWatcher.requestReconcile, logger: quiet });
+    requestRuntimeReconcile: reloadWatcher.requestReconcile, logger: quiet });
   const readRefresh = async () => JSON.parse(await readFile(runtimeStatePath, 'utf8')).activeRefresh;
   const readBoard = () => readFile(board, 'utf8');
   try {
@@ -628,7 +632,7 @@ test('repo-dev follows published commits during a pending runtime build and coal
     });
     assert.ok(Number.isFinite(Date.parse(refresh.since)));
     await git('update-ref', ref, middle, first);
-    await waitFor(async () => (await readBoard()).includes('refresh is behind HEAD'), 'board notice of the pending refresh');
+    await waitFor(async () => await readCommittedHead(worktreeDir) === middle, 'the checkout to move on');
     await git('update-ref', ref, latest, middle);
     await waitFor(async () => await readCommittedHead(worktreeDir) === latest, 'checkout to reach latest HEAD while the first build waits');
     assert.equal(active, incumbent);
@@ -637,7 +641,7 @@ test('repo-dev follows published commits during a pending runtime build and coal
     await waitFor(() => active === latest, 'trailing activation after a typed build refusal');
     await waitFor(async () => (await readRefresh()) === null, 'active refresh to clear after settlement');
     assert.deepEqual(builds, [first, latest]);
-    assert.equal((await readBoard()).match(/refresh is behind HEAD/g)?.length, 1, 'one board notice for both later checkout moves');
+    assert.equal(await readBoard(), '# Board\n', 'a refresh under way is nothing to report');
     assert.ok(failures.some(message => message.includes('code="HSTACK_DISK_UNAVAILABLE"')));
   } finally {
     held.resolve();

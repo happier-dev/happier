@@ -488,6 +488,7 @@ async function main() {
   // Read before the incumbent is ready: the record goes away then.
   const fallback = servingRevision && restoringSourceSelection
     ? await (await import('./runtime/shared/source_selection_rollback.mjs')).readSourceSelectionRollbackFailure({ stackBaseDir: autostart.baseDir })
+      ?? { message: 'the replacement did not start' }
     : null;
 
   // Watch mode (interactive only by default): rebuild happier-cli and restart daemon when code changes.
@@ -1278,13 +1279,11 @@ async function main() {
     }
     committedFollower = await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
-      readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,
       isShuttingDown: () => shuttingDown });
     watchers.push(committedFollower);
-    if (fallback) {
-      await committedFollower.tellServing({ loaded: servingSelection?.initial.server, head: fallback.revision ?? servingRevision.rev, error: fallback });
-      reloadWatcher?.requestReconcile(); // the ref may have moved while the incumbent came back
-    }
+    if (servingRevision) await committedFollower.tellServing(fallback
+      && { loaded: servingSelection?.initial.server, head: fallback.revision ?? servingRevision.rev, error: fallback });
+    if (fallback) reloadWatcher?.requestReconcile(); // the ref may have moved while the incumbent came back
   }
   if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());

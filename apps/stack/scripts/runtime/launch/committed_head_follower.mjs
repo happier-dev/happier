@@ -130,9 +130,9 @@ export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loaded
   return watcher;
 }
 
-/** One URGENT to Systemic (it runs repo-dev) and to the lanes that posted the
- * commits since the incumbent, through the canonical board writer. */
-export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, loaded, head, error, activeRefresh, notTaken, env = process.env,
+/** One URGENT to whoever runs the Stack (`HAPPIER_STACK_OPERATOR`) and to the lanes that posted
+ * the commits since the incumbent, through the canonical board writer. */
+export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, loaded, head, error, notTaken, env = process.env,
   now = new Date(), postEntry }) {
   const range = loaded ? `${loaded}..${head}` : head;
   const commits = (await git(repoDir, ['log', '--format=%H %s', range]).catch(() => '')).split('\n').filter(Boolean);
@@ -144,21 +144,22 @@ export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, l
     const post = posts.filter(item => namesCommit(item.text, line.slice(0, 40))).at(-1);
     if (post) lanes.add(post.from);
   }
-  lanes.delete('Systemic');
+  const operator = env.HAPPIER_STACK_OPERATOR?.trim();
+  lanes.delete(operator);
+  // Without "(act)": the board refuses that for a name that has not posted lately.
+  const addressees = [...operator ? [operator] : [], ...lanes];
+  if (!addressees.length) throw new Error('nobody to address on the board; set HAPPIER_STACK_OPERATOR');
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const code = error?.code ? ` (${error.code})` : '';
   const message = redactFailureDiagnostic(String(error?.message ?? error).split('\n')[0], env);
-  const statusLines = notTaken ? [notTaken, `- act: ${code.trim()} ${message}`] : activeRefresh ? [
-    `${stackName} refresh is behind HEAD ${short(head)}`,
-    `- act: refresh generation ${activeRefresh.generation} for ${short(activeRefresh.revision)} is still ${activeRefresh.phase} ${activeRefresh.component} since ${activeRefresh.since}.`,
-  ] : [
+  const statusLines = notTaken ? [notTaken, `- act: ${code.trim()} ${message}`] : [
     `${stackName} could not advance to HEAD ${short(head)}; checkout stays at ${short(loaded)}`,
     `- act: advancing the committed checkout was refused${code}: ${message}`,
     `- ${stackName} retries on the next commit.`,
   ];
   const [subject, ...statusBody] = statusLines;
   const entry = [
-    `### ${stamp} UTC — ${stackName} committed mode → ${['Systemic', ...lanes].join(', ')} — URGENT — ${subject}`,
+    `### ${stamp} UTC — ${stackName} committed mode → ${addressees.join(', ')} — URGENT — ${subject}`,
     ...statusBody,
     ...(error?.logPath ? [`- Log: ${error.logPath}`] : []),
     `- Commits since ${short(loaded)}: ${commits.map(line => `${line.slice(0, 11)} ${line.slice(41)}`).join('; ') || 'none listed'}`,
@@ -257,15 +258,15 @@ export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '
  * (`HAPPIER_STACK_REPO_DIR`), fast-forwarded to its primary checkout's newest HEAD.
  * Status: `committedHead` in the runtime state (stack info `runtime.committedHead`);
  * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout).
- * `tellServing` puts there, and in the log, a revision that the Server and daemon did not take;
- * null once they took one. */
+ * `tellServing` puts there, and in the log, a revision that the Server and daemon did not take, and
+ * keeps a line about it in the note `HAPPIER_STACK_NOTE`; null once they took one. */
 export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
   stackName, runtimeStatePath, env = process.env,
-  requestRuntimeReconcile, readActiveRefresh, isShuttingDown, logger = console }) {
+  requestRuntimeReconcile, isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
+  const notePath = String(env.HAPPIER_STACK_NOTE ?? '').trim();
   const ref = isRepoDevStack(stackName) ? REPO_DEV_APP_REF : 'HEAD';
-  let reportedGeneration;
   const report = refusal => board ? postCommittedAdvanceRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve();
   let shown;
   let notServing = null;
@@ -279,8 +280,16 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
   const tellServing = async refusal => {
     notServing = refusal && { phase: 'refused', ...refusal };
     await record(shown).catch(error => logger.error(`[committed:${stackName}] could not record the state: ${error?.message ?? error}`));
+    const { loaded, head, error } = refusal ?? {};
+    const reason = refusal && redactFailureDiagnostic(`${error.code ? `${error.code}: ` : ''}${String(error.message ?? error).split('\n')[0]}`, env);
+    try {
+      // Loaded here: the published package does not have the repository's own scripts.
+      if (notePath) (await import('../../../../../scripts/landed/ownLine.mjs')).writeOwnLine(resolve(sourceRepoDir, notePath), `${stackName} (writes this line itself):`, refusal
+        && `FALLBACK since ${new Date().toISOString().slice(11, 16)} UTC: runs ${short(loaded)}, ${short(head)} failed (${reason}).${env.HAPPIER_STACK_OPERATOR ? ` ${env.HAPPIER_STACK_OPERATOR} repairs it.` : ''}`);
+    } catch (noteError) {
+      logger.error(`[committed:${stackName}] could not write the note: ${noteError?.message ?? noteError}`);
+    }
     if (!refusal) return;
-    const { loaded, head, error } = refusal;
     const notTaken = `${stackName} ${head === loaded ? `runs ${short(head)}, but part of it failed` : `did not take ${short(head)} and runs ${short(loaded)}`}; the next move of the ref or a restart tries again`;
     logger.error(`[committed:${stackName}] ${notTaken}: ${error.message ?? error}`);
     await report({ loaded, head, error, notTaken }).catch(reportError =>
@@ -304,14 +313,6 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
       const checkout = () => fastForwardWorktree(worktreeDir, revision);
       if (policyChanged) await applyCommittedPolicy({ worktreeDir, revision, env, logger, checkout });
       else await checkout();
-      const activeRefresh = readActiveRefresh?.();
-      if (board && activeRefresh?.revision && activeRefresh.revision !== revision
-        && activeRefresh.generation !== reportedGeneration) {
-        reportedGeneration = activeRefresh.generation;
-        void report({ loaded: activeRefresh.revision, head: revision, activeRefresh }).catch(error => {
-          logger.error(`[committed:${stackName}] refresh report failed: ${error?.message ?? error}`);
-        });
-      }
       requestRuntimeReconcile?.();
       logger.log(`[committed:${stackName}] revision=${short(revision)} checkoutMs=${Math.round(performance.now() - started)}`);
     },

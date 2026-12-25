@@ -1034,7 +1034,6 @@ export function startDevReloadCoordinator(
   }
   return {
     ...watcher,
-    readActiveRefresh: () => activeRefresh,
     requestReconcile() {
       if (closed || isShuttingDown?.()) return;
       // Committed checkout writes may have no native observations. Reconcile

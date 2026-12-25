@@ -374,7 +374,7 @@ Keep the worktree clean. Local edits and untracked files outside Git's ignore
 rules refuse startup or advance. A refused checkout advance keeps the previous
 checkout revision and records `runtime.committedHead.phase = refused` in
 `stack info`. With `HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`,
-it also posts one URGENT to Systemic and the committing lanes. Stack info shows
+it also posts one URGENT to `HAPPIER_STACK_OPERATOR` and the committing lanes. Stack info shows
 `runtime.sourceMode` (`live`/`committed`) and `runtime.committedHead` for the
 checkout. Read the component runtime state to see what's serving. A checkout that is not a linked
 worktree is refused, so committed mode never runs the shared checkout. Web exports
