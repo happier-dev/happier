@@ -3,6 +3,7 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { respondToManagedInstallation } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachineActionClient, invokeManagedInstallationResponse, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
+import { TerminalApprovalRefusal } from '@/auth/flows/approve';
 import { approveTerminalPairing } from '@/auth/terminal/approveTerminalPairing';
 import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { decodeBase64 } from '@/encryption/base64';
@@ -70,7 +71,9 @@ export function createManagedMachineInstallationRespond(captured?: LazyActionAcc
                             const result = await approveTerminalPairing({ target: target.transport, targetCredentials: account.credentials,
                                 requesterPublicKey: decodeBase64(pairing.publicKey), supportsTokenOnly: pairing.supportsTokenOnly,
                                 pairingContext: { secret: decodeBase64(pairing.pairing.secretB64Url, 'base64url'),
-                                    createdAtMs: pairing.pairing.createdAtMs, expiresAtMs: pairing.pairing.expiresAtMs }, signal });
+                                    createdAtMs: pairing.pairing.createdAtMs, expiresAtMs: pairing.pairing.expiresAtMs }, signal,
+                                ...(input.purpose === 'approve' && input.unattended
+                                    ? { admittedManagedMachine: { homeId: input.homeId, managedId: input.managedId } } : {}) });
                             if (result === 'plain_pairing_disabled') return result;
                             if (result === 'approved' || result === 'approved_without_team_access') return undefined;
                             return result === 'not_found' ? 'no_prompt' : 'auth_request_already_authorized';
@@ -78,7 +81,7 @@ export function createManagedMachineInstallationRespond(captured?: LazyActionAcc
                     },
                 }));
         } catch (error) {
-            if (error instanceof ManagedMachineActionError) return fail(error.code);
+            if (error instanceof ManagedMachineActionError || error instanceof TerminalApprovalRefusal) return fail(error.code);
             throw error;
         } finally { if (!captured) account.dispose(); }
     };

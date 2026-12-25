@@ -39,7 +39,9 @@ export const MachineManagedInstallationRespondInputSchema = lazyZodSchema(() => 
   const correlation = { serverId: id, homeId: id, managedId: id, operationId: id, taskId: id };
   return z.discriminatedUnion('purpose', [
     z.strictObject({ ...correlation, purpose: z.literal('approve'),
-      prompt: ManagedMachineBootstrapApprovalPromptV1Schema, approved: z.boolean() }),
+      prompt: ManagedMachineBootstrapApprovalPromptV1Schema, approved: z.boolean(),
+      /** Nobody pressed anything for this answer: Home leaves the sign-in to a member who chose Restricted. */
+      unattended: z.optional(z.literal(true)) }),
     z.strictObject({ ...correlation, purpose: z.literal('establish'), promptId: id,
       password: z.string().check(z.minLength(1)) }),
   ]);

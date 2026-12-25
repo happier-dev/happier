@@ -418,6 +418,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         };
         const fail = (code: string, failure?: Pick<ActionExecuteFailure, 'details' | 'requestId' | 'failureCause'>) => {
             if (!binding.isCurrent() || interest.signal.aborted) return;
+            // Nothing failed: Home leaves this sign-in to the person, and the question below asks them.
+            if (code === 'present_user_required' && input && typeof input === 'object' && 'unattended' in input && input.unattended) { release(); return; }
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
                 resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
                     // Everything but Setup is carried by the managing computer: a refusal for one that's away names it.

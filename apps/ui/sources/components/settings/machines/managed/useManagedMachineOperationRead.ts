@@ -20,7 +20,8 @@ type EnrollmentAnswer = Parameters<Parameters<typeof approveManagedMachineEnroll
 
 /**
  * What is known of the work on a computer: not asked yet, answered (the operation store holds it, or there is none), or out
- * of reach. `signInOpen`: the answer to its sign-in question was refused or is held for approval, so the question stands.
+ * of reach. `signInOpen`: the answer to its sign-in question was refused, is left to the person or is held for approval, so the
+ * question stands.
  */
 export type ManagedMachineOperationRead = Readonly<{ kind: 'pending' }>
     | Readonly<{ kind: 'answered'; signInOpen?: Readonly<{ failure?: ActionExecuteFailure }> }> | Readonly<{ kind: 'unavailable'; code: string }>;
@@ -106,10 +107,11 @@ export function useManagedMachineOperationRead(input: Readonly<{
                 const question = readManagedInstallationPrompt(currentManagedCreationOperation(machine, latest));
                 if (question?.kind === 'auth.approveRemoteProvisioning' && latest) {
                     const { taskId, ...prompt } = question;
-                    const result = await approveManagedMachineEnrollment({ prompt,
+                    const result = await approveManagedMachineEnrollment({ prompt, unattended: true,
                         correlation: { ...managed, serverId, operationId: latest.snapshot.operationId, taskId }, respond });
                     if (result && classifyHomeActionOutcome(result).kind !== 'completed') {
-                        settle({ kind: 'answered', signInOpen: result.ok ? {} : { failure: result } });
+                        // Left to the person is a question, not a failure.
+                        settle({ kind: 'answered', signInOpen: result.ok || result.errorCode === 'present_user_required' ? {} : { failure: result } });
                     }
                 }
             })().catch(error => unavailable(scope, error));

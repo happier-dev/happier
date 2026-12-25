@@ -48,6 +48,8 @@ type AuthApprovePayload = Readonly<{
         accountMlDsa65PublicKey?: Uint8Array;
     }> | null>;
     admittedRequest?: AdmittedTerminalAuthRequest;
+    /** The created computer this answers for with nobody asked: Home leaves it to a member who chose Restricted. */
+    admittedManagedMachine?: Readonly<{ homeId: string; managedId: string }>;
     signal?: AbortSignal;
 }>;
 
@@ -99,6 +101,7 @@ async function authApproveWithRequest(
             // ordinary device pairing/recovery use their separate endpoints.
             authorizeUnattendedTeamAccess: true,
             ...(installationApproval ? { installationBinding: installationApproval.installationBinding } : {}),
+            ...(params.admittedManagedMachine ? { admittedManagedMachine: params.admittedManagedMachine } : {}),
         }),
     }, { includeAuth: false });
     if (!response.ok) {

@@ -4125,7 +4125,7 @@ describe('managed Machine detail', () => {
             expect(operationRpcBoundary.requests).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
-    it.each(['retained', 'arriving', 'opaque-retained', 'manage-retained', 'answer-refused'] as const)('discovers the exact creator installation question and answers without a running creation continuation (%s)', async mode => {
+    it.each(['retained', 'arriving', 'opaque-retained', 'manage-retained', 'answer-refused', 'left-to-the-person'] as const)('discovers the exact creator installation question and answers without a running creation continuation (%s)', async mode => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://creator-installation.test', scope: 'tab' });
         const homeId = 'srv_creator_installation';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -4180,6 +4180,13 @@ describe('managed Machine detail', () => {
         const installationBoundary = installManagedInstallationResponseBoundary({ homes, serverId, serverUrl: target.serverUrl,
             homeId, token, enrollmentAccountId: 'requester', readMachine: () => read, onAnswer: () => { answered = true; },
             ...(mode === 'answer-refused' ? { refuseAnswer: 'respond_failed' } : {}) });
+        const signIns: unknown[] = [];
+        if (mode === 'left-to-the-person') homes.answer(serverId, '/v1/auth/response', { select: body => {
+            signIns.push(body);
+            // Home's answer for a member who chose Restricted, when nobody pressed anything.
+            return body && typeof body === 'object' && 'admittedManagedMachine' in body
+                ? { status: 403, body: { error: 'present_user_required' } } : { body: { success: true } };
+        } });
         const answers = installationBoundary.answers;
         setRuntimeFetch(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -4250,6 +4257,17 @@ describe('managed Machine detail', () => {
                 await act(async () => screen.tree.update(page(true)));
                 await vi.waitFor(() => expect(waitingSignal).not.toBe(firstWait));
                 awaitedQuestion.resolve();
+            }
+            if (mode === 'left-to-the-person') {
+                await vi.waitFor(() => expect(signIns).toHaveLength(1));
+                expect(signIns[0]).toMatchObject({ admittedManagedMachine: { homeId, managedId: machine.id } });
+                await vi.waitFor(() => expect(screen.findByTestId('managed-machine.installation-prompt-approve')).not.toBeNull());
+                expect(answers).toHaveLength(0);
+                expect(screen.getTextContent()).not.toContain(t('common.requestFailed'));
+                await screen.pressByTestIdAsync('managed-machine.installation-prompt-approve');
+                await vi.waitFor(() => expect(answers).toHaveLength(1));
+                expect(signIns[1]).not.toHaveProperty('admittedManagedMachine');
+                return;
             }
             await vi.waitFor(() => expect(answers).toHaveLength(1));
             expect(answers).toContainEqual(expect.objectContaining({ managedId: machine.id, operationId: operation.operationId,

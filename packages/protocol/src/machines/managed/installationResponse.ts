@@ -38,10 +38,13 @@ type SignInPrompt = Extract<ManagedMachineBootstrapPromptV1, { kind: 'auth.appro
 export function approveManagedMachineEnrollment<T>(input: Readonly<{
     prompt: SignInPrompt;
     correlation: Readonly<{ homeId: string; managedId: string; serverId: string; operationId: string; taskId: string }>;
+    /** The person pressed neither Create nor an answer just now. */
+    unattended?: true;
     respond: (input: Readonly<{ homeId: string; managedId: string; serverId: string; operationId: string; taskId: string;
-        purpose: 'approve'; prompt: SignInPrompt; approved: true }>) => Promise<T>;
+        purpose: 'approve'; prompt: SignInPrompt; approved: true; unattended?: true }>) => Promise<T>;
 }>): Promise<T> {
-    return input.respond({ ...input.correlation, purpose: 'approve', prompt: input.prompt, approved: true });
+    return input.respond({ ...input.correlation, purpose: 'approve', prompt: input.prompt, approved: true,
+        ...(input.unattended ? { unattended: true as const } : {}) });
 }
 
 /** Answer the current resource's exact question without transferring client custody to a daemon. */

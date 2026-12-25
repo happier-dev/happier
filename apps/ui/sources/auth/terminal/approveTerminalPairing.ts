@@ -80,6 +80,7 @@ type ApproveTerminalPairingParams = Readonly<{
     supportsTokenOnly: boolean;
     /** Home relayed the terminal key and pairing secret, so Home could have chosen them. */
     relayedByHome?: true;
+    admittedManagedMachine?: Readonly<{ homeId: string; managedId: string }>;
     signal?: AbortSignal;
 }>;
 
@@ -140,6 +141,7 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
             }),
             signal: params.signal,
             ...(params.admittedRequest ? { admittedRequest: params.admittedRequest } : {}),
+            ...(params.admittedManagedMachine ? { admittedManagedMachine: params.admittedManagedMachine } : {}),
         });
         return params.admittedRequest ? result : result.status;
     } finally {
