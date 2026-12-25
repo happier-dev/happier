@@ -1879,10 +1879,15 @@ describe('voice tool handlers', () => {
       updatedAt: Date.now(),
     } });
     const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+    const saidByApp: string[] = [];
+    const playHostText = async ({ text }: Readonly<{ text: string }>) => {
+      saidByApp.push(text);
+      return { status: 'completed' as const };
+    };
     const barrier = realtime ? (() => {
       bindTarget(sourceSessionId || null);
       const lease = createBundledConversationRuntimeHostLease();
-      const result = lease.host.createToolBarrier({ adapterId, controlSessionId, resolveSessionId: () => carrierId,
+      const result = lease.host.createToolBarrier({ adapterId, controlSessionId, resolveSessionId: () => carrierId, playHostText,
         submitResults: async () => {}, continueResponse: async () => {} });
       onTestFinished(() => { result.dispose(); lease.revoke();
         unbindVoiceRuntimeAttemptBindingIfOwned({ conversationSessionId: carrierId, owner }); });
@@ -1959,7 +1964,7 @@ describe('voice tool handlers', () => {
             surface: 'voice', includeOutputSchema: true,
           }) };
           if (!inputAllowed) return { status: 'rejected', code: 'session_input_unauthorized' };
-          delivered.push({ input, invocation: context.invocation });
+          delivered.push({ input, invocation: context.invocation, saidByApp: [...saidByApp] });
           return { status: 'replied', localId: 'voice-maple-followup', outcome: { kind: 'answer', text: 'MAPLE READY',
             messageRef: { kind: 'session', session: { serverId: homeA, sessionId: child.id }, messageId: 'maple-answer' } } };
         },
@@ -1980,9 +1985,10 @@ describe('voice tool handlers', () => {
       return previousHttp(url, init);
     }));
     const followupTools = createVoiceToolHandlers({ currentServerId: homeA,
-      currentSessionAddress: sourceSessionId ? { serverId: homeA, sessionId: sourceSessionId } : null,
+      currentSessionAddress: sourceSessionId ? { serverId: homeA, sessionId: sourceSessionId } : null, playHostText,
       resolveSessionId: () => sourceSessionId || null });
     if (realtime) bindTarget(child.id);
+    saidByApp.length = 0;
     const followup = decodeVoiceAssistantActions([{
       t: 'sendSessionMessage', args: { ...(!realtime ? { sessionId: child.id } : {}), message: 'Reply MAPLE READY.', reply: 'wait' },
     }]).actions[0]!;
@@ -1990,7 +1996,10 @@ describe('voice tool handlers', () => {
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-followup' })));
     expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'MAPLE READY' } });
     expect(delivered).toEqual([{ input: expect.objectContaining({ sessionId: child.id, message: 'Reply MAPLE READY.', reply: 'wait' }),
-      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }) }]);
+      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }),
+      // The answer can take minutes, so the person hears once that it is awaited, before it is there.
+      saidByApp: [(await import('@/text')).t('voiceSurface.sessionReplyAwaited')] }]);
+    expect(saidByApp).toHaveLength(1);
     inputAllowed = false;
     const refused = JSON.parse(await (realtime ? invokeRealtime('voice-maple-refused', followup.t, followup.args)
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-refused' })));

@@ -10945,6 +10945,7 @@ export const zhHans: TranslationStructure = {
     sessionCreated: '会话已创建。',
     sessionStartUnsure: '尚未确认是否已启动。再次启动前，请先查看你的会话。',
     approvalTapRequired: '尚未执行任何操作。此请求需要在 Happier 中点击确认。打开请求以批准或拒绝。',
+    sessionReplyAwaited: '我正在转告会话。它回复后我会告诉你。',
     approvalAnswerRequired: '是还是否？',
     approvalDetailsOnScreen: '更多详情请看屏幕。',
     approvalAnsweredEarly: '尚未执行任何操作。你在问题说完之前就回答了。请听完整个问题再回答。',

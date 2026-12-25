@@ -11573,6 +11573,7 @@ localTailscale: {
     sessionCreated: 'セッションを作成しました。',
     sessionStartUnsure: '開始はまだ確認できていません。別のセッションを開始する前に、セッション一覧を確認してください。',
     approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
+    sessionReplyAwaited: 'セッションに伝えます。返事が来たらお知らせします。',
     approvalAnswerRequired: '「はい」ですか、「いいえ」ですか？',
     approvalDetailsOnScreen: '詳しい内容は画面で確認できます。',
     approvalAnsweredEarly: 'まだ何も実行されていません。質問が終わる前に返事がありました。質問を最後まで聞いてから答えてください。',

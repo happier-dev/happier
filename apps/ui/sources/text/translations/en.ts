@@ -12078,6 +12078,7 @@ const enVoiceSurface = {
   sessionCreated: 'Session created.',
   sessionStartUnsure: 'The start isn’t confirmed yet. Check your sessions before you start another.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
+  sessionReplyAwaited: 'I’m passing that to the session. I’ll tell you when it answers.',
   approvalAnswerRequired: 'Yes or no?',
   approvalDetailsOnScreen: 'More details are on the screen.',
   approvalAnsweredEarly: 'Nothing has happened yet. Your answer came before the question was finished. Wait for the whole question, then answer.',

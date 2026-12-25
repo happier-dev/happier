@@ -62,7 +62,7 @@ import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EX
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { t } from '@/text';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
-import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
@@ -416,6 +416,7 @@ export function createVoiceToolHandlers(
     },
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
+    onSessionReplyAwaited: signal => announceVoiceReplyAwaited(deps.playHostText, signal),
     admitSessionMessageTarget: ({ serverId, sessionId }) => {
       return areSessionAddressesEqual(
         carrierAddress,

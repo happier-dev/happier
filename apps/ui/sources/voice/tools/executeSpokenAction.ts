@@ -43,15 +43,25 @@ export function withSpokenActionAuthority(
   return { ...context, authority: 'account_automation' };
 }
 
-/** The Action owner supplies guidance while the tool still owes its settled result. */
+/** Says why a tool still owes its result. The result doesn't wait for it, and its own reply follows once this is said. */
+function announceWhileToolWaits(text: string, playHostText: VoiceHostTextPlayback | undefined, signal?: AbortSignal): void {
+  if (!playHostText || signal?.aborted) return;
+  fireAndForget(playHostText({ text, signal: signal ?? new AbortController().signal }),
+    { tag: 'voice.toolWaitPlayback', logError: false });
+}
+
+/** The Action owner supplies the guidance. */
 export function announceVoiceApprovalTap(
   guidance: VoiceApprovalGuidance | undefined,
   playHostText: VoiceHostTextPlayback | undefined,
   signal?: AbortSignal,
 ): void {
-  if (guidance !== 'tap_required' || !playHostText || signal?.aborted) return;
-  fireAndForget(playHostText({ text: t('voiceSurface.approvalTapRequired'), signal: signal ?? new AbortController().signal }),
-    { tag: 'voice.approvalTapPlayback', logError: false });
+  if (guidance === 'tap_required') announceWhileToolWaits(t('voiceSurface.approvalTapRequired'), playHostText, signal);
+}
+
+/** A Session may answer only after minutes. This doesn't say "sent": the message can still be refused. */
+export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback | undefined, signal?: AbortSignal): void {
+  announceWhileToolWaits(t('voiceSurface.sessionReplyAwaited'), playHostText, signal);
 }
 
 /** A no only takes back, so it counts whether or not the question was read out. */

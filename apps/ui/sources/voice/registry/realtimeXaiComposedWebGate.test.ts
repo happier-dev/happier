@@ -25,12 +25,13 @@ import { selectVoiceTranscriptEntriesForConversationSession } from "@/voice/tran
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 let environment: XaiVoiceRuntimeEnvironment;
-let answerHome: ((path: string, init?: RequestInit) => Response | null) | null = null;
+let answerHome: ((path: string, init?: RequestInit) => Response | null | Promise<Response | null>) | null = null;
 
 describe('realtime_grok source-composed direct-media persistence gate', () => {
   beforeEach(async () => {
     answerHome = null;
     environment = await createXaiVoiceRuntimeEnvironment({
+      serverIdentityId: 'srv_xai_composed',
       accountRequest: (input, init) => answerHome?.(new URL(String(input)).pathname, init) ?? null,
     });
   });
@@ -509,6 +510,101 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(call.lifecycle.getSnapshot().status).not.toBe('connected');
       expect(FakeWebSocket.instances).toHaveLength(0);
     } finally { await call.dispose(); }
+  });
+
+  it.each([
+    { ends: 'answered', saying: true }, { ends: 'answered', saying: false },
+    { ends: 'refused', saying: true }, { ends: 'refused', saying: false },
+    { ends: 'never sent', saying: false },
+  ] as const)('says once that a Session’s answer is awaited, then lets Voice tell how it ended ($ends, sentence still open: $saying)', async ({ ends, saying }) => {
+    await environment.installSettings(true);
+    const { serverId, serverUrl } = getActiveServerSnapshot();
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+    const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { t } = await import('@/text');
+    const settled = createDeferred<unknown>();
+    const received: unknown[] = [];
+    const boundaries = await Promise.all((['action.spec.get', 'session.message.send'] as const).map(actionId =>
+      createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_xai_composed', accountId: 'xai-composed-account',
+        machineId: 'm1', tokenEpoch: 0, actionId, execute: input => {
+          if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
+            { surface: 'voice', includeOutputSchema: true }) };
+          received.push(input);
+          return settled.promise;
+        } })));
+    const session = createSessionFixture({ id: 'working-session', serverId, active: true, presence: 'online', encryptionMode: 'plain',
+      metadata: { path: '/repo', host: 'host', machineId: 'm1' } });
+    storage.getState().applySessions([...Object.values(storage.getState().sessions), session]);
+    answerHome = async (path, init) => {
+      if (path === `/v2/sessions/${session.id}`) return Response.json(createPlainSessionByIdResponseFixture(session));
+      for (const boundary of boundaries) {
+        const machine = { ...boundary.machine, operationProtocolCapabilitiesRevision: 1,
+          operationProtocolCapabilities: ends === 'never sent' ? {} : { sessionMessageReply: { protocolVersions: [1] } } };
+        if (path === '/v1/machines') return Response.json([machine]);
+        if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+        const answer = await boundary.handle(new URL(path, serverUrl), init);
+        if (answer) return answer;
+      }
+      return null;
+    };
+    const composed = await environment.createRuntime();
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const socket = FakeWebSocket.instances[0]!;
+      const emit = (id: string, event: Readonly<Record<string, unknown>>) =>
+        socket.emit('message', { data: JSON.stringify({ event_id: id, ...event }) });
+      const sent = () => socket.sent.map(value => JSON.parse(value));
+      const sentences = () => sent().filter(event => event.item?.type === 'force_message').map(event => event.item.content[0].text);
+      const requests = () => sent().filter(event => event.type === 'response.create').length;
+      const output = (id: string) => sent().find(event => event.item?.call_id === id)?.item.output;
+      const callTool = (id: string, input: Readonly<Record<string, unknown>>) => {
+        emit(`${id}-created`, { type: 'response.created', response: { id: `${id}-response`, status: 'in_progress' } });
+        emit(`${id}-arguments`, { type: 'response.function_call_arguments.done', response_id: `${id}-response`, call_id: id,
+          name: 'sendSessionMessage', arguments: JSON.stringify(input) });
+        emit(`${id}-done`, { type: 'response.done', response: { id: `${id}-response`, status: 'completed' } });
+      };
+      emit('spoken', { type: 'input_audio_buffer.committed', item_id: 'person' });
+      emit('heard', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'person',
+        transcript: 'Tell it to run the tests, then tell it to update the changelog' });
+      callTool('first', { sessionId: session.id, message: 'Run the tests', reply: 'wait' });
+      if (ends === 'never sent') {
+        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(1));
+        expect(JSON.parse(output('first'))).toMatchObject({ status: 'rejected', code: 'session_input_target_update_required' });
+        expect([received, sentences()]).toEqual([[], []]);
+        return;
+      }
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toEqual([t('voiceSurface.sessionReplyAwaited')]));
+      await waitForTestEvent(environment.subscribeNetwork, () => expect(received).toHaveLength(1));
+      expect(output('first')).toBeUndefined();
+      const asked = requests();
+      emit('app-begins', { type: 'response.created', response: { id: 'app-sentence', status: 'in_progress' } });
+      const endSentence = () => emit('app-ends', { type: 'response.done', response: { id: 'app-sentence', status: 'completed' } });
+      if (!saying) endSentence();
+      settled.resolve(ends === 'refused' ? { status: 'rejected', code: 'session_input_unauthorized' }
+        : { status: 'replied', localId: 'first', outcome: { kind: 'answer', text: 'All green',
+          messageRef: { kind: 'session', session: { serverId, sessionId: session.id }, messageId: 'answer' } } });
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(output('first')).toBeDefined());
+      expect(JSON.parse(output('first'))).toMatchObject(ends === 'refused' ? { status: 'rejected' } : { status: 'replied' });
+      if (saying) {
+        // The sentence is heard to its end; the outcome waits behind it.
+        expect(requests()).toBe(asked);
+        endSentence();
+      }
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(requests()).toBe(asked + 1));
+      expect(sentences()).toHaveLength(1);
+      // Telling the outcome is still the person's turn, so the second thing they asked for goes out in it.
+      callTool('second', { sessionId: session.id, message: 'Update the changelog' });
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(output('second')).toBeDefined());
+      expect(output('second')).not.toContain('voice_tool_requires_user_input');
+      expect(received).toHaveLength(2);
+      // Nothing is awaited here, so the promise is not made again.
+      expect(sentences().filter(text => text === t('voiceSurface.sessionReplyAwaited'))).toHaveLength(1);
+    } finally {
+      settled.resolve({ status: 'rejected', code: 'session_input_unauthorized' });
+      await composed.dispose();
+    }
   });
 
   it('persists and resumes the provider conversation on the durable history carrier', async () => {

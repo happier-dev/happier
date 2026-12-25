@@ -112,6 +112,8 @@ export function createSessionMessageDelivery(params: Readonly<{
   /** Starts a stopped Session and waits until it answers; what it returns says why it didn't. */
   startStoppedSession: (account: LazyActionAccountContext, stopped: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>,
     context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
+  /** The message goes out now, and this call then lasts until the Session answers it. */
+  onReplyAwaited?: (signal?: AbortSignal) => void;
 }>): SessionMessageDelivery {
   const accountContext = params.account;
   const composerSubmission = params.composerSubmission;
@@ -412,6 +414,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         await preparedAttachments?.releaseOnRejection();
         return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
       }
+      if (args.reply === 'wait') params.onReplyAwaited?.(signal);
       let result: Awaited<ReturnType<typeof execute>>;
       try {
         result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });

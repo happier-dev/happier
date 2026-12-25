@@ -919,6 +919,8 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
+  /** A sent message whose answer this call now waits for. */
+  onSessionReplyAwaited?: (signal?: AbortSignal) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
   hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
@@ -1724,7 +1726,8 @@ function deferActionPort<T>(create: () => T): () => T {
     composerSubmission: opts?.sessionMessageComposerSubmission,
     authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
     assertExpectedAccount: assertExpectedActionAccount,
-    startStoppedSession: (account, stopped, context) => startStoppedSession(account, stopped, context) });
+    startStoppedSession: (account, stopped, context) => startStoppedSession(account, stopped, context),
+    onReplyAwaited: opts?.onSessionReplyAwaited });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {
     if (!accountContext) return { status: 'unavailable', reason: 'unauthorized' };
