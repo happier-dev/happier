@@ -61,6 +61,7 @@ type ExternalSessionTakeoverDialogProps = CustomModalInjectedProps & Readonly<{
     canTakeOverPersist: boolean;
     /** The session offers "Import only" (the existing Import into Happier); absent, the sheet does not list it. */
     canImportOnly?: boolean;
+    initialChoice?: TakeoverChoice;
     /** The import is the first step of "Continue in a new session": the sheet says that instead of a choice. */
     continuesInNewSession?: boolean;
     nativeImport?: ExternalSessionTakeoverNativeImport;
@@ -182,7 +183,9 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
         ...(props.canTakeOverPersist || nativeTargets.length > 0 ? ['persisted' as const] : []),
         ...(props.canImportOnly ? ['import' as const] : []),
     ];
-    const [choice, setChoice] = React.useState<TakeoverChoice | null>(() => choices[0] ?? null);
+    const [choice, setChoice] = React.useState<TakeoverChoice | null>(() =>
+        props.initialChoice && choices.includes(props.initialChoice) ? props.initialChoice : choices[0] ?? null,
+    );
     const destinationOptions = [
         ...(props.canTakeOverPersist ? [{ value: 'happier', label: t('capabilities.mcp.builtInHappier') }] : []),
         ...nativeTargets.map(({ agent, title }) => {
@@ -407,6 +410,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
     directUnavailableReason?: string;
     canTakeOverPersist: boolean;
     canImportOnly?: boolean;
+    initialChoice?: TakeoverChoice;
     continuesInNewSession?: boolean;
     nativeImport?: ExternalSessionTakeoverNativeImport;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
@@ -421,6 +425,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
             ...(params.directUnavailableReason ? { directUnavailableReason: params.directUnavailableReason } : {}),
             canTakeOverPersist: params.canTakeOverPersist,
             ...(params.canImportOnly ? { canImportOnly: true } : {}),
+            ...(params.initialChoice ? { initialChoice: params.initialChoice } : {}),
             ...(params.continuesInNewSession ? { continuesInNewSession: true } : {}),
             ...(params.nativeImport ? { nativeImport: params.nativeImport } : {}),
             ...(params.runningProcessPid !== undefined

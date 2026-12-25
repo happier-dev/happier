@@ -67,14 +67,20 @@ describe('External session takeover sheet', () => {
         ]);
     });
 
-    it('imports only without a folder when the session offers it', async () => {
-        const { screen, onResolve } = await renderSheet({ canImportOnly: true });
-        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:import');
+    it('confirms import without a folder when opened from Import into Happier', async () => {
+        const importOptions = { canImportOnly: true, initialChoice: 'import' as const };
+        const { screen, onResolve } = await renderSheet(importOptions);
         expect(screen.findByTestId('direct-session-takeover-dialog-target')).toBeNull();
         expect(screen.getTextContent()).toContain('chatFooter.takeoverFactNoAgentStarts');
         expect(screen.getTextContent()).not.toContain('externalSessions.takeoverCloseElsewhereFirst');
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
         expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
+    });
+
+    it('continues linked by default when opened from Take over with import also available', async () => {
+        const { screen, onResolve } = await renderSheet({ canImportOnly: true });
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'direct', targetDirectory: target.initialDirectory });
     });
 
     it('offers the destination under take over and keeps Import only a separate answer', async () => {

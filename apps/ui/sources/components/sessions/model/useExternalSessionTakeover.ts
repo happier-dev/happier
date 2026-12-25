@@ -48,6 +48,7 @@ type UseExternalSessionTakeoverParams = Readonly<{
 
 type TakeoverPreflightOptions = Readonly<{
     importOnly?: () => unknown;
+    initialChoice?: 'import';
     nativeImport?: ExternalSessionTakeoverNativeImport;
 }>;
 
@@ -453,6 +454,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     canTakeOverPersist,
                     ...(directUnavailableReason ? { directUnavailableReason } : {}),
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
+                    ...(options?.initialChoice ? { initialChoice: options.initialChoice } : {}),
                     ...(nativeImport && offersNativeImport ? {
                         nativeImport: {
                             targets: nativeImport.targets,

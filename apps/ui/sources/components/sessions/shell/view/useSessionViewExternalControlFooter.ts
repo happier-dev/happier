@@ -119,6 +119,7 @@ export function useSessionViewExternalControlFooter(
     if (nativeImportTargets.length === 0) return await requestExternalSessionMaterialize();
     await externalSessionTakeover.requestTakeoverPreflight({
       importOnly: requestExternalSessionMaterialize,
+      initialChoice: 'import',
       nativeImport: { targets: nativeImportTargets, execute: requestNativeImport },
     });
     return null;
