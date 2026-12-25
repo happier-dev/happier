@@ -110,6 +110,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "connected_services_acknowledgements_reset",
   "connected_services_acknowledgements_set",
   "connected_services_authentication_pending_list",
+  "connected_services_authentication_poll_device",
   "connected_services_authentication_read",
   "connected_services_billing_open",
   "connected_services_catalog_list",
