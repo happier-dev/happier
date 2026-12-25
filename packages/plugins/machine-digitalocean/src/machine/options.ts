@@ -27,17 +27,21 @@ export function projectDigitalOceanOptions(facts: NativeOptions): MachineProvisi
     target: { os: 'linux', arch: 'x64' }, remoteHomeDir: DIGITALOCEAN_PREPARATION_HOME,
   } } }, dimensions: {
     size: facts.sizes.map(size => ({
-      id: size.slug, title: `${size.slug} · ${size.vcpus} CPU · ${size.memory} MB · ${size.disk} GB`,
+      id: size.slug, title: size.slug,
       assignments: [{ path: 'sizeSlug', value: size.slug }], available: size.available, prices: size.prices,
       nativeFacts: { size: { id: size.slug, title: size.slug,
         cpuCores: size.vcpus, memoryBytes: size.memory * 1024 ** 2, diskBytes: size.disk * 1000 ** 3 },
         monthlyCapStatus: size.monthlyCapStatus },
     })),
-    image: images.map(image => ({
-      guestPlatform: 'linux', id: String(image.id), title: image.name, assignments: [{ path: 'imageId', value: image.id }],
-      available: image.status === 'available', nativeFacts: { image: { id: String(image.id), title: image.name,
-        ...(image.description ? { description: image.description } : {}) } },
-    })),
+    image: images.map(image => {
+      // DigitalOcean names its own images by version alone ("24.04 (LTS) x64").
+      const title = !image.distribution || image.name.startsWith(image.distribution) ? image.name : `${image.distribution} ${image.name}`;
+      return {
+        guestPlatform: 'linux', id: String(image.id), title, assignments: [{ path: 'imageId', value: image.id }],
+        available: image.status === 'available', nativeFacts: { image: { id: String(image.id), title,
+          ...(image.description ? { description: image.description } : {}) } },
+      };
+    }),
     location: facts.regions.map(region => ({
       id: region.slug, title: region.name, assignments: [{ path: 'regionSlug', value: region.slug }], available: region.available,
       nativeFacts: { location: { id: region.slug, title: region.name } },
@@ -45,7 +49,7 @@ export function projectDigitalOceanOptions(facts: NativeOptions): MachineProvisi
     network: [false, true].map(ipv6 => ({
       id: String(Number(ipv6)), title: { key: `machineDigitalOcean.network.${ipv6 ? 'dual' : 'ipv4'}`,
         fallback: DIGITALOCEAN_NETWORK_LABELS.en[ipv6 ? 'dual' : 'ipv4'] },
-      assignments: [{ path: 'publicNetworking.ipv6', value: ipv6 }], nativeFacts: {
+      assignments: [{ path: 'publicNetworking', value: { ipv6 } }], nativeFacts: {
         network: { id: String(Number(ipv6)), title: { key: `machineDigitalOcean.network.${ipv6 ? 'dual' : 'ipv4'}`,
           fallback: DIGITALOCEAN_NETWORK_LABELS.en[ipv6 ? 'dual' : 'ipv4'] } },
       },

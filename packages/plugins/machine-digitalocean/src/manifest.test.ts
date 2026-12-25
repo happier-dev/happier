@@ -431,21 +431,26 @@ describe('public digitalocean machine provisioner', () => {
     }));
     const runtime = await activated({ sizes,
       regions: [{ slug: 'nyc3', name: 'New York 3', available: true, sizes: sizes.map(size => size.slug) }],
-      images: [{ id: 1, name: 'Ubuntu 24.04', description: 'Ubuntu base image', distribution: 'Ubuntu', regions: ['nyc3'], status: 'available', type: 'base' }], links: {},
+      images: ['24.04 (LTS) x64', 'Ubuntu 22.04'].map((name, index) => ({ id: index + 1, name, description: 'Ubuntu base image',
+        distribution: 'Ubuntu', regions: ['nyc3'], status: 'available', type: 'base' })), links: {},
     });
     const result = await runtime.handlers.get('options')!({}, runtime.context);
     expect(result).toMatchObject({ dimensions: {
       size: [
-        { nativeFacts: { size: { id: sizes[0]!.slug, title: sizes[0]!.slug, cpuCores: 1,
+        // The form names a size once and reads its cores, memory and disk from the facts beside it.
+        { title: sizes[0]!.slug, nativeFacts: { size: { id: sizes[0]!.slug, title: sizes[0]!.slug, cpuCores: 1,
           memoryBytes: 1024 * 1024 ** 2, diskBytes: 25 * 1000 ** 3 }, monthlyCapStatus: 'none' },
           prices: [{ unit: 'hour', amount: '0.02' }, { unit: 'month', amount: '12' }] },
         { nativeFacts: { monthlyCapStatus: 'unknown' } },
       ],
-      image: [{ nativeFacts: { image: { id: '1', title: 'Ubuntu 24.04', description: 'Ubuntu base image' } } }],
+      // DigitalOcean names an image by its version alone.
+      image: [{ title: 'Ubuntu 24.04 (LTS) x64', nativeFacts: { image: { id: '1', title: 'Ubuntu 24.04 (LTS) x64', description: 'Ubuntu base image' } } },
+        { title: 'Ubuntu 22.04' }],
       location: [{ nativeFacts: { location: { id: 'nyc3', title: 'New York 3' } } }],
       network: [
-        { nativeFacts: { network: { id: '0', title: { key: 'machineDigitalOcean.network.ipv4', fallback: 'IPv4 only' } } } },
-        { nativeFacts: { network: { id: '1', title: { key: 'machineDigitalOcean.network.dual', fallback: 'IPv4 and IPv6' } } } },
+        // The choice fills the whole launch field, so the form asks for it once.
+        { assignments: [{ path: 'publicNetworking', value: { ipv6: false } }], nativeFacts: { network: { id: '0', title: { key: 'machineDigitalOcean.network.ipv4', fallback: 'IPv4 only' } } } },
+        { assignments: [{ path: 'publicNetworking', value: { ipv6: true } }], nativeFacts: { network: { id: '1', title: { key: 'machineDigitalOcean.network.dual', fallback: 'IPv4 and IPv6' } } } },
       ],
     } });
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
