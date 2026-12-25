@@ -99,3 +99,24 @@ describe('Pending reset quota tick cancellation', () => {
       } finally { scheduler.dispose(); }
     });
 });
+
+it("asks an encrypted guest's Account for nothing but held messages, and goes on when there are none", async () => {
+  vi.useRealTimers();
+  const asked: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    asked.push(path);
+    if (path.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
+      settingsVersion: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1 } };
+    return { status: 200, data: { session: createSessionNotificationContextFixture('session') } };
+  });
+  const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(),
+    // This computer holds the guest's sign-in, never their Account key.
+    pendingResetStarts: createPendingResetStartRecoveryPorts({ credentials: { token: 'guest', encryption: null }, machineId: 'machine',
+      isCurrent: () => true, onError: error => { throw error; }, release: async () => { throw new Error('nothing is held'); } }) });
+  try {
+    await expect(scheduler.reconcilePendingResetStarts('session')).resolves.toBeUndefined();
+    expect(asked).toEqual(['/v2/sessions/session/pending']);
+  } finally { scheduler.dispose(); }
+});

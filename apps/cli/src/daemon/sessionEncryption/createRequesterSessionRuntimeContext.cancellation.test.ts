@@ -35,6 +35,8 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
   let holdLoopInventory = loop !== 'quota';
   let resetReadStarted = false;
   let repeatedAuthorityReads = 0;
+  // The authority is read once, and only after a held message was found.
+  let firstAuthorityReads = loop === 'reset' ? 1 : 0;
   const resetRead = loop === 'reset' || loop === 'reset_release';
   const source = { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' as const };
   const recordKey = { providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account', quotaScope: 'account' } as const;
@@ -81,7 +83,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
     }
     if (path.endsWith('/profile')) return { status: 200, data: { id: 'bob' } };
     if (path.endsWith('/currentness')) {
-      if (resetReadStarted) { repeatedAuthorityReads++; throw new Error('Unexpected finite-wake authority re-read'); }
+      if (resetReadStarted && firstAuthorityReads-- <= 0) { repeatedAuthorityReads++; throw new Error('Unexpected finite-wake authority re-read'); }
       return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     }
@@ -164,6 +166,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
       }, caller.signal);
       expect(caller.signal.aborted).toBe(false);
       expect(repeatedAuthorityReads).toBe(0);
+      if (loop === 'reset') expect(firstAuthorityReads).toBe(0);
       expect(released).toEqual(loop === 'reset_release' ? ['pending'] : []);
       return;
     }

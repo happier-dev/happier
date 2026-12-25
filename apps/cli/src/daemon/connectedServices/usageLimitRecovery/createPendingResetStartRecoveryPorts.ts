@@ -44,30 +44,35 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           || context.bootstrap.attribution.machineId !== input.machineId || !await context.isCurrent(signal))) return;
         await runWithServerHttpBaseUrl(serverUrl, async () => {
           signal?.throwIfAborted();
-          const [authorityRead, sessionRead] = await Promise.allSettled([
-            resolveCliAccountContentStorageContext({ credentials, signal }),
-            (async () => {
-              signal?.throwIfAborted();
-              return await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, signal });
-            })(),
-          ]);
-          signal?.throwIfAborted();
-          if (authorityRead.status === 'rejected') throw authorityRead.reason;
-          if (sessionRead.status === 'rejected') throw sessionRead.reason;
-          const authority = authorityRead.value;
-          const rawSession = sessionRead.value;
-          if (!rawSession || rawSession.id !== sessionId
-            || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null) return;
-          const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: authority.mode });
-          if (metadata?.machineId !== input.machineId) return;
-          // These shared readers retain cancellation between HTTP phases;
-          // Session currentness was already decided at this wake's admission.
-          const readOptions = { credentials, accountMode: authority.mode, material: authority.material ?? undefined,
-            readPredecessorHistory: authority.readPredecessorHistory, signal,
-            assertCurrent: async () => { signal?.throwIfAborted(); } };
+          const openOwnSession = async () => {
+            const [authorityRead, sessionRead] = await Promise.allSettled([
+              resolveCliAccountContentStorageContext({ credentials, signal }),
+              (async () => {
+                signal?.throwIfAborted();
+                return await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, signal });
+              })(),
+            ]);
+            signal?.throwIfAborted();
+            if (authorityRead.status === 'rejected') throw authorityRead.reason;
+            if (sessionRead.status === 'rejected') throw sessionRead.reason;
+            const authority = authorityRead.value;
+            const rawSession = sessionRead.value;
+            if (!rawSession || rawSession.id !== sessionId
+              || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null) return null;
+            const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: authority.mode });
+            if (metadata?.machineId !== input.machineId) return null;
+            // These shared readers retain cancellation between HTTP phases;
+            // Session currentness was already decided at this wake's admission.
+            return { credentials, accountMode: authority.mode, material: authority.material ?? undefined,
+              readPredecessorHistory: authority.readPredecessorHistory, signal,
+              assertCurrent: async () => { signal?.throwIfAborted(); } };
+          };
+          // Most Sessions hold no message, and another person's computer may lack the Account key this needs.
+          let ownSession: ReturnType<typeof openOwnSession> | undefined;
+          const readOwnSession = () => ownSession ??= openOwnSession();
           const authorityBySource = new Map<string, Promise<ReadonlySet<string>>>();
-          const witnesses = new Map<string, ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>>();
-          const currents = new Map<string, Promise<Awaited<ReturnType<typeof readProviderAccountUsageQuotaV4>>['current']>>();
+          const witnesses = new Map<string, Promise<Awaited<ReturnType<typeof readProviderAccountUsageHistoryWitnessV4>> | null>>();
+          const currents = new Map<string, Promise<Awaited<ReturnType<typeof readProviderAccountUsageQuotaV4>>['current'] | null>>();
           await run({
             read: async () => {
               signal?.throwIfAborted();
@@ -75,6 +80,7 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
             },
             readAuthority: async demand => {
               signal?.throwIfAborted();
+              if (!await readOwnSession()) return false;
               const { source } = demand.reset;
               const authorities = await readOnce(authorityBySource, deterministicStringify(source), async () => {
                 const projection = await readPendingResetStartsForSource({ token: credentials.token, source, signal });
@@ -85,9 +91,15 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
               return authorities.has(deterministicStringify([demand.localId, demand.reset]));
             },
             readWitness: ({ recordId, witness }) => readOnce(witnesses, deterministicStringify({ recordId, witness }),
-              () => readProviderAccountUsageHistoryWitnessV4({ recordId, witness }, readOptions)),
+              async () => {
+                const options = await readOwnSession();
+                return options && await readProviderAccountUsageHistoryWitnessV4({ recordId, witness }, options);
+              }),
             readCurrent: ({ source }) => readOnce(currents, deterministicStringify(source),
-              async () => (await readProviderAccountUsageQuotaV4({ source }, { ...readOptions, includePendingWork: false })).current),
+              async () => {
+                const options = await readOwnSession();
+                return options && (await readProviderAccountUsageQuotaV4({ source }, { ...options, includePendingWork: false })).current;
+              }),
             release: async demand => {
               signal?.throwIfAborted();
               // Installed Machine owner rechecks exact retained target and Pending CAS.
