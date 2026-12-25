@@ -2528,15 +2528,16 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.machineStatus).toBeUndefined();
     });
 
-    it('names a claimed scheduled Run and shows no loading map while its Machine accepts custody', async () => {
+    it('names a claimed scheduled Run, offers Stop and shows no loading map while its Machine accepts custody', async () => {
         getStorage().getState().updateArtifact(await sourceArtifact('owner'));
         const run = createWorkflowRunSummaryFixture({ state: 'claimed', workflowCustodyState: 'pending', sourceArtifactId,
+            availability: { cancel: true, pause: true },
             origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
         const screen = await renderRunScreen({
             run,
             getRunFailure: new WorkflowActionError({ message: 'Custody pending', rawCode: 'custody_pending' }),
             wrap: (element) => {
-                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, null, undefined, { canEdit: true })]);
                 return element;
             },
         });
@@ -2545,6 +2546,8 @@ describe('WorkflowRunScreen', () => {
 
         expect.soft(readContentProps()?.title).toBe('Source');
         expect.soft(readContentProps()?.errorLabel).toBeNull();
+        // Its computer may never take the start, so the person can end it from here.
+        expect.soft(screen.findByTestId('workflow-run-cancel')).not.toBeNull();
         // There is nothing to load yet: the header alone says that it starts.
         expect.soft(screen.findByTestId('workflow-run-header')).not.toBeNull();
         expect.soft(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();

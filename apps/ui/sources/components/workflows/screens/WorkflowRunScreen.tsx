@@ -1210,13 +1210,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             });
         return () => { current = false; abort.abort(); retirement.dispose(); };
     }, [accountLifetime, contentIdentity, isContentIdentityCurrent, loadAttempt, seenRunId, seenRevision, seenFailedAt, workflowRunDetailActions]);
-    // A queued Run has no admitted content to open yet (its exact read answers custody_pending), so its own
-    // lean row's access is the whole fact: the person can still Stop a Run waiting for its Machine (R12 M3).
+    // A queued Run, or a claimed one its Machine hasn't started, has no admitted content to open yet (its exact read
+    // answers custody_pending), so its own lean row's access is the whole fact: the person can still Stop it (R12 M3).
     const neverStarted = summary?.state === 'queued' && accountLifetime?.isCurrent() === true;
     const awaitingCustody = neverStarted || (summary?.state === 'claimed'
         && summary.workflowCustodyState === 'pending' && accountLifetime?.isCurrent() === true);
     const loadingRunContent = loadState === 'loading' || (awaitingCustody && loadProblem?.code === 'custody_pending');
-    const callerAccess = contentBelongsToActiveScope || neverStarted ? cachedRow?.callerAccess : undefined;
+    const callerAccess = contentBelongsToActiveScope || awaitingCustody ? cachedRow?.callerAccess : undefined;
     const canEdit = callerAccess?.canEdit === true;
     const interrupted = summary?.state === 'interrupted';
     // The person pressed Retry while the Run's computer slept: it goes on once the computer is up and can say what is left to retry.
