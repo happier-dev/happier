@@ -1734,6 +1734,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/managed/guestCliBuildTargetV1': () => import('../../machines/managed/guestCliBuildTargetV1.js'),
     '@happier-dev/protocol/machines/managed/homeComputeV1': () => import('../../machines/managed/homeComputeV1.js'),
     '@happier-dev/protocol/machines/managed/homeCreationV1': () => import('../../machines/managed/homeCreationV1.js'),
+    '@happier-dev/protocol/machines/managed/homeGuestCliV1': () => import('../../machines/managed/homeGuestCliV1.js'),
     '@happier-dev/protocol/machines/managed/installationPrompt': () => import('../../machines/managed/installationPrompt.js'),
     '@happier-dev/protocol/machines/managed/installationResponse': () => import('../../machines/managed/installationResponse.js'),
     '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1': () => import('../../machines/managed/machinePresetActionIdsV1.js'),

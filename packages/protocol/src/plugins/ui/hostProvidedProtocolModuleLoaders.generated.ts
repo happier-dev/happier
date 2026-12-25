@@ -1733,6 +1733,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/managed/guestCliBuildTargetV1': () => require('@happier-dev/protocol/machines/managed/guestCliBuildTargetV1'),
     '@happier-dev/protocol/machines/managed/homeComputeV1': () => require('@happier-dev/protocol/machines/managed/homeComputeV1'),
     '@happier-dev/protocol/machines/managed/homeCreationV1': () => require('@happier-dev/protocol/machines/managed/homeCreationV1'),
+    '@happier-dev/protocol/machines/managed/homeGuestCliV1': () => require('@happier-dev/protocol/machines/managed/homeGuestCliV1'),
     '@happier-dev/protocol/machines/managed/installationPrompt': () => require('@happier-dev/protocol/machines/managed/installationPrompt'),
     '@happier-dev/protocol/machines/managed/installationResponse': () => require('@happier-dev/protocol/machines/managed/installationResponse'),
     '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1': () => require('@happier-dev/protocol/machines/managed/machinePresetActionIdsV1'),
