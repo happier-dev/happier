@@ -23,10 +23,14 @@ it('publishes complete native delivery and zero calls for the delivered unused b
     const result = await input.invokeTool(runtime, { server: 'a', tool: 'echo', arguments: {}, approvalScope: 'once' });
     expect(result.outcome).toBe('completed');
     const usage = input.observeLaunch().runtimeEvents.filter(event => event.kind === 'mcp-tool-usage');
-    expect(usage).toMatchObject([{ coverage: 'complete', servers: [
-      { serverName: 'a', toolCallCount: 1, schemaBytes: null },
-      { serverName: 'b', toolCallCount: 0, schemaBytes: null },
-    ] }]);
+    // Servers start at the same time, so they are listed in the order in which they answered.
+    expect(usage).toMatchObject([{ coverage: 'complete', servers: expect.toSatisfy((servers: Array<{ serverName: string }>) => {
+      expect([...servers].sort((left, right) => left.serverName.localeCompare(right.serverName))).toEqual([
+        { serverName: 'a', toolCallCount: 1, schemaBytes: null },
+        { serverName: 'b', toolCallCount: 0, schemaBytes: null },
+      ]);
+      return true;
+    }) }]);
     expect(usage).toHaveLength(1);
   } finally {
     try { await runtime?.dispose(); }
