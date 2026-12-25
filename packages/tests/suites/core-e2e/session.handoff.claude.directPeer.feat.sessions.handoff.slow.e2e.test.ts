@@ -3,6 +3,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   computeWorkspaceSyncPolicyDigest,
   SessionHandoffActionResultV1Schema,
   type SessionHandoffActionResultV1,
@@ -80,6 +82,7 @@ async function listMachineIds(params: Readonly<{
   const response = await fetchJson<Array<{ id?: unknown }>>(`${params.baseUrl}/v1/machines`, {
     headers: {
       Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
     },
     timeoutMs: 5_000,
   }).catch(() => null);
@@ -132,6 +135,7 @@ async function fetchSessionSnapshot(params: Readonly<{
   const response = await fetchJson<SessionSnapshotRow>(`${params.baseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}`, {
     headers: {
       Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
     },
     timeoutMs: 5_000,
   });

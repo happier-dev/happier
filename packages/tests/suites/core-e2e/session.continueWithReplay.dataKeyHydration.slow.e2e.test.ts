@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   deriveBoxPublicKeyFromSeed,
   openEncryptedDataKeyEnvelopeV1,
   sealEncryptedDataKeyEnvelopeV1,
@@ -42,7 +44,10 @@ async function fetchSessionDataEncryptionKeyBase64(params: {
   sessionId: string;
 }): Promise<string> {
   const res = await fetchJson<SessionsV2GetResponse>(`${params.baseUrl}/v2/sessions/${params.sessionId}`, {
-    headers: { Authorization: `Bearer ${params.token}` },
+    headers: {
+      Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+    },
     timeoutMs: 20_000,
   });
   if (res.status !== 200) {
@@ -61,7 +66,10 @@ async function fetchSessionMetadataCiphertextBase64(params: {
   sessionId: string;
 }): Promise<string> {
   const res = await fetchJson<SessionsV2GetResponse>(`${params.baseUrl}/v2/sessions/${params.sessionId}`, {
-    headers: { Authorization: `Bearer ${params.token}` },
+    headers: {
+      Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+    },
     timeoutMs: 20_000,
   });
   if (res.status !== 200) {

@@ -56,6 +56,7 @@ describe('core e2e: memory hints search + window roundtrip', () => {
     daemon = await startTestDaemon({
       testDir,
       happyHomeDir: daemonHomeDir,
+      requireMachineControlReady: true,
       env: {
         ...process.env,
         CI: '1',
