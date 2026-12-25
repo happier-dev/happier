@@ -692,6 +692,30 @@ export function createCliActionExecutorHarness(
           return failure(args.signal.aborted ? 'cancelled' : 'approval_context_unavailable');
         }
       }
+      // Only an Ask whose continuation is a stored request; a live waiter settles its own.
+      const isWithdrawable = (request: DeferredApprovalRequest) => request.status === 'open'
+        && (isTargetApproval(request) ? request.approvalInputCustody !== 'live_only'
+          : request.v === 2 && request.approval?.flow === 'deferred');
+      // The transition owner/CAS preserves a decision that won withdrawal.
+      const withdraw = async (request: DeferredApprovalRequest): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }> => {
+        const updatedAtMs = Math.max(Date.now(), request.updatedAtMs);
+        if (isTargetApproval(request)) {
+          const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials,
+            serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: serverUrl,
+            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot });
+          return await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsUpdate({
+            artifactId: args.artifactId, request: { ...request, status: 'canceled', updatedAtMs },
+          }));
+        }
+        const updateApproval = authorizedStore?.approvalsUpdate ?? deps.approvalsUpdate;
+        if (request.v !== 2 || !updateApproval) {
+          return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+        }
+        return await runWithServerHttpBaseUrl(serverUrl, () => updateApproval({
+          artifactId: args.artifactId, serverId: params.serverId ?? null,
+          request: { ...settleApprovalRequestReplayInputs(request), status: 'canceled', updatedAtMs },
+        }));
+      };
       const observe = async (): Promise<ActionExecuteResult> => {
         let generation = 0;
         let wake: (() => void) | undefined;
@@ -751,13 +775,7 @@ export function createCliActionExecutorHarness(
               && request.executionOriginV1?.caller.kind === 'workflowRun' && request.executionOriginV1.caller.runId === workflow.runId
               && request.qualifiedActionId === workflow.qualifiedActionId
               && coordinator.getLiveWaiterCount(args.artifactId) === 0) {
-              const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials,
-                serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: serverUrl,
-                resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot });
-              const updated = await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsUpdate({
-                artifactId: args.artifactId,
-                request: { ...request, status: 'canceled', updatedAtMs: Math.max(Date.now(), request.updatedAtMs) },
-              }));
+              const updated = await withdraw(request);
               return updated.ok ? failure('continuation_unavailable') : updated;
             }
             // A returned approval id is the deferred flow. Its observer must not
@@ -785,17 +803,9 @@ export function createCliActionExecutorHarness(
       };
       const result = await observe();
       const request = observed.request;
-      if (args.signal.aborted && (args.shouldWithdrawOnAbort?.() ?? true)
-        && request?.v === 2 && request.status === 'open' && request.approval?.flow === 'deferred') {
-        const updateApproval = authorizedStore?.approvalsUpdate ?? deps.approvalsUpdate;
-        if (!updateApproval) return failure('approval_context_unavailable');
+      if (args.signal.aborted && (args.shouldWithdrawOnAbort?.() ?? true) && request && isWithdrawable(request)) {
         try {
-          const updated = await runWithServerHttpBaseUrl(serverUrl, () => updateApproval({
-            artifactId: args.artifactId, serverId: params.serverId ?? null,
-            request: { ...settleApprovalRequestReplayInputs(request), status: 'canceled',
-              updatedAtMs: Math.max(Date.now(), request.updatedAtMs) },
-          }));
-          // The transition owner/CAS preserves a decision that won withdrawal.
+          const updated = await withdraw(request);
           if (!updated.ok && updated.errorCode !== 'invalid_transition' && updated.errorCode !== 'subject_mismatch') return updated;
         } catch {
           return failure('approval_context_unavailable');

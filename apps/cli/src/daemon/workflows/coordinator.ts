@@ -518,6 +518,12 @@ export function classifyWorkflowAbort(signal: AbortSignal | undefined): Workflow
   return 'interrupted';
 }
 
+/** The Run ended this work, so its open questions end with it. A daemon restart only stops watching. */
+export function stopsWorkflowOwnedWork(signal: AbortSignal | undefined): boolean {
+  const abort = classifyWorkflowAbort(signal);
+  return abort === 'cancelled' || abort === 'fail_stop';
+}
+
 export function workflowInvocationKey(params: Readonly<{
   runId: string;
   blockId: string;
@@ -1841,8 +1847,7 @@ function isWorkflowCancellationBoundary(error: unknown): boolean {
 }
 
 function createCancelCleanupContext(context: ExecutionContext): ExecutionContext {
-  const abortKind = classifyWorkflowAbort(context.signal);
-  const signal = abortKind === 'cancelled' || abortKind === 'fail_stop' ? undefined : context.signal;
+  const signal = stopsWorkflowOwnedWork(context.signal) ? undefined : context.signal;
   return {
     ...context,
     signal,
@@ -3633,8 +3638,7 @@ async function executeActionBlock(
   }
   // The one-shot call may have returned exact launch ids after this claim was
   // interrupted. Preserve that correspondence before stopping observation.
-  const abort = classifyWorkflowAbort(context.signal);
-  if ((abort === 'cancelled' || abort === 'fail_stop') && row.execution?.kind === 'action') {
+  if (stopsWorkflowOwnedWork(context.signal) && row.execution?.kind === 'action') {
     if (completed?.kind === 'completed' && (getWorkflowActionOutputKindV1(actionId) !== 'command'
       || WorkflowMachineCommandOutputV1Schema.safeParse(completed.value).success)) {
       row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',

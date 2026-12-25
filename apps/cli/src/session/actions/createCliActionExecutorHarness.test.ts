@@ -6,6 +6,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from '@/daemon/workflows/coordinator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -274,6 +275,92 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
         ? { narration: { runId: 'narrator', outcome: 'completed', result: { value: 'terminal' } } } : { items: [] } });
     expect(effects).toBe(0); // Observing approval never dispatches the effect again.
   } finally { abort.abort(); await pending.catch(() => undefined); wire.sockets.length = 0; }
+});
+
+it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_restart', 'open']] as const)(
+  'leaves no question open for a Workflow that ended (%s: %s)', async (ending, expected) => {
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null };
+  const home = 'https://workflow-stop-home.example.test';
+  const machineId = 'machine';
+  const serverIdentityId = 'srv_workflow_stop_home';
+  const app = fastify();
+  const features = registerAccountHomeHttp(app, { accountId: 'account', serverId: serverIdentityId });
+  registerPlainArtifactRoutes(app, 'account');
+  const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+  const resolveServerFeaturesSnapshot = async () => ({ status: 'ready' as const, provenance: 'authenticated' as const, features });
+  const harness = createCliActionExecutorHarness({ token, credentials, mode: 'plain', ctx: null, sessionId: 'origin',
+    serverId: 'home', serverIdentityId, serverHttpBaseUrl: home, runtimeActionMachineId: machineId, resolveServerFeaturesSnapshot,
+    actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+      actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } } }), getAccountSettings: () => accountSettingsParse({}) },
+  });
+  const approvals = createCliApprovalsArtifactStore({ credentials, serverHttpBaseUrl: home, serverId: 'home', serverIdentityId,
+    resolveServerFeaturesSnapshot });
+  // A plugin Action's Ask, as the installed plugin's own step leaves it in Home.
+  const pluginOrigin = { actionId: 'action.invoke', requestId: 'stopped-run/save/0', accountId: 'account', serverIdentityId, machineId };
+  const { artifactId: pluginAsk } = await runWithServerHttpBaseUrl(home, () => approvals.targetActionApprovalsCreate({
+    request: TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
+      createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Save',
+      qualifiedActionId: 'example.channel/actions/save', input: {}, secretInputPaths: [],
+      sourceCustody: { kind: 'development', registeredRootId: 'root' }, policyFingerprint: 'a'.repeat(64),
+      subjectFingerprint: 'b'.repeat(64), executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+        serverId: 'home', caller: { kind: 'workflowRun', runId: 'stopped-run',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }, ...pluginOrigin } }),
+  }));
+  const pluginStatus = async () => (await runWithServerHttpBaseUrl(home, () => approvals.targetActionApprovalsGet({ artifactId: pluginAsk })))?.status;
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const failSibling = Promise.withResolvers<void>();
+  let builtInAsk: string | undefined;
+  let pluginOutcome: unknown;
+  const stop = new AbortController();
+  const coordinator = createTestWorkflowCoordinator({ store,
+    executeStep: async () => { await failSibling.promise; return { kind: 'failed', code: 'provider_unavailable' }; },
+    resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+    action: { executor: harness.executor,
+      buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId,
+        runtimeAccountId: 'account', defaultSessionId: 'origin', defaultSessionMachineId: machineId, approvalProfileId: null }),
+      observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
+        builtInAsk = artifactId;
+        const shouldWithdrawOnAbort = () => stopsWorkflowOwnedWork(signal);
+        const [observed, plugin] = await Promise.all([
+          harness.observeRecordedApprovalExecution({ artifactId, signal, shouldWithdrawOnAbort, expectedOrigin: {
+            actionId: actionId ?? 'machines.list', requestId: actionRequestId, accountId: 'account', serverIdentityId, machineId } }),
+          harness.observeRecordedApprovalExecution({ artifactId: pluginAsk, signal, shouldWithdrawOnAbort, expectedOrigin: pluginOrigin }),
+        ]);
+        pluginOutcome = plugin;
+        return observed;
+      }, observeRun: async () => { throw new Error('Unexpected native Run'); } },
+  });
+  const pending = runWithServerHttpBaseUrl(home, () => coordinator.run({ runId: 'stopped-run', definition: { version: 1, inputs: [],
+    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [{
+    kind: 'parallel', id: 'work', failurePolicy: 'fail_stop', branches: [
+      { id: 'save', blocks: [{ kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] },
+      { id: 'draft', blocks: [{ kind: 'step', id: 'draw', input: [], result: { kind: 'text' },
+        document: { text: 'Draw', references: [], attachments: [] } }] },
+    ] }] }, inputs: {}, executionTarget: { kind: 'detached_run' }, originSessionId: 'origin', signal: stop.signal,
+    origin: { kind: 'direct', originSessionId: 'origin', authenticatedStarterV1: {
+      requestRef: 'start-request', requester: { serverId: 'home', accountId: 'account' } } },
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }));
+  void pending.catch(() => undefined);
+  try {
+    // Both Asks are being watched before the Run ends.
+    await vi.waitFor(() => expect(wire.sockets.filter(socket => socket.connected)).toHaveLength(2));
+    if (!builtInAsk) throw new Error('Missing approval');
+    const statuses = async () => [await runWithServerHttpBaseUrl(home, async () =>
+      (await harness.deps.approvalsGet?.({ artifactId: builtInAsk!, serverId: 'home' }))?.status), await pluginStatus()];
+    expect(await statuses()).toEqual(['open', 'open']);
+    if (ending === 'sibling_failed') failSibling.resolve();
+    else stop.abort(ending === 'cancelled' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption());
+    await vi.waitFor(() => expect(pluginOutcome).toMatchObject({ ok: false, errorCode: 'cancelled' }));
+    expect(await statuses()).toEqual([expected, expected]);
+  } finally {
+    stop.abort();
+    failSibling.resolve();
+    await pending.catch(() => undefined);
+    wire.sockets.length = 0;
+    restoreHttp();
+    await app.close();
+  }
 });
 
 it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', 'retired_before_observer'] as const)(
