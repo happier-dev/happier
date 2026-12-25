@@ -1,19 +1,25 @@
-import { z } from 'zod/mini';
-import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { CrewRowV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
-import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
-import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, SessionRoleIdV1Schema, SessionCrewRowV1Schema, SessionRoleConfigurationV1Schema, writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
+import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
+import { RoleActionRefusalV1 } from './accountRoleActions.js';
+import { RoleActionInputSchemasV1 } from './roleActionsV1.js';
+import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, SessionRoleIdV1Schema, SessionCrewRowV1Schema, SessionRoleConfigurationV1Schema, writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from './sessionRolesSnapshot.js';
 
-const CrewUpdateAcknowledgementSchema = z.strictObject({
+/** The Session follows the edit, and its runner can't write the owner's record: the device that asked saves it there. */
+export const SESSION_ROLE_SAVED_BY_REQUESTER_V1 = 'session_role_saved_by_requester';
+/** Nobody who could save this Role edit takes part in it. */
+export const SESSION_ROLE_NOT_SAVED_V1 = 'session_role_not_saved';
+
+const CrewUpdateAcknowledgementSchema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionRoleIdV1Schema,
   crewId: SessionRoleIdV1Schema,
   revision: ArtifactRevisionV1Schema,
   saved: z.array(z.strictObject({ rowId: SessionRoleIdV1Schema, row: z.nullable(CrewRowV1Schema) })),
-});
+}));
 
 /** Private journal intent; the public Action schemas remain the input authority. */
-export const SessionRoleEditSchema = z.discriminatedUnion('actionId', [
+export const SessionRoleEditSchema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
   z.strictObject({ actionId: z.literal('session.role.set'), input: RoleActionInputSchemasV1['session.role.set'] }),
   z.strictObject({ actionId: z.literal('session.notes.set'), input: RoleActionInputSchemasV1['session.notes.set'] }),
   z.strictObject({ actionId: z.literal('session.roles.override.set'), input: RoleActionInputSchemasV1['session.roles.override.set'] }),
@@ -24,7 +30,7 @@ export const SessionRoleEditSchema = z.discriminatedUnion('actionId', [
   }),
   z.strictObject({ actionId: z.literal('session.roles.remove'), input: RoleActionInputSchemasV1['session.roles.remove'] }),
   z.strictObject({ actionId: z.literal('crews.update'), input: CrewUpdateAcknowledgementSchema }),
-]);
+]));
 export type SessionRoleEdit = z.infer<typeof SessionRoleEditSchema>;
 
 /** Apply only the requested edit, including after a deferred write or journal recovery. */

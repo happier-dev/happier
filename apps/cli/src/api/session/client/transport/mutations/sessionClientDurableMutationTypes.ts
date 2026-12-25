@@ -13,7 +13,7 @@ import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfac
 import type { SessionTranscriptSurfaceItemReferenceInputV1, SessionTranscriptSurfaceItemReferencesV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
-import type { SessionRoleEdit } from '@/session/roles/sessionRoleEdit';
+import type { SessionRoleEdit } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 
 export type SessionClientDurableMutationDependency = Readonly<{
     mutationId: string;

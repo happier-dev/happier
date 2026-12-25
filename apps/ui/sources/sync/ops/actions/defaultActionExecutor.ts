@@ -215,6 +215,7 @@ import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/work
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { isRoleActionIdV1, isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
@@ -284,7 +285,7 @@ import {
   isInactiveModelIntentSessionActiveError,
   runModelIntentAtAuthoritativeDisposition,
 } from '@happier-dev/agents/session/state/metadataWriters';
-import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionV2Schema, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -1696,6 +1697,14 @@ function deferActionPort<T>(create: () => T): () => T {
     const session = opened?.session;
     return session && isSessionAccessOwner(session.access, session.accessLevel) ? session : null;
   };
+  /** The Session runs where nobody can write this person's record. This device can, so it saves the model choice. */
+  const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number) => {
+    const nowMs = () => updatedAt;
+    const candidate = 'source' in ref ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, ref, updatedAt: 0 }, nowMs })
+      : createModelIntentMetadataCasCandidate({ selection: ref, nowMs });
+    await sync.patchSessionMetadataWithRetry(target.sessionId, candidate.update, { serverId: target.serverId?.trim() || null,
+      ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}) });
+  };
   const crewSessionUnavailable = { ok: false, errorCode: 'session_crew_unavailable',
     error: 'session_crew_unavailable', effectAttempted: false } as const;
 
@@ -2582,7 +2591,18 @@ function deferActionPort<T>(create: () => T): () => T {
           return await startStoppedSession(accountContext, stopped, args.context) ?? invoke();
         });
         accountContext.assertCurrent();
-        if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
+        if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+          if (!('errorCode' in result) || result.errorCode !== SESSION_ROLE_SAVED_BY_REQUESTER_V1) return result;
+          // The Session runs on somebody else's computer, which can't write this person's record. This device can.
+          if (!await readOwnedSessionForCrewEdit(accountContext, input.sessionId, args.context)) {
+            return { ok: false, errorCode: SESSION_ROLE_NOT_SAVED_V1, error: SESSION_ROLE_NOT_SAVED_V1 };
+          }
+          const edit = SessionRoleEditSchema.parse({ actionId: args.actionId, input });
+          await sync.patchSessionMetadataWithRetry(input.sessionId, metadata => applySessionRoleEditToMetadata(metadata, edit), {
+            accountLifetime: accountContext.accountLifetime, shouldContinue: () => !args.context.signal?.aborted,
+          });
+          return { updated: true };
+        }
         return RoleActionOutputSchemasV1[args.actionId].parse(result);
       }
       const result = await accountRoleAction(args);
@@ -5758,10 +5778,11 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {
       accountContext?.assertCurrent();
-      const transition = SessionModelTransitionResultV1Schema.parse(await actionSessionRpc({
+      const { unsavedIntent, ...transition } = SessionModelTransitionResultV1Schema.parse(await actionSessionRpc({
         sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
         payload: { v: 1, unarm: true }, signal: context.signal,
       }));
+      if (unsavedIntent) await saveModelIntentAsRequester({ sessionId, serverId }, unsavedIntent.ref, unsavedIntent.updatedAt);
       return transition.ok ? transition : projectSessionModelTransitionFailure(transition);
     },
     ...(accountContext ? { modelFavoriteSet: (input, context) => accountContext.mutateRawSettings(
@@ -5940,13 +5961,17 @@ function deferActionPort<T>(create: () => T): () => T {
             reason: projectPluginFailureText(error),
           });
         }
-        if (!transition.ok) {
-          return projectSessionModelTransitionFailure(transition);
+        const { unsavedIntent, ...settled } = transition;
+        if (unsavedIntent) {
+          await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId }, request.selection, unsavedIntent.updatedAt);
+        }
+        if (!settled.ok) {
+          return projectSessionModelTransitionFailure(settled);
         }
         return {
-          ...transition,
+          ...settled,
           sessionId: normalizedSessionId,
-          modelId: transition.activeSelection.modelId,
+          modelId: settled.activeSelection.modelId,
         };
       };
 

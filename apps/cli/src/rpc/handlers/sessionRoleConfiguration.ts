@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { SessionRolesConfigurationSetRpcV1Schema, readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -149,9 +150,14 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
       candidate = await readCandidate();
       if (!candidate.ok) return candidate;
     }
-    await params.stageSessionStateMutation({ v: 1, sessionId: params.sessionId, mutationId: randomUUID(),
+    try {
+      await params.stageSessionStateMutation({ v: 1, sessionId: params.sessionId, mutationId: randomUUID(),
       fieldId: 'intent.sessionRoles', deliveryClass: 'durable_required', op: { kind: 'set', value: request.configuration },
       source: authority === 'present_user' ? 'ui' : 'runtime', observedAt: Date.now() });
+    } catch (error) {
+      if (!(error instanceof RoleActionRefusalV1)) throw error;
+      return { ok: false, errorCode: error.code, error: error.message };
+    }
     return { updated: true };
   });
 }

@@ -7,7 +7,7 @@ import type { Dirent } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { configuration } from '@/configuration';
-import { SessionRoleEditSchema, type SessionRoleEdit } from '@/session/roles/sessionRoleEdit';
+import { SessionRoleEditSchema, type SessionRoleEdit } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';

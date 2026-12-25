@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '../../providers/selection/v1.js';
-import { PersonalSessionModelRefSchema, SessionModelSelectionV2Schema, readSessionModelRefProviderConnectionId, type SessionModelRef } from '../../providers/selection/v2.js';
+import { PersonalSessionModelRefSchema, SessionModelRefSchema, SessionModelSelectionV2Schema, readSessionModelRefProviderConnectionId, type SessionModelRef } from '../../providers/selection/v2.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import { SessionRuntimeFailureCauseV1Schema } from './runtimeIssueV1.js';
 
@@ -57,6 +57,12 @@ const SessionModelTransitionArmedV1Schema = lazyZodSchema(() => z.strictObject({
   requestedSelection: ProviderBoundModelRefSchema,
 }));
 
+/**
+ * The Session follows this choice, but nobody on its computer can write its owner's record.
+ * The person's own device saves the choice there, with this time, before it reports success.
+ */
+const unsavedIntent = z.optional(z.strictObject({ ref: SessionModelRefSchema, updatedAt: intentOrder }));
+
 const SESSION_MODEL_TRANSITION_KNOWN_ACTIVE_FAILURE_STATUSES = [
   'restart_required',
   'unsupported',
@@ -74,6 +80,7 @@ const SessionModelTransitionKnownActiveFailureV1Schema = lazyZodSchema(() => z.s
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+  unsavedIntent,
 }));
 
 const SessionModelTransitionReconciliationRequiredV1Schema = lazyZodSchema(() => z.strictObject({
@@ -83,6 +90,7 @@ const SessionModelTransitionReconciliationRequiredV1Schema = lazyZodSchema(() =>
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+  unsavedIntent,
 }));
 
 const SessionModelTransitionOwnerUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
@@ -92,11 +100,12 @@ const SessionModelTransitionOwnerUnavailableV1Schema = lazyZodSchema(() => z.str
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+  unsavedIntent,
 }));
 
 export const SessionModelTransitionResultV1Schema = lazyZodSchema(() => z.union([
-  SessionModelTransitionSuccessV1Schema,
-  SessionModelTransitionArmedV1Schema,
+  z.strictObject({ ...SessionModelTransitionSuccessV1Schema.shape, unsavedIntent }),
+  z.strictObject({ ...SessionModelTransitionArmedV1Schema.shape, unsavedIntent }),
   SessionModelTransitionKnownActiveFailureV1Schema,
   SessionModelTransitionReconciliationRequiredV1Schema,
   SessionModelTransitionOwnerUnavailableV1Schema,

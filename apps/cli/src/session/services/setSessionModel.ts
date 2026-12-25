@@ -6,7 +6,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -23,6 +23,7 @@ import {
 } from '@happier-dev/agents/session/state/metadataWriters';
 
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { createSessionModelIntentCandidate } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -156,6 +157,21 @@ function resolveRequestedSelection(params: Readonly<{
   };
 }
 
+/** The Session runs where nobody can write its owner's record. This process belongs to the owner, so it saves the choice. */
+async function saveModelIntentAsRequester(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionTarget: ResolvedSessionTransportContext;
+  resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
+}>, selection: SessionModelRef, notBefore: number): Promise<void> {
+  await updateSessionMetadataWithRetry({
+    token: params.credentials.token, credentials: params.credentials,
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+    sessionId: params.sessionTarget.sessionId, rawSession: params.sessionTarget.rawSession,
+    accountEncryptionCurrentness: params.sessionTarget.accountEncryptionCurrentness,
+    updater: createSessionModelIntentCandidate({ selection, notBefore }, undefined).update,
+  });
+}
+
 async function invokeActiveModelTransition(params: Readonly<{
   credentials: StoredCredentials;
   sessionTarget: ResolvedSessionTransportContext;
@@ -168,6 +184,7 @@ async function invokeActiveModelTransition(params: Readonly<{
   expected?: SessionModelMutationExpectedV1;
   callerInputConstraints?: CallerInputConstraintsV1;
   externalAction?: Parameters<typeof callSessionRpc>[0]['externalAction'];
+  resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
 }>): Promise<SetSessionModelActiveResult | SetSessionModelGrantFailure> {
   if (params.callerInputConstraints && !isModelRefGrantedV1(params.callerInputConstraints, params.selection)) {
     return { ok: false, code: 'model_not_granted', sessionId: params.sessionTarget.sessionId };
@@ -196,8 +213,10 @@ async function invokeActiveModelTransition(params: Readonly<{
       activeSelection: activeFact.data.selection };
   }
 
+  let unsavedIntent: Readonly<{ updatedAt: number }> | undefined;
+  let answered: SetSessionModelActiveResult;
   try {
-    const result = SessionModelTransitionResultV1Schema.parse(
+    const { unsavedIntent: unsaved, ...result } = SessionModelTransitionResultV1Schema.parse(
       await callSessionRpc({
         token: params.credentials.token,
         ...params.sessionTarget,
@@ -214,7 +233,8 @@ async function invokeActiveModelTransition(params: Readonly<{
     const safeResult = !result.ok && result.reason
       ? { ...result, reason: projectPluginFailureMessage(result.reason) }
       : result;
-    return { ...safeResult, sessionId: params.sessionTarget.sessionId };
+    unsavedIntent = unsaved;
+    answered = { ...safeResult, sessionId: params.sessionTarget.sessionId };
   } catch (error) {
     return {
       ok: false,
@@ -226,6 +246,8 @@ async function invokeActiveModelTransition(params: Readonly<{
       failureCause: readSessionRuntimeFailureCause(error, 'turn_start') ?? MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
     };
   }
+  if (unsavedIntent) await saveModelIntentAsRequester(params, params.selection, unsavedIntent.updatedAt);
+  return answered;
 }
 
 export async function setSessionModel(params: Readonly<{
@@ -271,12 +293,13 @@ export async function setSessionModel(params: Readonly<{
 
   if (params.unarm) {
     if (sessionTarget.rawSession.active !== true) return { ok: false, code: 'unsupported' };
-    const result = SessionModelTransitionResultV1Schema.parse(await callSessionRpc({
+    const { unsavedIntent, ...result } = SessionModelTransitionResultV1Schema.parse(await callSessionRpc({
       token: params.credentials.token, ...sessionTarget,
       method: `${sessionTarget.sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`,
       request: { v: 1, unarm: true },
       ...(params.externalAction ? { externalAction: params.externalAction } : {}),
     }));
+    if (unsavedIntent) await saveModelIntentAsRequester({ ...params, sessionTarget }, unsavedIntent.ref, unsavedIntent.updatedAt);
     return { ...result, sessionId: sessionTarget.sessionId };
   }
 
@@ -432,6 +455,7 @@ export async function setSessionModel(params: Readonly<{
         expected: params.expected,
         callerInputConstraints: params.callerInputConstraints,
         externalAction: params.externalAction,
+        resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
       }),
     updateInactiveIntent: async () => {
       if (params.connectedAccountBinding) {
@@ -541,6 +565,7 @@ export async function setSessionModel(params: Readonly<{
         expected: params.expected,
         callerInputConstraints: params.callerInputConstraints,
         externalAction: params.externalAction,
+        resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
       });
     },
   });

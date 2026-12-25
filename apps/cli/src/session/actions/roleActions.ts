@@ -10,7 +10,7 @@ import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/r
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { logger } from '@/ui/logger';
-import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@/session/roles/sessionRoleEdit';
+import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 
 type RoleArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>,
   'read' | 'list' | 'create' | 'update' | 'delete' | 'accessGrants'>;

@@ -166,6 +166,11 @@ function installSession(id: string, partialMetadata: Partial<NonNullable<ReturnT
     const patch = SessionMetadataTuplePatchV1Schema.parse(input);
     if (patch.mode === 'shared_editor') throw new Error('Owner mode change used shared-editor metadata');
     const target = patch.mode === 'owner_migration' ? patch.target : patch;
+    // The Home refuses a write from an older revision; the App then writes again from the current one.
+    if (patch.mode === 'owner' && patch.sharedMetadata.expectedVersion !== row.metadataVersion) {
+      return { status: 409, body: SessionMetadataVersionConflictV1Schema.parse({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }) };
+    }
     // Mirror the real tuple producer: owner-only metadata changes do not bump
     // AgentState when its stored ciphertext is unchanged (sessionWriteService).
     const agentStateChanged = patch.mode === 'owner_migration' || row.agentState !== target.agentState.ciphertext;
@@ -4094,6 +4099,41 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(roles()?.crew?.rows).toEqual([]);
     expect(read().active).toBe(active);
     expect(outgoing).toEqual([]);
+  });
+
+  it.each([['session.role.set', { roleId: 'builder' }, { roleId: 'builder' }], ['session.notes.set', { notes: 'Read first' }, { notes: 'Read first' }]] as const)(
+    'saves %s itself when the Session runs on a computer that cannot write its person\'s record', async (actionId, edit, saved) => {
+    const sessionId = 'role-worker';
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a' };
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata,
+      metadataVersion: 8, agentStateVersion: 3 }), keys);
+    const read = installSession(sessionId, metadata, serverId, 1, row);
+    daemonAnswer = () => ({ ok: false, errorCode: 'session_role_saved_by_requester', error: 'session_role_saved_by_requester' });
+    const answered = await createDefaultActionExecutor().execute(actionId, { sessionId, ...edit }, context());
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { updated: true } });
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: read().ownerMetadata, material: { type: 'dataKey', machineKey: keys.secretKey } });
+    if (!opened.ok) throw new Error('Committed owner metadata unavailable');
+    expect(opened.ownerMetadata.work).toMatchObject({ sessionRolesV1: saved });
+  });
+
+  it('saves the model itself when the Session runs on a computer that cannot write its person\'s record', async () => {
+    const sessionId = 'model-worker';
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a' };
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(43));
+    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata,
+      metadataVersion: 8, agentStateVersion: 3 }), keys);
+    const read = installSession(sessionId, metadata, serverId, 1, row);
+    daemonAnswer = ({ params }) => {
+      const { selection } = params as { selection: { agentTargetKey: string } };
+      return { ok: true, status: 'applied', activeSelection: selection, unsavedIntent: { ref: selection, updatedAt: 7 } };
+    };
+    const answered = await createDefaultActionExecutor().execute('session.model.set', { sessionId, modelId: 'claude-sonnet-4-5' }, context());
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'applied', modelId: 'claude-sonnet-4-5' } });
+    expect(answered).not.toHaveProperty('result.unsavedIntent');
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: read().ownerMetadata, material: { type: 'dataKey', machineKey: keys.secretKey } });
+    if (!opened.ok) throw new Error('Committed owner metadata unavailable');
+    expect(JSON.stringify(opened.ownerMetadata)).toContain('claude-sonnet-4-5');
   });
 
   it('refuses a shared admin before writing the Session Crew', async () => {

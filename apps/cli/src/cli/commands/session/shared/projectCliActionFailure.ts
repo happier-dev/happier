@@ -85,6 +85,7 @@ export function resolveActionFailureMessage(
   if (unregisteredComputer) return unregisteredComputer;
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
+  if (errorCode === 'session_role_not_saved') return 'Could not save the Role of this Session. Only its owner can, from the app or their own terminal.';
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {
     return 'The selected Role is no longer available. Choose another Role before starting.';
   }

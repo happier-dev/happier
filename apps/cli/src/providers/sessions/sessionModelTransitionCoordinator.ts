@@ -155,6 +155,8 @@ type Proposal = {
   expected?: SessionModelMutationExpectedV1;
   capturedBefore?: ProviderBoundModelRef;
   committedIntentUpdatedAt?: number;
+  /** Nobody on this computer could save the committed intent; the caller's device does. */
+  intentUnsaved?: true;
   selection: ProviderBoundModelRef;
   source: 'command' | 'metadata' | 'prompt';
   reuseInitialAdmission?: boolean;
@@ -393,7 +395,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     selection: SessionModelRef,
     expected?: Readonly<{ selection: ProviderBoundModelRef; updatedAt: number }>,
     requiredBefore?: ProviderBoundModelRef,
-  ) => Promise<Readonly<{ accepted: boolean; updatedAt: number }>>;
+  ) => Promise<Readonly<{ accepted: boolean; updatedAt: number; unsaved?: true }>>;
   applyRuntime: (
     target: AuthorizedSessionModelTransitionTarget,
   ) => Promise<SessionModelTransitionApplyResult>;
@@ -1460,6 +1462,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           return;
         }
         proposal.committedIntentUpdatedAt = publication.updatedAt;
+        if (publication.unsaved) proposal.intentUnsaved = true;
       } catch (error) {
         if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
         await settleBeforeRuntimeEffect(proposal, failure(
@@ -2485,7 +2488,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ...(context.source === 'prompt' && context.restartRuntime ? { restartRuntime: context.restartRuntime } : {}),
       effectStarted: false,
       superseded: false,
-      resolve: (result) => {
+      resolve: (settled) => {
+        // A refused choice is put back; the one that runs, or waits for a restart, is still to be saved.
+        const result = proposal.source === 'command' && proposal.intentUnsaved && proposal.committedIntentUpdatedAt !== undefined
+          && (settled.ok || settled.status === 'restart_required')
+          ? { ...settled, unsavedIntent: { ref: proposal.modelRef, updatedAt: proposal.committedIntentUpdatedAt } } : settled;
         if (result.ok && result.status !== 'armed' && proposal.captureBefore && proposal.capturedBefore
           && proposal.committedIntentUpdatedAt !== undefined && params.ownerScope) {
           resolve({ ...result, reversal: { owner: 'active', scope: params.ownerScope, runId: params.runId,

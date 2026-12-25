@@ -10,7 +10,8 @@ import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-de
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { configuration } from '@/configuration';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -56,6 +57,13 @@ export function createCliRolesActionDeps(
   }>,
   readEffectiveDeps: () => ActionExecutorDeps,
 ): Pick<ActionExecutorDeps, 'getCurrentWorkspaceWrites' | 'roleActionExecute'> {
+  // The Session runs where nobody can write its owner's record. This process belongs to the owner, so it saves the Role.
+  const saveRoleAsRequester = async (sessionId: string, context: ActionExecutorContext,
+    update: Parameters<typeof updateSessionCrewMetadata>[2]) => {
+    await updateSessionCrewMetadata(sessionId, context, update).catch(error => {
+      throw error instanceof RoleActionRefusalV1 ? new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1) : error;
+    });
+  };
   return {
     getCurrentWorkspaceWrites: params.getCurrentWorkspaceWrites ?? (params.getCurrentSessionMetadata ? () => {
       const read = readAccountRoleOverrides();
@@ -198,7 +206,12 @@ export function createCliRolesActionDeps(
         const transport = await resolveTransportForSession(request.sessionId, context.signal);
         if ('ok' in transport && transport.ok === false) throw Object.assign(new Error(transport.code), { code: transport.code });
         const response = await callSessionActionRpc(transport, actionId, input, context);
-        if (response && typeof response === 'object' && 'ok' in response && response.ok === false) return response;
+        if (response && typeof response === 'object' && 'ok' in response && response.ok === false) {
+          if (!('errorCode' in response) || response.errorCode !== SESSION_ROLE_SAVED_BY_REQUESTER_V1) return response;
+          const edit = SessionRoleEditSchema.parse({ actionId, input: request });
+          await saveRoleAsRequester(request.sessionId, context, metadata => applySessionRoleEditToMetadata(metadata, edit));
+          return { updated: true };
+        }
         const parsed = RoleActionOutputSchemasV1[actionId].safeParse(response);
         if (parsed.success) return parsed.data;
         throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
@@ -251,6 +264,11 @@ export function createCliRolesActionDeps(
             if (!result || typeof result !== 'object' || !('updated' in result) || result.updated !== true) {
               const code = result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string'
                 ? result.errorCode : 'session_target_unavailable';
+              if (code === SESSION_ROLE_SAVED_BY_REQUESTER_V1) {
+                await saveRoleAsRequester(sessionId, context, metadata => writeSessionRoleConfigurationV1ToMetadata(metadata, configuration));
+                outcome = 'ok';
+                return;
+              }
               throw Object.assign(new Error(code), { code });
             }
             outcome = 'ok';

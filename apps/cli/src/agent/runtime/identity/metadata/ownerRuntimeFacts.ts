@@ -38,6 +38,8 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionStateUsageLimitRecoveryValueSchema,
   readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SessionRoleConfigurationV1Schema, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -134,6 +136,11 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     permissionMode: z.enum(PERMISSION_INTENTS),
     updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
   })),
+  /** A changed Role of the Session: one edit, or the configuration a lead copied to it. */
+  sessionRoles: z.optional(z.union([
+    z.strictObject({ edit: asHostProtocolZod(SessionRoleEditSchema) }),
+    z.strictObject({ configuration: asHostProtocolZod(SessionRoleConfigurationV1Schema) }),
+  ])),
   /** A model-intent write's input; its compare-and-set runs where the owner metadata is read. */
   modelIntent: z.optional(z.strictObject({
     selection: asHostProtocolZod(SessionModelRefSchema),
@@ -267,6 +274,12 @@ export function readRuntimeCapabilitiesFact(
   return facts.success ? facts.data : undefined;
 }
 
+/** One Role change, applied by the runner to what it follows and by the writer to the owner's record. */
+export function applySessionRoleChange(metadata: Metadata, change: NonNullable<SessionOwnerRuntimeFacts['sessionRoles']>): Metadata {
+  return 'edit' in change ? applySessionRoleEditToMetadata(metadata, change.edit)
+    : writeSessionRoleConfigurationV1ToMetadata(metadata, change.configuration);
+}
+
 export function applySessionOwnerRuntimeFacts(
   current: Metadata,
   facts: SessionOwnerRuntimeFacts,
@@ -277,6 +290,7 @@ export function applySessionOwnerRuntimeFacts(
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
   if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
   if (facts.permissionModeIntent) metadata = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...facts.permissionModeIntent });
+  if (facts.sessionRoles) metadata = applySessionRoleChange(metadata, facts.sessionRoles);
   const { agentRuntimeCapabilitiesV1, agentRuntimeFacetsV1, ...retained } = metadata;
   const capabilities = facts.agentRuntimeCapabilitiesV1 === undefined
     ? agentRuntimeCapabilitiesV1 : facts.agentRuntimeCapabilitiesV1;

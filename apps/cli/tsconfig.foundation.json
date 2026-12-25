@@ -664,7 +664,6 @@
     "src/session/metadata/failureDiagnostic.ts",
     "src/session/presentation/currentSessionInteractionOwner.ts",
     "src/session/replay/types.ts",
-    "src/session/roles/sessionRoleEdit.ts",
     "src/session/services/admitSessionStructuredInputV1.ts",
     "src/session/services/executionRunFeatureBlockerDetails.ts",
     "src/session/services/executionRunStartDefaults.ts",

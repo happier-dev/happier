@@ -9,7 +9,10 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, onHostedSessionHandover, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import type { PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionRoleChange, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
+import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
@@ -4589,7 +4592,7 @@ export class ApiSessionClient extends EventEmitter {
         snapshot: SessionMetadataEnvelopeTupleSnapshot,
     ): boolean {
         if (!this.isMetadataSnapshotCurrent(snapshot.metadataLayoutVersion, snapshot.metadataVersion)) return false;
-        const metadata = this.isSessionKeyRuntime() ? keepSessionStartLimits(this.metadata, snapshot.value.metadata) : snapshot.value.metadata;
+        const metadata = this.isSessionKeyRuntime() || !snapshot.value.ownerMetadata ? keepSessionStartLimits(this.metadata, snapshot.value.metadata) : snapshot.value.metadata;
         // Only a changed input wakes the runner.
         const changed = this.metadataLayoutVersion !== snapshot.metadataLayoutVersion
             || this.metadataVersion !== snapshot.metadataVersion
@@ -5470,11 +5473,40 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     enqueueRegisteredSessionStateFieldMutation(mutation: RegisteredSessionStateFieldMutationV1): Promise<void> {
+        const roleChange = this.canWriteOwnerMetadata() || mutation.op.kind !== 'set' ? null
+            : mutation.sessionRoleEdit ? { edit: mutation.sessionRoleEdit }
+            : mutation.fieldId === 'intent.role' ? { edit: SessionRoleEditSchema.parse({ actionId: 'session.role.set',
+                input: { sessionId: this.sessionId, roleId: mutation.op.value } }) }
+            : mutation.fieldId === 'intent.sessionRoles' ? { configuration: SessionRoleConfigurationV1Schema.parse(mutation.op.value) } : null;
+        if (roleChange) return this.changeRoleWithoutOwnerKey(roleChange, mutation.source);
         const update = mutation.fieldId === 'runtime.activity'
             ? this.enqueueRuntimeActivityAndWaitForPublisherAuthority(mutation)
             : this.durableMutationOutbox.enqueueRegisteredSessionStateFieldMutation(mutation);
         this.trackPendingUpdate(this.pendingRegisteredSessionStateFieldUpdates, update);
         return update;
+    }
+
+    /**
+     * The Role is part of the owner's record, which this runner can't write. Its daemon saves it with the owner's key.
+     * Where nobody on this computer has that key, the person's own device saves it: the refusal tells it so.
+     */
+    private async changeRoleWithoutOwnerKey(
+        change: NonNullable<SessionOwnerRuntimeFacts['sessionRoles']>,
+        source: RegisteredSessionStateFieldMutationV1['source'],
+    ): Promise<void> {
+        const savedHere = this.hasOwnerMetadataAuthority();
+        if (savedHere) {
+            if (!this.ownerRuntimeFactsPublisher) throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
+            await this.ownerRuntimeFactsPublisher({ sessionRoles: change });
+        } else if (source !== 'ui') {
+            // Only a person's call comes from a device that can save it.
+            throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
+        }
+        await this.metadataLock.inLock(async () => {
+            if (this.metadata) this.metadata = applySessionRoleChange(this.metadata, change);
+        });
+        this.emit('metadata-updated');
+        if (!savedHere) throw new RoleActionRefusalV1(SESSION_ROLE_SAVED_BY_REQUESTER_V1);
     }
 
     private async enqueueRuntimeActivityAndWaitForPublisherAuthority(

@@ -3933,6 +3933,8 @@ async function runHostedSessionRuntime(
     snapshot?.currentModelEvidence === 'request_ack'
       ? null
       : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
+  // Where nobody on this computer can write the owner's record, this process keeps the Session's model choice.
+  let heldModelIntent: Metadata | null = null;
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,
     agentTargetKey: modelTargetKey,
@@ -3940,7 +3942,7 @@ async function runHostedSessionRuntime(
     initialActiveTarget,
     initialActiveTargetConfirmed: false,
     readModelSelectionIntent: () => {
-      const metadata = currentLifecycleSession.getMetadataSnapshot();
+      const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);
       if (typedIntent) return typedIntent;
       if (metadata?.modelSelectionIntentV2 !== undefined) return null;
@@ -3958,7 +3960,7 @@ async function runHostedSessionRuntime(
       const modelIntent = { selection, ...(expected ? { expected } : {}), ...(requiredBefore ? { requiredBefore } : {}),
         notBefore: lastAcceptedModelIntentUpdatedAt + 1 };
       let state: Readonly<{ accepted: boolean; updatedAt: number | null }> = { accepted: false, updatedAt: null };
-      await writeSessionOwnerRuntimeFacts({
+      const written = await writeSessionOwnerRuntimeFacts({
         session: modelTransitionMetadataSession,
         facts: { modelIntent },
         writeLocally: async () => {
@@ -3971,6 +3973,12 @@ async function runHostedSessionRuntime(
           if (receipt?.modelIntent) state = receipt.modelIntent;
         }),
       });
+      if (written === 'not_kept') {
+        if (requiredBefore) throw new Error('exact_model_mutation_requires_owner_record');
+        const candidate = createSessionModelIntentCandidate(modelIntent, modelMutationScope);
+        heldModelIntent = candidate.update(heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot() ?? {} as Metadata);
+        state = candidate.readState();
+      }
       if (state.accepted && state.updatedAt !== null) {
         lastAcceptedModelIntentUpdatedAt = Math.max(
           lastAcceptedModelIntentUpdatedAt,
@@ -3980,6 +3988,7 @@ async function runHostedSessionRuntime(
       return {
         accepted: state.accepted,
         updatedAt: state.updatedAt ?? lastAcceptedModelIntentUpdatedAt,
+        ...(written === 'not_kept' ? { unsaved: true as const } : {}),
       };
     },
     applyRuntime: async (target) => {
@@ -3996,7 +4005,7 @@ async function runHostedSessionRuntime(
         modelId: target.selection.modelId,
         modelSelectionSource: resolveModelSelectionSource({
           selection: target.selection,
-          metadata: session.getMetadataSnapshot(),
+          metadata: heldModelIntent ?? session.getMetadataSnapshot(),
           launchSelection: startupSeed.modelSelection,
         }),
         ...(target.providerBinding
@@ -4037,7 +4046,7 @@ async function runHostedSessionRuntime(
       }
       latestExactActiveSelectionFact = activeSelectionV1;
       if (evidence !== 'runtime_readback' && evidence !== 'retained') {
-        const retainedTypedIntent = readSessionModelSelectionV2FromMetadata(modelTransitionMetadataSession.getMetadataSnapshot());
+        const retainedTypedIntent = readSessionModelSelectionV2FromMetadata(heldModelIntent ?? modelTransitionMetadataSession.getMetadataSnapshot());
         const ref = retainedTypedIntent?.ref;
         const matchesAppliedSource = ref?.source === 'connected_account' || target.connectedAccountSelection
           ? areConnectedAccountSessionModelRefsEqual(

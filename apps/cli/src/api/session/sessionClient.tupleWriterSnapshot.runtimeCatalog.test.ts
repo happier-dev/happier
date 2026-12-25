@@ -740,6 +740,24 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(readSharedLayer()).not.toHaveProperty('sessionWorkStateV1');
   });
 
+  it('saves a protected Session\'s Role through its daemon before it says so, and follows it', async () => {
+    const { client, readSharedLayer } = await createProtectedHostClient('protected-role', {});
+    const change = { v: 1, sessionId: 'protected-role', mutationId: 'role', fieldId: 'intent.role', deliveryClass: 'durable_required',
+      op: { kind: 'set', value: 'builder' }, source: 'ui', observedAt: 1 } as const;
+    // The runner→daemon process boundary; a daemon that can't save refuses here.
+    client.bindOwnerRuntimeFactsPublisher(async () => { throw Object.assign(new Error('refused'), { code: 'requester_session_not_current' }); });
+    await expect(client.enqueueRegisteredSessionStateFieldMutation(change)).rejects.toMatchObject({ code: 'requester_session_not_current' });
+    expect(client.getMetadataSnapshot()?.work?.sessionRolesV1).toBeUndefined();
+
+    const sentToDaemon: SessionOwnerRuntimeFacts[] = [];
+    client.bindOwnerRuntimeFactsPublisher(async (facts) => { sentToDaemon.push(SessionOwnerRuntimeFactsSchema.parse(facts)); });
+    await client.enqueueRegisteredSessionStateFieldMutation(change);
+    expect(applySessionOwnerRuntimeFacts({} as Metadata, sentToDaemon[0]!).work?.sessionRolesV1?.roleId).toBe('builder');
+    await client.updateAgentState(state => ({ ...state, thinking: true } as never));
+    expect(client.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
+    expect(readSharedLayer()).not.toHaveProperty('work');
+  });
+
   it('sends a protected Session\'s task checklist to the daemon publisher that arrives after the checklist binds', async () => {
     const { client, readSharedLayer } = await createProtectedHostClient('protected-task-checklist', {});
     // runHostSessionRuntime binds the checklist before the runtime hands over its daemon publisher.

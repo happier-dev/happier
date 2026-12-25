@@ -1031,6 +1031,17 @@ them with the admitted Account material, through the same model-facts owner an
 ordinary runner uses. The model transition waits for that publication and keeps
 its typed reconciliation outcome if it fails.
 
+A changed Role or Session note takes the same channel. When nobody on that Machine
+can open the owner's record, as for an encrypted person's Session on somebody
+else's Machine, the runner follows the Role and answers
+`session_role_saved_by_requester`. The person's own App or CLI then saves the edit
+in the owner's record and only then reports success. A caller that can't save it
+gets `session_role_not_saved`.
+
+The model works the same way there: the runner applies the choice, holds it for
+its own process and returns it as `unsavedIntent` in the transition result. The
+person's App or CLI saves it with that time and removes the field from its answer.
+
 In 0.3 development, an Agent can declare `sessions.forkWorkspace: 'source'`
 when its native fork retains the source workspace. Auto selects Replay for
 that Agent when a managed child needs its own workspace. Native-only requests

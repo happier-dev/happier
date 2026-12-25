@@ -18,7 +18,7 @@ import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRe
 import { deterministicStringify } from '@/utils/deterministicJson';
 import type { RegisteredSessionStateFieldMutationV1 } from './sessionClientDurableMutationTypes';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
-import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@/session/roles/sessionRoleEdit';
+import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 
 export function resolveRegisteredSessionStateFieldMutationSettlement(
     metadata: Metadata,

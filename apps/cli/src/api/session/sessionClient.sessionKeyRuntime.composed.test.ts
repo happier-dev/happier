@@ -248,6 +248,25 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(client.getMetadataSnapshot()).toMatchObject(limits);
     });
 
+    // The owner's record holds the Role, and nobody on this computer has the key to it.
+    const role = (source: 'ui' | 'runtime') => ({ v: 1, sessionId: SESSION_ID, mutationId: `role-${source}`, fieldId: 'intent.role',
+        deliveryClass: 'durable_required', op: { kind: 'set', value: 'builder' }, source, observedAt: 1 }) as const;
+    it.each(cases)('follows the Role its person chooses and leaves saving it to their device, for $name', async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 3 } }]);
+        await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+        expect(tuplePatches()).toEqual([]);
+        await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        expect(client.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
+    });
+
+    it('changes nothing for a program, which could not save the Role', async () => {
+        const { client } = createGuestClient(cases[0]!, []);
+        await expect(client.enqueueRegisteredSessionStateFieldMutation(role('runtime'))).rejects.toMatchObject({ code: 'session_role_not_saved' });
+        expect(client.getMetadataSnapshot()?.work?.sessionRolesV1).toBeUndefined();
+    });
+
     it('refuses a write to facts only the Account key opens', async () => {
         const guest = cases[0]!;
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
