@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type ActionExecuteResult } from '@happier-dev/protocol';
+import {
+  ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+  EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+  ExternalActionResponseEnvelopeV1Schema,
+  type ActionExecuteResult,
+} from '@happier-dev/protocol';
 import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -16,6 +21,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { connectClaudeQuotaAccounts, QUOTA_METER_ID, startClaudeQuotaVendor } from '../../src/testkit/liveQa/usageLiveQuotaVendor.mjs';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'usage-quota-callers' });
 
@@ -24,7 +30,7 @@ function resultOf(action: string, result: ActionExecuteResult) {
   return result.result;
 }
 
-it('reads the same observed limit, history, pace and targets in a Workflow, external MCP and the SDK', async () => {
+it('shares observed quota across callers and keeps one personal pace target after two CLI writes', async () => {
   const testDir = run.testDir('quota');
   const features = {
     HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
@@ -103,14 +109,24 @@ it('reads the same observed limit, history, pace and targets in a Workflow, exte
     expect(parse(completed?.progress.result)).toEqual(expected);
 
     const launch = await resolveCliTestLaunchSpec({ testDir, env: process.env }, { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+    onTestFinished(() => launch.cleanup?.());
+    const invokeCli = async (label: string, actionId: string, actionInput: unknown) => {
+      const cli = await runCliJson({
+        testDir, cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: home.origin,
+        env: { ...process.env, ...daemonEnv }, cliLaunchSpec: launch, label,
+        args: ['actions', 'invoke', actionId, '--server-id', machine.cliServerId,
+          '--machine-id', machineId, '--input-json', JSON.stringify(actionInput), '--yes', '--json'],
+      });
+      expect(cli).toMatchObject({ ok: true, kind: 'actions_invoke' });
+      return cli.data;
+    };
+    expect(parse(await invokeCli('quota-read', 'connectedServices.quota.get', input))).toEqual(expected);
+    const { client } = await connectStdioMcp({ command: launch.command, args: [...launch.args, 'mcp', 'serve'],
+      cwd: launch.cwd, env: { ...process.env, ...launch.env, CI: '1', HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture.actionServerApiUrl } });
     try {
-      const { client } = await connectStdioMcp({ command: launch.command, args: [...launch.args, 'mcp', 'serve'],
-        cwd: launch.cwd, env: { ...process.env, ...launch.env, CI: '1', HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture.actionServerApiUrl } });
-      try {
-        const read = await client.callTool({ name: 'action_execute', arguments: { actionId: 'connectedServices.quota.get', input } });
-        expect(parse(resultOf('external MCP quota read', parseMcpActionExecuteResult(read)))).toEqual(expected);
-      } finally { await client.close(); }
-    } finally { await launch.cleanup?.(); }
+      const read = await client.callTool({ name: 'action_execute', arguments: { actionId: 'connectedServices.quota.get', input } });
+      expect(parse(resultOf('external MCP quota read', parseMcpActionExecuteResult(read)))).toEqual(expected);
+    } finally { await client.close(); }
 
     const ownerId = readAccountIdFromToken(account.auth.token);
     if (!ownerId) throw new Error('Expected the test Account ID');
@@ -127,9 +143,35 @@ it('reads the same observed limit, history, pace and targets in a Workflow, exte
     });
     expect(issued.status).toBe(200);
     const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.data);
+    const readHttp = async (actionId: string, actionInput: unknown) => {
+      const requestId = randomUUID();
+      const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${encodeURIComponent(actionId)}`;
+      const response = await fetchJson<unknown>(new URL(path, home).href, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ v: 1, requestId, target, input: actionInput }),
+      });
+      expect(response.status).toBe(200);
+      const envelope = ExternalActionResponseEnvelopeV1Schema.parse(response.data);
+      expect(envelope).toMatchObject({ actionId, requestId });
+      return resultOf(`signed HTTP ${actionId}`, envelope.execution);
+    };
     const sdk = connect({ endpoint: home.origin, token });
     try {
       expect(parse(await sdk.actions.connectedServices.quota.get(input, { target }))).toEqual(expected);
     } finally { await sdk.close(); }
+    expect(parse(await readHttp('connectedServices.quota.get', input))).toEqual(expected);
+
+    const anchor = 'session.providerLimits.personalPaceTarget';
+    expect(await readHttp('settings.get', { anchor })).toMatchObject({ value: null });
+    const preference = { anchor, value: 0.6 };
+    const personalTarget = { id: 'personal', scope: { kind: 'personal' }, utilizationFraction: preference.value };
+    for (const press of [1, 2]) {
+      await invokeCli(`personal-pace-target-${press}`, 'settings.set', preference);
+      expect(await readHttp('settings.get', { anchor }), `read preference after press ${press}`)
+        .toMatchObject({ value: preference.value });
+      const quota = parse(await readHttp('connectedServices.quota.get', input));
+      expect(quota.targets, `quota targets after press ${press}`).toHaveLength(expected.targets.length + 1);
+      expect(quota.targets).toEqual(expect.arrayContaining([...expected.targets, personalTarget]));
+    }
   });
 });
