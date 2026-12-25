@@ -3174,7 +3174,7 @@ describe('target action invocation registry', () => {
         const controller = new AbortController();
         const bill = { ok: false, status: 'cancelled', code: 'database_cancelled',
             cost: { billingPending: { id: 'bigquery:accepted-job', observedAt: 1, cursor: 'receipt' } } };
-        const handler = vi.fn((_input, context) => new Promise(resolve => {
+        const handler = vi.fn((_input, context) => new Promise<JsonValue>(resolve => {
             context.signal.addEventListener('abort', () => resolve(bill), { once: true });
         }));
         const registry = createRegistry({ actions: [{ ...action(), pluginId, localId, definition, handler }] });
@@ -3227,12 +3227,16 @@ describe('target action invocation registry', () => {
             readCurrentPluginOccurrenceId: id => id === caller.pluginId ? caller.occurrenceId : '7' });
         const resource = createDynamicResourceActionBinding({
             binding: { pluginId: caller.pluginId, resourceId: ANALYTICS_VIEW_DOCUMENT_ID, occurrenceId: caller.occurrenceId,
-                context: { kind: 'surface', mountInstanceKey: 'board-capture' }, isOccurrenceCurrent: () => true,
+                context: { kind: 'surface', mountInstanceKey: 'board-capture', launchInput: null }, isOccurrenceCurrent: () => true,
                 signal: controller.signal, approvalContext: { surface: 'cli', authority: 'account_automation',
                     runtimeAccountId: 'requester', retainBoardDigestSourceUsage,
                     actionCaller: immediateCaller!, workflowAutomationCause: cause } },
             readCaller: () => caller,
-            invoke: ({ action: target, ...request }) => registry.invoke({ ...target, ...request }),
+            invoke: async ({ action: target, ...request }) => {
+                const result = await registry.invoke({ ...target, ...request });
+                if (result.status === 'deferred') throw new Error('Unexpected question');
+                return result;
+            },
         });
         try {
             await expect(resource.readAction({ pluginId, localId }, firstStatement)).resolves.toMatchObject({ ok: true });

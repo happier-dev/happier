@@ -161,8 +161,8 @@ else process.exit(9);
         if (path.endsWith('/submit')) row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist' });
         if (path.endsWith('/report')) {
             const report = ManagedControllerReportV1Schema.parse(body);
-            if (report.result.kind === 'bound') row = ManagedMachineV1Schema.parse({ ...row, allocation: 'bound', resource: report.result.resource });
-            if (report.result.kind === 'pending') row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist', nativeOperationRef: report.result.nativeOperationRef });
+            if (report.result.kind === 'bound' && 'resource' in report.result) row = ManagedMachineV1Schema.parse({ ...row, allocation: 'bound', resource: report.result.resource });
+            if (report.result.kind === 'pending' && 'nativeOperationRef' in report.result) row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist', nativeOperationRef: report.result.nativeOperationRef });
         }
         if (path.endsWith('/get')) return { status: 200, data: row };
         return { status: 200, data: { machine: row, ...(path.endsWith('/admit') ? { replayed: false } : {}),

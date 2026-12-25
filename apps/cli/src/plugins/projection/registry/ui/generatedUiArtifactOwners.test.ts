@@ -78,7 +78,7 @@ describe('findGeneratedReactNativeArtifactEntry', () => {
           defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [{
             id: 'token', title: 'Token', secret: true, schema: { type: 'string' },
           }] }] } },
-        runtime: { ...portableAuthentication, async refresh() { return { status: 'connected' }; },
+        runtime: { authentication: portableAuthentication.authentication, async refresh() { return { status: 'connected' }; },
           async status() { return { status: 'connected' }; }, async revoke() { return { status: 'remoteUnsupported' }; },
           async materialize() { return { kind: 'httpHeaders', headers: {} }; } },
       } } });

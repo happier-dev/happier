@@ -5,6 +5,7 @@ import { createTargetActionHostBindingResolver } from '../hostAccess/resolve';
 import { createTargetActionInvocationRegistry } from './targetActionRegistry';
 import { createProductionPluginInvocationServiceOwners } from './services/production';
 import type { PluginInvocationLogRecord } from './services/logger';
+import { createPluginRuntimeOccurrenceId } from '../runtimeSlots';
 
 it('redacts a started mutation failure and plugin log after cancellation and retirement until completion', async () => {
     const secret = 'synthetic-cancelled-release-operand';
@@ -12,6 +13,7 @@ it('redacts a started mutation failure and plugin log after cancellation and ret
     const owners = createProductionPluginInvocationServiceOwners({
         loggerSink: { write: record => records.push(record) },
     });
+    const occurrenceId = createPluginRuntimeOccurrenceId('acme.alpha');
     const caller = new AbortController();
     let releaseHandler!: () => void;
     const held = new Promise<void>(resolve => { releaseHandler = resolve; });
@@ -30,9 +32,9 @@ it('redacts a started mutation failure and plugin log after cancellation and ret
             },
             resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
         }),
-        readCurrentPluginOccurrenceId: () => '7',
+        readCurrentPluginOccurrenceId: () => occurrenceId,
         actions: [{
-            pluginId: 'acme.alpha', pluginVersion: '1.2.3', occurrenceId: '7', localId: 'run',
+            pluginId: 'acme.alpha', pluginVersion: '1.2.3', occurrenceId, localId: 'run',
             sourceCustody: createManagedPluginSourceCustody('acme-alpha-generation-1'),
             definition: {
                 id: 'run', dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'],
@@ -61,7 +63,7 @@ it('redacts a started mutation failure and plugin log after cancellation and ret
         caller.abort(new Error('caller stopped'));
         if (!scope) throw new Error('Missing invocation diagnostic scope');
         expect.soft(owners.redactDiagnosticText(scope, secret)).toBe('[REDACTED]');
-        await owners.retireGeneration('7', 'acme.alpha');
+        await owners.retireGeneration(occurrenceId, 'acme.alpha');
         expect.soft(owners.redactDiagnosticText(scope, secret)).toBe('[REDACTED]');
         releaseHandler();
         const result = await invocation;

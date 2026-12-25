@@ -8,7 +8,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
 import type { DaemonPluginMountedInvocationV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -134,7 +134,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             });
             const targetActionInvocations = createTargetActionInvocationRegistry({
                 actions: [{ pluginId, pluginVersion: selection.version, localId, occurrenceId, sourceCustody, definition,
-                    async handler(input, context) {
+                    async handler(input, context): Promise<JsonValue> {
                         if (typeof input !== 'number') throw new Error('Expected the confirmed slot');
                         const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
                             automationId, triggerId, expectedRevision: revision, patch: { trigger: {
@@ -157,7 +157,8 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             });
             const handlers = new Map<string, RpcHandler>();
             registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
-                resolveRuntimeRegistry: async () => ({ ...fixture.registry, targetActionInvocations }),
+                resolveRuntimeRegistry: async () => ({ ...fixture.registry,
+                    targetActionInvocations: { ...fixture.registry.targetActionInvocations, ...targetActionInvocations } }),
                 resolveInstalledPackages: async () => [],
                 resolveAccountPluginExecutionSelection: async () => ({ kind: 'available', sourceCustody,
                     manifest: selection, custodyId: 'schedule-release', release: null }),
@@ -166,7 +167,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
             if (!execute) throw new Error('Expected mounted Action RPC');
             const invoke = (callerAuthority: 'present_user' | 'account_automation', confirmed: boolean,
-                { targetOccurrence = occurrenceId, mountedContribution = 'queue' } = {}) => execute({
+                { targetOccurrence = occurrenceId, mountedContribution = 'queue' }: { targetOccurrence?: string; mountedContribution?: string } = {}) => execute({
                 machineId, qualifiedActionId: `${pluginId}/${localId}`, expectedContributorOccurrenceId: targetOccurrence,
                 executionSurface: 'ui', input: proposedSlot, ...(confirmed ? { presentUserIntent: 'confirmed' } : {}),
                 invocation: { kind: 'mountedPluginSurface', mountedBinding: {
