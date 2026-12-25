@@ -10,10 +10,6 @@
   .ed--software-factory .ed-eco__fig span { font-size: 12.5px; }
 }
 
-.ed--software-factory .sf-loop-link { display: inline-block; margin-top: 10px; font-size: 14px; font-weight: 500; color: var(--fg); text-decoration: none; }
-.ed--software-factory .sf-loop-link:hover { color: var(--sun-ink); }
-.ed--software-factory .sf-loop-badge { display: inline-flex; align-items: center; margin-top: 10px; height: 24px; padding: 0 10px; border-radius: 999px; font: 500 12px/1 var(--sans); color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 13%, var(--bg-1)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 34%, transparent) inset; }
-.ed--software-factory .sf-loop-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 
 
 /* R13 · What drives the factory (#drivers): four top-lit cards (the shared .ed-glass), each with the real thing that starts

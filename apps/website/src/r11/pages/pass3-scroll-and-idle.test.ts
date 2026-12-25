@@ -207,19 +207,6 @@ describe('Pass 3 scroll & idle contracts for why.js, open.js, and self-hosting.j
         const wallTrack = createBasicEl('div');
         wallTrack.scrollWidth = 2200;
 
-        const loopDemo = createBasicEl('section');
-        const loopRail = createBasicEl('div');
-        loopRail.querySelector = () => createBasicEl('span');
-        loopRail.querySelectorAll = () => [];
-        loopDemo.querySelector = (s: string) => (s.includes('step-rail') ? loopRail : null);
-        const loopShots = createBasicEl('div');
-        const loopStatus = createBasicEl('p');
-        const loopApprove = createBasicEl('button');
-        const loopTitle = createBasicEl('h3');
-        const loopText = createBasicEl('p');
-        const loopMarks = createBasicEl('div');
-        const loopGate = createBasicEl('input');
-
         const same = createBasicEl('section');
         const sameLines = createFakeCanvas();
         const sameRows = [createBasicEl('li'), createBasicEl('li')];
@@ -263,15 +250,6 @@ describe('Pass 3 scroll & idle contracts for why.js, open.js, and self-hosting.j
             '#termBody': termBody,
             '#wall': wall,
             '#wallTrack': wallTrack,
-            '#loopDemo': loopDemo,
-            '#loopDemo [data-step-rail]': loopRail,
-            '#loopShots': loopShots,
-            '#loopStatus': loopStatus,
-            '#loopApprove': loopApprove,
-            '#loopTitle': loopTitle,
-            '#loopText': loopText,
-            '#loopMarks': loopMarks,
-            '#loopGate': loopGate,
             '#same': same,
             '#sameLines': sameLines,
             '#net': net,

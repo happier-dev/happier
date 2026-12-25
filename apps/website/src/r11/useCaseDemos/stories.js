@@ -4,6 +4,7 @@
 // those pages and /use-cases/marketing show. stories.css only places the pieces.
 import { icon, mark, say, you } from '../engines/aui.js';
 import { modularFigHTML } from '../engines/journey-figs.js';
+import { workLoopHTML } from '../engines/work-loop.js';
 import { I, frameBox, launchPage } from './marketing.js';
 
 /* ── Design to code: a pinned Side Chat beside Studio, the agent editing the selected card while the canvas follows ── */
@@ -117,6 +118,8 @@ export default {
     CLIENT_REFRESH,
     'The Winter launch public link refreshed to revision 10 at the same address, still open to anyone with the link for 7 days.',
   ),
+  // The software-factory story: one incident all the way round, small.
+  'factory/loop': `<div class="aui wl-box" role="img" aria-label="One incident, all the way round: alert, Task, fix, checks, preview, review, you merge, you release, watched, and resolved, reopened or split.">${workLoopHTML({ compact: true })}</div>`,
   // The your-stack story's Trim step: the home's plugin sheet with SEO and Social already off, as a still figure.
   'stack/plugins': `<div class="uc-mod" role="img" aria-label="Built-in plugins with Design on and SEO and Social switched off; your tools Sentry, PostHog and Linear stay connected, and the workspace no longer shows SEO or Social. Saved data is kept."><div inert>${modularFigHTML({ off: ['seo', 'social'] })}</div></div>`,
 };

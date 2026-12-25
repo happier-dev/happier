@@ -14,18 +14,15 @@ import { armR11IconMorphs } from '../engines/icon-morph.js';
 import { switchHTML, mountSwitch } from '../data/agents.js';
 import { mountComputeTopology } from '../engines/compute-topology.js';
 import { mountWorkerPool } from '../engines/worker-pool.js';
-import { armStepRail } from '../engines/step-rail.js';
-import { LOOP_STOPS, LOOP_START } from './why-loop.js';
+import { mountWorkLoop } from '../engines/work-loop.js';
 
 const SLOTS = {
   computer: 'computer.hero',
-  triage: 'triage.hero',
   channels: 'channels.hero',
   discussionDesktop: 'discussion.hero',
 };
 const SLOT_COPY = {
   computer: ['machines', 'Computer preview', 'A machine’s real desktop, controlled from desktop, web, or phone.'],
-  triage: ['bell', 'Triage', 'Issues from GitHub, Sentry and PostHog in one list.'],
   channels: ['chat', 'A thread from Slack', 'A threaded reply synced to a Discussion.'],
 };
 const slotHTML = (name) => {
@@ -230,46 +227,10 @@ const TERM = [
   if (sp) mountWorkerPool(sp);
 }
 
-/* ── The line of work (#loop) ──────────────────────────────────────────────────────────────────────────────── */
-// One current stop: the agent's. The shared step rail (engines/step-rail.js) marks it and walks the dot there, and the status,
-// the panel and the picture all follow it. Picking a stop moves the agent there; a stop that waits holds it until Approve.
+/* ── The work loop, small (#loop): the same figure as /features/software-factory ─────────────────────────────── */
 {
-  const STOPS = LOOP_STOPS;
-  const status = $('#loopStatus'), approve = $('#loopApprove');
-  const gates = new Set(STOPS.filter((s) => s.gate).map((s) => s.id));
-  let at = LOOP_START, waiting = false, running = false, timer = 0;
-  const DWELL = 3200, TRAVEL = 1300; // read a stop's panel; the dot's walk (editorial.css .ed-loop__agent transition)
-  $('#loopShots').innerHTML = STOPS.map((s, i) => (s.slot ? `<div class="loop__slot" data-i="${i}">${slotHTML(s.slot)}</div>` : `<div class="cap ${s.crop === 'phone' ? 'device loop__phone' : 'win'}" data-cap="${s.cap}" ${s.crop ? `data-crop="${s.crop}"` : ''} data-alt="${s.alt}" data-i="${i}"></div>`)).join('');
-  armCaps($('#loopShots'));
-  const shots = $$('[data-i]', $('#loopShots'));
-  const rail = armStepRail($('#loopDemo [data-step-rail]'), { onPick: (i) => go(i, { jump: false }) });
-  function show() {
-    const s = STOPS[at];
-    rail.select(at);
-    $('#loopTitle').textContent = s.t; $('#loopText').textContent = s.say; $('#loopMarks').hidden = !s.marks;
-    $('#loopGate').checked = gates.has(s.id);
-    shots.forEach((c, k) => { c.classList.toggle('on', k === at); c.setAttribute('aria-hidden', k !== at); });
-    status.innerHTML = waiting ? `<b>Waiting for you</b> at ${s.t}` : `The agent is on ${s.t}`;
-    approve.hidden = !waiting;
-  }
-  // Move the agent to stop i: everything shows i at once; a stop that waits holds the walk, any other moves on after DWELL.
-  function go(i, { jump = false } = {}) {
-    clearTimeout(timer);
-    at = i; waiting = gates.has(STOPS[at].id);
-    rail.walk(at, { jump }); show();
-    if (!waiting && running && !reduced()) timer = setTimeout(() => go((at + 1) % STOPS.length, { jump: at === STOPS.length - 1 }), DWELL + (jump ? 0 : TRAVEL));
-  }
-  approve.addEventListener('click', () => go((at + 1) % STOPS.length));
-  $('#loopGate').addEventListener('change', (e) => {
-    const s = STOPS[at]; if (e.target.checked) gates.add(s.id); else gates.delete(s.id);
-    rail.gate(at, e.target.checked);
-    if (waiting && !e.target.checked) go((at + 1) % STOPS.length); else { waiting = gates.has(s.id); if (waiting) clearTimeout(timer); show(); }
-  });
-  if (reduced()) { at = STOPS.findIndex((s) => s.gate); waiting = true; rail.walk(at, { jump: true }); show(); }
-  else {
-    show();
-    whileVisible($('#loopDemo'), () => { if (running) return; running = true; if (!waiting) go(at, { jump: true }); }, () => { running = false; clearTimeout(timer); });
-  }
+  const loop = $('#loop');
+  if (loop) mountWorkLoop(loop);
 }
 
 /* ── Dotted connectors ─────────────────────────────────────────────────────────────────────────────────────── */

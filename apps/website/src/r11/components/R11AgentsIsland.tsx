@@ -42,6 +42,13 @@ export function R11AgentsIsland() {
             });
         }
 
+        // The work loop (engines/work-loop.js) in a use case's figure, e.g. /use-cases/software-factory
+        if (root.querySelector('[data-wl]')) {
+            void import('../engines/work-loop.js').then((m) => {
+                root.querySelectorAll<HTMLElement>('[data-wl]').forEach((el) => m.mountWorkLoop(el));
+            });
+        }
+
         // Tab rails (editorialRenderer tabsBlockHTML), e.g. /enterprise#workspace: the feature pages' own owner arms them.
         if (root.querySelector('[data-tabs]')) {
             void import('../editorialHydrate').then((m) => {

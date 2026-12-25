@@ -1,10 +1,11 @@
 import { SURFACE_COUNTS } from '../generated/actions-catalog.js';
 // Software Factory. The page tells one job from its goal to accepted work first (#goal walk, then #work spotlights: the Crew,
-// several attempts), then what keeps running by itself (#loop from issue to Production, #drivers, #start-from-issues, the
+// several attempts), then what keeps running by itself (#loop, one incident all the way round: engines/work-loop.js, #drivers, #start-from-issues, the
 // queue spotlights), then the index, shipping, tools and answers.
 // The #goal and #attempts pictures are frames of the approved goal design (.happier/design-lab/goal-directed-work-1220:
 // launch, progress, results, experiments); the rest are real captures or lab exports under r11/media and r11/assets/lab.
 
+import { workLoopHTML, mountWorkLoop } from '../engines/work-loop.js';
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
 import { REVIEW_FINDINGS, FINDING_PHONE } from '../shared/reviewCaptures.js';
 import { icon as auiIcon, mark as auiMark } from '../engines/aui.js';
@@ -208,95 +209,13 @@ export default {
     },
 
     {
-      type: 'loop',
+      type: 'custom',
       id: 'loop',
       eyebrow: 'When it runs by itself',
-      title: 'From issue to Production, one pipeline you can watch',
-      lede: 'Follow a fix from a linked Task to a checked pull request. The incident workflow hands you the merge, and Production follows the approval rules you set.',
-      gateLabel: 'Runs before Production deploy',
-      stops: [
-        {
-          id: 'issue',
-          label: 'Issue',
-          icon: 'issue',
-          marks: [
-            { mark: 'github', label: 'GitHub' },
-            { mark: 'linear', label: 'Linear' },
-            { mark: 'sentry', label: 'Sentry' },
-          ],
-          title: 'An issue, ticket or alert arrives',
-          text: 'A labelled GitHub issue, a Linear or Jira ticket, a Sentry alert or a failed health check becomes a durable Task linked to its source. Its text arrives as quoted evidence, never as instructions.<div class="sf-loop-meta"><a class="sf-loop-link" href="/features/issues">PRs &amp; Issues →</a></div>',
-          pic: { ...TRIAGE, crop: [1440, 150, 1420, 1000], alt: 'A Sentry alert in PRs & Issues: TypeError in formatTotal, escalating, 1.2k events and 318 users, with Investigate with Claude.' },
-        },
-        {
-          id: 'plan',
-          label: 'Plan',
-          icon: 'plan',
-          marks: [{ mark: 'claude', label: 'Claude Code' }],
-          title: 'The agent plans, you approve once',
-          text: 'An agent investigates and writes a plan. When the plan lists its steps, approving it creates them as linked Tasks with blockers, so only unblocked work reaches the Ready queue. A labelled queue can go straight to building.<div class="sf-loop-meta"><a class="sf-loop-link" href="#queue">The Ready queue ↓</a></div>',
-          pic: { real: 'plan-approval', crop: [640, 775, 1720, 475], alt: 'A plan waiting for approval in the session: claim each delivery atomically before charging, pass the event ID as the payment idempotency key, test a worker restart between the charge and the receipt; Reject, Request changes or Approve Plan.' },
-        },
-        {
-          id: 'build',
-          label: 'Build',
-          icon: 'agent',
-          marks: [
-            { mark: 'claude', label: 'Claude Code' },
-            { mark: 'codex', label: 'Codex' },
-            { mark: 'antigravity', label: 'Antigravity' },
-          ],
-          title: 'Agents claim the work and build',
-          text: 'Each Task is claimed by exactly one agent, which builds in its own Git worktree or sandbox on your machines. Parallel workers share the slots each machine allows.<div class="sf-loop-meta"><a class="sf-loop-link" href="#delegate">Parallel workers ↓</a></div>',
-          pic: { r11: 'software-factory/runs-now', size: [2880, 1392], crop: [770, 878, 1500, 484], alt: 'Automation slots: build-1, build-2, a Daytona sandbox and build-3, each with the runs it holds.' },
-        },
-        {
-          id: 'review',
-          label: 'Review',
-          icon: 'review',
-          marks: [{ mark: 'codex', label: 'Codex' }, { mark: 'coderabbit', label: 'CodeRabbit' }],
-          title: 'Reviewed by agents that did not write it',
-          text: 'A different model and review engines check the diff, a read-only Double-check verifies each finding, and the people you ask review in the same place. Fixes you approve go back to the builder.<div class="sf-loop-meta"><a class="sf-loop-link" href="/features/reviews">Reviews →</a></div>',
-          pic: {
-            ...REVIEW_FINDINGS,
-            crop: [756, 1580, 2003, 1234],
-            mcrop: FINDING_PHONE,
-            alt: 'A review finding checked by a second model, with the Double-check details of how it was verified.',
-          },
-        },
-        {
-          id: 'pr',
-          label: 'Pull request',
-          icon: 'branch',
-          gateDefault: true,
-          title: 'A pull request waits for your merge',
-          text: 'The agent pushes the branch, opens the pull request and frees its slot while CI runs. Fix an incident leaves the PR for you to merge, with a walkthrough you can read in order. When GitHub offers Merge when ready, you can choose it for that PR.<div class="sf-loop-meta"><span class="sf-loop-badge">You merge</span><a class="sf-loop-link" href="/features/reviews#walkthrough-tour">Walkthrough →</a></div>',
-          pic: { ...TRIAGE, crop: [507, 200, 875, 665], alt: 'PRs & Issues, Needs you: pull requests marked Review requested, Codex needs you and Ready to merge.' },
-        },
-        {
-          id: 'preview',
-          label: 'Preview',
-          icon: 'browser',
-          marks: [{ mark: 'vercel', label: 'Vercel' }, { mark: 'docker', label: 'Docker' }],
-          title: 'Try the fix in a live PR preview',
-          text: 'Set a preview template for your repository and matching PRs get their own preview and health check. The preview follows each commit and goes away when the PR closes.<div class="sf-loop-meta"><a class="sf-loop-link" href="/features/deployments">Deployments →</a></div>',
-          pic: { lab: 'deployments/d5d-pr', size: LAB, crop: [1110, 300, 1570, 900], alt: 'Pull request fix(checkout): keep the cart after sign-in, with all 5 checks passed and a Preview at pr-142.preview.happier.dev, health check passing, redeployed on every push and removed when the PR closes.' },
-        },
-        {
-          id: 'deploy',
-          label: 'Production',
-          icon: 'rocket',
-          gateDefault: true,
-          title: 'A check runs, then you ship',
-          text: 'Production asks by default. You can approve a specific deployment trigger or scoped CI access in advance. A required check can still stop the deploy or ask you to decide.<div class="sf-loop-meta"><span class="sf-loop-badge">You approve Production</span><a class="sf-loop-link" href="/features/workflows#approvals">Approvals →</a></div>',
-          pic: {
-            lab: 'deployments/agent-deploy-noid',
-            size: LAB,
-            crop: [970, 910, 1540, 680],
-            alt: 'Production deployment approval card showing the commit, target environment, secret names only, and Deny or Allow once controls.',
-          },
-        },
-      ],
+      title: 'One incident, all the way&nbsp;round',
+      lede: 'A checkout breaks in the morning. Agents find the cause, fix it, test it and bring it to you. You merge and release, and the same Task stays open until the problem is really gone.',
+      html: workLoopHTML({ id: 'loop' }),
+      mount: mountWorkLoop,
     },
 
     {

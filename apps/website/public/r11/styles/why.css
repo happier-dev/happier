@@ -43,7 +43,7 @@ html { scroll-behavior: smooth; scroll-padding-top: 88px; }
 .also { margin: 36px 0 0 var(--gut); font-size: var(--fs-lede); color: var(--fg-2); }
 .also a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .also a:hover { text-decoration-color: currentColor; }
-.r__head + .plate, .r__head + .compare, .r__head + .room, .r__head + .once, .r__head + .pool, .r__head + .loop, .r__head + .same { margin-top: 56px; }
+.r__head + .plate, .r__head + .compare, .r__head + .room, .r__head + .once, .r__head + .pool, .r__head ~ .wl, .r__head + .same { margin-top: 56px; }
 
 /* Terminal: three surfaces, one conversation */
 .plate--three { aspect-ratio: 16 / 9.6; margin-top: 56px; }
@@ -84,35 +84,6 @@ html { scroll-behavior: smooth; scroll-padding-top: 88px; }
 .plate--one { padding: 7% 0 0 7%; aspect-ratio: auto; }
 .plate--one .win { border-radius: 12px 0 0 0; }
 
-/* The line of work */
-.loop { position: relative; }
-.loop__now { display: flex; align-items: center; justify-content: center; gap: 16px; min-height: 52px; margin-top: 8px; }
-.loop__status { margin: 0; font-size: var(--fs-lede); color: var(--fg-2); text-align: center; }
-.loop__status b { font-weight: 400; color: var(--attention); }
-/* Approve keeps its place while hidden (as the feature pages' loop does), so the line never moves as the walk stops and resumes. */
-.loop__approve[hidden] { display: inline-flex !important; visibility: hidden; }
-.loop__stage { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 56px; margin-top: 32px; align-items: start; }
-.loop__panel { padding-top: 28px; min-height: 280px; display: flex; flex-direction: column; align-items: flex-start; }
-.loop__panel h3 { font-size: clamp(26px, 2.4vw, 34px); font-weight: 400; letter-spacing: -0.028em; line-height: 1.1; }
-.loop__panel p { margin: 14px 0 0; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.5; text-wrap: pretty; }
-.loop__marks { display: flex; gap: 14px; margin-top: 18px; }
-.loop__marks[hidden] { display: none; }
-.sw { margin-top: 24px; display: inline-flex; align-items: center; gap: 12px; font-size: 15px; color: var(--fg); cursor: pointer; min-height: 44px; }
-.sw input { position: absolute; opacity: 0; width: 44px; height: 26px; margin: 0; cursor: pointer; }
-.sw__track { flex: none; position: relative; width: 44px; height: 26px; border-radius: 999px; background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; transition: background-color .2s; }
-.sw__track::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--fg); transition: transform .25s var(--ease-out); }
-.sw input:checked + .sw__track { background: var(--attention); }
-.sw input:checked + .sw__track::after { transform: translateX(18px); background: var(--bg); }
-.sw input:focus-visible + .sw__track { outline: 2px solid var(--azure); outline-offset: 3px; }
-.plate--loop { padding: 6% 0 0 6%; }
-.loop__shots { position: relative; aspect-ratio: 2244 / 1400; }
-.loop__shots > * { position: absolute; left: 0; top: 0; width: 100%; opacity: 0; transition: opacity .4s var(--ease-out); pointer-events: none; }
-.loop__shots .cap { border-radius: 12px 0 0 0; }
-/* The phone stop shows the whole device: as tall as the shots box allows (92% of it, from 4% down), centred. 27.3% = 0.92 x 1400/2244 x the device's aspect. */
-.loop__shots .loop__phone { left: 36.35%; top: 4%; width: calc(92% * 1400 / 2244 * var(--iph-ar)); }
-.loop__shots .loop__slot { left: 18%; top: 34%; width: 58%; }
-.loop__slot .slot { background-color: var(--sheet); }
-.loop__shots > .on { opacity: 1; pointer-events: auto; }
 
 /* The same action */
 .same { position: relative; display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr); align-items: center; column-gap: 72px; padding-block: 16px; }
@@ -238,9 +209,8 @@ canvas[data-dot-icon]:not([style]), canvas[data-mark]:not([style]) { width: 32px
 @media (max-width: 1080px) {
   :root { --gut: 80px; --band: 128px; }
   .sign { width: 56px; height: 56px; }
-  .split, .once, .pool, .loop__stage, .total__in { grid-template-columns: minmax(0, 1fr); }
+  .split, .once, .pool, .total__in { grid-template-columns: minmax(0, 1fr); }
   .net { min-height: 380px; }
-  .loop__panel { min-height: 0; padding-top: 0; }
   .same { grid-template-columns: minmax(0, 1fr); row-gap: 28px; }
   .same__lines { display: none; }
   .same__one { justify-self: center; width: min(100%, 420px); }
@@ -258,7 +228,7 @@ canvas[data-dot-icon]:not([style]), canvas[data-mark]:not([style]) { width: 32px
   .top h1 { font-size: clamp(40px, 11.4vw, 48px); }
   .r__head { grid-template-columns: minmax(0, 1fr); row-gap: 20px; }
   .sign { width: 44px; height: 44px; margin: 0; }
-  .r__head + .plate, .r__head + .compare, .r__head + .room, .r__head + .once, .r__head + .pool, .r__head + .loop, .r__head + .same { margin-top: 36px; }
+  .r__head + .plate, .r__head + .compare, .r__head + .room, .r__head + .once, .r__head + .pool, .r__head ~ .wl, .r__head + .same { margin-top: 36px; }
   .also { margin-left: 0; }
 
   /* The terminal and the phone are the story here; the wide window would be too small to read. */
@@ -275,14 +245,11 @@ canvas[data-dot-icon]:not([style]), canvas[data-mark]:not([style]) { width: 32px
   .wall__track { transform: none !important; padding-inline: 20px; gap: 14px; will-change: auto; }
   .wall__track li { width: 62vw; max-width: 248px; scroll-snap-align: center; }
 
-  .plate--one, .plate--loop { padding: 5% 0 0 5%; }
+  .plate--one { padding: 5% 0 0 5%; }
   .plate--pool { padding: 5% 5% 0; }
   .split { gap: 36px; }
   .split__words .sign { margin-bottom: 20px; }
 
-  /* The line of work: the shared step rail scrolls sideways (editorial.css), with the panel under it. */
-  .loop__now { flex-direction: column; gap: 12px; margin-top: 16px; }
-  .loop__stage { gap: 24px; margin-top: 20px; }
 
   .same__from li { padding: 14px 16px; }
   .same__from code { font-size: 13px; }
@@ -297,7 +264,6 @@ canvas[data-dot-icon]:not([style]), canvas[data-mark]:not([style]) { width: 32px
   .cast__who--marks { gap: 2px; }
   .people__phone { grid-column: 1 / -1; grid-row: 2; width: min(82%, 300px); justify-self: center; }
   .reach { gap: 10px 22px; font-size: 19px; }
-  .loop__shots .loop__slot { left: 2%; top: 22%; width: 92%; }
 
   .net { min-height: 340px; }
   .bars__status { min-height: 3.6em; }
