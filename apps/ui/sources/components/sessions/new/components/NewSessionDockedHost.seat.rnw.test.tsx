@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 const WINDOW_HEIGHT = 900;
 // The router boundary reports the page the test navigates to.
 const route = vi.hoisted(() => ({ pathname: '/' }));
+const viewport = vi.hoisted(() => ({ width: 1440 }));
 
 // jsdom has no layout engine: the browser boundary answers where each page's column stands.
 vi.hoisted(() => {
@@ -38,14 +39,14 @@ vi.hoisted(() => {
 vi.mock('react-native', async () => ({
   ...(await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock()),
   useWindowDimensions: () => ({
-    width: 1440,
+    width: viewport.width,
     height: WINDOW_HEIGHT,
     scale: 1,
     fontScale: 1,
   }),
   // The desktop window, for the layout owners that read it outside render.
   Dimensions: {
-    get: () => ({ width: 1440, height: WINDOW_HEIGHT, scale: 1, fontScale: 1 }),
+    get: () => ({ width: viewport.width, height: WINDOW_HEIGHT, scale: 1, fontScale: 1 }),
     addEventListener: () => ({ remove: () => {} }),
   },
 }));
@@ -236,6 +237,39 @@ it('rests the folded dock under the chat composer of a Session whose side panel 
     await React.act(async () => root.unmount());
     host.remove();
     rect.mockRestore();
+    delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+    shell = null;
+    route.pathname = '/';
+  }
+});
+
+it('leaves a folded dock to New when the window narrows to a phone, whose tab bar would cover the pill', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const pill = () => host.querySelector('[data-testid="new-session-docked-pill"]');
+  const resizeTo = async (width: number) => {
+    viewport.width = width;
+    await React.act(async () => { window.dispatchEvent(new Event('resize')); root.render(<App />); });
+  };
+  try {
+    await React.act(async () => root.render(<App />));
+    await React.act(async () => host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    const draftId = shell!.host.params.draftId;
+    await React.act(async () => shell!.collapse());
+    await vi.waitFor(() => expect(pill()).not.toBeNull());
+
+    await resizeTo(390);
+    await vi.waitFor(() => expect(pill()).toBeNull());
+    await React.act(async () => host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    expect(shell).toMatchObject({ visible: true, collapsed: false });
+    expect(shell!.host.params.draftId).toBe(draftId);
+  } finally {
+    viewport.width = 1440;
+    await React.act(async () => root.unmount());
+    host.remove();
     delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
     shell = null;
     route.pathname = '/';

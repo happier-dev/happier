@@ -14,7 +14,7 @@ import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBa
 import { NewSessionScreenEntry } from '../NewSessionScreenEntry';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { leavesNewSession, NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
-import { useNewSessionShellHost } from '../navigation/newSessionEntry';
+import { useNewSessionDockPillShown, useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
 import type { NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
@@ -268,6 +268,7 @@ export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRunti
         return () => clearTimeout(task);
     }, [curtain]);
     const shell = useNewSessionShellHost();
+    const pillShown = useNewSessionDockPillShown();
     const pointer = resolveOverlayPointerEvents('box-none');
     const shown = shell?.visible === true && !shell.collapsed;
     const active = shell?.interactive === true;
@@ -297,7 +298,7 @@ export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRunti
                 </RetainedPanelSurface>
             </View>
         : null}
-        {shell?.visible && shell.collapsed ? <DockedPill /> : null}
+        {pillShown ? <DockedPill /> : null}
     </>;
 });
 
