@@ -50,7 +50,7 @@ export function CollectionRowVisibility(props: Readonly<{
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const node = target.current;
-    if (!(node instanceof Element) || typeof IntersectionObserver !== 'function') return;
+    if (typeof IntersectionObserver !== 'function' || !(node instanceof Element)) return;
     // The viewport root includes clipping by every ancestor, including a containing page scroller.
     const observer = new IntersectionObserver(entries => {
       const entry = entries.find(entry => entry.target === node);

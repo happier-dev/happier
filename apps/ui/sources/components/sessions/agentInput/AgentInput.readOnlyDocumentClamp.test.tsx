@@ -54,7 +54,7 @@ describe('AgentInput read-only document clamp', () => {
         await screen.pressByTestIdAsync('agent-input-action-menu-button');
         expect(screen.getTextContent()).toContain('Current model');
         const { SelectableRow } = await import('@/components/ui/lists/SelectableRow');
-        const engineRow = screen.findAllByType(SelectableRow).find((row) => row.props.subtitle === 'Current model');
+        const engineRow = screen.findAllByType(SelectableRow).find((row) => row.props.title === 'newSession.composerAgentAndModel');
         expect(engineRow?.props.disabled).toBe(true);
         expect(engineRow?.props.onPress).toBeUndefined();
         expect(onAgentClick).not.toHaveBeenCalled();

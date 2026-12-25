@@ -1,7 +1,10 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { t } from '@/text';
 
 /**
  * The pane is a placement, not an owner.
@@ -13,13 +16,15 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
  */
 
 const harness = vi.hoisted(() => ({
+    homeId: 'home-1',
     surfaceProps: null as null | Readonly<Record<string, unknown>>,
     hostActionInput: null as null | Readonly<Record<string, unknown>>,
     canEdit: true,
     reachability: 'reachable' as 'reachable' | 'offline',
     companionAvailable: true,
+    unavailableReason: null as null | 'forbidden' | 'not_found' | 'board_feature_disabled',
     revealPortAvailable: true,
-    revealPortAddress: { serverId: 'home-1', sessionId: 'session-1' },
+    revealPortAddress: { serverId: '', sessionId: 'session-1' },
     companionShow: vi.fn(),
     revealAfterMutation: vi.fn(),
 }));
@@ -31,9 +36,11 @@ vi.mock('expo-router', async () => {
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => true }));
 vi.mock('./SessionBoardControllerProvider', () => ({
     useMountedSessionBoardController: () => ({
-        address: { serverId: 'home-1', sessionId: 'session-1' },
+        address: { serverId: harness.homeId, sessionId: 'session-1' },
         actions: {},
-        binding: {
+        binding: harness.unavailableReason ? {
+            status: 'unavailable', reason: harness.unavailableReason, refresh: vi.fn(),
+        } : {
             status: 'ready',
             refresh: vi.fn(),
             snapshot: {
@@ -92,16 +99,25 @@ vi.mock('@/components/ui/code/editor/CodeEditor', () => ({ CodeEditor: () => nul
 
 import { SessionBoardPane } from './SessionBoardPane';
 
+// Adding to the Companion is an Action, so the viewer needs a signed-in Home.
+const homes = createHomeGovernanceHarness();
+
 describe('SessionBoardPane placement composition', () => {
-    beforeEach(() => {
+    afterEach(() => homes.reset());
+
+    beforeEach(async () => {
         standardCleanup();
+        installHomeGovernanceBoundaries(homes);
+        await loadSyncSingletonForTests();
+        harness.homeId = await homes.addHome({ name: 'Board Home', serverUrl: 'https://board-home.test', accountId: 'viewer' });
         harness.surfaceProps = null;
         harness.hostActionInput = null;
         harness.canEdit = true;
         harness.reachability = 'reachable';
         harness.companionAvailable = true;
+        harness.unavailableReason = null;
         harness.revealPortAvailable = true;
-        harness.revealPortAddress = { serverId: 'home-1', sessionId: 'session-1' };
+        harness.revealPortAddress = { serverId: harness.homeId, sessionId: 'session-1' };
         harness.companionShow.mockReset();
         harness.revealAfterMutation.mockReset();
         harness.companionShow.mockReturnValue({
@@ -122,7 +138,7 @@ describe('SessionBoardPane placement composition', () => {
         await renderScreen(
             <SessionBoardPane
                 sessionId="session-1"
-                serverId="home-1"
+                serverId={harness.homeId}
                 host="details"
                 density="full"
                 layout="grid"
@@ -130,10 +146,22 @@ describe('SessionBoardPane placement composition', () => {
         );
 
         expect(harness.hostActionInput).toEqual(expect.objectContaining({
-            serverId: 'home-1',
+            serverId: harness.homeId,
             sessionId: 'session-1',
             enabled: true,
         }));
+    });
+
+    it.each([
+        ['forbidden', 'session.follow.accessLost'],
+        ['not_found', 'session.follow.accessLost'],
+        ['board_feature_disabled', 'sessionBoard.board.unavailable.reason'],
+    ] as const)('says why the board is not there: %s', async (reason, text) => {
+        harness.unavailableReason = reason;
+        const screen = await renderScreen(
+            <SessionBoardPane sessionId="session-1" serverId={harness.homeId} host="details" density="full" layout="grid" />,
+        );
+        expect(screen.getTextContent()).toContain(t(text));
     });
 
     it.each([
@@ -145,7 +173,7 @@ describe('SessionBoardPane placement composition', () => {
         await renderScreen(
             <SessionBoardPane
                 sessionId="session-1"
-                serverId="home-1"
+                serverId={harness.homeId}
                 host={host}
                 density="full"
                 layout="grid"
@@ -156,10 +184,10 @@ describe('SessionBoardPane placement composition', () => {
         const add = harness.surfaceProps?.onAddToCompanion as ((itemId: string) => void) | undefined;
         expect(add).toBeDefined();
         add?.('item-1');
-        expect(harness.companionShow).toHaveBeenCalledWith({ kind: 'widget', widgetId: 'item-1' });
-        expect(harness.revealAfterMutation).toHaveBeenCalledWith(expect.objectContaining({
+        await vi.waitFor(() => expect(harness.revealAfterMutation).toHaveBeenCalledWith(expect.objectContaining({
             applied: expect.objectContaining({ items: [{ kind: 'widget', widgetId: 'item-1' }] }),
-        }));
+        })));
+        expect(harness.companionShow).toHaveBeenCalledWith({ kind: 'widget', widgetId: 'item-1' });
     });
 
     it.each([
@@ -174,7 +202,7 @@ describe('SessionBoardPane placement composition', () => {
         await renderScreen(
             <SessionBoardPane
                 sessionId="session-1"
-                serverId="home-1"
+                serverId={harness.homeId}
                 host="sidebar"
                 density="compact"
                 layout="single"
@@ -190,7 +218,7 @@ describe('SessionBoardPane placement composition', () => {
         await renderScreen(
             <SessionBoardPane
                 sessionId="session-1"
-                serverId="home-1"
+                serverId={harness.homeId}
                 host="focusedDetails"
                 density="full"
                 layout="grid"
@@ -199,6 +227,8 @@ describe('SessionBoardPane placement composition', () => {
 
         const add = harness.surfaceProps?.onAddToCompanion as ((itemId: string) => void) | undefined;
         add?.('item-1');
+        await vi.waitFor(() => expect(harness.companionShow).toHaveBeenCalledWith({ kind: 'widget', widgetId: 'item-1' }));
+        await flushHookEffects({ cycles: 20 });
         expect(harness.revealAfterMutation).not.toHaveBeenCalled();
     });
 });

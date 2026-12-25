@@ -68,6 +68,6 @@ describe('SessionSubagentOverviewCard', () => {
 
         expect(textContent).toContain('sessionAgentActivity.status.succeeded');
         expect(textContent).not.toContain('running');
-        expect(textContent).toContain('codex');
+        expect(textContent).toContain('Codex');
     });
 });

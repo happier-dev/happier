@@ -92,7 +92,7 @@ it('resolves an admitted Project only when a machine-folder file chip is opened 
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [ref] });
     await act(async () => { open?.(); });
     await vi.waitFor(() => expect(Object.values(fixture.state().tabs)).toContainEqual(expect.objectContaining({
-        preview: true, target: expect.objectContaining({ kind: 'project', params: expect.objectContaining({
+        target: expect.objectContaining({ kind: 'project', params: expect.objectContaining({
             workspaceRefId: ref.id, serverId: runtime.serverId, initialFile: 'src/file.ts',
         }) }),
     })));

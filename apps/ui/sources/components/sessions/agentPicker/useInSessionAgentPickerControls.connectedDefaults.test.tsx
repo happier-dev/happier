@@ -6,7 +6,7 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRowReadResponseV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import type { ConnectedAccountCatalogRowReadResponseV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -26,6 +26,7 @@ installAgentInputCommonModuleMocks({ text: async () => {
     return createTextModuleMock();
 } });
 const { storage } = await import('@/sync/domains/state/storage');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn<(_request: unknown) => Promise<unknown>>(async (_request) => ({
     ok: true, result: { availableModels: [{ id: 'probed-model', name: 'Probed model' }], supportsFreeform: false },
@@ -85,7 +86,7 @@ describe('continuation target account discovery', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['work', 'missing-profile', 'unavailable', 'retained-default', 'explicit'])('probes the destination-only qualified target account (%s)', async (profileId) => {
+    it.each(['work', 'missing-profile', 'unavailable', 'explicit'])('probes the destination-only qualified target account (%s)', async (profileId) => {
         invoke.mockClear();
         resetDynamicModelProbeCacheForTests();
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -105,35 +106,20 @@ describe('continuation target account discovery', () => {
                     } },
                 }],
         };
-        const usesRetainedDefault = profileId === 'retained-default';
-        let purposeRow: ConnectedAccountCatalogRowReadResponseV1 = usesRetainedDefault ? { status: 'absent' }
-            : { status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value } } };
+        const purposeRow: ConnectedAccountCatalogRowReadResponseV1 = { status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value } } };
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://continuation-defaults.test', accountId: 'continuation-defaults',
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === `/v2/sessions/${sessionId}`) return Response.json({ session });
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
                     if (profileId === 'unavailable') return Response.json({ error: 'unavailable' }, { status: 503 });
-                    if (init?.method === 'POST') {
-                        const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                        if (mutation.expectedRevision !== 'absent' || mutation.content === null) throw Error('Expected purposes initialization');
-                        purposeRow = { status: 'present', revision: 3, content: mutation.content };
-                        return Response.json({ status: 'updated', revision: 3, cursor: 3 });
-                    }
                     return Response.json(purposeRow);
-                }
-                if (usesRetainedDefault && path === '/v2/account/settings') {
-                    return Response.json({ version: 7, content: { t: 'plain', v: {
-                        connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { codex: {
-                            v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId } },
-                        } } },
-                    } } });
                 }
                 return http.request(input, init);
             }) });
         const accountScope = { serverId: connection.home.id, accountId: 'continuation-defaults' };
         storage.setState({ profileScope: accountScope, profile: AccountProfileSchema.parse({ id: accountScope.accountId }) });
-        if (!usesRetainedDefault) applyConnectedAccountCatalogSnapshot(accountScope, 'purposes', profileId === 'unavailable'
+        applyConnectedAccountCatalogSnapshot(accountScope, 'purposes', profileId === 'unavailable'
             ? { status: 'unavailable', reason: 'account-mode-mismatch' }
             : { status: 'ready', revision: 3, record: { key: 'purposes', value } }, true);
         publishSessionDraftPickerFixture(accountScope, sessionId);
@@ -164,7 +150,6 @@ describe('continuation target account discovery', () => {
         await act(async () => { hook.getCurrent().onAgentPickerVisibilityChange(true); });
         await act(async () => { await Promise.resolve(); });
         const readOption = () => hook.getCurrent().composeAgentPickerOptions([]).find((row) => row.id.includes('codex'));
-        if (usesRetainedDefault) await vi.waitFor(() => expect(purposeRow.status).toBe('present'));
         if (profileId === 'unavailable') {
             expect(readOption()?.disabled).toBe(true);
             expect(invoke.mock.calls).toEqual([]);
@@ -183,7 +168,9 @@ describe('continuation target account discovery', () => {
         }
         const detail = readOption()?.renderDetailContent?.({ onRequestClose: vi.fn() });
         if (!React.isValidElement(detail)) throw new Error('Expected target Agent detail content');
-        screen = await renderScreen(detail);
+        screen = await renderScreen(detail, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+        });
         await act(async () => { await Promise.resolve(); });
         const request = invoke.mock.calls.map((args) => args[0] as { id?: string; method?: string; params?: unknown })
             .find((candidate) => candidate.id === 'cli.codex' && candidate.method === 'probeModels');

@@ -169,14 +169,18 @@ describe('workspace open-in-place through real entries', () => {
 
     it('selects the Machines section through the rail popover before opening its details', async () => {
         const scope = storage.getState().profileScope!;
-        const machines = ['builder', 'helper'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now() }));
-        storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
-            machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+        const machines = ['builder', 'helper'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture({ id }).metadata!, host: id, displayName: id } }));
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
             {React.createElement('NavigationJourney', { navigation })}
             <SidebarMachinesPopoverContent close={() => {}} maxHeight={600} />
         </>}</WorkspaceProvider>, { wrapper: TestAuth });
+        // Mounting the signed-in shell clears the lists it hasn't read from this Home yet.
+        await act(async () => {
+            storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+                machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+        });
         await vi.waitFor(() => expect(screen.findByTestId('sidebar-machines-all')).not.toBeNull());
         await screen.pressByTestIdAsync('sidebar-machines-all');
         const navigation = screen.root.findByType('NavigationJourney').props.navigation as import('./WorkspaceNavigationContext').WorkspaceNavigationContextValue;

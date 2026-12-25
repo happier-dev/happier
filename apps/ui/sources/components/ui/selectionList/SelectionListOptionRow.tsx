@@ -486,10 +486,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     && (props.option.command !== true || props.cellPlacement?.columnSpan === 1);
   const menuTitleOneLine = React.useContext(SelectionListMenuTitleOneLineContext);
   const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
-  const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
   // The keyboard cursor paints only once the keyboard (or a moving pointer) has put it on a row: the row the list
   // merely starts on would read as a second selection, grey under a resting pointer (U8 R2 E5).
-  const paintsFocus = props.isFocused && explicitRowFocus;
+  // Only the row that holds the cursor reads this, so the first move of the pointer doesn't redraw every other row.
+  const paintsFocus = props.isFocused && React.use(SelectionListExplicitRowFocusContext);
   // The pointer moves the list's one highlight to this row (a card has no focus fill to duplicate).
   const handlePointerHighlight = () => {
     if (!isCard) focusOptionFromPointer?.(props.option.id);

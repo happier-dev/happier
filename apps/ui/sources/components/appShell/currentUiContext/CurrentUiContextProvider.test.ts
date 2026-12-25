@@ -846,28 +846,31 @@ describe('CurrentUiContextProvider', () => {
                 React.createElement(CurrentUiContextTestProvider, null,
                     React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))));
         const storage = getStorage();
-        const { experiments, useProfiles } = storage.getState().settings;
-        const apply = (values: { experiments: boolean; useProfiles: boolean }) => act(async () => {
-            storage.setState(state => ({ settings: { ...state.settings, ...values } }));
+        const { featureToggles } = storage.getState().settings;
+        const apply = (pets: boolean) => act(async () => {
+            storage.setState(state => ({ settings: { ...state.settings, featureToggles: { ...featureToggles, 'pets.companion': pets } } }));
         });
         providerState.pathname = '/inbox';
         const screen = await renderScreen(render('/inbox'));
         try {
             await flushHookEffects();
             const baseline = contextCommits;
-            await apply({ experiments: !experiments, useProfiles: !useProfiles });
+            await apply(false);
+            await apply(true);
             expect(contextCommits - baseline).toBe(0);
 
-            providerState.pathname = '/settings/profiles';
+            providerState.pathname = '/settings/pets';
             await screen.update(render(providerState.pathname));
-            await apply({ experiments: !experiments, useProfiles: true });
+            await apply(true);
             const title = requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title;
             expect(title).toBeTruthy();
-            await apply({ experiments: !experiments, useProfiles: false });
+            await apply(false);
             expect(requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title).not.toBe(title);
         } finally {
             await screen.unmount();
-            await apply({ experiments, useProfiles });
+            await act(async () => {
+                storage.setState(state => ({ settings: { ...state.settings, featureToggles } }));
+            });
         }
     });
 
@@ -1588,6 +1591,12 @@ describe('CurrentUiContextProvider', () => {
         const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const home = currentUiHome!.homes.context!.id;
+        // The browser keeps its own sign-in; the Home signed in where a phone keeps one.
+        expect(await TokenStorage.setCredentialsForServerUrl(currentUiHome!.homes.context!.serverUrl,
+            { serverId: home }, currentUiCredentials)).toBe(true);
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         let sideChat: ReturnType<typeof useSideChat> = null;
         function Controls(): null {
             sideChat = useSideChat();

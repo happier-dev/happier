@@ -142,20 +142,22 @@ describe('Universal Search mounted refinement cost', () => {
             .find(node => node.props['aria-posinset'] !== undefined)?.props['aria-posinset'];
         expect(position('1')).toBe(2);
         resetCounts();
-        // Keep the arrival in the hidden-metadata match tier: a title match would move every
-        // intervening row and require their aria-posinset to update, not represent unrelated work.
+        // Session rows keep the order they arrive in, so this arrival stands last and moves no other row.
         const updated = [...sessions.slice(0, -1), { ...sessions[1]!, sessionId: 'new', title: 'Alpha new' }];
         await screen.update(<Host query="re" sessionRows={updated} />);
         await settle();
         expect(counts.mounts.get('universal-search:option:sessions:new')).toBe(1);
         expect(counts.unmounts.get('universal-search:option:sessions:117')).toBe(1);
-        const unchangedRenders = [...counts.rows].filter(([id]) => id !== 'universal-search:option:sessions:new')
+        // The new result set consumes the row's explicit focus, so only the cursor row repaints, once.
+        const cursorRow = 'universal-search:option:sessions:2';
+        const unchangedRenders = [...counts.rows].filter(([id]) => id !== 'universal-search:option:sessions:new' && id !== cursorRow)
             .reduce((sum, [, count]) => sum + count, 0);
         expect(unchangedRenders).toBe(0);
+        expect(counts.rows.get(cursorRow) ?? 0).toBeLessThanOrEqual(1);
         expect(activeDescendant()).toBe('universal-search:option:sessions:2');
         expect(position('1')).toBe(2);
         expect(position('new')).toBe(118);
-        // A genuine title-match promotion must update the intervening accessibility positions
+        // A Session promoted by its own order must update the intervening accessibility positions
         // without remounting retained rows. Re-aim after the preceding result-set change:
         // the roving-focus owner deliberately consumes explicit action intent on new results.
         const updatedHeader = screen.findAllByTestId('fanout:header').find(node => typeof node.props.onKeyPress === 'function');
@@ -165,7 +167,7 @@ describe('Universal Search mounted refinement cost', () => {
         }
         expect(activeDescendant()).toBe('universal-search:option:sessions:2');
         resetCounts();
-        const promoted = updated.map(session => session.sessionId === 'new' ? { ...session, title: 'New release' } : session);
+        const promoted = [updated[0]!, { ...updated.at(-1)!, title: 'New release' }, ...updated.slice(1, -1)];
         await screen.update(<Host query="re" sessionRows={promoted} />);
         await settle();
         expect(position('new')).toBe(2);
