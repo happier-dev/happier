@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { configuration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -41,6 +42,14 @@ describe('standalone Provider CLI bootstrap', () => {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'standalone-test', encryption: null });
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
       data: { version: 1, content: { t: 'plain', v: {} } } });
+    // The Home's answer for an Account that never changed a plugin setting.
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+      return { status: 200, data: { availabilityCursor: 0, pluginIds, nextCursor: null, failedPluginIds: [],
+        intentReads: (pluginIds ?? []).map(pluginId => ({ pluginId,
+          response: { availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null, release: null,
+            uiArtifacts: [], packageAssets: [] } })) } };
+    });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: { providers: { enabled: true } }, capabilities: {},
     })));
