@@ -331,7 +331,7 @@ describe("Home billing mutations", () => {
         const refunds: string[] = [];
         let providerRefunded = 0;
         let boughtAgain = false;
-        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") return list([
                 { ...subscription, status: cancelled.length ? "canceled" : "active" },
@@ -346,7 +346,7 @@ describe("Home billing mutations", () => {
             if (path === `/v1/orders/${replacementOrder.id}`) return Response.json(replacementOrder);
             if (path === "/v1/refunds/" && init?.method !== "POST") return list([]);
             if (path === "/v1/refunds/") {
-                const { order_id } = JSON.parse(String(init.body));
+                const { order_id } = JSON.parse(String(init?.body));
                 refunds.push(order_id);
                 if (refunds.length === 1) {
                     if (failure === "validation" || failure === "bought-again") {

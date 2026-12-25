@@ -833,7 +833,7 @@ describe('W88 Server Wire, Actions & SQL Deep Pass #6 cost contracts (SQLite int
             },
         };
 
-        await removeRevokedPolarReferralCredits(polar, revokedOrderId);
+        await removeRevokedPolarReferralCredits(polar, [revokedOrderId]);
         expect(polarPeak, `W7b Polar revoke peakInFlight=${polarPeak}`).toBeGreaterThanOrEqual(4);
         expect(clearedSubIds).toHaveLength(8);
     });
