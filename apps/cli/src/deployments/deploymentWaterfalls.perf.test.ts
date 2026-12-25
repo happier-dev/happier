@@ -1325,8 +1325,12 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         let sourceStarted = false;
         let templateStarted = false;
         const gate = createDeferred<void>();
+        // Only reads that run one after the other ever wait this out: loading the template code the first time takes a few hundred ms.
+        const sequentialReads = setTimeout(() => gate.resolve(), 3_000);
         const releaseIfBothStarted = () => {
-            if (sourceStarted && templateStarted) gate.resolve();
+            if (!sourceStarted || !templateStarted) return;
+            clearTimeout(sequentialReads);
+            gate.resolve();
         };
 
         vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
@@ -1338,7 +1342,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 inFlight += 1;
                 maxInFlight = Math.max(maxInFlight, inFlight);
                 releaseIfBothStarted();
-                await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                await gate.promise;
                 inFlight -= 1;
                 return {
                     status: 200,
@@ -1362,7 +1366,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 inFlight += 1;
                 maxInFlight = Math.max(maxInFlight, inFlight);
                 releaseIfBothStarted();
-                await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                await gate.promise;
                 inFlight -= 1;
                 return {
                     status: 200,

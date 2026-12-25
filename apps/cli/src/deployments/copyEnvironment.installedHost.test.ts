@@ -120,6 +120,8 @@ it('copies through the installed data declaration and reviewed children without 
         vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
             const endpoint = new URL(url instanceof Request ? url.url : String(url));
             const method = init?.method ?? (url instanceof Request ? url.method : 'GET');
+            // Saving content asks the Home once which optional index hints it reads.
+            if (endpoint.origin === serverHttpBaseUrl && endpoint.pathname === '/v1/features' && method === 'GET') return Response.json({ features: {}, capabilities: {} });
             if (endpoint.origin !== 'https://copy-provider.test' || endpoint.pathname !== '/projects' || method !== 'POST') {
                 boundaryFailures.push({ method, path: endpoint.pathname, error: 'unexpected_fetch' });
                 return new Response(null, { status: 404 });
