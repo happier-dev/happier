@@ -1191,13 +1191,18 @@ describe('Legend installed web-package cleanup', () => {
 
         expect(readInstalledLegendState(scrollElement!).isAtEnd).toBe(true);
         expect(distanceFromLiveTail(scrollElement!)).toBe(72);
-        const adapterFrameIndex = scheduledFrames.findIndex(
-            (frame) => frame.stack.includes('useLegendHeldIntent.ts'),
-        );
-        expect(
-            adapterFrameIndex,
-            scheduledFrames.map((frame) => frame.stack).join('\n---\n'),
-        ).toBe(-1);
+        // The held end looks again after the measurement commits. Let every look it asks for see the
+        // transient residual: Legend owns the correction, so no look may write one. A keyed hold
+        // writes only after two agreeing looks, so a single look would prove nothing.
+        let looks = 0;
+        for (; looks < 5; looks += 1) {
+            const index = scheduledFrames.findIndex((frame) => frame.stack.includes('useLegendHeldIntent.ts'));
+            if (index < 0) break;
+            const [frame] = scheduledFrames.splice(index, 1);
+            act(() => { frame!.callback(Date.now()); });
+        }
+        expect(looks).toBeGreaterThan(0);
+        expect(distanceFromLiveTail(scrollElement!)).toBe(72);
 
         expect(readDiagnostics().heldIntents).not.toContainEqual(
             expect.objectContaining({ event: 'residual-write' }),
@@ -1223,17 +1228,14 @@ describe('Legend installed web-package cleanup', () => {
         await act(async () => {
             await vi.advanceTimersByTimeAsync(30_000);
         });
-        for (let pass = 0; pass < 64 && scheduledFrames.length > 0; pass += 1) {
+        // A timer may ask for one more frame, and a frame for one more timer: run both until neither does.
+        for (let pass = 0; pass < 64 && (scheduledFrames.length > 0 || vi.getTimerCount() > 0); pass += 1) {
             const nextFrame = scheduledFrames.shift();
             await act(async () => {
-                nextFrame!.callback(Date.now());
-                await Promise.resolve();
+                nextFrame?.callback(Date.now());
+                await vi.runOnlyPendingTimersAsync();
             });
         }
-        await act(async () => {
-            await vi.runOnlyPendingTimersAsync();
-            await Promise.resolve();
-        });
         expect(
             scheduledFrames,
             `renderer/Legend work did not reach bounded quiescence:\n${scheduledFrames
@@ -2439,13 +2441,22 @@ describe('Legend installed web-package cleanup', () => {
                 onSettled: settled,
             });
         });
-        expect(scheduledFrames).toHaveLength(1);
+        const runScheduledFrames = (atMs: number) => {
+            for (let pass = 0; pass < 8 && scheduledFrames.length > 0; pass += 1) {
+                const frame = scheduledFrames.shift();
+                act(() => { frame!.callback(atMs); });
+            }
+        };
+        expect(settled).not.toHaveBeenCalled();
         physicalScrollWrites.length = 0;
         directScrollTopWrites.length = 0;
 
         act(() => {
             listRef.current?.releaseWebHeldIntent?.();
         });
+        expect(settled).toHaveBeenCalledTimes(1);
+        // The held settle frame is cancelled: whatever is still scheduled neither settles again nor writes.
+        runScheduledFrames(0);
         expect(settled).toHaveBeenCalledTimes(1);
         expect(scheduledFrames).toHaveLength(0);
         expect(physicalScrollWrites).toHaveLength(0);
@@ -2466,13 +2477,10 @@ describe('Legend installed web-package cleanup', () => {
                 onSettled: deadlineSettled,
             });
         });
-        expect(scheduledFrames).toHaveLength(1);
+        expect(deadlineSettled).not.toHaveBeenCalled();
 
         vi.setSystemTime(Date.now() + 2_000);
-        const deadlineFrame = scheduledFrames.shift();
-        act(() => {
-            deadlineFrame?.callback(2_000);
-        });
+        runScheduledFrames(2_000);
         expect(deadlineSettled).toHaveBeenCalledTimes(1);
         expect(scheduledFrames).toHaveLength(0);
         expect(physicalScrollWrites).toHaveLength(0);
