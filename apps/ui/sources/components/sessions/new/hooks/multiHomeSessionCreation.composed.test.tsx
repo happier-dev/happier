@@ -714,6 +714,13 @@ describe('multi-Home Session creation composition', () => {
             : model.wizardProps.footer.handleCreateSession;
     }
 
+    /** Why a start failed is said on the line above the composer that still holds the text, not in a dialog. */
+    function readStartFailure(model: ReturnType<Awaited<ReturnType<typeof renderProductionCreateCaller>>['getCurrent']>) {
+        const line = (model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus;
+        const details = [line?.action, line?.secondaryAction].find(action => action?.label === 'approvals.technicalDetails');
+        return details ? line : null;
+    }
+
     let homeA!: ServerProfile;
     let homeB!: ServerProfile;
     let homeAScopeId = '';
@@ -1214,7 +1221,7 @@ describe('multi-Home Session creation composition', () => {
             });
             await flushHookEffects();
             if (refusesStart) {
-                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(readStartFailure(hook.getCurrent())).not.toBeNull());
                 if (intent !== 'start-refused') {
                     // Stopped or asleep through Happier, the Home knows it. Stopped at its Provider, it still believes that the
                     // computer runs, and only a start makes it look.
@@ -1231,7 +1238,13 @@ describe('multi-Home Session creation composition', () => {
                     await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
                     await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 5000 });
                     expect(spawned[1]).toMatchObject({ executionTarget: { machineId: guest.id } });
-                    await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledTimes(2));
+                    // The computer's own state is why it did not start, so that line leads.
+                    await vi.waitFor(() => {
+                        const model = hook.getCurrent();
+                        expect((model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus)
+                            .toMatchObject({ recovery: 'machine' });
+                    });
+                    expect(modalBoundary.alert).not.toHaveBeenCalled();
                     expect(hook.getCurrent().managedMachineDraft?.progress).not.toMatchObject({ kind: 'ready' });
                     expect(acquisitions).toHaveLength(1);
                     return;
@@ -1239,7 +1252,7 @@ describe('multi-Home Session creation composition', () => {
                 // Pressed again on the same page: the computer is already chosen and read.
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
                 await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 5000 });
-                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledTimes(2));
+                await vi.waitFor(() => expect(readStartFailure(hook.getCurrent())).not.toBeNull());
                 // The draft names its computer until a Session starts there or the person deletes it.
                 expect(readNewSessionDraftFromRepository({ scope, draftId })?.managedMachineAcquisition).toMatchObject({ managedId: managed.id });
                 await hook.unmount();
@@ -2953,10 +2966,8 @@ describe('multi-Home Session creation composition', () => {
             const spawns = sessionSpawnCalls();
             if (sourceState === 'signed_out') {
                 expect(spawns).toEqual([]);
-                expect(modalBoundary.alert.mock.calls).toEqual([['session.startFailure.title', 'newSession.failedToStart', expect.any(Array)]]);
-                const details = modalBoundary.alert.mock.calls[0]?.[2]?.find((button: { text?: string }) => button.text === 'approvals.technicalDetails');
-                details?.onPress?.();
-                expect(modalBoundary.alert.mock.calls[1]?.[1]).toContain('action_home_signed_out');
+                // The page belongs to nobody by then: no dialog is left over it, and the draft below keeps everything.
+                expect(modalBoundary.alert).not.toHaveBeenCalled();
             } else {
                 expect(spawns).toHaveLength(1);
                 expect(spawns[0]).toMatchObject({ serverUrl: homeB.serverUrl, token: homeBToken,
@@ -4021,7 +4032,7 @@ describe('multi-Home Session creation composition', () => {
                 token: homeBToken,
                 input: { executionTarget: { serverId: homeBScopeId, machineId: 'machine-b' } },
             });
-            expect(modalBoundary.alert).toHaveBeenCalled();
+            expect(readStartFailure(createHook.getCurrent())).not.toBeNull();
             expect(routeBoundary.replace).not.toHaveBeenCalled();
             expect(observabilityBoundary.capture).not.toHaveBeenCalled();
             expect(storage.getState().authoringMemory.recentMachinePaths).toEqual(originalPaths);
@@ -5383,12 +5394,17 @@ describe('multi-Home Session creation composition', () => {
         if (mode === 'cross-home') await selectHomeView({
             version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [],
         });
-        const { requireSessionOrganizationMutationScope, fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const createHook = await renderProductionCreateCaller({ activeServerId: homeAScopeId,
             targetServerId: destination.serverId, draftId: draftId! });
         try {
-            const organizationScope = await requireSessionOrganizationMutationScope(destination.serverId);
-            await fetchAndApplySessionOrganizationSnapshot({ ...organizationScope, request: { includeTags: true } });
+            // A Home that is not in focus is read through its own Account's connection.
+            const destinationAccount = await captureLazyActionAccountContext(destination.serverId);
+            try {
+                await fetchAndApplySessionOrganizationSnapshot({ credentials: destinationAccount.credentials,
+                    serverId: destinationAccount.serverId, requestAtEndpoint: destinationAccount.request, request: { includeTags: true } });
+            } finally { destinationAccount.dispose(); }
             const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
             await act(async () => { observeMachinePresenceForTest(destination, ['machine-b']); });
             if (destination.serverId === homeAScopeId) {
