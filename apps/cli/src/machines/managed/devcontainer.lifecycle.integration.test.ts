@@ -364,10 +364,12 @@ describe('public-author Devcontainer lifecycle composition', () => {
         if (args[0] === 'inspect') return processResult(JSON.stringify([{ Id: containerId, State: { Running: true, Paused: false },
           Config: { Labels: { 'devcontainer.local_folder': root, 'devcontainer.config_file': configPath,
             'happier.managed-machine': 'retained-child' } },
-          Mounts: [{ Type: 'bind', Source: root, Destination: '/work/custom' }],
+          Mounts: [{ Type: 'volume', Name: 'child-workspace', Destination: '/work/custom' }],
         }]));
         if (args[0] === 'exec' && args.at(-1) === 'id -un; pwd -P') return processResult('custom-user\n/work/custom\n');
         if (args[0] === 'exec' && args.at(-1)?.startsWith('uname -s;')) return processResult('Linux\nx86_64\n/home/custom-user\n');
+        // A fresh guest has no CLI yet, so enrollment goes on to the release server.
+        if (args[0] === 'exec' && args.at(-1)?.includes('managed_guest_cli_absent')) return processResult('managed_guest_cli_absent\n');
         throw new Error(`Unexpected native OS request: ${args.join(' ')}`);
       };
       const f = await lifecycleFixture(root, onTestFinished, nativeRun);
@@ -393,6 +395,11 @@ describe('public-author Devcontainer lifecycle composition', () => {
         prerequisites: [], billing: descriptor.billing, retentionCapabilities: descriptor.retention });
       expect(reviewedFacts.reviewedEffectDigest).toBe(selected.effectReview?.reviewedEffectDigest);
       expect(reviewedFacts.launch.choices).not.toHaveProperty('reviewedEffectDigest');
+      // The Home names the CLI its guests install; the release server behind it is the one that is unavailable.
+      const originalFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) =>
+        String(url) === 'https://managed-child.example.test/v1/features'
+          ? Response.json({ features: {}, capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } }) : originalFetch(url, options));
       const failedEnrollment = driver.execute('machines.managed.acquire', { reviewedFacts, enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, selection: { kind: 'one-off', homeId, launch,
         controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }, f.options);
       await expect(failedEnrollment).rejects.toBeInstanceOf(SystemTaskExecutionError);
@@ -405,7 +412,7 @@ describe('public-author Devcontainer lifecycle composition', () => {
       expect(bound).toMatchObject({ id: 'retained-child', allocation: 'bound', controller,
         resource: { contributionRef: contribution, value: { containerId, user: 'custom-user', workspaceRoot: '/work/custom' },
           devcontainerObservation: { nativeResourceId: containerId, user: 'custom-user', workspaceFolder: '/work/custom',
-            storage: { kind: 'bind', hostPath: root, childPath: '/work/custom' } } } });
+            storage: { kind: 'child', childPath: '/work/custom' } } } });
       expect(bound.enrolledMachineId).toBeUndefined();
       const failedRetry = driver.execute('machines.managed.bootstrap.retry', { homeId, managedId: bound.id,
         expectedIntentRevision: bound.intentRevision }, f.options);
