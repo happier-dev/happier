@@ -1228,17 +1228,21 @@ export function useSessionListRenderableWithServerScope(
     (state) => Boolean(targetServerId && normalizedSessionId
       && readSessionArchivePending(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId)),
   );
-  const openApprovalPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(
-    () => (normalizedSessionId ? [['state', 'artifactApprovalArtifactsBySessionId', normalizedSessionId]] : EMPTY_STORAGE_PATHS),
-    [normalizedSessionId],
+  const openApproval = useSessionOpenApproval(targetServerId, normalizedSessionId);
+  return projectSessionArchiveRow(projectSessionOpenApprovalRow(row, openApproval), pending);
+}
+
+/** The request this Session waits on that is held outside it: one the Inbox lists, or work its computer holds. */
+export function useSessionOpenApproval(serverId: string | null | undefined, sessionId: string): SessionOpenApproval | null {
+  const profilesGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profilesGeneration]);
+  const paths = React.useMemo<readonly (readonly PropertyKey[])[]>(
+    () => (sessionId ? [['state', 'artifactApprovalArtifactsBySessionId', sessionId]] : EMPTY_STORAGE_PATHS),
+    [sessionId],
   );
   useSessionsWithHeldReview();
-  const openApproval = useStoragePathsSelector(
-    openApprovalPaths,
-    (state) => (targetServerId && normalizedSessionId
-      ? readSessionOpenApproval(state, { serverId: targetServerId, sessionId: normalizedSessionId }, resolveScopeId) : null),
-  );
-  return projectSessionArchiveRow(projectSessionOpenApprovalRow(row, openApproval), pending);
+  return useStoragePathsSelector(paths, (state) => (serverId && sessionId
+    ? readSessionOpenApproval(state, { serverId, sessionId }, resolveScopeId) : null));
 }
 
 /** Work a computer holds for its person lives beside the storage state; a row reader follows both. */

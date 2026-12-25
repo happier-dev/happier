@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildUpdatedSessionFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
 import { useSessionViewShellSession } from './sessionViewStableSession';
@@ -56,6 +57,38 @@ it.each(['zero', 'absent', 'retained'] as const)('settles the retained composer 
         expect(hook.getCurrent()?.state).not.toBe('thinking');
     } finally {
         await hook.unmount();
+        storage.setState(previous, true);
+    }
+});
+
+it("says a Session waits for its person while a Run's setup question is open", async () => {
+    const previous = storage.getState();
+    const now = Date.now();
+    const session = createSessionFixture({ id: 'setup-question', serverId: 'home', active: true, presence: 'online', activeAt: now, updatedAt: now,
+        agentStateVersion: 1, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+        runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now });
+    storage.getState().applySessions([session]);
+    const run = { version: 1 as const, operationId: 'run', actionId: 'execution.run.start', state: 'running' as const,
+        scope: { accountId: 'account', machineId: 'machine', sessionId: session.id }, title: 'Start run', createdAt: now, startedAt: now,
+        cancellation: 'supported' as const };
+    const publish = (sessionId: string, revision: number, open: boolean) => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ ...run,
+        operationId: `run-${sessionId}`, scope: { ...run.scope, sessionId }, revision, ...(open ? { setupReview: { kind: 'pendingApproval' as const,
+            code: 'project_setup_consent_required' as const, reviewedEffectDigest: 'reviewed', reviewedEffect: {} } } : {}) }] });
+    const hook = await renderHook(() => useSessionStatus(useSessionRuntimeStatusSource(session), {
+        subscribeToSession: false, subscribeToTranscript: false,
+    }));
+    try {
+        const working = hook.getCurrent().state;
+        expect(working).toBe('background_active');
+        await act(async () => { publish('another-session', 1, true); });
+        expect(hook.getCurrent().state).toBe(working);
+        await act(async () => { publish(session.id, 1, true); });
+        expect(hook.getCurrent().state).toBe('permission_required');
+        await act(async () => { publish(session.id, 2, false); });
+        expect(hook.getCurrent().state).toBe(working);
+    } finally {
+        await hook.unmount();
+        actionOperationStore.reset();
         storage.setState(previous, true);
     }
 });

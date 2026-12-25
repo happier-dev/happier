@@ -188,15 +188,21 @@ export function deriveLatestPendingRequestObservedAtFromSession(
     return deriveLatestPendingRequestObservedAt(readPendingRequestFactsFromSession(session), messages, session.active ? readTranscriptRequestStates(session, messages, statesCache) : statesCache);
 }
 
-export function readPendingRequestSummaryFromSession(session: Session, statesCache?: TranscriptRequestStatesCache) {
+export function readPendingRequestSummaryFromSession(
+    /** `openApprovalObservedAt`: a request held outside the Session waits as a permission does, as on its list row. */
+    session: Session & Readonly<{ openApprovalObservedAt?: number | null }>,
+    statesCache?: TranscriptRequestStatesCache,
+) {
     const facts = readPendingRequestFactsFromSession(session);
     const requests = session.active ? readTranscriptRequestStates(session, undefined, statesCache) : statesCache;
     const flags = derivePendingRequestFlags(facts, undefined, requests);
+    const openApprovalObservedAt = session.archivedAt == null ? session.openApprovalObservedAt ?? null : null;
     return {
         ...flags,
+        hasPendingPermissionRequests: flags.hasPendingPermissionRequests || openApprovalObservedAt !== null,
         pendingRequestObservedAt: flags.hasPendingPermissionRequests || flags.hasPendingUserActionRequests
             ? deriveLatestPendingRequestObservedAt(facts, undefined, requests)
-            : null,
+            : openApprovalObservedAt,
     };
 }
 

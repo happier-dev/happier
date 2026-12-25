@@ -5,7 +5,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useSessionOpenApproval, useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { hasMeaningfulActivityAfterRuntimeIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitActivityStaleness';
@@ -81,7 +81,10 @@ function selectSessionRuntimeStatusFields(
  * session leaves it out of its facts and this projection replaces it with `hasActivityAfterRuntimeIssue`,
  * so a stale activity time can never be read from here.
  */
-export type SessionRuntimeStatusSource = Omit<Session, 'meaningfulActivityAt'> & Readonly<{ hasActivityAfterRuntimeIssue: boolean }>;
+export type SessionRuntimeStatusSource = Omit<Session, 'meaningfulActivityAt'> & Readonly<{
+    hasActivityAfterRuntimeIssue: boolean;
+    openApprovalObservedAt?: number | null;
+}>;
 
 export function useSessionRuntimeStatusSource(session: Session): SessionRuntimeStatusSource;
 export function useSessionRuntimeStatusSource(session: null): null;
@@ -90,6 +93,7 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
     const sessionId = session?.id ?? '';
     const activeServerId = useActiveServerSnapshot().serverId;
     const archiving = useSessionArchivePending(normalizeSessionAddress(session?.serverId ?? activeServerId, sessionId));
+    const openApprovalObservedAt = useSessionOpenApproval(session?.serverId ?? activeServerId, sessionId)?.observedAt ?? null;
     const runtimeFields = useStorage(
         useShallow((state) => {
             const liveSession = sessionId.length > 0 ? state.sessions[sessionId] ?? null : null;
@@ -109,6 +113,7 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
             hasActivityAfterRuntimeIssue: hasMeaningfulActivityAfterRuntimeIssue(session),
             ...runtimeFields,
             archiving,
+            openApprovalObservedAt,
         };
-    }, [archiving, runtimeFields, session]);
+    }, [archiving, openApprovalObservedAt, runtimeFields, session]);
 }
