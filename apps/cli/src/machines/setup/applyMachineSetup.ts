@@ -102,6 +102,8 @@ export type ApplyMachineSetupInput = Readonly<{
   /** Publish setup progress only after the complete native key set is admitted. */
   onAdmitted?: () => Promise<void>;
   onTailnetMembershipDispatch?: () => Promise<void>;
+  /** Joining a tailnet can cut the Home connection. Waits for the one reconnect and reads administrator access through it. */
+  settleTailnetReconnect?: () => Promise<Pick<MachineElevationDependencies, 'readPolicy' | 'observe'> | undefined>;
   /** Native first-presence belongs to the executor that observed it before mutation. */
   onSetupApplied?: (plans: readonly MachineSetupEffectPlanV1[], result: MachineSetupApplyResultV1) => void;
   /** Receiving metadata publication retains these confirmed completions if a later script fails. */
@@ -385,9 +387,11 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         onSetupApplied: result => { applied.push(result); },
       }, elevationFor(ordinaryPlans)) : { outcome: 'applied' as const };
       if (elevated.outcome === 'applied' && firewallPlans.length) {
+        // The firewall is kept only while the Home reaches this computer, so it starts on a working connection.
+        const reconnected = await input.settleTailnetReconnect?.();
         const changed = await executeRetainedSshTransition({ machineId: input.machineId, installationId: elevation.installationId,
           operationId, signal, native: native!, plans: firewallPlans, readDaemonProof: readDaemonProof!,
-          elevation: elevationFor(firewallPlans), onSetupApplied: result => { applied.push(result); } });
+          elevation: { ...elevationFor(firewallPlans), ...reconnected }, onSetupApplied: result => { applied.push(result); } });
         if (changed.status !== 'applied' && changed.status !== 'unchanged') {
           const failure = changed.failure;
           if (failure?.kind !== 'daemon_reachability_unavailable') return refusedAdministrator(changed.errorCode ?? changed.status, failure);

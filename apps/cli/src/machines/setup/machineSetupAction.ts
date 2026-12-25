@@ -653,9 +653,15 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const ingress = params.ingress;
         const canRetainTailnetDispatch = ingress && credentialSelection
           && accessProviderRefsEqualV1(credentialSelection.provider, builtinTailscaleMembershipSelection.provider);
+        const readDaemonProof = () => observeOwnDaemonReachability({ client: params.apiMachine, custodianAccountId, signal: cancellationSignal });
         const nativeInput = { homeId: input.homeId, machineId: input.machineId,
           ...(canRetainTailnetDispatch ? { onTailnetMembershipDispatch: async () => {
             tailnetReconnect = params.apiMachine.admitTailnetMembershipReconnect(ingress, cancellationSignal);
+          }, settleTailnetReconnect: async () => {
+            if (!tailnetReconnect) return undefined;
+            // A lost connection can go unnoticed until something is asked over it.
+            await readDaemonProof();
+            return tailnetReconnect.currentAdminAccess(cancellationSignal);
           } } : {}),
           produceProcessEnvironment: async (environment: Readonly<Record<string, string>>, processSignal: AbortSignal) => {
             processCredentials ??= params.apiMachine.prepareConnectedAccountProcessEnvironment({
@@ -665,7 +671,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           },
           ...(input.preset ? { preset: input.preset } : creation ? { preset: creation.preset } : {}), requesterAccountId, userHomeDirectory: homedir(),
           ...(elevation ? { elevation } : {}), operation, signal: cancellationSignal, terminalSessions,
-          readDaemonProof: () => observeOwnDaemonReachability({ client: params.apiMachine, custodianAccountId, signal: cancellationSignal }),
+          readDaemonProof,
           settleNative: () => custody.release(),
           onScriptCompleted: index => { completedScripts.add(index); },
           onSetupApplied: (plans, result) => {

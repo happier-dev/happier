@@ -640,6 +640,37 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(questions).toBe(1);
     });
 
+    it('turns the firewall on after joining a tailnet in the same Setup cut the Home connection', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const { recipePlans, deps } = await reviewFirewall(f), { basis } = recipePlans[0]!.plan;
+        const join = await checkMachineSetupEffectPlan({ basis, backend: f.backend, steps: [{ id: 'old-note', kind: 'file', state: 'absent',
+            path: '/etc/happier/old-note', owner: 'root', group: 'root', mode: 0o600, expectedContentDigest: createHash('sha256').update('old').digest('hex') }] });
+        let connected = true;
+        const overFirstConnection = async <T>(read: () => Promise<T>): Promise<T> => {
+            if (!connected) throw new Error('socket has been disconnected');
+            return read();
+        };
+        const { readPolicy, observe, spawn } = deps;
+        expect(await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner', userHomeDirectory: os.root,
+            platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
+            setup: { items: [{ kind: 'softwareRecipe', selection: (basis as Extract<MachineSetupEffectPlanV1['basis'], { kind: 'setup' }>).selection! }] },
+            recipePlans, removalPlans: [{ plan: join }] as never,
+            // Administrator access read over the connection that the join cuts stays unreadable; only a new reading works.
+            elevation: { ...deps, readPolicy: () => overFirstConnection(readPolicy), observe: () => overFirstConnection(observe),
+                spawn: invocation => {
+                    const child = spawn(invocation);
+                    void child.settled.then(() => { connected = false; });
+                    return child;
+                } },
+            settleTailnetReconnect: async () => ({ readPolicy, observe }),
+            readDaemonProof: async () => ({ status: 'ready' }),
+            environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
+            operation: { actionRequestId: 'join-and-close', signal: new AbortController().signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } })).toMatchObject({ ok: true });
+        expect(f.readTable()).toContain('tcp dport 8443 accept');
+    });
+
     it('closes TCP 443 by reapplying the real Firewall recipe with narrower ports', async () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: {

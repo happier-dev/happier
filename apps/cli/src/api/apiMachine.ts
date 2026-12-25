@@ -6767,6 +6767,9 @@ export class ApiMachineClient {
         return {
             port,
             currentPort,
+            /** Administrator access over the connection that replaced a lost one; nothing while the first still holds. */
+            currentAdminAccess: async (signal: AbortSignal) => await currentPort(signal).catch(() => undefined)
+                ? this.captureMachineAdminAccess() : undefined,
             dispose: () => { forget(); release(); },
         };
     }

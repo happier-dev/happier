@@ -1,3 +1,4 @@
+import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { FeaturesResponseSchema, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol';
@@ -265,6 +266,29 @@ describe('ApiMachineClient reconnect race handling', () => {
             await expect(settled.promise).resolves.toBe('continued');
             expect(signal.aborted).toBe(false);
         }
+    });
+
+    it('reads administrator access over the new connection when the reconnect was over before anybody asked', async () => {
+        const metadata: MachineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: '/home/ada', happyHomeDir: '/home/ada/.happier', happyLibDir: '/lib',
+            adminAccess: { version: 1, mode: 'preauthorized' } };
+        const pair = await connectPair({ loadMachine: async () => ({ id: 'machine-1', encryptionMode: 'plain', dataEncryptionKey: null,
+            metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 1 }) }, metadata);
+        pair.client.registerMachineAdminAccessRoutes(createDaemonMachineAdminAccessRoutes({ getMachineClient: () => pair.client,
+            target: () => ({ serverId: 'home', machineId: 'machine-1', installationId: 'installation', custodianAccountId: 'owner' }),
+            nativeDependencies: { platform: 'linux', execFile: async () => { throw new Error('Only the saved setting is read here'); } } }));
+        const captured = pair.client.captureMachineAdminAccess();
+        await expect(captured.readPolicy()).resolves.toMatchObject({ mode: 'preauthorized' });
+        const run = new AbortController();
+        const recovery = pair.client.admitTailnetMembershipReconnect({ signal: run.signal }, run.signal);
+        if (!recovery) throw new Error('Expected an online Home connection');
+        try {
+            await expect(recovery.currentAdminAccess(run.signal)).resolves.toBeUndefined();
+            await reconnect(pair);
+            await expect(captured.readPolicy()).rejects.toMatchObject({ code: 'admin_access_unavailable' });
+            const current = await recovery.currentAdminAccess(run.signal);
+            await expect(current?.readPolicy()).resolves.toMatchObject({ mode: 'preauthorized' });
+        } finally { recovery.dispose(); }
     });
 
     it.each(['lost before Home saved it', 'saved by Home, answer lost', 'changed by somebody else'] as const)(
