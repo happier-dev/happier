@@ -13,6 +13,7 @@ import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { icon as aIcon } from '../engines/aui.js';
 import { reserveHTML } from '../engines/reserve.js';
+import { DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
 
 const BROWSE_GRID = { r11: 'databases/browse-grid', size: [2880, 1880] };
 const BROWSE_PHONE = { r11: 'databases/browse-phone', size: [780, 1688] };
@@ -517,14 +518,8 @@ export default {
       id: 'ecosystem',
       label: 'Built-in engines, managed providers, private networks and backup storage',
       items: [
-        { mark: 'postgres', label: 'PostgreSQL' },
-        { mark: 'mysql', label: 'MySQL' },
-        { mark: 'mariadb', label: 'MariaDB' },
-        { icon: 'file', label: 'SQLite' },
+        ...wallOf([...DATABASES, ...DATA_SOURCES]),
         { icon: 'apps', label: 'Engine plugins' },
-        { icon: 'cloud', label: 'Neon' },
-        { mark: 'supabase', label: 'Supabase' },
-        { mark: 'railway', label: 'Railway' },
         { mark: 'docker', label: 'Docker' },
         { mark: 'tailscale', label: 'Tailscale' },
         { mark: 'cloudflare', label: 'Cloudflare R2' },

@@ -6,6 +6,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { journeyHTML, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
 import { reserveHTML } from '../engines/reserve.js';
+import { BACKUPS, CODE_HOSTS, DATABASES, DEPLOY_TARGETS, wallOf } from '../engines/works-with.js';
 
 const AUTO_QUESTIONS = { r11: 'deployments/auto-questions', size: [1440, 900] };
 const PLATFORM_ENV = { r11: 'deployments/platform-env', size: [2880, 1880] };
@@ -413,44 +414,20 @@ export default {
       groups: [
         {
           label: 'Deploy to',
-          items: [
-            { mark: 'docker', label: 'Docker' },
-            { mark: 'vercel', label: 'Vercel' },
-            { mark: 'cloudflare', label: 'Cloudflare' },
-            { mark: 'railway', label: 'Railway' },
-            { mark: 'caddy', label: 'Caddy' },
-          ],
+          items: wallOf(DEPLOY_TARGETS),
         },
         {
           label: 'Databases',
-          items: [
-            { mark: 'postgres', label: 'PostgreSQL' },
-            { mark: 'mysql', label: 'MySQL' },
-            { mark: 'mariadb', label: 'MariaDB' },
-            { mark: 'mongodb', label: 'MongoDB' },
-            { mark: 'redis', label: 'Redis' },
-            { icon: 'database', label: 'Neon' },
-            { mark: 'supabase', label: 'Supabase' },
-          ],
+          items: wallOf(DATABASES),
         },
         {
           label: 'Backups',
-          items: [
-            { mark: 's3', label: 'S3 storage' },
-            { mark: 'cloudflare', label: 'Cloudflare R2' },
-            { mark: 'backblaze', label: 'Backblaze B2' },
-            { mark: 'wasabi', label: 'Wasabi' },
-            { mark: 'hetzner', label: 'Hetzner Object Storage' },
-            { mark: 'ssh', label: 'SFTP' },
-          ],
+          items: wallOf(BACKUPS),
         },
         {
           label: 'Forges and agents',
           items: [
-            { mark: 'github', label: 'GitHub' },
-            { mark: 'gitlab', label: 'GitLab' },
-            { mark: 'bitbucket', label: 'Bitbucket' },
-            { mark: 'azure', label: 'Azure DevOps' },
+            ...wallOf(CODE_HOSTS),
             { mark: 'claude', label: 'Claude Code' },
             { mark: 'codex', label: 'Codex' },
             { mark: 'antigravity', label: 'Antigravity' },

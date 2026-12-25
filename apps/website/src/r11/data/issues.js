@@ -30,6 +30,7 @@ import { paintMarks } from '../engines/marks-r11.js';
 import { AGENTS } from '../shared/triageActions.js';
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
 import { reserveHTML } from '../engines/reserve.js';
+import { CODE_HOSTS, ERROR_SOURCES, TRACKERS, wallOf } from '../engines/works-with.js';
 
 const DESK = [2880, 1800];
 const PHONE = [780, 1688];
@@ -1009,14 +1010,7 @@ export default {
       id: 'sources-wall',
       label: '4 Git forges · 2 issue trackers · 3 error sources · your own plugins',
       items: [
-        { mark: 'github', label: 'GitHub', note: 'PRs · issues · security' },
-        { mark: 'gitlab', label: 'GitLab', note: 'Cloud & self-managed' },
-        { mark: 'bitbucket', label: 'Bitbucket', note: 'Cloud · PRs' },
-        { mark: 'azure', label: 'Azure DevOps', note: 'Services & Server · PRs' },
-        { mark: 'linear', label: 'Linear', note: 'tasks' },
-        { mark: 'jira', label: 'Jira', note: 'Cloud · tasks' },
-        { mark: 'sentry', label: 'Sentry', note: 'Cloud & self-hosted' },
-        { mark: 'posthog', label: 'PostHog' },
+        ...wallOf([...CODE_HOSTS, ...TRACKERS, ...ERROR_SOURCES], { notes: true }),
         { icon: 'pulse', label: 'Happier exceptions', note: 'built in' },
         { icon: 'check', label: 'Happier tasks', note: 'built in' },
         { icon: 'cube', label: 'Your own source', note: 'plugin SDK' },

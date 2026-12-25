@@ -14,6 +14,7 @@ import { reserveHTML } from '../engines/reserve.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { shot } from '../editorialRenderer';
 import { head as auiHead, tools as auiTools, say as auiSay, you as auiYou, group as auiGroup, row as auiRow, btn as auiBtn, state as auiState } from '../engines/aui.js';
+import { CHANNELS, wallOf } from '../engines/works-with.js';
 
 // Happier 0.3 app chrome: a Discord conversation linked to a Session, with rules, bot health, Pause and Unlink.
 const LINKED_IMG = { r11: 'discussions/discussion-bridge', size: [2880, 2360] };
@@ -864,11 +865,7 @@ export default {
       label:
         'Slack, Discord, Telegram, Email, and GitHub, wired to the agents you already run',
       items: [
-        { mark: 'slack', label: 'Slack' },
-        { mark: 'discord', label: 'Discord' },
-        { mark: 'telegram', label: 'Telegram' },
-        { mark: 'email', label: 'Email' },
-        { mark: 'github', label: 'GitHub' },
+        ...wallOf(CHANNELS),
         { mark: 'claude', label: 'Claude Code' },
         { mark: 'codex', label: 'Codex' },
         { mark: 'antigravity', label: 'Antigravity' },
