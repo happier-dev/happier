@@ -11939,6 +11939,7 @@ export const zhHans: TranslationStructure = {
       browseSource: ({ source }: { source: string }) => `浏览 ${source}`,
       hiddenFromMainPicker: '已从主选择器隐藏',
       allShownSources: '所有显示的来源',
+      sourceNotChecked: '未在此机器上检查。',
       nativeSubagentNote: '原生子代理遵循代理定义中的模型。',
       presetAsleepNote: '此预设的电脑运行时会显示更多模型。',
       unavailable: "无法列出此机器上的模型。",

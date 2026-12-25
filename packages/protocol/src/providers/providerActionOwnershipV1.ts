@@ -18,6 +18,8 @@ export function resolveProviderActionOwnershipV1(
   /** Whether this input leaves room for the computer the caller selected beside it, such as with a terminal flag. */
   acceptsSelectedMachine?: (input: Record<string, unknown>) => boolean;
   requesterMachineRole?: 'use' | 'manage';
+  /** The person's own saved facts answer this for another person's Machine that takes no sign-in, and say that it was not asked. */
+  answeredWithoutMachine?: true;
   requesterMachineCatalog?: (input: Record<string, unknown>) => boolean;
   /** Where the input names the one connection that a guest's own device brings: a saved one, with its keys once enabled there, or the one under test before saving. */
   requesterConnection?: RequesterConnectionReader;
@@ -30,6 +32,7 @@ export function resolveProviderActionOwnershipV1(
       owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog',
       placements: ['account', 'machine'],
       acceptsSelectedMachine: () => true,
+      answeredWithoutMachine: true,
       // Describe brings its own projection of the saved rows.
       ...(request.actionId === 'providers.models.projection' ? { requesterConnection: input => input.sourceConnectionId } : {
         requesterMachineRole: 'use',
@@ -39,7 +42,7 @@ export function resolveProviderActionOwnershipV1(
     };
     case 'providers.connections.create_contribution': return { owner: request.input?.authoringReview?.candidateId != null ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'],
-      acceptsSelectedMachine: forOneMachine, requesterMachineRole: 'use', requesterConnection: namedByConnectionId };
+      acceptsSelectedMachine: forOneMachine, answeredWithoutMachine: true, requesterMachineRole: 'use', requesterConnection: namedByConnectionId };
     case 'providers.connections.endpoint.set':
     case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'],
       acceptsSelectedMachine: forOneMachine };

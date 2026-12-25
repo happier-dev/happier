@@ -355,6 +355,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 description: row.descriptor.description,
                 authorization: group.authorization,
                 modelLoadAction: group.modelLoadAction,
+                confidence: row.confidence,
                 compatibility: row.compatibility,
                 endpointHealth: row.endpointHealth,
                 stale: row.catalog.stale,

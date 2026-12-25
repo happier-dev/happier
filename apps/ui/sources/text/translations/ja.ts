@@ -12586,6 +12586,7 @@ localTailscale: {
       browseSource: ({ source }: { source: string }) => `${source} を閲覧`,
       hiddenFromMainPicker: 'メインの選択肢では非表示',
       allShownSources: '表示中のすべてのソース',
+      sourceNotChecked: 'このマシンでは確認されていません。',
       nativeSubagentNote: 'ネイティブのサブエージェントはエージェント定義のモデルに従います。',
       presetAsleepNote: 'このプリセットのコンピューターが動作している間は、さらに多くのモデルが表示されます。',
       unavailable: "このマシンでモデルを一覧表示できませんでした。",

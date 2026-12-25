@@ -576,8 +576,11 @@ function SessionModelSourceBrowse(props: Readonly<{
     const scope = React.useMemo(() => ({ scope: added.label ? { ...props.scope, label: added.label } : props.scope,
         onExit: props.onExit, attachEntry: props.attachEntry }), [added.label, props.onExit, props.scope, props.attachEntry]);
     const gatewaySlotTitle = useGatewaySlotTitle(projection.data?.groups ?? EMPTY_PROJECTION_GROUPS, props.sourceBrowse.serverId);
-    const notes = React.useMemo(() => [t('agentInput.model.nativeSubagentNote')], []);
-    const sourceAuthorization = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId)?.authorization;
+    const sourceGroup = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId);
+    const sourceAuthorization = sourceGroup?.authorization;
+    // Another person's Machine that takes no sign-in isn't asked: these are the saved models, and a model it would have listed can be typed.
+    const notAsked = sharedMachine && sourceAuthorization?.authorized === true && sourceGroup?.modelLoadAction === 'machine_required';
+    const notes = React.useMemo(() => [...(notAsked ? [t('agentInput.model.sourceNotChecked')] : []), t('agentInput.model.nativeSubagentNote')], [notAsked]);
     const authorizationError = sourceAuthorization?.authorized === false ? sourceAuthorization.error : null;
     const favoriteEntries = React.useMemo(() => picker.favoriteEntries
         ?.filter(entry => readSessionModelRefProviderConnectionId(entry.ref) === props.scope.connectionId),
@@ -602,7 +605,7 @@ function SessionModelSourceBrowse(props: Readonly<{
             retryProjection={projection.refresh}
             projectionApproval={projection.pendingApproval}
             allowAutomatic={false}
-            canEnterCustomValue={false}
+            canEnterCustomValue={notAsked}
             selected={picker.selected}
             reportedModel={picker.reportedModel}
             favoriteEntries={favoriteEntries}

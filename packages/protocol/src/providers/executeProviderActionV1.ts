@@ -10,8 +10,11 @@ import { failProviderActionV1 } from './refusalTextV1.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionInputByIdV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 import { approvedAddressChangeStandsV1 } from './connections/endpointPolicyReviewV1.js';
+import { resolveProviderActionOwnershipV1 } from './providerActionOwnershipV1.js';
+import { isActionRefusedWithoutRequesterSignInV1 } from '../auth/restrictedMachineCredentialScope.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 import type { ProviderMachineGrantV1 } from './grants/v1.js';
+import type { ProviderMachineNotAskedV1 } from './connections/accountProviderActionV1.js';
 import type { ProviderConnectionId } from './ids.js';
 import { classifyProviderEndpointSyntaxScope } from './safety/url.js';
 import { readSessionModelSelectionIntentSourceV1, type ProviderDefaultModelSelectionMutationV1 } from './selection/v1.js';
@@ -152,7 +155,9 @@ export function createProviderActionExecuteV1(host: Readonly<{
   rpc(input: Readonly<{ machineId: string; method: string; request: ProviderActionRequestV1; context: ActionExecutorContext;
     operationTimeoutMs?: null }>): Promise<unknown>;
   setDefault(input: ProviderDefaultModelSelectionMutationV1, context: ActionExecutorContext): Promise<Pick<AccountSettingsMutationResult, 'status'>>;
-  account?(request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1): Promise<ActionExecuteResult>;
+  account?(request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1 | ProviderMachineNotAskedV1): Promise<ActionExecuteResult>;
+  /** This device may turn a connection on for a Machine it can't ask: the person's own App, not a paired terminal, whose request is asked about there. */
+  enablesWithoutMachine?: true;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   const execute = async (request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
@@ -248,6 +253,11 @@ export function createProviderActionExecuteV1(host: Readonly<{
         ['action_account_scope_changed', 'scope-retired', 'server_scope_mismatch', 'not_authenticated'].includes(String(caught.code))) throw caught;
       const typed = ProviderErrorV1Schema.safeParse(caught);
       const refusal = parseActionExecuteFailure(caught);
+      // Nothing was sent. The start brings the connection along, so the person still sees and chooses its saved models for that Machine.
+      if (refusal?.failureCause && host.account && request.input.machineId && isActionRefusedWithoutRequesterSignInV1(refusal) && !context.externalActionExecutionAuthorization
+        && resolveProviderActionOwnershipV1(request).answeredWithoutMachine && (!mutation || host.enablesWithoutMachine)) {
+        return host.account(request, context, { machineId: request.input.machineId, cause: refusal.failureCause });
+      }
       if (refusal && !isActionOutcomeUnknownErrorCodeV1(refusal.errorCode) && refusal.errorCode !== 'invalid_action_output') return refusal;
       const rpcCode = readRpcErrorCode(caught);
       const refusedBeforeEffect = readRecord(caught).effectAttempted === false

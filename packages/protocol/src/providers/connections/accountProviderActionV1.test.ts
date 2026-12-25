@@ -10,6 +10,7 @@ import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
 import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, findAccountProviderConnectionForAgentV1, listAccountCustomProviderBearerConnectionsV1,
   resolveAccountCustomProviderBearerV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
 import { createProviderErrorV1 } from '../errors.js';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { normalizeCustomProviderTemplateV1 } from './normalizeCustomTemplateV1.js';
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -824,6 +825,50 @@ describe('shared Provider Account Action producer', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'provider_connection_changed' });
     expect(row.writes).toBe(0);
     expect(row.catalog.connections).toEqual([existing]);
+  });
+  it('offers for a Machine that takes no sign-in only what a start there can use, and keeps the refusal for a gateway', async () => {
+    const machineId = 'machine-restricted';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const cause = refuseActionOnSessionWithoutRequesterSignInV1().failureCause;
+    const contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [
+      ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_key', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'DeepSeek', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }),
+      ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway', source: { kind: 'contribution', contributionKey }, deployment: { kind: 'managedLocal' },
+        role: 'named', displayName: 'Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }),
+      ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_no_models', source: { kind: 'custom', template: normalizeCustomProviderTemplateV1({
+        name: 'Hosted', protocol: 'openai-chat', baseUrl: 'https://models.example.test/v1', catalog: 'manual' }) },
+        role: 'named', displayName: 'Hosted', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }),
+    ] }, () => ({ acceptsProtocols: ['openai-chat', 'openai-responses'], required: { streaming: true },
+      credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-chat',
+        destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] } }] },
+      authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] }, materialization: 'spawnEnv',
+      applyPolicy: 'restart_session', supportsFreeformModelIds: true }));
+    row.setDefinitions([{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: ProviderContributionV1Schema.parse(DEEPSEEK_PROVIDER_CONTRIBUTION), provenance: 'first_party' },
+    { contributionKey, definition: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION), provenance: 'first_party' }]);
+    const enable = (connectionId: string) => row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
+      { action: 'setEnabled', scope: 'machine', machineId, connectionId, enabled: true }), { surface: 'ui' }, { machineId, cause });
+    const authorization = async (sourceConnectionId: string) => {
+      const answer = await row.execute(parseProviderActionRequestV1('providers.models.projection',
+        { machineId, agentTargetKey, sourceConnectionId }), {}, { machineId, cause });
+      return PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.models.projection'].parse(answer.ok ? answer.result : answer);
+    };
+
+    expect(await enable('pc_key')).toMatchObject({ ok: true });
+    expect(await authorization('pc_key')).toMatchObject({ groups: [{ authorization: { authorized: false, error: { code: 'provider_secret_missing' } } }] });
+    await row.execute(parseProviderActionRequestV1('providers.connections.secrets.bind',
+      { action: 'bindSecret', scope: 'account', connectionId: 'pc_key', credentialSlotId: 'apiKey', savedSecretId: 'secret-1' }), {});
+    expect(await authorization('pc_key')).toMatchObject({ groups: [{ authorization: { authorized: true } }] });
+
+    // Without a saved model the source still comes, so a model can be named by its id.
+    expect(await enable('pc_no_models')).toMatchObject({ ok: true });
+    expect(await authorization('pc_no_models')).toMatchObject({ groups: [{ authorization: { authorized: true }, catalogObserved: false, rows: [] }] });
+
+    const writes = row.writes;
+    expect(await enable('pc_gateway')).toMatchObject({ ok: false, details: { failureCause: cause } });
+    expect(row.writes).toBe(writes);
+    expect(await authorization('pc_gateway')).toMatchObject({ groups: [{ authorization: { authorized: false, error: { failureCause: cause } } }] });
   });
   it('refuses enabled first Gateway creation without a source and accepts a disabled draft', async () => {
     const row = accountRow();

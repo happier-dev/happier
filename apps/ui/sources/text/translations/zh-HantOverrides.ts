@@ -10153,6 +10153,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               browseSource: ({ source }: { source: string }) => `瀏覽 ${source}`,
               hiddenFromMainPicker: '已從主選擇器隱藏',
               allShownSources: '所有顯示的來源',
+              sourceNotChecked: '未在此機器上檢查。',
               nativeSubagentNote: '原生子代理遵循代理定義中的模型。',
               presetAsleepNote: '此預設組合的電腦執行時會顯示更多模型。',
               unavailable: '無法列出此機器上的模型。',

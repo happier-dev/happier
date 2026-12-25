@@ -13192,6 +13192,7 @@ const enAgentInput = {
     browseSource: ({ source }: { source: string }) => `Browse ${source}`,
     hiddenFromMainPicker: 'Hidden from the main picker',
     allShownSources: 'All shown sources',
+    sourceNotChecked: 'Not checked on this computer.',
     nativeSubagentNote: 'Native subagent models follow Agent definitions.',
     presetAsleepNote: 'More models show while a computer of this preset is running.',
     unavailable:

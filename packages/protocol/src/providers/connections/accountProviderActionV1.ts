@@ -1,4 +1,4 @@
-import { parseActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
+import { parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.js';
 import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
@@ -182,6 +182,22 @@ function machineGrantCovers(connection: ProviderConnectionV1, source: NonNullabl
     !isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
 }
 
+/** Another person's Machine that can't be asked, with the cause of the refusal that decided it. */
+export type ProviderMachineNotAskedV1 = Readonly<{ machineId: string; cause: NonNullable<ActionExecuteFailure['failureCause']> }>;
+
+/** What the person said about this connection for one Machine. The Machine itself still decides at the start. */
+function readMachineGrantState(settings: Pick<ProviderSettingsV1, 'machineGrants'>, connection: ProviderConnectionV1,
+  source: ReturnType<typeof sourceFor>, { machineId, cause }: ProviderMachineNotAskedV1) {
+  // A gateway runs on the person's connected accounts. Without their sign-in there it can't start, so the refusal stands.
+  if (connection.deployment.kind === 'managedLocal') {
+    return { state: 'absent', error: createProviderErrorV1('agent_error', { connectionId: connection.id, machineId, failureCause: cause }) } as const;
+  }
+  const grant = settings.machineGrants.find(candidate => candidate.connectionId === connection.id && candidate.machineId === machineId);
+  if (grant && source && machineGrantCovers(connection, source, grant)) return { state: 'valid', error: null } as const;
+  return { state: grant ? 'stale' : 'absent', error: createProviderErrorV1(grant ? 'provider_machine_grant_stale' : 'provider_not_enabled_on_machine',
+    { connectionId: connection.id, machineId }) } as const;
+}
+
 /** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */
 function accountConsentCoversMachine(connection: ProviderConnectionV1, source: ReturnType<typeof sourceFor>,
   accountGrant: ProviderAccountGrantV1 | undefined, machineId: string): boolean {
@@ -292,12 +308,15 @@ export function listAccountCustomProviderBearerConnectionsV1(catalog: ProviderCo
 
 export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1, connection: ProviderConnectionV1,
   definitions: readonly AccountProviderDeclarationV1[],
-  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable' }> = {}): DaemonProviderConnectionViewV1 {
+  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable';
+    /** Another person's Machine this view is for. Consent for all Machines doesn't cover it. */
+    notAsked?: ProviderMachineNotAskedV1 | undefined }> = {}): DaemonProviderConnectionViewV1 {
   const source = sourceFor(connection, definitions);
   const contribution = source && 'kind' in source.definition ? source.definition : null;
   const credential = source?.definition.credential;
   const bindings = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
-  const accountGrant = settings.accountGrants.find(grant => grant.connectionId === connection.id);
+  const accountGrant = options.notAsked ? undefined : settings.accountGrants.find(grant => grant.connectionId === connection.id);
+  const machineGrant = options.notAsked ? readMachineGrantState(settings, connection, source, options.notAsked) : null;
   const accountState = resolveAccountConnectionGrant(connection, source, accountGrant).state;
   const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
   const managed = contribution?.managedRuntime && identity ? resolveProviderManagedRuntimeFromContributionV1({
@@ -310,8 +329,8 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     : purposeBindings === 'unbound' || purposeBindings === null
       ? createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id,
         reason: purposeBindings === 'unbound' ? 'managed_purpose_bindings_missing' : 'managed_purpose_bindings_invalid' })
-      : null;
-  const endpoints = source ? accountEndpoints(connection, source) : [];
+      : machineGrant?.error ?? null;
+  const endpoints = source ? accountEndpoints(connection, source, options.notAsked?.machineId) : [];
   const catalogProbeAvailable = source !== null && connection.deployment.kind === 'external'
     && accountCatalogProbeCandidates(readProviderConnectionSourceFactsV1(source.definition).catalogProbes, endpoints)
       .some(({ probe }) => !probe.supplemental);
@@ -327,7 +346,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
       // A consent for a former address or place counts no more. Without the declaration nobody can tell.
       enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id
         && (!source || machineGrantCovers(connection, source, grant))).map(grant => grant.machineId),
-      machineState: 'absent', effectiveState: 'absent' },
+      machineState: machineGrant?.state ?? 'absent', effectiveState: machineGrant?.state ?? 'absent' },
     credential: credential ? projectProviderCredentialBindingViewV1(credential, bindings) : null,
     deployment: connection.deployment.kind === 'managedLocal' ? { kind: 'managedLocal', targetMachineId: connection.gatewayPlacement?.kind === 'machine' ? connection.gatewayPlacement.machineId : null,
       effects: managed && identity ? { implementationIdentity: identity, protocols: contribution?.endpointTemplates.filter(endpoint => managed.endpointTemplateIds.includes(endpoint.id)).map(endpoint => endpoint.protocol) ?? [],
@@ -339,7 +358,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     managedLocalOption: managed ? { targetMachineId: null, connectedAccountPurposes: managed.connectedAccounts.map(projectProviderManagedConnectedAccountPurposeV1),
       ...(managed.connectedAccountPurposeBindingPolicy ? { connectedAccountPurposeBindingPolicy: managed.connectedAccountPurposeBindingPolicy } : {}) } : null,
     endpoints: endpoints.map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint),
-    scope: null, authorized: false, authorizationError,
+    scope: machineGrant ? 'machine' : null, authorized: machineGrant !== null && authorizationError === null, authorizationError,
     revision: connection.revision, runtime: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
       ...(connection.deployment.kind === 'managedLocal' && managed && managed.connectedAccounts.length > 0
         ? { gateway: { status: 'not_checked', reachability: 'not_checked' } } : {}),
@@ -350,7 +369,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
 /** Display projection of an admitted Account catalog; it grants no Machine authority. */
 export function describeAccountProviderConnectionsV1(catalog: ProviderConnectionsCatalogV1,
   definitions: readonly AccountProviderDeclarationV1[], connectionId?: string,
-  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable' }> = {}): Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }> {
+  options: Parameters<typeof describeAccountProviderConnectionV1>[3] = {}): Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }> {
   const settings = composeProviderSettingsV1(catalog, {});
   return { status: 'success', connections: settings.connections.filter(connection => !connectionId || connection.id === connectionId)
     .map(connection => describeAccountProviderConnectionV1(settings, connection, definitions, options)),
@@ -373,8 +392,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   /** Whether the Account holds this Machine itself. A host that can't tell keeps no Machine's own grant through a gateway's move. */
   isOwnMachine?(machineId: string): boolean;
 }>): (request: ProviderActionRequestV1, context: ActionExecutorContext,
-  /** What another person's Machine resolved for this enable. Only the Account's own device saves it. */
-  machineGrant?: ProviderMachineGrantV1) => Promise<ActionExecuteResult> {
+  /** What another person's Machine resolved for this enable, or that it can't be asked. Only the Account's own device saves it. */
+  machineGrant?: ProviderMachineGrantV1 | ProviderMachineNotAskedV1) => Promise<ActionExecuteResult> {
   return async (request, context, machineGrant) => {
     context.signal?.throwIfAborted(); host.assertCurrent();
     if (!machineGrant && resolveProviderActionOwnerV1(request) !== 'accountCatalog') {
@@ -397,6 +416,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     const declarationKeys = readAccountProviderDeclarationDemandV1(request, captured.catalog);
     const definitions = declarationKeys?.length === 0 ? [] : await host.readDefinitions(declarationKeys); host.assertCurrent();
     const now = host.now();
+    const notAsked = machineGrant && 'cause' in machineGrant ? machineGrant : undefined;
     const find = (id: string) => settings.connections.find(connection => connection.id === id) ?? refuse('provider_connection_not_found', id);
     const requireSource = (connection: ProviderConnectionV1) => sourceFor(connection, definitions) ?? refuse('provider_contribution_unavailable', connection.id);
     const requireRevision = (connection: ProviderConnectionV1, revision: number) => {
@@ -522,7 +542,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.connections.describe': {
           mutation = false;
           const input = request.input;
-          output = describeAccountProviderConnectionsV1(captured.catalog, definitions, input.connectionId);
+          output = describeAccountProviderConnectionsV1(captured.catalog, definitions, input.connectionId, { notAsked });
           if (input.authoringPreview) {
             const preview = input.authoringPreview;
             const source = definitions.find(row => areProviderContributionKeysEqualV1(row.contributionKey, preview.contributionKey)) ?? refuse('provider_contribution_unavailable');
@@ -692,7 +712,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.models.projection': {
           mutation = false;
           output = projectAccountProviderModelsV1({ catalog: captured.catalog, definitions,
-            agent: await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null, request: request.input });
+            agent: await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null, request: request.input,
+            ...(notAsked ? { machine: { machineId: notAsked.machineId, readError: (connection: ProviderConnectionV1) => {
+              const source = sourceFor(connection, definitions);
+              const { error } = readMachineGrantState(settings, connection, source, notAsked);
+              const credential = source?.definition.credential;
+              return error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id),
+                notAsked.machineId, credential.slotId) === null
+                ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null);
+            } } } : {}) });
           break;
         }
         case 'providers.connections.create_contribution':
@@ -810,15 +838,21 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
               settings.accountGrants.find(grant => grant.connectionId === connection.id), machineId)) {
               throw createProviderErrorV1('provider_account_scope_required', { connectionId: connection.id, machineId });
             }
-            if (machineGrant && (machineGrant.connectionId !== connection.id || machineGrant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
-            const next = machineGrant ? { ...removed, machineGrants: [...removed.machineGrants, machineGrant] } : removed;
+            const source = notAsked ? requireSource(connection) : null;
+            if (notAsked && connection.deployment.kind === 'managedLocal') throw readMachineGrantState(settings, connection, source, notAsked).error;
+            if (source && !accountEndpoints(connection, source, machineId).some(endpoint => endpoint.ready)) {
+              refuse('provider_connection_invalid', connection.id);
+            }
+            const grant = source ? machineGrantFor(connection, source, machineId, now) : machineGrant && 'cause' in machineGrant ? undefined : machineGrant;
+            if (grant && (grant.connectionId !== connection.id || grant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
+            const next = grant ? { ...removed, machineGrants: [...removed.machineGrants, grant] } : removed;
             mutation = next !== settings;
             settings = next;
           } else {
             enable(connection, input.enabled);
             if (!input.enabled && input.scope === 'connection') settings = { ...settings, machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id) };
           }
-          output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
+          output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions, { notAsked }) }; break;
         }
         case 'providers.connections.secrets.bind': {
           const input = request.input; const connection = find(input.connectionId);

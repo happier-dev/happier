@@ -6,6 +6,8 @@ import { RPC_METHODS } from '../rpc/methods.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { createProviderErrorV1 } from './errors.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '../auth/restrictedMachineCredentialScope.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -299,4 +301,17 @@ it('settles a daemon handler failure through the Provider failure owner instead 
     machineId: 'machine-a', connectionId: 'pc_1',
   }), {});
   expect(result).toMatchObject({ ok: false, errorCode: 'agent_error', details: { failureCause, machineId: 'machine-a' } });
+});
+
+it.each([
+  ['describe', 'providers.connections.describe', { machineId: 'machine-a' }, {}, true],
+  ['enable in the App', 'providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, machineId: 'machine-a', connectionId: 'pc_1' }, { enablesWithoutMachine: true }, true],
+  ['enable in a terminal', 'providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, machineId: 'machine-a', connectionId: 'pc_1' }, {}, false],
+  ['test', 'providers.probe', { machineId: 'machine-a', connectionId: 'pc_1' }, { enablesWithoutMachine: true }, false],
+] as const)('answers %s from the Account only where a Machine without the sign-in need not be asked', async (_name, actionId, input, host, answered) => {
+  const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
+  const account = vi.fn(async () => ({ ok: true as const, result: 'from the Account' }));
+  const execute = createProviderActionExecuteV1({ assertCurrent() {}, account, ...host,
+    rpc: async () => { throw createActionExecuteFailureError(refusal); }, setDefault: async () => ({ status: 'unchanged' }) });
+  expect(await execute(parseProviderActionRequestV1(actionId, input), {})).toMatchObject(answered ? { ok: true } : refusal);
 });

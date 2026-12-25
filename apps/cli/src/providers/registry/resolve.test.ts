@@ -16,6 +16,7 @@ import {
   resolveProviderConnectionForMachine,
 } from './index';
 import type { ProviderContributionRegistryView } from './types';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { composeProviderSettingsV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -461,6 +462,16 @@ it('admits the exact Account grant fingerprint for canonical URLs and all declar
   if (resolved.status !== 'resolved') return;
   expect(resolved.record.connectionSecurityFingerprint).toBe(catalog.accountGrants[0]?.connectionSecurityFingerprint);
   expect(resolved.record.authorization).toMatchObject({ authorized: true });
+
+  // Another person's Machine that could not be asked accepts what this person's device wrote down for it, and only for it.
+  const onMachine = (machineId: string) => resolveProviderConnectionForMachine({ connectionId: 'pc_grant', machineId, requiresMachineGrant: true,
+    providerSettings: composeProviderSettingsV1(catalog, {}), registry: registry(declared), dnsEvidenceByEndpointUrl: publicDns });
+  expect(onMachine('machine-1')).toMatchObject({ record: { authorization: { authorized: false } } });
+  expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+    action: 'setEnabled', connectionId: 'pc_grant', scope: 'machine', machineId: 'machine-1', enabled: true,
+  }), { surface: 'ui' }, { machineId: 'machine-1', cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause })).toMatchObject({ ok: true, result: { connection: { authorized: true } } });
+  expect(onMachine('machine-1')).toMatchObject({ record: { authorization: { authorized: true, grantKind: 'machine' } } });
+  expect(onMachine('machine-2')).toMatchObject({ record: { authorization: { authorized: false } } });
 });
 
 it('copies a contributed static source as a host-supported custom template without executable claims', async () => {

@@ -8,7 +8,7 @@ import type { ProviderDefaultModelSelectionsByAgentTargetKeyV1 } from '../select
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
 import type { DaemonProviderModelsResponseV1 } from '../../rpc/providers.js';
 import { ProviderModelDescriptorV1Schema, projectProviderModelGenerationSettings } from '../../models/descriptor.js';
-import { createProviderErrorV1 } from '../errors.js';
+import { createProviderErrorV1, type ProviderErrorV1 } from '../errors.js';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1, type ProviderCatalogTransitionStateV1 } from './merge.js';
 import { resolveProviderCurrentSelectionRecoveryV1 } from './currentSelectionRecoveryV1.js';
@@ -19,7 +19,7 @@ import { canonicalizeProviderContributionKeyV1 } from '../contributionIdentityV1
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { DaemonProviderModelProjectionGroupV1Schema } from '../../rpc/providers.js';
 import type { ProviderManualModelV1 } from '../settings/v1.js';
-import { readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
+import { readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
 import { projectProviderModelReasoningForAgent } from './reasoningEffort.js';
 import { resolveEffectiveProviderEndpointV1 } from '../connections/effectiveEndpointV1.js';
 
@@ -32,6 +32,8 @@ export type AccountProviderModelProjectionInputV1 = Readonly<{
   agent: AgentProviderRequirementsV1 | null;
   request: Omit<DaemonProviderModelProjectionRequestV1, 'machineId' | 'forceRefresh'>;
   defaultsByAgentTargetKey?: ProviderDefaultModelSelectionsByAgentTargetKeyV1;
+  /** Another person's Machine the models are chosen for. It isn't asked: the person's own yes for it says whether they can be chosen. */
+  machine?: Readonly<{ machineId: string; readError(connection: ProviderConnectionV1): ProviderErrorV1 | null }>;
 }>;
 
 type AccountConnectionCatalogInputV1 = Readonly<{
@@ -129,6 +131,8 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
   }
   const declarations = new Map(input.definitions.map(entry => [canonicalizeProviderContributionKeyV1(entry.contributionKey), entry]));
   const catalogs: ProviderConnectionCatalog[] = [];
+  const readError = (connection: ProviderConnectionV1) => input.machine ? input.machine.readError(connection)
+    : createProviderErrorV1('provider_machine_unavailable', { connectionId: connection.id });
   for (const connection of input.catalog.connections) {
     const declaration = connection.source.kind === 'contribution'
       ? declarations.get(canonicalizeProviderContributionKeyV1(connection.source.contributionKey)) : undefined;
@@ -137,11 +141,13 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
     const merged = readAccountProviderConnectionCatalogV1({ catalog: input.catalog, connection, source });
     const runtimeCredentialConfigured = connection.deployment.kind === 'external'
       && source.credential?.required === false
-      && readSavedSecretSlotBindingIdAtScopeV1(
+      && (input.machine ? resolveSavedSecretSlotBindingIdV1(readOwnRecordValue(input.catalog.secretBindingsByConnectionId, connection.id),
+        input.machine.machineId, source.credential.slotId) : readSavedSecretSlotBindingIdAtScopeV1(
         readOwnRecordValue(input.catalog.secretBindingsByConnectionId, connection.id), null, source.credential.slotId,
-      ) !== null;
+      )) !== null;
+    const error = readError(connection);
     const endpoints = source.endpointTemplates.map(endpoint => {
-      const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint });
+      const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint, machineId: input.machine?.machineId });
       return effective.baseUrl ? { ...endpoint, baseUrl: effective.baseUrl, requiresEndpointOverride: undefined,
         localUrlCandidates: undefined, publicHeaders: effective.publicHeaders } : endpoint;
     });
@@ -157,7 +163,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode,
       manualModelPolicy: source.catalog.manualModelPolicy,
       sourceKind: connection.source.kind === 'custom' ? 'custom' : declaration!.definition.kind,
-      authorization: { authorized: false, errorCode: 'provider_machine_unavailable' },
+      authorization: error ? { authorized: false, errorCode: error.code } : { authorized: true },
       staleRows: [], rows: [...merged.rows, ...freeformCurrent].map(row => {
         const compatibility = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: request.agentTargetKey,
           endpoints, credential: source.credential, runtimeCredentialConfigured, agent, model: row.descriptor,
@@ -172,20 +178,25 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       }),
     });
   }
-  const projection = projectProviderCatalogForPicker({ catalogs, observationScope: 'account',
+  const projection = projectProviderCatalogForPicker({ catalogs, observationScope: input.machine ? 'machine' : 'account',
     modelVisibilityByRef: input.catalog.modelVisibilityByRef,
     modelPickerVisibilityByConnectionId: input.catalog.modelPickerVisibilityByConnectionId,
     mode: request.mode, sourceConnectionId: request.sourceConnectionId,
     currentSelection: request.currentSelection, favoriteSelections: request.favoriteSelections,
     defaultSelection: input.defaultsByAgentTargetKey?.[request.agentTargetKey]?.ref,
   });
-  const groups = projection.groups.map(group => {
+  // A source whose models only that Machine could list stays, so the person can name one.
+  const unlisted = input.machine ? catalogs.filter(catalog => catalog.connectionId === request.sourceConnectionId
+    && catalog.authorization.authorized && catalog.rows.length === 0) : [];
+  const groups = [...projection.groups, ...unlisted.map(catalog => ({ ...catalog, rows: [] }))].map(group => {
     const catalog = catalogs.find(candidate => candidate.connectionId === group.connectionId)!;
     const connection = input.catalog.connections.find(candidate => candidate.id === group.connectionId)!;
+    const error = readError(connection);
     return DaemonProviderModelProjectionGroupV1Schema.parse({ connectionId: group.connectionId, providerName: group.providerName, connectionName: group.connectionName,
       connectionRole: catalog.connectionRole, connectionDisplayNameMode: catalog.connectionDisplayNameMode,
       connectionRevision: connection.revision, modelLoadAction: 'machine_required',
-      authorization: { authorized: false, error: createProviderErrorV1('provider_machine_unavailable', { connectionId: connection.id }) },
+      ...(unlisted.some(catalog => catalog.connectionId === group.connectionId) ? { catalogObserved: false } : {}),
+      authorization: error ? { authorized: false, error } : { authorized: true },
       manualModelPolicy: catalog.manualModelPolicy, supportsFreeformModelIds: agent.supportsFreeformModelIds,
       suppressedConnectedServiceIds: [...agent.authIsolation.suppressConnectedServiceIds],
       rows: group.rows.map(row => ({ ref: row.ref, descriptor: row.descriptor, sources: row.sources,

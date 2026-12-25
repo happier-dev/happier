@@ -12132,6 +12132,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         browseSource: ({ source }: { source: string }) => `Открыть ${source}`,
         hiddenFromMainPicker: 'Скрыто в основном списке',
         allShownSources: 'Все показанные источники',
+        sourceNotChecked: 'Не проверено на этой машине.',
         nativeSubagentNote: 'Нативные субагенты используют модели из определений агента.',
         presetAsleepNote: 'Другие модели видны, пока работает компьютер этого пресета.',
         unavailable: "Не удалось получить список моделей на этой машине.",
