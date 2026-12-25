@@ -86,7 +86,7 @@ import {
 } from './row/sessionRowTitleColorRole';
 import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
-import { SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
+import { SessionRowAgentsChip, SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
 import { SessionRowLineText } from './row/SessionRowLineText';
 import { countHeadlineLiveAgents } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
 import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
@@ -1862,8 +1862,7 @@ const SessionItemContent = React.memo(
                     branch: branchSlot,
                     machine: machineSlot,
                     engine: modelId ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
-                    agents: workingAgentCount > 0 ? <SessionRowLineText testID={`session-list-agents-${occurrenceTestId}`} tone="quiet" icon="robot">
-                        {t('sessionCompanion.sections.agentsCount', { count: workingAgentCount })}</SessionRowLineText> : null,
+                    agents: workingAgentCount > 0 ? <SessionRowAgentsChip testID={`session-list-agents-${occurrenceTestId}`} count={workingAgentCount} /> : null,
                     pullRequest: pullRequestChip,
                     changes: changesStat,
                     latestMessage: latestMessageText,

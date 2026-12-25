@@ -184,6 +184,18 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
     );
 });
 
+/** The number of working Agents, drawn as the row's other count: same type, same end spacing. */
+export function SessionRowAgentsChip(props: Readonly<{ testID: string; count: number }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    return (
+        <View testID={props.testID} style={styles.chip}>
+            <IconsBesideLabel><Icon name="robot" size={PROGRESS_RING_PX} color={theme.colors.text.tertiary} /></IconsBesideLabel>
+            <Text numberOfLines={1} style={styles.total}>{t('sessionCompanion.sections.agentsCount', { count: props.count })}</Text>
+        </View>
+    );
+}
+
 /**
  * The lead row's reports disclosure (lab `b-launch N/Np`, D43 (3)): the caret shows or hides the reports
  * nested under it. It writes the explicit local fold choice, which wins over a Bot's folded default, so a
