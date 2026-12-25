@@ -82,7 +82,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Readonly<{
   definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown }>;
   workflowCopy?: ArmedWorkflowCopyV1;
-}>): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
+}>): Pick<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'agentTargets' | 'connectedServices'> {
   const own = workflowCopy?.target?.definition ?? definition.inlineDefinition;
   const needs = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)].map(inner =>
     readWorkflowRunSignInNeedsV1({ request: { source: inner, inputs: definition.inputs }, savedSources: [] }));
