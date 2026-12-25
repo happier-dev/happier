@@ -1117,7 +1117,7 @@
   "plugins.design.ui.quickReactions": "Быстрые реакции",
   "plugins.design.ui.moreReactions": "Другие реакции",
   "plugins.design.ui.whoReacted": "Кто отреагировал",
-  "plugins.design.ui.everyoneWithThePreviewLink": "Прочитать может каждый, у кого есть ссылка на предпросмотр.",
+  "plugins.design.ui.everyoneWithThePreviewLink": "Этот гость сможет прочитать ответ. Остальные, у кого есть ссылка, тоже, если ссылка показывает комментарии всех.",
   "plugins.design.ui.everyoneWhoCanOpenThis": "Прочитать может каждый, кто может открыть этот дизайн. Агенты, следящие за обсуждением, это видят.",
   "plugins.design.ui.opensASideChatAbout": "Открывает Side Chat об этой ветке. Новый дизайн не запрашивается.",
   "plugins.design.ui.goesToThisSessionAnd": "Отправляется в эту сессию и всем, у кого есть к ней доступ. Новый дизайн не запрашивается.",

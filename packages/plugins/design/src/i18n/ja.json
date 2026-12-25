@@ -1117,7 +1117,7 @@
   "plugins.design.ui.quickReactions": "クイックリアクション",
   "plugins.design.ui.moreReactions": "その他のリアクション",
   "plugins.design.ui.whoReacted": "リアクションした人",
-  "plugins.design.ui.everyoneWithThePreviewLink": "プレビューリンクを持つ人は全員読めます。",
+  "plugins.design.ui.everyoneWithThePreviewLink": "このゲストが読めます。リンクが全員のコメントを表示する設定なら、リンクを知っているほかの人も読めます。",
   "plugins.design.ui.everyoneWhoCanOpenThis": "このデザインを開ける人は全員読めます。ディスカッションをフォローしているエージェントにも見えます。",
   "plugins.design.ui.opensASideChatAbout": "このスレッドについて Side Chat を開きます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesToThisSessionAnd": "このセッションと、共有している全員に送られます。新しいデザインは依頼しません。",

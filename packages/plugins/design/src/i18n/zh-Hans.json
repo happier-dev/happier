@@ -1117,7 +1117,7 @@
   "plugins.design.ui.quickReactions": "快捷回应",
   "plugins.design.ui.moreReactions": "更多回应",
   "plugins.design.ui.whoReacted": "谁做了回应",
-  "plugins.design.ui.everyoneWithThePreviewLink": "拥有预览链接的任何人都可以阅读。",
+  "plugins.design.ui.everyoneWithThePreviewLink": "这位访客可以看到。如果链接显示所有人的评论，其他拥有链接的人也能看到。",
   "plugins.design.ui.everyoneWhoCanOpenThis": "能打开此设计的任何人都可以阅读。关注该讨论的智能体也能看到。",
   "plugins.design.ui.opensASideChatAbout": "打开关于此评论串的 Side Chat。不会请求新设计。",
   "plugins.design.ui.goesToThisSessionAnd": "发送到此会话以及共享该会话的所有人。不会请求新设计。",

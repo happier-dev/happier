@@ -435,7 +435,7 @@ export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; thread
 type DesignFeedbackTarget = 'agent' | 'comment';
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
 function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
-    if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'Everyone with the preview link can read it.')
+    if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'This guest can read it. Everyone else with the link can too, if the link shows everyone’s comments.')
         : say('plugins.design.ui.everyoneWhoCanOpenThis', 'Everyone who can open this design can read it. Agents following the discussion can see it.');
     if (thread) return say('plugins.design.ui.opensASideChatAbout', 'Opens a Side Chat about this thread. It doesn’t ask for a new design.');
     return inSession ? say('plugins.design.ui.goesToThisSessionAnd', 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.') : say('plugins.design.ui.opensADraftInA', 'Opens a draft in a new Session. It doesn’t ask for a new design.');

@@ -1117,7 +1117,7 @@
   "plugins.design.ui.quickReactions": "Schnelle Reaktionen",
   "plugins.design.ui.moreReactions": "Weitere Reaktionen",
   "plugins.design.ui.whoReacted": "Wer reagiert hat",
-  "plugins.design.ui.everyoneWithThePreviewLink": "Alle mit dem Vorschaulink können es lesen.",
+  "plugins.design.ui.everyoneWithThePreviewLink": "Dieser Gast kann sie lesen. Alle anderen mit dem Link auch, wenn der Link alle Kommentare zeigt.",
   "plugins.design.ui.everyoneWhoCanOpenThis": "Alle, die dieses Design öffnen können, können es lesen. Agenten, die der Diskussion folgen, sehen es.",
   "plugins.design.ui.opensASideChatAbout": "Öffnet einen Side Chat zu diesem Thread. Es wird kein neues Design angefordert.",
   "plugins.design.ui.goesToThisSessionAnd": "Geht an diese Session und alle, mit denen sie geteilt ist. Es wird kein neues Design angefordert.",
