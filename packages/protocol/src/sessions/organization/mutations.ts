@@ -184,8 +184,8 @@ export const MutateSessionTagAssignmentsRequestSchema = lazyZodSchema(() => z.un
 ]));
 export type MutateSessionTagAssignmentsRequest = z.infer<typeof MutateSessionTagAssignmentsRequestSchema>;
 
-export const SetSessionTagAssignmentsResponseSchema = SessionTagAssignmentSchema;
-export type SetSessionTagAssignmentsResponse = z.infer<typeof SetSessionTagAssignmentsResponseSchema>;
+export { SessionTagAssignmentSchema as SetSessionTagAssignmentsResponseSchema };
+export type SetSessionTagAssignmentsResponse = z.infer<typeof SessionTagAssignmentSchema>;
 
 export const UpsertSessionOrganizationLabelRequestSchema = lazyZodSchema(() => z.strictObject({
     labelKind: SessionOrganizationLabelKindSchema,
