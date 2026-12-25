@@ -65,7 +65,7 @@ async function startSocketMachine(identity: string, port: number, options: Reado
                 }
             }
             response.writeHead(refused ? 401 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(
-                renewal ? { token: renewedToken, refreshCredential: 'renewed-refresh-credential' } : path.startsWith('/v1/features')
+                refused ? { error: 'invalid_token' } : renewal ? { token: renewedToken, refreshCredential: 'renewed-refresh-credential' } : path.startsWith('/v1/features')
                     ? createRootLayoutFeaturesResponse({ capabilities: options.features === 'names no identity' ? {} : { serverIdentity: { serverIdentityId: identity } } })
                     : path.startsWith('/v1/account/encryption') ? createPlainAccountEncryptionCurrentnessFixture() : { ok: true }));
         });

@@ -74,7 +74,7 @@ describe('sync.create initial awaits', () => {
             }
             if (path === '/v1/auth/ping') {
                 if (authPing === 'offline') throw new Error('Network request failed');
-                return Response.json({}, { status: authPing === 'auth-failed' ? 401 : 200 });
+                return authPing === 'auth-failed' ? Response.json({ error: 'invalid_token' }, { status: 401 }) : Response.json({});
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: { pets: { sync: { enabled: petsEnabled } } } }));

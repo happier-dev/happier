@@ -88,7 +88,7 @@ function serveHome(options: Readonly<{ identity?: string; readinessStatus?: numb
                 features: {},
                 capabilities: { serverIdentity: { serverIdentityId: options.identity ?? baseInput.descriptor.homeServerIdentityId } },
             }), { status: 200, headers: { 'content-type': 'application/json' } })
-            : new Response('{}', { status: options.readinessStatus ?? 200, headers: { 'content-type': 'application/json' } });
+            : Response.json(options.readinessStatus === 401 ? { error: 'invalid_token' } : {}, { status: options.readinessStatus ?? 200 });
     });
     return requests;
 }
@@ -234,7 +234,7 @@ describe('acquireEligibleHomeCarrier', () => {
                 return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
             }
             expect(url).toBe(`${applicationUrl}/v1/auth/ping`);
-            return new Response(null, { status: 401 });
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
         });
         try {
             await expect(probeServerFeaturesAtUrl({

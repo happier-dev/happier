@@ -369,7 +369,7 @@ describe('resolveScopedSessionDataKey', () => {
       if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
         return { ok: true, status: 200, json: async () => ({}) };
       }
-      return { ok: false, status: 401, json: async () => ({}) };
+      return Response.json({ error: 'invalid_token' }, { status: 401 });
     });
     const decrypt = vi.fn(async () => new Uint8Array([9]));
 

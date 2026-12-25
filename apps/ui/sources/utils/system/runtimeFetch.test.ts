@@ -263,7 +263,7 @@ describe('runtimeFetch', () => {
             await expect(pending).resolves.toMatchObject({ status: 204 });
             expect(requests).toEqual(['refresh', 'successor']);
         } finally {
-            refreshResponse.resolve(new Response(null, { status: 401 }));
+            refreshResponse.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
             retirement.resolve();
             await Promise.allSettled([refresh, pending]);
             unsubscribe();
@@ -294,7 +294,7 @@ describe('runtimeFetch', () => {
                     : authorization === `Bearer ${successor}` ? 'successor' : 'unexpected';
                 observed.push(bearer);
                 return new URL(String(input)).pathname === '/v1/auth/ping' && bearer === 'successor'
-                    ? Response.json({ ok: true }) : new Response(null, { status: 401 });
+                    ? Response.json({ ok: true }) : Response.json({ error: 'invalid_token' }, { status: 401 });
             } };
         });
         const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', {

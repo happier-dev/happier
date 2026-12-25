@@ -645,7 +645,7 @@ describe('apiSocket.request server-scoped credentials', () => {
             const authorization = new Headers(init?.headers).get('Authorization');
             if (requests === 1) {
                 expect(authorization).toBe('Bearer prepared-home-old-token');
-                return new Response('unauthorized', { status: 401 });
+                return Response.json({ error: 'invalid_token' }, { status: 401 });
             }
             expect(authorization).toBe('Bearer prepared-home-refreshed-token');
             return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -685,7 +685,7 @@ describe('apiSocket.request server-scoped credentials', () => {
                 expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer prepared-home-old-token');
                 firstRequestIssued.resolve();
                 await releaseRejectedResponse.promise;
-                return new Response('unauthorized', { status: 401 });
+                return Response.json({ error: 'invalid_token' }, { status: 401 });
             }
             expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer prepared-home-refreshed-token');
             return Response.json({ ok: true });
@@ -715,7 +715,7 @@ describe('apiSocket.request server-scoped credentials', () => {
 
     it('does not retry a prepared request after credential retirement invalidates its configuration', async () => {
         tokenStorageMock.getCredentialsForServerUrl.mockResolvedValue({ token: 'rejected-token' });
-        const fetchMock = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+        const fetchMock = vi.fn(async () => Response.json({ error: 'invalid_token' }, { status: 401 }));
         vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
         const { apiSocket } = await import('./apiSocket');

@@ -2036,7 +2036,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 });
             }
             if (url.endsWith('/v1/auth/ping')) {
-                return new Response(JSON.stringify({ error: 'auth' }), {
+                return new Response(JSON.stringify({ error: 'invalid_token' }), {
                     status: 401,
                     headers: { 'Content-Type': 'application/json' },
                 });
@@ -2116,7 +2116,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 });
             }
             if (url.endsWith('/v1/auth/ping')) {
-                return new Response(JSON.stringify({ error: 'auth' }), {
+                return new Response(JSON.stringify({ error: 'invalid_token' }), {
                     status: 401,
                     headers: { 'Content-Type': 'application/json' },
                 });
@@ -3724,7 +3724,7 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         if (path === '/v1/auth/ping') {
             const status = accountTransport.authDenied ? 401 : 200;
             authProbeStatuses.push(status);
-            return Response.json({}, { status });
+            return Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status });
         }
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });

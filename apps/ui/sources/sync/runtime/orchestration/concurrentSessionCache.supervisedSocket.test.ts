@@ -398,7 +398,7 @@ describe('concurrent session cache supervised sockets', () => {
 
     it('projects an authenticated HTTP rejection through the exact-token reachability owner', async () => {
         h.setResponder(async input => new URL(String(input)).pathname === '/v2/sessions'
-            ? Response.json({ error: 'Unauthorized' }, { status: 401 }) : null);
+            ? Response.json({ error: 'invalid_token' }, { status: 401 }) : null);
         await h.start();
         await vi.waitFor(() => expect(h.pool.peekServerReachabilityState(h.homeB.serverUrl, h.homeB.token)?.phase).toBe('auth_failed'));
         expect(status()).toBe('signedOut');

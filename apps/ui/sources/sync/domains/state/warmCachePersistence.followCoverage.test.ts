@@ -193,7 +193,7 @@ it.each(['sign-out', 'revocation', '401', 'account switch'] as const)('retires t
     await import('./warmCachePersistence');
     await updateBrowserRecord(key, () => ({ value: '{"version":1}', result: undefined }));
     if (reason === '401') {
-        const refusal = await readHomeAdmissionExplicitRefusal(Response.json({}, { status: 401 }));
+        const refusal = await readHomeAdmissionExplicitRefusal(Response.json({ error: 'invalid_token' }, { status: 401 }));
         if (refusal) publishHomeAdmission(target, refusal, account);
     } else if (reason === 'revocation') {
         publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, account);

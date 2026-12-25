@@ -450,7 +450,7 @@ it.each([
         authorizations.push(new Headers(init?.headers).get('Authorization'));
         if (authorizations.length === 1) {
             await TokenStorage.setCredentials({ token: newToken });
-            return Response.json({ error: 'unauthorized' }, { status: 401 });
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
         }
         if (path === '/v2/sessions/read-batch') return parts(init);
         if (method === 'GET') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'session' }) });
@@ -511,7 +511,7 @@ it.each([
         authorizations.push(bearer === `Bearer ${original}` ? 'original' : bearer === `Bearer ${newToken}` ? 'renewed' : 'unexpected');
         if (authorizations.length === 1) {
             await TokenStorage.setCredentials({ token: newToken });
-            return Response.json({ error: 'unauthorized' }, { status: 401 });
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
         }
         return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'session' }) });
     });

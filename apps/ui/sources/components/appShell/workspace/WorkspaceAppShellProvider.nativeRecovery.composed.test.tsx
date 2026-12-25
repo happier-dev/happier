@@ -71,7 +71,7 @@ it.each(['encrypted on another device', 'revoked paired device', 'revoked 0.2 de
         retainFailedColdRestore: true, requestOwnsReachabilityProbes: true, configureSocket: configureConnectedServerSocketBoundary,
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
-            if (refuses && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential')) return Response.json({ error: 'unauthorized' }, { status: 401 });
+            if (refuses && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential')) return Response.json({ error: path === '/v1/auth/refresh-credential' ? 'invalid_refresh_credential' : 'invalid_token' }, { status: 401 });
             if (path === '/v1/auth/ping') return Response.json({ ok: true });
             if (path === '/v1/account/encryption') return Response.json({ mode: revoked ? 'plain' : 'e2ee', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(revoked ? createPlainAccountEncryptionCurrentnessFixture() : currentness);

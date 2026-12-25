@@ -268,9 +268,9 @@ describe('SavedSecret catalog captured request boundary', () => {
                 const path = new URL(String(rawUrl)).pathname;
                 if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
                 if (path.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
-                if (path === '/v1/account/encryption/currentness') return denied ? Response.json({ error: kind }, { status })
+                if (path === '/v1/account/encryption/currentness') return denied ? Response.json({ error: status === 401 ? 'invalid_token' : kind }, { status })
                     : Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v1/account/encryption') return denied ? Response.json({ error: kind }, { status })
+                if (path === '/v1/account/encryption') return denied ? Response.json({ error: status === 401 ? 'invalid_token' : kind }, { status })
                     : Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/saved-secrets/resources/materials') { materialReads++; return Response.json({ resources: [] }); }
                 if (path === '/v2/account/settings') return Response.json({ version: 0, content: { t: 'plain', v: {} } });

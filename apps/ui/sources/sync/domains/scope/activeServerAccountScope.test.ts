@@ -209,7 +209,7 @@ describe('local Account presentation', () => {
                 } else if (reason === 'revocation') {
                     publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, scope.accountId);
                 } else {
-                    const refusal = await readHomeAdmissionExplicitRefusal(Response.json({}, { status: 401 }));
+                    const refusal = await readHomeAdmissionExplicitRefusal(Response.json({ error: 'invalid_token' }, { status: 401 }));
                     if (!refusal) throw new Error('Expected HTTP 401 to refuse admission.');
                     publishHomeAdmission(target, refusal, scope.accountId);
                 }

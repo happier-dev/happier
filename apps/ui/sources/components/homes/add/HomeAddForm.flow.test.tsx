@@ -250,7 +250,7 @@ describe('Add a Home as a flow sheet', () => {
       // The switch fails at the Account read every Home switch makes; the Home's HTTP answer is the boundary.
       openConnectedHome: async () => {
         await fetchAccountEncryptionIdentity({ token: 'token', secret: 'secret' }, {
-          usage: 'fresh-authority', request: async () => new Response('{}', { status }),
+          usage: 'fresh-authority', request: async () => Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status }),
         });
         return 'switched';
       },

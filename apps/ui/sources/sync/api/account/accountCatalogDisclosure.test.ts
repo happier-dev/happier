@@ -66,7 +66,7 @@ it.each(['matching', 'revoked'] as const)('finishes an admitted Profile read and
     setRuntimeFetch(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
         // A withdrawn sign-in: the Home refuses every request that follows. The admitted one still finishes.
-        if (committed && authority === 'revoked') return Response.json({}, { status: 401 });
+        if (committed && authority === 'revoked') return Response.json({ error: 'invalid_token' }, { status: 401 });
         if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
             authorityReads++;
             return Response.json(path.endsWith('/currentness') ? { mode: 'e2ee', version: 1, settingsVersion: 1,
@@ -218,12 +218,12 @@ it.each([401, 403])('retains typed RemoteHost publication refusal without an ext
         const path = new URL(String(rawUrl)).pathname;
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') {
-            if (opened) { refusedReads++; return Response.json({}, { status }); }
+            if (opened) { refusedReads++; return Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status }); }
             return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         }
         if (path === '/v1/account/entity-rows/remote-hosts') {
             opened = true;
-            return Response.json({}, { status });
+            return Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status });
         }
         return home.request(rawUrl, init);
     });
@@ -269,7 +269,7 @@ it.each([...disclosureCases, { kind: 'encrypted-secret', transport: 'key-change-
         if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
             identityAuthorityReads++;
             if (committed) authorityAfterCommit.push(path);
-            if (committed) return Response.json({ error: 'unauthorized' }, { status: 401 });
+            if (committed) return Response.json({ error: 'invalid_token' }, { status: 401 });
             return Response.json(path.endsWith('/currentness') ? encrypted ? { mode: 'e2ee', version: 1,
                 signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } }
                 : createPlainAccountEncryptionCurrentnessFixture() : { mode: accountMode, updatedAt: 1 });

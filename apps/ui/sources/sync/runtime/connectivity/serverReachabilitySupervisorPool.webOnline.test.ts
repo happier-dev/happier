@@ -131,7 +131,7 @@ describe('serverReachabilitySupervisorPool (web online events)', () => {
             const pending = invalidateServerReachabilitySupervisor({ serverUrl: 'https://example.test', token: 'token' });
             await vi.waitFor(() => expect(respond).toBeTypeOf('function'));
             const whilePending = [...phases];
-            respond(new Response(null, { status }));
+            respond(Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status }));
             await pending;
             await Promise.resolve();
             expect(whilePending).toEqual([]);

@@ -63,7 +63,7 @@ describe('serverReachabilitySupervisorPool (invalidate)', () => {
         expect(phases).toEqual([]);
         expect(storage.getState().endpointStatus).toBe('online');
         expect(finishProbe).toBeDefined();
-        finishProbe?.(new Response(null, { status }));
+        finishProbe?.(Response.json(status === 401 ? { error: 'invalid_token' } : {}, { status }));
         await vi.advanceTimersByTimeAsync(0);
         expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe(phase);
         if (phase === 'online') {

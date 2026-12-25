@@ -103,7 +103,7 @@ describe('Iroh Home tunnel origin probe', () => {
         setRuntimeFetch(async (input) => {
             const url = String(input);
             if (url.endsWith('/v1/features')) return homeFeatures();
-            if (url.endsWith('/v1/auth/ping')) return jsonResponse(401, { error: 'expired' });
+            if (url.endsWith('/v1/auth/ping')) return jsonResponse(401, { error: 'invalid_token' });
             throw new Error(`unexpected probe request ${url}`);
         });
 

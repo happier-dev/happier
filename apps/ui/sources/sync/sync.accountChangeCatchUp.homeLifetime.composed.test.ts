@@ -91,7 +91,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                     const bearer = new Headers(init?.headers).get('authorization');
                     if (bearer === `Bearer ${credentials.token}`) {
                         postRefreshUses.push({ path, bearer: 'launch' });
-                        return Promise.resolve(Response.json({}, { status: 401 }));
+                        return Promise.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
                     }
                     if (bearer === `Bearer ${successor.token}`) postRefreshUses.push({ path, bearer: 'successor' });
                 }
@@ -209,7 +209,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                     const auth = new Headers(init?.headers).get('authorization');
                     changeBearers.push(auth === `Bearer ${successor.token}` ? 'successor'
                         : auth === `Bearer ${credentials.token}` ? 'launch' : 'unexpected');
-                    if (auth === `Bearer ${credentials.token}`) return Promise.resolve(new Response(null, { status: 401 }));
+                    if (auth === `Bearer ${credentials.token}`) return Promise.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
                 }
             },
         });
@@ -241,12 +241,12 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                 const { pathname: path } = new URL(url);
                 if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) {
                     refreshes += 1;
-                    return Promise.resolve(refreshes === 1 ? jsonResponse(successor) : new Response(null, { status: 401 }));
+                    return Promise.resolve(refreshes === 1 ? jsonResponse(successor) : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 }));
                 }
                 if (path === '/v1/artifacts/missing-artifact' && init?.method === 'POST') {
                     const bearer = new Headers(init.headers).get('authorization');
                     writeBearers.push(bearer === `Bearer ${successor.token}` ? 'successor' : 'other');
-                    return Promise.resolve(new Response(null, { status: 401 }));
+                    return Promise.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }));
                 }
             },
         });

@@ -74,7 +74,7 @@ const materialDenial = {
     error: 'migration-required', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_inconsistent' },
 } satisfies AccountEncryptionCurrentnessErrorResponse;
 const denials: readonly Readonly<{ reason: string; answer: HomeDomainAnswer }>[] = [
-    { reason: 'unauthorized', answer: { status: 401, body: { error: 'denied' } } },
+    { reason: 'unauthorized', answer: { status: 401, body: { error: 'invalid_token' } } },
     { reason: 'forbidden', answer: { status: 403, body: { error: 'denied' } } },
     { reason: 'encryption-material-unavailable', answer: { status: 400, body: materialDenial } },
 ];

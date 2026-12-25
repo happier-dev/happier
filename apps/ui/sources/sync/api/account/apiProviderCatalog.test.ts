@@ -251,7 +251,7 @@ describe('Provider catalog captured Account HTTP', () => {
                     if (unknownOutcome) throw new TypeError('network disconnected after commit');
                     return Response.json({ status: 'updated', revision, cursor: revision });
                 }
-                if (readStatus !== 200) return Response.json({ error: 'unauthorized' }, { status: readStatus });
+                if (readStatus !== 200) return Response.json({ error: 'invalid_token' }, { status: readStatus });
                 if (absent) return Response.json({ status: 'absent' });
                 return Response.json({ status: 'present', revision, content: { t: 'plain', v: catalog } });
             }
