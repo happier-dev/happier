@@ -1713,6 +1713,49 @@ describe('createOpenCodeServerRuntime', () => {
     expect(observations.some((value) => (value as { observationId: string }).observationId === 'unrelated-child')).toBe(false);
   });
 
+  it.each([
+    ['a second message goes to the running child', ['first-launch', 'second-launch'], false],
+    ['the child ends before its launch is confirmed', ['first-launch'], true],
+  ] as const)('ends every launch card of a background child when %s', async (_label, launches, endsFirst) => {
+    const { ctx, harness } = createContextFixture({ onSubagentObservation: async value => value });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    const events: AgentSessionRuntimeEvent[] = [];
+    createNativeSessionRuntimeForTest(runtime).watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const send = async (type: string, data: Record<string, unknown>) => {
+      const event = normalizeOpenCodeV2Event(type, data);
+      await runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
+    };
+    const info = { id: 'shared-child', parentID: 'ses-1' };
+    const metadata = { sessionID: 'shared-child', status: 'running' };
+    await send('session.created', { sessionID: 'shared-child', parentID: 'ses-1' });
+    client.sessionChildInventory.mockResolvedValue([{ info, status: 'running' }]);
+    client.sessionMessages.mockResolvedValue(normalizeOpenCodeV2Messages([
+      { id: 'child-answer', type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Child answer' }], time: { created: 1, completed: 2 } },
+      { id: 'child-idle', type: 'idle', outcome: 'succeeded' },
+    ], 'shared-child'));
+    runtime.beginTurnLifecycle('parent-turn');
+    const end = async () => {
+      client.sessionChildInventory.mockResolvedValue([{ info, status: 'completed' }]);
+      await send('session.execution.succeeded', { sessionID: 'shared-child' });
+    };
+    for (const id of launches) {
+      const launch = { sessionID: 'ses-1', assistantMessageID: `message-${id}`, id };
+      await send('session.tool.input.started', { ...launch, name: 'subagent' });
+      await send('session.tool.called', { ...launch, input: { agent: 'explore', prompt: 'Work' }, executed: true });
+      await send('session.tool.progress', { ...launch, metadata });
+      if (endsFirst) await end();
+      await send('session.tool.success', { ...launch, content: [{ type: 'text', text: 'launched' }], metadata, executed: true });
+    }
+    if (!endsFirst) await end();
+    for (const id of launches) {
+      const results = events.flatMap(event => event.kind === 'tool-result' && event.toolCallId === id ? [event.output] : []);
+      expect(results.filter(output => !isAsyncSubAgentLaunchToolResult(output))).toEqual([
+        expect.objectContaining({ output: 'Child answer', status: 'completed' }),
+      ]);
+    }
+  });
+
   it.each(['completed', 'error'] as const)('recovers only the exact pending native launch from passive history (%s)', async (status) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();

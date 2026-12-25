@@ -1961,7 +1961,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       || parentSessionId !== state.providerSessionId
     ) return;
     const previous = providerNativeChildSessions.get(childSessionId);
-    if (previous && previous.status !== 'running' && !options?.resume) return;
+    if (previous && previous.status !== 'running' && !options?.resume) {
+      // A quick child can end before OpenCode confirms its launch; that call still gets its result.
+      if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, previous.status);
+      return;
+    }
     const attentionAbortController = !previous || (options?.resume && previous.status !== 'running')
       ? new AbortController()
       : previous.attentionAbortController;
@@ -1983,15 +1987,16 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, status);
   };
 
-  /** The tool that launched a background child already completed; its child's record holds the real result. */
+  /** The calls that launched or wrote to a background child already completed; its child's record holds their real result. */
   const publishBackgroundLaunchOutcome = async (
     childSessionId: string,
     status: Exclude<OpenCodeNativeChildStatus, 'running'>,
   ): Promise<void> => {
-    const launch = [...nativeToolParts.values()].filter((part) => (
+    const launches = [...nativeToolParts.values()].filter((part) => (
       isOpenCodeBackgroundLaunchAcknowledgement(part) && readOpenCodeNativeChildSessionId(part) === childSessionId
-    )).at(-1);
-    if (!launch || state.currentTurnPublishedToolResultKeys.has(readOpenCodeToolCallKey(launch))) return;
+      && !state.currentTurnPublishedToolResultKeys.has(readOpenCodeToolCallKey(part))
+    ));
+    if (launches.length === 0) return;
     const messages = await client.sessionMessages({ sessionId: childSessionId }).catch((error: unknown) => {
       params.ctx.logger.debug('[OpenCodeServer] failed to read the background child result (non-fatal)', { error });
       return [];
@@ -1999,17 +2004,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const error = messages.map(message => asRecord(asRecord(message)?.info)?.error).filter(value => value !== undefined).at(-1);
     const text = messages.filter(message => classifyOpenCodeMessageForProjection(message).kind === 'assistant_transcript')
       .map(readProjectedTranscriptText).filter(value => value.length > 0).at(-1);
-    const part: OpenCodeToolPart = { ...launch, state: {
-      status: status === 'failed' ? 'error' : status,
-      input: launch.state.input,
-      output: { ...(status === 'failed' && error !== undefined ? { error } : { output: text ?? '' }), status },
-      title: launch.state.title,
-    } };
-    nativeToolParts.set(readOpenCodeToolCallKey(launch), part);
-    await publishOpenCodeToolPartRuntimeEvents({
-      part, state, scope: params.scope, publishRuntimeEvent,
-      mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
-    });
+    for (const launch of launches) {
+      const part: OpenCodeToolPart = { ...launch, state: {
+        status: status === 'failed' ? 'error' : status,
+        input: launch.state.input,
+        output: { ...(status === 'failed' && error !== undefined ? { error } : { output: text ?? '' }), status },
+        title: launch.state.title,
+      } };
+      nativeToolParts.set(readOpenCodeToolCallKey(launch), part);
+      await publishOpenCodeToolPartRuntimeEvents({
+        part, state, scope: params.scope, publishRuntimeEvent,
+        mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
+      });
+    }
   };
 
   const refreshProviderNativeChildSessions = async (
