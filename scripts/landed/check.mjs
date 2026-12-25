@@ -52,12 +52,6 @@ function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
   });
 }
 
-/** How much of the unit's memory its programs hold, files that are only cached left out. */
-function usedShare() {
-  const group = `/sys/fs/cgroup${/^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))[1]}`;
-  return /^anon (\d+)$/mu.exec(readFileSync(`${group}/memory.stat`, 'utf8'))[1] / readFileSync(`${group}/memory.max`, 'utf8');
-}
-
 function needRoom() {
   const { bavail, bsize } = statfsSync(root);
   if (bavail * bsize < FREE_DISK) throw new Error(`stopped: disk, only ${(bavail * bsize / 2 ** 30).toFixed(1)} GB disk free on the worker, ${FREE_DISK / 2 ** 30} GB must stay free`);
@@ -239,11 +233,9 @@ async function types({ entry, sha, tell }) {
     for (const one of due.filter(one => readers.has(one.folder))) Object.assign(entry.packages[one.folder], { tried: sha, reason: `the generated clients of ${folder} are missing, ${reason}` });
   }
   due = due.filter(({ folder }) => entry.packages[folder].tried !== sha);
-  const active = new Set();
   const read = async folder => {
     needRoom();
-    while (active.size && usedShare() > 0.5) await new Promise(next => setTimeout(next, 5_000));
-    tell({ now: [...active.add(folder)] });
+    tell({ now: [folder] });
     const started = Date.now();
     const load = loadavg()[2];
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
@@ -262,20 +254,13 @@ async function types({ entry, sha, tell }) {
     entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000), load: Math.round(Math.max(load, loadavg()[2])), processors: availableParallelism(),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
-    active.delete(folder);
-    tell({ events, now: [...active] });
+    tell({ events, now: [] });
   };
-  // Those with a change of their own come first. The others fill the time while the slowest run, and a little more:
-  // something lands every minute, so without that they would never be read.
-  for (const { folder } of due.filter(one => one.folder === FIRST[0])) await read(folder);
-  const others = due.filter(({ folder }) => !SLOWEST.includes(folder) && folder !== FIRST[0]);
-  let until = Infinity;
-  const slowest = (async () => {
-    for (const { folder } of due.filter(one => SLOWEST.includes(one.folder))) await read(folder);
-    until = Date.now() + FILL * MINUTE;
-  })();
-  const line = async () => { for (let one = others.shift(); one; one = others.shift()) if (one.changed || Date.now() < until) await read(one.folder); };
-  await Promise.all([slowest, line(), slowest.then(line)]); // never more than two at once
+  // One at a time, the slowest first. Then those with a change of their own, and for a few minutes the others: something
+  // lands every minute, so without that they would never be read.
+  for (const { folder } of due.filter(one => SLOWEST.includes(one.folder))) await read(folder);
+  const until = Date.now() + FILL * MINUTE;
+  for (const { folder, changed } of due.filter(one => !SLOWEST.includes(one.folder))) if (changed || Date.now() < until) await read(folder);
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */

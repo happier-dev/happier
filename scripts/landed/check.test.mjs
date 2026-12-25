@@ -93,7 +93,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
   const interrupted = spawn(process.execPath, command, { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
-  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line) && JSON.parse(line).events) break;
+  for await (const line of createInterface({ input: interrupted.stdout })) if (/"now":\["packages\/b"\]/u.test(line)) break;
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
@@ -109,13 +109,13 @@ test('reads the slowest packages every two hours, the others whenever they chang
   const types = () => {
     const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8' });
     const messages = run.stdout.trim().split('\n').map(line => JSON.parse(line));
-    return { ...messages.at(-1).state.types, checked: [...new Set(messages.flatMap(({ now }) => now ?? []))].sort() };
+    return { ...messages.at(-1).state.types, checked: messages.map(({ now }) => now).filter(now => now?.length) };
   };
-  assert.deepEqual(types().checked, ['apps/cli', 'packages/a']);
+  assert.deepEqual(types().checked, [['apps/cli'], ['packages/a']], 'the slowest first, never two at once');
   for (const folder of ['apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, 'export const own = 2;\n');
   commit('feat: change both', 'ONE');
   const second = types();
-  assert.deepEqual(second.checked, ['packages/a']);
+  assert.deepEqual(second.checked, [['packages/a']]);
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/cli \|.*next reading after/u);
 });
 
