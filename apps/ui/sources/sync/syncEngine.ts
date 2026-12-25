@@ -11110,9 +11110,7 @@ class Sync {
             window: options?.window };
         this.artifactInventoryConsumers.add(consumer);
         const current = areServerAccountScopesEqual(scope, this.pendingSettingsScope)
-            && [...this.artifactInventoryReadAfterWholeRefresh.values()].some(read =>
-                read.wholeRefreshes === this.artifactInventoryWholeRefreshes
-                && doesArtifactInventorySelectionCover(read.selection, selection));
+            && this.isArtifactInventoryReadCurrent(selection);
         if (current) {
             // Joining held rows settles only the newcomer; existing holders have no new fact.
             this.settleArtifactInventoryConsumers(scope, selection, 'success', [consumer]);
@@ -11220,10 +11218,18 @@ class Sync {
             && areServerAccountScopesEqual(read.scope, this.pendingSettingsScope) && doesArtifactInventorySelectionCover(read.selection, selection));
     }
 
+    /** A finished read covering `selection`, with no refresh of everything asked for since. */
+    private isArtifactInventoryReadCurrent(selection: ArtifactInventorySelection | undefined): boolean {
+        return [...this.artifactInventoryReadAfterWholeRefresh.values()].some(read =>
+            read.wholeRefreshes === this.artifactInventoryWholeRefreshes
+            && doesArtifactInventorySelectionCover(read.selection, selection));
+    }
+
     /** Known: exhausted, or every consumer's window already holds over the stored rows. */
     private isArtifactInventoryKnown(selection: ArtifactInventorySelection | undefined): boolean {
         const state = storage.getState();
-        if (isArtifactInventoryLoaded(state, selection)) return true;
+        // An Approval selection has no loaded flag of its own; its finished read says so.
+        if (isArtifactInventoryLoaded(state, selection) || this.isArtifactInventoryReadCurrent(selection)) return true;
         const window = this.readArtifactInventoryWindow(selection);
         return window !== undefined && window.isSatisfied(Object.values(selectArtifactInventoryRows(state, selection)));
     }
