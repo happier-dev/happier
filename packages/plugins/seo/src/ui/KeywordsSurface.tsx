@@ -24,7 +24,7 @@ import type { Site } from '../sites.js';
 import type { KeywordTracking } from '../keywordSearchEvidence.js';
 import type { readPlacedSiteKeywordTracking } from '../searchPerformance.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
-import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
+import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import { KeywordGapSheet } from './KeywordGapSheet.js';
@@ -93,13 +93,7 @@ export function SeoKeywordLibrarySurface(
     if (active && !wasActive.current && addition) retry();
     wasActive.current = active;
   }, [active, addition, retry]);
-  const [discovery, retryDiscovery] = useSeoRead(
-    signal => host.executeAction('action.spec.get', {
-      id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
-      includeOutputSchema: false,
-    }, { signal }),
-    [host],
-  );
+  const [discovery, retryDiscovery] = useDataForSeoOffered(host);
   const research: SeoPaidResearch = discovery.kind === 'ready'
     ? { kind: 'ready', estimate: null }
     : discovery.kind === 'loading' ? { kind: 'checking' } : { kind: 'missing' };

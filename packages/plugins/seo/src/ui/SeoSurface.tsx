@@ -4,6 +4,7 @@
  * turns "… with agent" into a New Session through the host. Pages below it take typed props only.
  */
 import { useSeoWords } from './useSeoWords.js';
+import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import { formatSeoNumber } from './seoIntlCache.js';
 import { inSentence } from './words.js';
@@ -178,7 +179,6 @@ export function SeoSiteSurface(
   const [keywordMetrics, setKeywordMetrics] = React.useState<Readonly<Record<string, SeoKeywordMetric>>>();
   const [period, setPeriod] = React.useState<SeoPeriod>('28d');
   const [device, setDevice] = React.useState<SeoDevice>('all');
-  const [country, setCountry] = React.useState<string | null>(null);
   const [auditMode, setAuditMode] = React.useState<SeoAuditMode>('audit');
   const [openIssueId, setOpenIssueId] = React.useState<string | null>(null);
   const [auditSearch, setAuditSearch] = React.useState('');
@@ -207,10 +207,10 @@ export function SeoSiteSurface(
   const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
     const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
       connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
-      ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
+      ...(device !== 'all' ? { device } : {}),
     }, signal);
     return report.deployComparison;
-  }, [country, device, exec, searchAccountId, siteId]);
+  }, [device, exec, searchAccountId, siteId]);
   const [machineRead] = useSeoRead(
     site ? (signal) => hostApi.readMachineDisplayName(
       { serverId: site.serverId, machineId: site.homeMachineId }, { signal },
@@ -239,6 +239,7 @@ export function SeoSiteSurface(
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
+  const [metricsOffered] = useDataForSeoOffered(hostApi, tab === 'growth');
   const [reportRead, retryReport] = useSeoRead(
     site
       ? (signal) =>
@@ -251,11 +252,10 @@ export function SeoSiteSurface(
     [exec, site?.id, historyBaseline.reportRevision],
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && connectedAccount && (device !== 'all' || country)
-      ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
-          ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}) }, signal)
+    site && connectedAccount && device !== 'all'
+      ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, device }, signal)
       : null,
-    [exec, site?.id, connectedAccount?.accountId, device, country, historyBaseline.reportRevision],
+    [exec, site?.id, connectedAccount?.accountId, device, historyBaseline.reportRevision],
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
@@ -398,7 +398,6 @@ export function SeoSiteSurface(
       if (updated.id === siteId) {
         setSavedSite(updated);
         setDevice('all');
-        setCountry(null);
         if (connectGscAccount) void readSource('gsc', updated);
       } else {
         void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: updated.id });
@@ -422,7 +421,7 @@ export function SeoSiteSurface(
     machineOnline: !offline,
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
-  const hasSelection = device !== 'all' || country !== null;
+  const hasSelection = device !== 'all';
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
   const days = chartReport ? chartDays(chartReport.daily, period, words) : [];
   const history: SeoOverviewHistory = chartReport
@@ -625,9 +624,6 @@ export function SeoSiteSurface(
           onDeviceChange={setDevice}
           searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
           onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
-          country={country}
-          onCountryChange={setCountry}
-          countries={[]}
           {...(chartReport && comparisonWindow(chartReport.daily, period, words) ? { comparedWith: comparisonWindow(chartReport.daily, period, words)! } : {})}
           history={history}
           running={
@@ -769,7 +765,7 @@ export function SeoSiteSurface(
             reportFeedback={reportRead.kind === 'failed' ? <Action.Failure layout="centered" execution={reportRead.failure} title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')} onRetry={retryReport} /> : report ? null
               : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
             keywordSource={keywordMetrics ? text('plugins.seo.ui.dataforseoUsEnglish', 'DataForSEO (US, English)') : null}
-            onReadKeyword={readKeyword}
+            {...(metricsOffered.kind === 'ready' ? { onReadKeyword: readKeyword } : {})}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
               ? <Action.Failure layout="centered" execution={keyword.execution} />

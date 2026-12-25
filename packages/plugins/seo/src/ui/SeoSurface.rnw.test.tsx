@@ -408,10 +408,27 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Outside the reported top pages');
   });
 
+  it('offers no country choice without countries, and no metrics lookup without a provider that has metrics', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    expect(mounted.text()).toContain('Desktop');
+    expect(mounted.text()).not.toMatch(/countr/i);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await settle(mounted, 'code search api');
+    expect(mounted.text()).toContain('Optimize with agent');
+    expect(mounted.text()).not.toContain('Look up metrics');
+  });
+
   it('shows retained query, search-page and crawled-page rows on the mounted Growth tabs', async () => {
     const boundary = handlers(false, []);
     const workspaceTarget = { machineId: SITES[0]!.homeMachineId, directory: '/workspace' };
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'action.spec.get') return json({ id: 'happier.seo.dataforseo/actions/keywords/ideas' });
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [{ ...SITES[0], workspaceTarget }] });
       if (localId === SEO_ACTION_IDS.siteContext) return json({ context: { path: PRODUCT_CONTEXT_PATH, where: '/workspace' } });

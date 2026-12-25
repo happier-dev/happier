@@ -713,6 +713,9 @@ export type SeoGrowth = Readonly<{
   lowCtr: readonly SeoPageRow[];
   notFound: readonly SeoPageRow[];
   notFoundTotal: number;
+  /** Live pages missing from the top pages Google reported. Their impressions are unknown, not zero. */
+  notReported: readonly SeoPageRow[];
+  notReportedTotal: number;
   siteCtr: string;
   keywordMetrics: boolean;
 }>;
@@ -784,6 +787,10 @@ export function growthView(
       fact: '',
     })),
     notFoundTotal: report.opportunities.zeroImpressions.length,
+    notReported: report.opportunities.notInTopRows.slice(0, 3).map((url) => ({
+      id: url, path: pagePath(url, options.baseUrl), detail: '', fact: '',
+    })),
+    notReportedTotal: report.opportunities.notInTopRows.length,
     siteCtr: pageTotal.impressions ? `${((pageTotal.clicks / pageTotal.impressions) * 100).toFixed(1)}%` : '—',
     keywordMetrics: Boolean(metrics),
   };

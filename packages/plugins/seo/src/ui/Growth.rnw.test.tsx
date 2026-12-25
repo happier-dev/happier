@@ -109,6 +109,21 @@ describe('Growth opportunities', () => {
     expect(text).not.toContain('Difficulty');
   });
 
+  it('lists the live pages Google did not report, without saying they had no impressions', async () => {
+    const urls = ['a', 'b', 'c', 'd'].map(name => `https://fathom.dev/unreported/${name}`);
+    const report = { ...REPORT, opportunities: { ...REPORT.opportunities, zeroImpressions: [], notInTopRows: urls } };
+    const p = props();
+    const filters = { minImpressions: 1_000, maxDifficulty: null };
+    mounted = await mountSeo(() => <SeoGrowthTab {...p} view={growthView(report, { filters, baseUrl: 'https://fathom.dev/' })} />);
+    const text = mounted.text();
+    for (const fact of ['Outside the reported top pages', 'may still have had impressions', '/unreported/a', '/unreported/c', 'All 4']) {
+      expect(text).toContain(fact);
+    }
+    expect(text).not.toContain('Live but not found');
+    await mounted.pressByName('/unreported/a');
+    expect(p.onOpenPage).toHaveBeenCalledWith(urls[0]);
+  });
+
   it('removes a token by its own ×, widening the list', async () => {
     const p = props();
     mounted = await mountSeo(() => <SeoGrowthTab {...p} />);

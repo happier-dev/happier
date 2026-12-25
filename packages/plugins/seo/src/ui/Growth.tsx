@@ -319,7 +319,7 @@ function PageList(
           key={row.id}
           title={row.path}
           identifier
-          subtitle={row.detail}
+          {...(row.detail ? { subtitle: row.detail } : {})}
           {...(row.fact
             ? {
                 // The row's one measure trails the row (lab R3), never a third line under the path.
@@ -373,15 +373,28 @@ function Opportunities(props: GrowthWithReport) {
             description={text('plugins.seo.ui.manyImpressionsCtrWellUnder', 'Many impressions, CTR well under your {siteCtr}. The title and snippet are the fix.', { siteCtr: view.siteCtr })}
           />
         </Stack>
-        <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
-          <PageList
-            title={text('plugins.seo.ui.liveButNotFound', 'Live but not found')}
-            onOpen={props.onOpenPage}
-            rows={view.notFound}
-            total={view.notFoundTotal}
-            description={text('plugins.seo.ui.indexablePagesInYourSitemap', 'Indexable pages in your sitemap with no impressions in 28 days.')}
-          />
-        </Stack>
+        {view.notFoundTotal > 0 ? (
+          <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
+            <PageList
+              title={text('plugins.seo.ui.liveButNotFound', 'Live but not found')}
+              onOpen={props.onOpenPage}
+              rows={view.notFound}
+              total={view.notFoundTotal}
+              description={text('plugins.seo.ui.indexablePagesInYourSitemap', 'Indexable pages in your sitemap with no impressions in 28 days.')}
+            />
+          </Stack>
+        ) : null}
+        {view.notReportedTotal > 0 ? (
+          <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
+            <PageList
+              title={text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')}
+              onOpen={props.onOpenPage}
+              rows={view.notReported}
+              total={view.notReportedTotal}
+              description={text('plugins.seo.ui.notReportedByGoogle', 'Live pages that Google left out of the numbers it sent. Google reports only the top pages, so these may still have had impressions.')}
+            />
+          </Stack>
+        ) : null}
       </Row>
       <Playbooks {...props.playbooks} />
     </Stack>

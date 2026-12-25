@@ -79,9 +79,6 @@ export type SeoOverviewProps = Readonly<{
   searchFiltersEnabled?: boolean;
   /** Set while Search Console isn't connected: with no retained days the page offers it in place of an empty chart. */
   onConnectSearch?: (() => void) | undefined;
-  country: string | null;
-  onCountryChange: (country: string | null) => void;
-  countries: readonly Readonly<{ value: string; label: string }>[];
   comparedWith?: string;
   history: SeoOverviewHistory;
   /** A crawl in progress: said on one live line above the last finished crawl's numbers. */
@@ -99,7 +96,6 @@ export type SeoOverviewProps = Readonly<{
   onRecrawl: () => void;
 }>;
 
-const ALL_COUNTRIES = 'all';
 const DEFAULT_PLOTTED: readonly SeoKpiId[] = ['clicks', 'impressions'];
 const CHART_HEIGHT = 220;
 const SPARK_HEIGHT = 24;
@@ -137,19 +133,6 @@ function FilterBar(props: SeoOverviewProps) {
         value={props.device}
         disabled={offline || props.searchFiltersEnabled === false}
         onChange={(value) => props.onDeviceChange(value as SeoDevice)}
-      />
-      <Select
-        label={text('plugins.seo.ui.country', 'Country')}
-        presentation="menu"
-        disabled={offline}
-        options={[
-          { value: ALL_COUNTRIES, label: text('plugins.seo.ui.allCountries', 'All countries') },
-          ...props.countries,
-        ]}
-        value={props.country ?? ALL_COUNTRIES}
-        onChange={(value) =>
-          props.onCountryChange(value === ALL_COUNTRIES ? null : String(value))
-        }
       />
       <Stack grow />
       {props.comparedWith ? (

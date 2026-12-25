@@ -1,11 +1,24 @@
 import { useState } from 'react';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui';
-import { seoSentence, type SeoFailure } from './useSeoRead.js';
+import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
+import { seoSentence, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 type ResearchResult<Result> = { queryKey: string } & (
   | { status: 'success'; data: Result }
   | { status: 'failed'; failure: SeoFailure }
 );
+
+/** Whether the DataForSEO plugin is here to ask for volume and difficulty. The question itself costs nothing. */
+export function useDataForSeoOffered(host: PluginUiHostApi, enabled = true) {
+  return useSeoRead(
+    enabled ? signal => host.executeAction('action.spec.get', {
+      id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
+      includeOutputSchema: false,
+    }, { signal }) : null,
+    [host],
+  );
+}
 
 export function useDataForSeoResearch<Result>(
   query: readonly (string | number | null)[],
