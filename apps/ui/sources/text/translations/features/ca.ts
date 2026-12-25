@@ -17856,6 +17856,8 @@ const sessionEmbeddedTranslations = { ca: translated({
         stoppedByPerson: 'Algú ha aturat aquest xat. Cal que el reprengui perquè puguis enviar un missatge.',
         messageWaits: 'Ara mateix ningú pot respondre. El teu missatge està en espera.',
         nobodyCanAnswer: 'Ara mateix ningú pot respondre. Pots escriure igualment i el teu missatge esperarà.',
+        endedIdle: 'Aquest xat ha acabat perquè fa estona que ningú no hi escrivia.',
+        ended: 'Aquest xat ha acabat.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

@@ -17755,6 +17755,8 @@ const sessionEmbeddedTranslations = { es: translated({
         stoppedByPerson: 'Alguien detuvo este chat. Debe reanudarlo para que puedas enviar un mensaje.',
         messageWaits: 'Ahora mismo nadie puede responder. Tu mensaje está en espera.',
         nobodyCanAnswer: 'Ahora mismo nadie puede responder. Puedes escribir igualmente y tu mensaje esperará.',
+        endedIdle: 'Este chat terminó porque nadie escribió durante un tiempo.',
+        ended: 'Este chat terminó.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

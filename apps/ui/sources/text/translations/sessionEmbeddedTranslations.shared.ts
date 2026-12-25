@@ -14,6 +14,9 @@ export const en = {
     /** A visitor's message that Home keeps until the owner starts the stopped computer. Never names that computer. */
     messageWaits: 'Nobody can answer right now. Your message is waiting.',
     nobodyCanAnswer: 'Nobody can answer right now. You can still write, and your message will wait.',
+    /** Why a visitor's chat is at rest: never who, which computer or a measurement. */
+    endedIdle: 'This chat ended because nobody wrote for a while.',
+    ended: 'This chat ended.',
 };
 
 

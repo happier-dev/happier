@@ -17887,6 +17887,8 @@ const sessionEmbeddedTranslations = { pl: translated({
         stoppedByPerson: 'Ktoś zatrzymał ten czat. Musi go wznowić, zanim będzie można wysłać wiadomość.',
         messageWaits: 'Teraz nikt nie może odpowiedzieć. Twoja wiadomość czeka.',
         nobodyCanAnswer: 'Teraz nikt nie może odpowiedzieć. Możesz mimo to napisać, a wiadomość poczeka.',
+        endedIdle: 'Ten czat się zakończył, bo przez jakiś czas nikt nie pisał.',
+        ended: 'Ten czat się zakończył.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

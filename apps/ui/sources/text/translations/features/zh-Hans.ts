@@ -17745,6 +17745,8 @@ const sessionEmbeddedTranslations = { 'zh-Hans': translated({
         stoppedByPerson: '有人停止了此聊天。对方需要恢复聊天，你才能发送消息。',
         messageWaits: '现在没有人可以回复。你的消息正在等待。',
         nobodyCanAnswer: '现在没有人可以回复。你仍然可以发送消息，消息会等待处理。',
+        endedIdle: '由于一段时间没有人发消息，此聊天已结束。',
+        ended: '此聊天已结束。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

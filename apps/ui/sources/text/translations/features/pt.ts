@@ -17850,6 +17850,8 @@ const sessionEmbeddedTranslations = { pt: translated({
         stoppedByPerson: 'Alguém interrompeu este chat. Essa pessoa precisa retomá-lo para que você possa enviar uma mensagem.',
         messageWaits: 'Ninguém pode responder agora. Sua mensagem está em espera.',
         nobodyCanAnswer: 'Ninguém pode responder agora. Você ainda pode escrever, e sua mensagem vai esperar.',
+        endedIdle: 'Este chat terminou porque ninguém escreveu por um tempo.',
+        ended: 'Este chat terminou.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

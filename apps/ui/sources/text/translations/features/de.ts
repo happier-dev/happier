@@ -17857,6 +17857,8 @@ const sessionEmbeddedTranslations = { de: translated({
         stoppedByPerson: 'Jemand hat diesen Chat gestoppt. Erst wenn die Person ihn fortsetzt, kannst du eine Nachricht senden.',
         messageWaits: 'Gerade kann niemand antworten. Deine Nachricht wartet.',
         nobodyCanAnswer: 'Gerade kann niemand antworten. Du kannst trotzdem schreiben, deine Nachricht wartet dann.',
+        endedIdle: 'Dieser Chat wurde beendet, weil eine Weile niemand geschrieben hat.',
+        ended: 'Dieser Chat wurde beendet.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

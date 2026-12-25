@@ -47,6 +47,7 @@ import { describeCapabilityNotice, type CapabilityNoticePresentation } from './c
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { useSessionStopRecord } from './useSessionStopRecord';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import Animated, { FadeInUp } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -169,6 +170,18 @@ function SessionStopMarkerRow(props: Readonly<{ event: AgentEvent; sessionId?: s
         entering={FadeInUp.duration(motionTokens.guardMoment.markerRiseMs)
             .withInitialValues({ opacity: 0, transform: [{ translateY: motionTokens.guardMoment.markerRisePx }] })}>{content}</Animated.View>
         : <View style={style} testID="transcript-event-session-stop">{content}</View>;
+}
+
+/** A visitor has no stop record to read: while the chat is at rest, only whether nobody wrote or something else ended it. */
+function VisitorChatEndedRow(props: Readonly<{ sessionId: string; idle: boolean; deemphasized: boolean }>) {
+    // The frame knows one Session, so there is no Home to tell apart.
+    const atRest = useSessionSelector(props.sessionId, undefined, session => session?.active === false);
+    if (!atRest) return null;
+    const title = t(props.idle ? 'session.embedded.endedIdle' : 'session.embedded.ended');
+    return <View style={[styles.container, props.deemphasized ? styles.deemphasizedContainer : null]} testID="transcript-event-chat-ended">
+        <TranscriptSeparatorRow padding="none" chipChrome="minimal" iconName="moon" title={title}
+            titleContent={<Text style={styles.stopMarkerText}>{title}</Text>} />
+    </View>;
 }
 
 /** Where the left-out item is fixed; quiet, since the line above already says what happened. */
@@ -554,6 +567,8 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     const terminalComposerDraftBlocked = isTerminalComposerDraftBlockedEvent(props.event);
     const terminalComposerClearSessionId = typeof props.sessionId === 'string' ? props.sessionId.trim() : '';
     const showTerminalComposerClearAction = terminalComposerDraftBlocked && terminalComposerClearSessionId.length > 0;
+    if (stopRecord && isEmbedWindowContext()) return <VisitorChatEndedRow sessionId={props.sessionId ?? ''}
+        idle={stopRecord.rule === 'idle_sessions'} deemphasized={deemphasized} />;
     if (stopRecord) return <SessionStopMarkerRow event={props.event} sessionId={props.sessionId} serverId={props.serverId}
         at={stopRecord.at} deemphasized={deemphasized} />;
 
