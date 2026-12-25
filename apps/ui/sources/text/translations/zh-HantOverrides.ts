@@ -10739,7 +10739,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 reopen: '重新開啟',
                 redact: '遮蓋',
                 reply: '回覆',
-                replyUnavailable: '無法回覆',
                 bulkResolve: '解決可見項',
                 bulkDismiss: '忽略可見項',
                 bulkPartialFailure: '部分評論未更新',

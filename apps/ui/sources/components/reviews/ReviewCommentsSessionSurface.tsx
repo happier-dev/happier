@@ -36,7 +36,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import {
     recordReviewCommentWrites,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { isReviewCommentHistoryItem, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
+import { partitionReviewComments, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
 import {
     applyReviewCommentList,
     createEmptyReviewCommentsState,
@@ -171,7 +171,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
     }, [comments.loadMore, comments.refresh]);
 
     const allComments = React.useMemo(() => selectReviewComments(commentsState), [commentsState]);
-    const activeComments = React.useMemo(() => allComments.filter(comment => !isReviewCommentHistoryItem(comment)), [allComments]);
+    const activeComments = React.useMemo(() => partitionReviewComments(allComments).active, [allComments]);
     const activeCount = activeComments.length;
     const unresolvedCount = loaded && !commentsState.cursor ? activeCount : null;
     const onUnresolvedCountChange = props.onUnresolvedCountChange;
@@ -528,6 +528,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                                 labels={historyLabels}
                                 serverId={props.scope?.serverId}
                                 cardActions={historyCardActions}
+                                onReply={onReply}
                                 testID={`${props.testID ?? 'review-comments'}-history`}
                             />
                     ) : (

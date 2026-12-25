@@ -13337,7 +13337,6 @@ localTailscale: {
             reopen: "再開",
             redact: "墨消し",
             reply: "返信",
-            replyUnavailable: "返信できません",
             bulkResolve: "表示中を解決",
             bulkDismiss: "表示中を却下",
             bulkPartialFailure: "一部のコメントを更新できませんでした",

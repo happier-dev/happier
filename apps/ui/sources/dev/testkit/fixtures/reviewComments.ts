@@ -90,7 +90,6 @@ export const reviewCommentLabelsFixture = {
     reply: 'Reply',
     showMore: 'Show more',
     showLess: 'Show less',
-    replyUnavailable: 'Reply unavailable',
     bulkResolve: 'Resolve visible',
     bulkDismiss: 'Dismiss visible',
     bulkPartialFailure: 'Some comments were not updated',

@@ -13967,7 +13967,6 @@ const enFiles = {
       reopen: 'Reopen',
       redact: 'Redact',
       reply: 'Reply',
-      replyUnavailable: 'Reply unavailable',
       bulkResolve: 'Resolve visible',
       bulkDismiss: 'Dismiss visible',
       bulkPartialFailure: 'Some comments were not updated',

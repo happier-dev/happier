@@ -30,7 +30,6 @@ export function buildReviewCommentLabels(): ReviewCommentsPanelLabels {
         reply: t('files.reviewComments.durable.reply'),
         showMore: t('files.reviewComments.durable.showMore'),
         showLess: t('files.reviewComments.durable.showLess'),
-        replyUnavailable: t('files.reviewComments.durable.replyUnavailable'),
         bulkResolve: t('files.reviewComments.durable.bulkResolve'),
         bulkDismiss: t('files.reviewComments.durable.bulkDismiss'),
         bulkPartialFailure: t('files.reviewComments.durable.bulkPartialFailure'),

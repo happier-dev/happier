@@ -12887,7 +12887,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             reopen: "Открыть снова",
             redact: "Скрыть",
             reply: "Ответить",
-            replyUnavailable: "Ответ недоступен",
             bulkResolve: "Решить видимые",
             bulkDismiss: "Отклонить видимые",
             bulkPartialFailure: "Некоторые комментарии не обновлены",

@@ -160,7 +160,7 @@ export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: Re
         })),
         ...(hasRedact ? [{ id: 'redact', title: props.labels.redact, destructive: true, run: () => props.actions?.onRedact?.(props.comment) }] : []),
     ] : [];
-    const hasActions = targets.some(onRow) || Boolean(props.actions?.onReply) || hasMoreItems;
+    const hasActions = targets.some(onRow) || (Boolean(props.actions?.onReply) && !disabled) || hasMoreItems;
 
     return (
         <View testID={props.testID} style={styles.card}>
@@ -205,10 +205,9 @@ export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: Re
                         transitionTestId(toState, props.comment.state),
                         isForwardTransition(toState, props.comment.state) ? 'strong' : 'quiet',
                     ))}
-                    {props.actions?.onReply ? (
+                    {props.actions?.onReply && !disabled ? (
                         <TextLinkButton
-                            label={disabled ? props.labels.replyUnavailable : props.labels.reply}
-                            disabled={disabled}
+                            label={props.labels.reply}
                             onPress={() => props.actions?.onReply?.(props.comment)}
                             testID={`${testID}-reply`}
                         />

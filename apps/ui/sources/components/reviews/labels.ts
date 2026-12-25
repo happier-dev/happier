@@ -25,7 +25,6 @@ export type ReviewCommentLabels = Readonly<{
     reply: string;
     showMore: string;
     showLess: string;
-    replyUnavailable: string;
     bulkResolve: string;
     bulkDismiss: string;
     bulkPartialFailure: string;

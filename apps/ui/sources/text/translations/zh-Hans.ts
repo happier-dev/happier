@@ -12682,7 +12682,6 @@ export const zhHans: TranslationStructure = {
             reopen: "重新打开",
             redact: "遮盖",
             reply: "回复",
-            replyUnavailable: "无法回复",
             bulkResolve: "解决可见项",
             bulkDismiss: "忽略可见项",
             bulkPartialFailure: "部分评论未更新",

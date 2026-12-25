@@ -360,6 +360,27 @@ describe('ReviewCommentsSessionSurface', () => {
         ]);
     });
 
+    it('takes a reply to a settled comment and keeps both together in History', async () => {
+        modalMock.prompt.mockResolvedValueOnce('Checked again, still fine.');
+        const settled = comment({ id: 'settled', state: 'resolved', serverRevision: 3 });
+        const execute = vi.fn(async (actionId: ActionId) => {
+            if (actionId === 'reviews.comments.list') return { items: [settled], cursor: null };
+            return { parent: { ...settled, serverRevision: 4 }, comment: comment({ id: 'answer', threadId: settled.threadId,
+                parentCommentId: 'settled', state: 'open', body: 'Checked again, still fine.' }) };
+        });
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('comments-show-history');
+        await screen.pressByTestIdAsync('review-comment-settled-reply');
+        await flushHookEffects();
+        expect(execute).toHaveBeenCalledWith('reviews.comments.reply', expect.objectContaining({
+            parentCommentId: 'settled', body: 'Checked again, still fine.' }));
+        expect(screen.findHostByTestId('review-comment-settled')).not.toBeNull();
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        await screen.pressByTestIdAsync('comments-show-active');
+        expect(screen.findHostByTestId('review-comment-answer')).toBeNull();
+    });
+
     it.each(['resolved', 'dismissed'] as const)('reopens a %s comment from History through the durable Action', async (state) => {
         const closed = comment({ id: 'history-comment', state, serverRevision: 3 });
         const execute = vi.fn(async (actionId: ActionId, input: unknown) => {

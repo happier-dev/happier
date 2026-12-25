@@ -15,9 +15,25 @@ export type ReviewCommentFilters = Readonly<{
     filePath?: string;
 }>;
 
-export function isReviewCommentHistoryItem(comment: ReviewCommentV1): boolean {
+function isSettledReviewComment(comment: ReviewCommentV1): boolean {
     return comment.state === 'resolved' || comment.state === 'dismissed'
         || comment.flags.redacted === true || Boolean(comment.tombstone);
+}
+
+/** Settled comments are History. A reply to one stays with it, and is no open comment of its own. */
+export function partitionReviewComments(comments: readonly ReviewCommentV1[]): Readonly<{
+    active: readonly ReviewCommentV1[];
+    history: readonly ReviewCommentV1[];
+}> {
+    const settledIds = new Set(comments.filter(isSettledReviewComment).map(comment => comment.id));
+    const active: ReviewCommentV1[] = [];
+    const history: ReviewCommentV1[] = [];
+    for (const comment of comments) {
+        const settled = settledIds.has(comment.id)
+            || (comment.parentCommentId != null && settledIds.has(comment.parentCommentId));
+        (settled ? history : active).push(comment);
+    }
+    return { active, history };
 }
 
 function commentFilePath(comment: ReviewCommentV1): string | null {
