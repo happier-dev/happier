@@ -1,3 +1,4 @@
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { machineCollectionValues, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
@@ -23,7 +24,8 @@ export function buildLegacySessionWorkspaceAliasIndex(
     const home = context.normalizeServerId(censusServerId);
     const canonicalMachineIds = new Map<string, string | null>();
     for (const ref of refs) {
-        if (context.normalizeServerId(ref.serverId) !== home) continue;
+        // A Project kept on a remote computer has no Machine, and 0.2 had no key for one.
+        if (isManagedWorkspaceRefV2(ref) || context.normalizeServerId(ref.serverId) !== home) continue;
         const machine = machinesById.get(ref.machineId);
         if (!machine) continue;
         if (!canonicalMachineIds.has(ref.machineId)) {

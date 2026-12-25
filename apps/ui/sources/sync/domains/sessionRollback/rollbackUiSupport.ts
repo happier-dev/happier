@@ -60,7 +60,6 @@ function hasConversationRollbackCapability(
         agentId: resolveAgentIdFromSessionMetadata(metadata),
         capability: 'sessionRollback.conversation',
         metadata,
-        sessionActive: session.active === true,
         currentAgentCapabilities,
     });
 }

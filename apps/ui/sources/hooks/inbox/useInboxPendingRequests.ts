@@ -17,8 +17,7 @@ const NO_READS: ReadonlyMap<string, PresentedRequestRead> = new Map();
 
 function requestRevision({ candidate }: Pick<InboxSessionAttentionEntry, 'candidate'>): string {
     const { session } = candidate;
-    return JSON.stringify([session.agentStateVersion, session.pendingRequestObservedAt,
-        session.pendingPermissionRequestCount, session.pendingUserActionRequestCount]);
+    return JSON.stringify([session.agentStateVersion, session.pendingRequestObservedAt]);
 }
 
 /** Use the existing Inbox membership for demand and fill request details only while it is presented. */

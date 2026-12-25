@@ -205,7 +205,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         }
         const count = highlight.id === 'model' ? highlight.modelSwitchCount
           : highlight.id === 'rhythm' && highlight.visual?.kind === 'rankBars' ? highlight.visual.rows[0]?.value : undefined;
-        if (count === undefined) return base;
+        if (count == null) return base;
         const exact = formatHappierDataExactValue(count, getPreferredLanguage());
         return !highlight.subtitle.includes(exact)
           ? { ...base, datum: { label: highlight.value, value: t(highlight.id === 'model' ? 'usage.modelSwitchesCount' : 'usage.eventsCount', { count, shown: exact }), subtitle: highlight.label } }

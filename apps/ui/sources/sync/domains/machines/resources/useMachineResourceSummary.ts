@@ -27,11 +27,12 @@ export type MachineResourceAvailability =
     | Readonly<{ kind: 'not_reported'; reason: 'older_happier' | 'unsupported' }>
     | MachineEnrollmentRecovery;
 
-const NEVER_SAMPLED: MachineResourceAvailability = { kind: 'never_sampled' };
-const MONITORING_OFF: MachineResourceAvailability = { kind: 'monitoring_off' };
-const OLDER_HAPPIER: MachineResourceAvailability = { kind: 'not_reported', reason: 'older_happier' };
-const UNSUPPORTED: MachineResourceAvailability = { kind: 'not_reported', reason: 'unsupported' };
-const UNAVAILABLE: MachineResourceAvailability = { kind: 'unavailable' };
+type NonReportingAvailability = Exclude<MachineResourceAvailability, { kind: 'reporting' }>;
+const NEVER_SAMPLED: NonReportingAvailability = { kind: 'never_sampled' };
+const MONITORING_OFF: NonReportingAvailability = { kind: 'monitoring_off' };
+const OLDER_HAPPIER: NonReportingAvailability = { kind: 'not_reported', reason: 'older_happier' };
+const UNSUPPORTED: NonReportingAvailability = { kind: 'not_reported', reason: 'unsupported' };
+const UNAVAILABLE: NonReportingAvailability = { kind: 'unavailable' };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function readVitalsPublication(resources: unknown): MachineVitalsPublication | null {
@@ -48,7 +49,7 @@ function readNonReportingAvailability(
     monitoring: ReturnType<typeof readMachineMonitoringMode>,
     publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>,
     unsupported: boolean,
-): Exclude<MachineResourceAvailability, { kind: 'reporting' }> | null {
+): NonReportingAvailability | null {
     const recovery = publishedRecovery === undefined ? state.failure?.recovery : publishedRecovery;
     if (recovery) return recovery;
     if (monitoring === 'off') return MONITORING_OFF;
