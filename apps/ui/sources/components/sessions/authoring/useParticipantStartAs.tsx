@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { AuthoredAgentParticipantSelectionV1, AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { roleEngineModelFieldsV1, type RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
+import { resolveRoleEngineTargetKey, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { StartAsDetailsBody } from '@/components/sessions/new/startAs/StartAsDetails';
 import { startAsChoiceKey, type StartAsRow, type StartAsSource } from '@/components/sessions/new/startAs/startAsPickerTypes';
@@ -15,12 +16,13 @@ import { useStartAsRoleSource } from '@/components/sessions/new/startAs/useStart
 import { useStartAsRowOption } from '@/components/sessions/new/startAs/useStartAsRowOption';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { projectAiLaunchProfileForLegacyUi } from '@/sync/domains/profiles/aiLaunchProfileCollection';
-import { isProfileCompatibleWithAgent } from '@/sync/domains/profiles/profileCompatibility';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
-import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { readRememberedEngineSelectionForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
+import { useScopedAccountSettingsValues, useSetting } from '@/sync/store/settingsReadHooks';
+import { useAuthoringMemoryField, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -34,6 +36,28 @@ export function participantStartAsKey(choice: Choice): string {
     return startAsChoiceKey({ kind: choice.kind, id: choice.kind === 'preset' ? choice.presetId : choice.roleId });
 }
 
+/**
+ * What a start brings when its setup leaves the Agent or its model open, as `prepareSessionSpawnNewInput` fills it: the
+ * Agent used last, with the Account's own default model for it, else the model used last with it.
+ */
+function useStartedEngine(serverId: string): (engine: RoleEngineV1 | undefined) => RoleEngineV1 | undefined {
+    const { entries, ready } = useRoleEngineCatalog(serverId);
+    const lastUsed = useLastUsedBackendSelection();
+    const defaultModels = useSetting('providerDefaultModelSelectionsByAgentTargetKeyV1');
+    const remembers = useSetting('rememberLastEngineSelectionsV1') !== false;
+    const selectionsByScope = useAuthoringMemoryField('currentRememberedEngineSelectionsByScopeV1');
+    const preferred = React.useMemo(() => ready && entries.length > 0 ? resolveBackendTargetKeyV2(resolvePreferredBackendTarget({
+        ...lastUsed, availableBackendTargets: entries.map(entry => entry.backendTarget) })) : undefined, [entries, lastUsed, ready]);
+    return React.useCallback(engine => {
+        const agentTargetKey = engine?.agentTargetKey ?? preferred;
+        if (!agentTargetKey || engine?.modelId) return engine;
+        const targetKey = resolveRoleEngineTargetKey(agentTargetKey);
+        const model = defaultModels[targetKey]
+            ?? readRememberedEngineSelectionForTargetKey({ enabled: remembers, selectionsByScope, serverId, targetKey })?.modelSelection;
+        return { ...engine, agentTargetKey, ...roleEngineModelFieldsV1(model?.ref) };
+    }, [defaultModels, preferred, remembers, selectionsByScope, serverId]);
+}
+
 /** Demand this inventory once for an open participant picker, even when it edits several steps. */
 export function useParticipantStartAsSources(accountLifetime: ServerAccountScopeLifetime, machineId: string | null, active = true) {
     const { scope } = accountLifetime;
@@ -43,23 +67,20 @@ export function useParticipantStartAsSources(accountLifetime: ServerAccountScope
         .map(projectAiLaunchProfileForLegacyUi), [savedProfiles]);
     const { settings } = useScopedAccountSettingsValues(active ? scope : null, PROFILE_PREFERENCES);
     const enabled = React.useMemo(() => readProfileEnabledById(settings?.profileEnabledById), [settings?.profileEnabledById]);
-    const { source: presets, profileById } = useStartAsPresetSource({ profiles, favoriteProfileIds: settings?.favoriteProfiles ?? NO_FAVORITES,
+    const { source: presets } = useStartAsPresetSource({ profiles, favoriteProfileIds: settings?.favoriteProfiles ?? NO_FAVORITES,
         profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId });
     const roles = useStartAsRoleSource(scope.serverId, { runsAs: 'session', accountLifetime, active });
     const presentEngine = useRoleEnginePresentation(scope.serverId, { namesDefault: false });
     const machines = useMachineListForServer(scope.serverId, active);
-    // Who a Preset's start brings, and on which computer. One without its own Agent starts Happier's default Agent,
-    // as the start itself does; null while either name is unknown, so the row keeps its own summary.
+    const startedEngine = useStartedEngine(scope.serverId);
+    // Who a Preset's start brings, and on which computer; null while either name is unknown, so the row keeps its own summary.
     const presetStart = React.useCallback((presetId: string, startMachineId: string): string | null => {
         const saved = savedProfiles.find(profile => profile.id === presetId);
-        const profile = profileById.get(presetId);
-        const engine = (saved && isLaunchProfileV2(saved) ? readSetupEngine(saved) : undefined)
-            ?? (profile && isProfileCompatibleWithAgent(profile, DEFAULT_AGENT_ID)
-                ? { agentTargetKey: resolveBackendTargetKeyV2({ kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID }) } : undefined);
+        const engine = startedEngine(saved && isLaunchProfileV2(saved) ? readSetupEngine(saved) : undefined);
         const agent = engine ? presentEngine(engine).label : null;
         const machine = machines?.find(entry => entry.id === startMachineId);
         return agent && machine ? t('workflows.start.participantModel', { agent, machine: getMachineDisplayName(machine) }) : null;
-    }, [machines, presentEngine, profileById, savedProfiles]);
+    }, [machines, presentEngine, savedProfiles, startedEngine]);
     return React.useMemo(() => active ? { presets, roles, presetStart } : null, [active, presetStart, presets, roles]);
 }
 
