@@ -339,6 +339,8 @@ describe('global Voice post-End permission custody', () => {
     });
 
     it('answers every required field of a collection question through the existing question owner', async () => {
+        // The card loads its form on demand. Compiling that module cold is the runner's time, not a wait of the card.
+        await import('@/components/tools/shell/views/ToolInlineBody');
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const base = createPendingPostEndSession();
         const session = createSessionFixture({ ...base, metadata: { ...base.metadata!, machineId: 'shared-machine' },
