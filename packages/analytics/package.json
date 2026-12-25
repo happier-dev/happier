@@ -29,8 +29,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "../../apps/stack/bin/hstack-exec --script=build:local",
-    "build:local": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
     "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
