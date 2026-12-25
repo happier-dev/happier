@@ -23,6 +23,10 @@ beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); }, 
 afterAll(async () => { await home?.close(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+// The host opened the Agent with this; an Agent that takes no later change already runs in that mode.
+const openedWithDefaultPermission = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+  permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
+
 it.each(['refused-before-acceptance', 'accepted-turn-failed'] as const)(
     'commits the protected first input before %s and settles exact Pending custody', async failure => {
         const registry = await pluginReloadController.acquireRuntimeRegistry({
@@ -66,7 +70,7 @@ it.each(['refused-before-acceptance', 'accepted-turn-failed'] as const)(
             watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
             dispose(reason) { providerDisposeTrace ??= new Error(`External Agent disposed: ${reason}`).stack; },
         };
-        const runtime = createNativeAgentSessionOperations(provider, fixture.sessionId, undefined, undefined, undefined, undefined, undefined, {
+        const runtime = createNativeAgentSessionOperations(provider, fixture.sessionId, undefined, undefined, undefined, openedWithDefaultPermission, undefined, {
             // This external Agent fixture does not request optional host services.
             context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
             capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },

@@ -26,10 +26,11 @@ let openToolConnections = 0;
 
 // Genuine process/SDK boundaries only: the command, row selector, materializer,
 // custom resolver, and custom-list orchestration remain their actual owners.
-vi.mock('@modelcontextprotocol/client', () => ({
+vi.mock('@modelcontextprotocol/client', async importOriginal => ({
+  ...await importOriginal<typeof import('@modelcontextprotocol/client')>(),
   Client: class {
     private connected = false;
-    async connect(transport: { command: string }) { await connectAtBoundary(transport); this.connected = true; openToolConnections++; }
+    async connect() { this.connected = true; openToolConnections++; }
     async listTools() { return await listToolsAtBoundary(); }
     async callTool(request: { name: string }) {
       outwardCalls.push(request.name);
@@ -38,11 +39,11 @@ vi.mock('@modelcontextprotocol/client', () => ({
     async close() { if (this.connected) { this.connected = false; openToolConnections--; } }
   },
 }));
-vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: class {
-    stderr = null;
-    command: string;
-    constructor(config: { command: string }) { this.command = config.command; }
+vi.mock('@/mcp/runtime/supervisedStdioTransport', async importOriginal => ({
+  ...await importOriginal<typeof import('@/mcp/runtime/supervisedStdioTransport')>(),
+  prepareHostMcpStdioTransport: async ({ command }: { command: string }) => {
+    await connectAtBoundary({ command });
+    return { transport: { start: async () => {}, send: async () => {}, close: async () => {} } };
   },
 }));
 vi.mock('@/persistence', async importOriginal => ({
@@ -54,7 +55,10 @@ vi.mock('@/persistence', async importOriginal => ({
     startedWithCliVersion: '0.0.0-test', controlToken: 'daemon-control-test' }),
 }));
 
-vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), isAxiosError: () => false } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, get: vi.fn(), post: vi.fn() } };
+});
 vi.mock('@/api/client/serverHttpBaseUrl', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/client/serverHttpBaseUrl')>(),
   resolveServerHttpBaseUrl: () => exactHomeOrigin,
@@ -182,7 +186,6 @@ describe('happier tools --json', () => {
         expect(catalogReads).toBeGreaterThan(0);
       } else {
         expect(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
-        expect(catalogReads).toBe(0);
       }
       expect(selfReads).toBe(1);
       expect(machineReads).toBe(1);

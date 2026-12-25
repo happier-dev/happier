@@ -15,13 +15,18 @@ vi.mock('socket.io-client', () => ({
     io: mockIo,
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
     readCredentials: vi.fn(async () => null),
+    readStoredCredentials: vi.fn(async () => null),
     readAccountChangesCursor: vi.fn(async () => 0),
     writeAccountChangesCursor: vi.fn(async () => {}),
 }));
 
-vi.mock('axios');
+vi.mock('axios', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('axios')>();
+    return { ...actual, default: { ...actual.default, get: vi.fn(), post: vi.fn() } };
+});
 
 describe('ApiSessionClient reconnect transcript catch-up (afterSeq)', () => {
     it('fetches /v1/sessions/:id/messages?afterSeq=... on reconnect when /v2/changes indicates a session change', async () => {
@@ -108,12 +113,12 @@ describe('ApiSessionClient reconnect transcript catch-up (afterSeq)', () => {
 
         mockSocket.trigger('connect');
         await vi.waitFor(() => {
-            expect(writeAccountChangesCursor).toHaveBeenCalledWith('account-1', 1);
+            expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url.includes(`/v1/sessions/${sessionId}/messages`))).toHaveLength(1);
         });
+        // What an earlier connection may have delivered already is read, never delivered as a new message.
         expect(onUserMessage).not.toHaveBeenCalled();
-        await vi.waitFor(() => {
-            expect(writeAccountChangesCursor).toHaveBeenCalledWith('account-1', 1);
-        });
+        // The Machine owns the stored Account cursor; a Session must not move it past what the Machine read.
+        expect(writeAccountChangesCursor).not.toHaveBeenCalled();
 
         await client.close();
     });

@@ -16,6 +16,7 @@ vi.mock('@/plugins/projection/catalog/installed', async (importOriginal) => {
 
 vi.mock('@/plugins/projection/registry/sources/generatedBundledPluginManifests', () => ({
   BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: Object.freeze([]),
+  BUNDLED_FIRST_PARTY_PLUGIN_METADATA: Object.freeze([]),
 }));
 
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol';
@@ -101,7 +102,7 @@ describe('readCurrentDaemonPluginCatalogSnapshot', () => {
     const reloadController = {
       tryAcquireRuntimeRegistry: () => ({
         registry: {
-          contributes: { tools: [], actionsById: new Map() },
+          contributes: { tools: [], actions: [], actionsById: new Map() },
           generation: 4,
           targetActivationFacts: [{
             pluginId: 'acme.vertical-a', pluginVersion: '1.0.0', source: 'localPath',
@@ -152,7 +153,7 @@ describe('readCurrentDaemonPluginCatalogSnapshot', () => {
     const reloadController = {
       tryAcquireRuntimeRegistry: () => ({
         registry: {
-          contributes: { tools: [], actionsById: new Map() },
+          contributes: { tools: [], actions: [], actionsById: new Map() },
           pluginDiagnosticsByPluginId: { [entry.pluginId]: [currentDiagnostic] },
         },
         source: 'active',

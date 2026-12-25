@@ -20,7 +20,7 @@ import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/run
 import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
-import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTurnMutationAppliedSocketAck, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -38,12 +38,16 @@ import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permi
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+// The host opened the Agent with this; an Agent that takes no later change already runs in that mode.
+const openedWithDefaultPermission = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+  permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
+
 it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('drains real Pending after a native turn started during %s', async startPhase => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
   });
-  const sessionId = 'native-pending-session';
+  const sessionId = `native-pending-session-${startPhase}`;
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'pending-delivery-account' })).toString('base64url')}.signature`;
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
     accountEncryptionMode: 'plain', metadata: createMetadata(), agentState: null, storedContentMode: 'plain' });
@@ -70,6 +74,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
         message: { id: 'committed-input', seq: 1, localId: 'pending-input', messageRole: 'user',
           content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } }, createdAt: 1, updatedAt: 2 } };
     }
+    if (event === 'session-turn-mutation') return createSessionTurnMutationAppliedSocketAck(payload as never);
     if (event === 'pending-materialize-next') {
       if (!pending) return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2 };
       const selected = selectPendingProviderInvocation({
@@ -169,7 +174,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
     watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
     dispose() {},
   };
-  const nativeOperations = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
+  const nativeOperations = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, openedWithDefaultPermission, undefined, {
     // This Agent fixture uses no optional host service.
     context: {} as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
     capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: false },
