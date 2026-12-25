@@ -412,7 +412,7 @@ describe('projectRuntimeTranscriptEvent', () => {
         const failure = failures[turn - 1]!;
         expect(failure.diagnostic).toMatchObject({ code: 'provider_endpoint_auth_required', details: { source: 'auth_error' } });
         expect(projectExecutionRunError(createExecutionRunDiagnosticError(failure.diagnostic, failure.emittedAtMs, 'codex')))
-          .toMatchObject({ code: 'provider_endpoint_auth_required', runtimeIssueV1: { source: 'auth_error',
+          .toMatchObject({ code: 'agent_signed_out', runtimeIssueV1: { code: 'provider_endpoint_auth_required', source: 'auth_error',
             sanitizedPreview: 'Sign in to Codex or choose a Codex account.' } });
         const writesBeforeReplay = history.length;
         for (let replay = 0; replay < 10; replay += 1) await projectFailure(failure);
