@@ -39,6 +39,7 @@ function createWorkspaceFileActionSpecs() {
     sideEffectClass: 'danger', changesAccount: false, safety: 'danger', placements: [],
     bindings: { mcpToolName: 'workspace_files_exec', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: true },
+    approvalPresentation: { codeInputPaths: ['command'] },
     inputSchema: z.strictObject({
       ...DaemonWorkspaceFileExecRequestSchema.shape,
       workspace: z.optional(DaemonWorkspaceFileExecRequestSchema.shape.workspace),

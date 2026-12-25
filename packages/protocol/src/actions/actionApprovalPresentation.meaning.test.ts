@@ -24,6 +24,16 @@ describe('Action arguments read by meaning', () => {
     expect(visible(read(command).rows).map(row => row.path)).not.toContain('code');
   });
 
+  it('leads with the command an Agent wants to run in the Session workspace', () => {
+    const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'workspace.files.exec', actionArgs: {
+      rootPath: '/home/dev/notes', machineId: 'machine-1', command: 'npm test', cwd: 'app',
+      workspace: { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'notes', managedId: 'attachment-1',
+        controller: { machineId: 'machine-1', installationId: 'installation-1' }, rootPath: '/home/dev/notes' } } });
+    expect(unrepresentable).toBeNull();
+    expect(rows[0]).toMatchObject({ path: 'command', value: 'npm test', valueFormat: 'code' });
+    expect(visible(rows).map(row => row.path)).toEqual(expect.arrayContaining(['cwd', 'rootPath', 'workspace']));
+  });
+
   it('makes update-clear visible while leaving ordinary Markdown review verbatim', () => {
     for (const markdown of ['', ' \n ']) {
       const cleared = describeApprovalActionFields({ actionId: 'prompt_doc.update', actionArgs: { artifactId: 'document', title: 'Document', markdown } });
