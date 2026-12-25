@@ -225,7 +225,9 @@ type AcquireCase = Readonly<{
 // A Session agent's managed acquire with agentStart on the member's installed
 // daemon. With the owner's controller on another Machine, the member's source
 // daemon reaches the owner's real controller daemon through Home's Machine RPC relay.
+let delegatedGuests = 0;
 async function runMemberAcquire(acquire: AcquireCase) {
+  const managedId = `delegated-guest-${++delegatedGuests}`;
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -669,8 +671,11 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // Home's managed-row routes the owner's controller reaches after it opens the relayed root.
     if (acquire.delegated && path.startsWith('/v1/machines/managed/controller/')) {
       const step = path.slice('/v1/machines/managed/controller/'.length);
+      // A creation that an earlier case left running still reports; that is not this case's computer.
+      const named = args[1] && typeof args[1] === 'object' && 'managedId' in args[1] ? args[1].managedId : managedId;
+      if (named !== managedId) return { status: 404, data: { code: 'managed_not_found' } };
       controllerSteps.push(`${account} ${step}`);
-      managed ??= ManagedMachineV1Schema.parse({ id: 'delegated-guest', homeId, custodianAccountId: 'owner',
+      managed ??= ManagedMachineV1Schema.parse({ id: managedId, homeId, custodianAccountId: 'owner',
         ...(acquire.guestEnrollment || acquire.computerJoins ? { enrollmentAccountId: 'requester' } : {}),
         preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' }, controller,
         ...(acquire.computerJoins ? { allocation: 'bound', enrolledMachineId: 'guest' } : { allocation: 'unsubmitted' }),
@@ -991,7 +996,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     if (!installation || installation.installationId !== controller.installationId) throw new Error('Missing controller installation');
     const actionId = MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
     const target = { kind: 'machine' as const, machineId: OWNER_MACHINE_ID };
-    const input = { homeId, managedId: 'delegated-guest', expectedIntentRevision: 0 };
+    const input = { homeId, managedId, expectedIntentRevision: 0 };
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'retry-sign-in', target, input });
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-acquire-root', binding: {
@@ -1025,7 +1030,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       } }) }),
     });
   };
-  return { h, credentials, controller, outcome, paths, homeRequests, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
+  return { h, managedId, credentials, controller, outcome, paths, homeRequests, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
     approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived,
     spawned, guestStarts, enrollmentReads, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
 }
@@ -1246,7 +1251,7 @@ it("a member's Agent acquire through the owner's delegated Team preset asks the 
   // The owner's controller opens the relayed root and admits exactly one allocation on Home's row.
   expect(decided, JSON.stringify({ steps: run.controllerSteps, relay: run.homeRelayResults })).toMatchObject({ kind: 'response',
     response: { execution: { ok: true, result: { status: 'executed', execution: { ok: true,
-      result: { managedId: 'delegated-guest', operation: { operationId: expect.any(String) } } } } } } });
+      result: { managedId: run.managedId, operation: { operationId: expect.any(String) } } } } } } });
   const operationId = (decided as { response: { execution: { result: { execution: { result: { operation: { operationId: string } } } } } } })
     .response.execution.result.execution.result.operation.operationId;
   // Observe the accepted acquisition through the controller's real operation read, in the member's admitted scope.
@@ -1259,7 +1264,7 @@ it("a member's Agent acquire through the owner's delegated Team preset asks the 
   expect(run.controllerSteps.filter(step => step.endsWith(' submit')), JSON.stringify({ steps: run.controllerSteps, terminal })).toHaveLength(1);
   // The fixture provider answers its one native child acquisition with a typed refusal; the controller reports it.
   expect(run.controllerReports, JSON.stringify({ steps: run.controllerSteps, terminal })).toEqual([expect.objectContaining({
-    managedId: 'delegated-guest', requestId: controllerMints[0]?.envelope.requestId,
+    managedId: run.managedId, requestId: controllerMints[0]?.envelope.requestId,
     presetContent: { t: 'plain', v: expect.objectContaining({ nativeResult: { kind: 'rejected', code: 'provider_unavailable' } }) } })]);
   // The acquisition is the member's operation on the owner's Machine, settled with the provider's typed cause.
   expect(terminal).toMatchObject({ kind: 'found', operation: { actionId: 'machines.managed.acquire', state: 'failed',
@@ -1275,7 +1280,7 @@ it.each(['pending', 'expired'] as const)('delivers the %s sign-in occurrence fro
   expect(ask).toBeDefined();
   const decided = await run.approve(ask!.id);
   expect(decided).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: {
-    status: 'executed', execution: { ok: true, result: { managedId: 'delegated-guest', operation: { operationId: expect.any(String) } } },
+    status: 'executed', execution: { ok: true, result: { managedId: run.managedId, operation: { operationId: expect.any(String) } } },
   } } } });
   const operationId = (decided as { response: { execution: { result: { execution: { result: { operation: { operationId: string } } } } } } })
     .response.execution.result.execution.result.operation.operationId;
@@ -1294,7 +1299,7 @@ it.each(['pending', 'expired'] as const)('delivers the %s sign-in occurrence fro
   const domain = observed.kind === 'found' ? observed.operation.domainRef : undefined;
   if (domain?.kind !== 'managedMachine' || !domain.bootstrapTask) throw new Error('Missing managed enrollment task');
   const pending = {
-    homeId, requesterAccountId: 'requester', managedId: 'delegated-guest', operationId,
+    homeId, requesterAccountId: 'requester', managedId: run.managedId, operationId,
     taskId: domain.bootstrapTask!.id, promptKind: 'auth.approveRemoteProvisioning', state: 'pending',
   };
   await vi.waitFor(() => expect(run.requesterOccurrences).toEqual([pending]));
@@ -1354,7 +1359,7 @@ it.each(['ask', 'allow'] as const)("a member's Agent acquire under %s signs its 
     controllerResult = relayed.prepared.response.execution.result;
   }
   const accepted = ManagedAcceptedV1Schema.parse(controllerResult);
-  expect(accepted.managedId).toBe('delegated-guest');
+  expect(accepted.managedId).toBe(run.managedId);
   expect(accepted.operation).toBeDefined();
   const operationId = accepted.operation!.operationId;
   // Nobody in the test answers the question: the member's daemon does, for this operation only.
@@ -1586,7 +1591,7 @@ function expectOneTeamPresetStart(run: TeamPresetStartRun) {
   expect(root?.sessionActionOrigin).toBeUndefined();
   expect(run.controllerSteps.map(step => step.split(' ')[1])).toEqual(['admit', 'submit', 'report']);
   // The fixture provider answers its one acquisition with a typed refusal, which the Agent reads.
-  expect(run.controllerReports).toEqual([expect.objectContaining({ managedId: 'delegated-guest',
+  expect(run.controllerReports).toEqual([expect.objectContaining({ managedId: run.managedId,
     presetContent: { t: 'plain', v: expect.objectContaining({ nativeResult: { kind: 'rejected', code: 'provider_unavailable' } }) } })]);
   expect(run.homeRequests.filter(request => request.startsWith('requester ') && request.includes(OWNER_MACHINE_ID))).toEqual([]);
   expect(run.approvals('owner')).toEqual([]);
@@ -1645,9 +1650,9 @@ it.each(['ask', 'allow'] as const)("a member's Agent start with the owner's dele
   expect(run.pairingApprovals, JSON.stringify([run.outcome, run.requesterOccurrences])).toEqual(['requester']);
   const [asked] = run.requesterOccurrences as { operationId: string; taskId: string }[];
   expect(run.installationAnswers).toEqual([
-    expect.objectContaining({ homeId, managedId: 'delegated-guest', operationId: asked!.operationId, taskId: asked!.taskId,
+    expect.objectContaining({ homeId, managedId: run.managedId, operationId: asked!.operationId, taskId: asked!.taskId,
       expectedPromptKind: 'auth.approveRemoteProvisioning', delivery: { kind: 'terminalPairing' } }),
-    expect.objectContaining({ homeId, managedId: 'delegated-guest', operationId: asked!.operationId, taskId: asked!.taskId,
+    expect.objectContaining({ homeId, managedId: run.managedId, operationId: asked!.operationId, taskId: asked!.taskId,
       expectedPromptKind: 'auth.approveRemoteProvisioning', answer: { approved: true } }),
   ]);
   expect(run.approvals('requester')).toHaveLength(memberPolicy === 'ask' ? 1 : 0);
