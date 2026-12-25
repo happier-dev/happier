@@ -76,6 +76,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
 import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
+import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { readAutomationRunClaimExclusionsInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
@@ -4970,9 +4971,41 @@ export async function recoverWorkflowInvocations(params: Readonly<{
     });
 }
 
+/** An ended Run waits for its computer to confirm the end. The caller proved that none of its computers comes back. */
+async function settleEndedRunCustodyWithoutMachineTx(tx: Tx, runIds: readonly string[]) {
+    const settled: Array<{ id: string; accountId: string }> = [];
+    for (const ids of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 20 })) {
+        const waiting = await tx.automationRun.findMany({ where: { id: { in: [...ids] },
+            state: { in: [...AUTOMATION_RUN_TERMINAL_STATES] }, workflowCustodyState: "pending" }, select: { id: true, accountId: true } });
+        if (waiting.length === 0) continue;
+        const waitingIds = waiting.map(run => run.id);
+        await tx.automationRun.updateMany({ where: { id: { in: waitingIds } },
+            data: { workflowCustodyState: "settled", revision: { increment: 1 }, updatedAt: new Date() } });
+        await tx.workflowRunInvocation.updateMany({
+            where: { runId: { in: waitingIds }, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] } },
+            data: { lifecycle: "outcome_uncertain", contentRevision: { increment: 1 } },
+        });
+        settled.push(...waiting);
+    }
+    return settled;
+}
+
+/** Removal of the last computer ends the wait of Runs that had already ended, and tells their readers. */
+export async function settleEndedWorkflowRunsWithoutMachineTx(tx: Tx, runIds: readonly string[],
+    lifecyclePoolSelections?: WorkflowLifecyclePoolSelections): Promise<void> {
+    for (const run of await settleEndedRunCustodyWithoutMachineTx(tx, runIds)) {
+        await markWorkflowRunChangedTx(tx, run.accountId, run.id, undefined, false, undefined, { lifecyclePoolSelections });
+    }
+}
+
 export async function deleteWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
     const result = await inTx(async (tx) => {
         await loadAccountModeTx(tx, params.accountId, params.runId);
+        // Its computer may have gone before removal settled ended Runs as well.
+        const waiting = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: params.accountId,
+            state: { in: [...AUTOMATION_RUN_TERMINAL_STATES] }, workflowCustodyState: "pending" }, select: { id: true } });
+        const settled = waiting === null ? []
+            : await settleEndedRunCustodyWithoutMachineTx(tx, await readAutomationRunsWithoutMachineInTx(tx, [waiting.id]));
         // A settled ancestor still supplies causality to actual live Run/turn
         // publishers. The same retained-history owner governs clear and delete.
         const candidate = await tx.automationRun.findFirst({ where: {
@@ -4989,7 +5022,7 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
             where: {
                 id: params.runId,
                 accountId: params.accountId,
-                revision: params.expectedRevision,
+                revision: params.expectedRevision + settled.length,
                 ...automationRunCustodyTerminalWhere(),
                 workflowCustodyState: "settled",
             },

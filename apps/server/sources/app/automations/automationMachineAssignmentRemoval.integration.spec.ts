@@ -11,9 +11,10 @@ import { inTx } from "@/storage/inTx";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
-import { removeAutomationMachineAssignmentsTx, AutomationMachineAssignmentRemovalFenceUnavailableError } from "./automationMachineAssignmentRemoval";
+import { removeAutomationMachineAssignmentsTx, settleRunsOfEndedManagedMachineInTx, AutomationMachineAssignmentRemovalFenceUnavailableError } from "./automationMachineAssignmentRemoval";
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
-import { runAutomationNow } from "./automationCrudService";
+import { clearAutomationRunHistory, runAutomationNow } from "./automationCrudService";
+import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 /**
@@ -80,6 +81,7 @@ describe("automation machine-assignment removal (integration)", () => {
             () => db.sessionTurnMutationReceipt.deleteMany(),
             () => db.sessionTurn.deleteMany(),
             () => db.session.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -621,6 +623,96 @@ describe("automation machine-assignment removal (integration)", () => {
             where: { id: rootId },
             select: { lifecycle: true },
         })).resolves.toEqual({ lifecycle: "outcome_uncertain" });
+    });
+
+    describe("a stopped Workflow Run whose computer never confirmed the end", () => {
+        async function seedStoppedRun(accountId: string, machineIds: readonly string[], automationId?: string): Promise<string> {
+            const now = new Date();
+            const admitted = automationId === undefined ? null
+                : await runAutomationNow({ accountId, automationId, idempotencyKey: randomUUID() });
+            const runId = admitted?.id ?? randomUUID();
+            const stopped = {
+                state: "cancelled", finishedAt: now, workflowCustodyState: "pending",
+                workflowAcceptedSnapshotEnvelope: "{}", workflowCheckpointEnvelope: "{}",
+                workflowInvocations: { create: { id: randomUUID(), sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+                    attempt: 0n, lifecycle: "cancel_requested", contentEnvelope: "{}" } },
+            } as const;
+            if (admitted) await db.automationRun.update({ where: { id: runId }, data: stopped });
+            else await db.automationRun.create({ data: { ...stopped, id: runId, originKind: "direct", automationId: null, causeKind: null,
+                originSessionId: (await db.session.create({ data: { accountId, tag: runId, metadata: "{}" }, select: { id: true } })).id,
+                originDeliveryAckRevision: 0, accountId, scheduledAt: now, dueAt: now,
+                assignments: { create: machineIds.map((machineId, priority) => ({ machineId, priority })) } } });
+            return runId;
+        }
+        const removeMachine = async (accountId: string, machineId: string) => await inTx(async (tx) => await removeAutomationMachineAssignmentsTx({
+            tx, accountId, machineId,
+            markMachineUnavailableTx: async (fencedTx) => {
+                await fencedTx.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+            },
+        }));
+        const readRun = async (id: string) => await db.automationRun.findUniqueOrThrow({ where: { id },
+            select: { state: true, revision: true, workflowCustodyState: true, workflowInvocations: { select: { lifecycle: true } } } });
+
+        it.each(["removed", "deleted by the Home"] as const)("is settled when the computer is %s, and can be deleted", async (end) => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const runId = await seedStoppedRun(accountId, [machineId]);
+            if (end === "removed") await removeMachine(accountId, machineId);
+            else await inTx(async (tx) => await settleRunsOfEndedManagedMachineInTx(tx, { machineId, deleted: true, now: new Date() }));
+
+            expect(await readRun(runId)).toEqual({ state: "cancelled", revision: 1, workflowCustodyState: "settled",
+                workflowInvocations: [{ lifecycle: "outcome_uncertain" }] });
+            await expect(deleteWorkflowRun({ accountId, runId, expectedRevision: 1 })).resolves.toEqual({ deleted: true, runId });
+        });
+
+        it("goes with the others when the person clears the history", async () => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const { automationId } = await seedAutomation({ accountId });
+            await createAssignment(automationId, machineId);
+            for (let count = 0; count < 3; count += 1) await seedStoppedRun(accountId, [machineId], automationId);
+            await expect(clearAutomationRunHistory({ accountId, automationId })).resolves.toEqual({ status: "cleared", clearedRuns: 0 });
+            await removeMachine(accountId, machineId);
+            await expect(clearAutomationRunHistory({ accountId, automationId })).resolves.toEqual({ status: "cleared", clearedRuns: 3 });
+        });
+
+        it.each([
+            { end: "removed", deletable: true },
+            { end: "deleted by the Home", deletable: true },
+            { end: "asleep", deletable: false },
+            { end: "replaced, which can be undone", deletable: false },
+            { end: "removed, but another of its computers is not", deletable: false },
+        ] as const)("left from before its computer was $end: deletable $deletable", async ({ end, deletable }) => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const other = await createMachine(accountId);
+            const runId = await seedStoppedRun(accountId, end.startsWith("removed, but") ? [machineId, other] : [machineId]);
+            if (end.startsWith("removed")) await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+            if (end === "asleep") await db.machine.update({ where: { id: machineId }, data: { active: false } });
+            if (end.startsWith("replaced")) await db.machine.update({ where: { id: machineId }, data: { replacedByMachineId: other } });
+            if (end === "deleted by the Home") await db.managedMachine.create({ data: { homeId: "home", custodianAccountId: accountId,
+                admittedActionRequestId: randomUUID(), admittedInput: {}, launch: {}, retention: { kind: "until-delete" },
+                wakeOnAcceptedMessage: false, enrolledMachineId: machineId, desired: "delete", allocation: "confirmed-absent" } });
+
+            await expect(deleteWorkflowRun({ accountId, runId, expectedRevision: 7 })).rejects.toMatchObject({
+                code: deletable ? "currentness_conflict" : "custody_pending" });
+            const removal = deleteWorkflowRun({ accountId, runId, expectedRevision: 0 });
+            if (deletable) await expect(removal).resolves.toEqual({ deleted: true, runId });
+            else {
+                await expect(removal).rejects.toMatchObject({ code: "custody_pending" });
+                expect(await readRun(runId)).toMatchObject({ revision: 0, workflowCustodyState: "pending" });
+            }
+        });
+
+        it("stays out of another person's reach", async () => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const runId = await seedStoppedRun(accountId, [machineId]);
+            await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+            await expect(deleteWorkflowRun({ accountId: await createAccount(), runId, expectedRevision: 0 }))
+                .rejects.toMatchObject({ code: "run_not_found" });
+            expect(await readRun(runId)).toMatchObject({ revision: 0, workflowCustodyState: "pending" });
+        });
     });
 
     it("leaves a Run whose frozen snapshot keeps one eligible machine when one of several frozen machines is revoked", async () => {

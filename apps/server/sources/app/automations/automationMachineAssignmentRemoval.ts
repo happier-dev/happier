@@ -19,9 +19,8 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
-import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
+import { cancelWorkflowRunTx, settleEndedWorkflowRunsWithoutMachineTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
 import { isHomeMonitorTrigger } from "@/app/workers/homeMonitorStorage";
@@ -45,6 +44,7 @@ import { automationListItemSelect, automationRunItemSelect } from "./automationP
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
 import { isAutomationCauseRow, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
+import { automationRunNeedsMachineWhere, readAutomationRunsWithoutMachineInTx } from "./automationRunMachineLoss";
 import { advanceAutomationScheduleCursorsAfterTerminalRunsTx } from "./automationRunQueueService";
 import { markSharedWorkflowTriggerSummariesChangedInTx } from "./automationSharedWorkflowSummaries";
 import {
@@ -88,7 +88,7 @@ async function machineAssignmentRemovalPublicationScope(tx: Tx,
     const definitions = await tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
         select: { id: true, accountId: true } });
     const runs = await tx.automationRun.findMany({ where: { assignments: { some: { machineId: params.machineId } },
-        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: { id: true, accountId: true } });
+        ...automationRunNeedsMachineWhere }, select: { id: true, accountId: true } });
     const additionalAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]);
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
     return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
@@ -117,14 +117,14 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
     const definitions: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
     const runs: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
     // `idList` appears in both the outer `assignments.some` filter and the nested `assignments` select.
-    for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 2 })) {
+    for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 3 })) {
         const idList = [...ids];
         const chunkDefs = await tx.automation.findMany({
             where: { assignments: { some: { machineId: { in: idList } } } },
             select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
         });
         const chunkRuns = await tx.automationRun.findMany({
-            where: { assignments: { some: { machineId: { in: idList } } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+            where: { assignments: { some: { machineId: { in: idList } } }, ...automationRunNeedsMachineWhere },
             select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
         });
         definitions.push(...chunkDefs);
@@ -690,7 +690,7 @@ async function readRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMach
         if (machine?.accessClass !== "restricted") return [];
     }
     return tx.automationRun.findMany({
-        where: { assignments: { some: { machineId: input.machineId } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+        where: { assignments: { some: { machineId: input.machineId } }, ...automationRunNeedsMachineWhere },
         select: { id: true, accountId: true },
     });
 }
@@ -771,8 +771,9 @@ async function acquireAccountEncryptionModesBatchInTx(
 }
 
 /**
- * Settles the nonterminal Runs whose complete frozen assignment snapshot is
- * proven permanently revoked. The durable revoke writer has already run under
+ * Settles the Runs whose complete frozen assignment snapshot is proven
+ * permanently lost: open ones end, and ended ones no longer wait for a
+ * confirmation that nobody can give. The durable revoke writer has already run under
  * this composition's Account fence before this stage, so the removed machine
  * itself cannot keep a Run alive. A snapshot that still names an available or
  * reversibly replaced machine remains untouched: clearing replacement can make
@@ -804,12 +805,12 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     for (const accountChunk of automationPortableQueryChunks({
         values: accountIds,
         bindingsPerValue: 1,
-        fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        fixedBindings: 2 + AUTOMATION_RUN_TERMINAL_STATES.length,
     })) {
         strandedRefs.push(...await params.tx.automationRunAssignment.findMany({
             where: {
                 machineId: params.machineId,
-                run: { accountId: { in: [...accountChunk] }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+                run: { accountId: { in: [...accountChunk] }, ...automationRunNeedsMachineWhere },
             },
             select: { runId: true },
         }));
@@ -817,64 +818,10 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     if (strandedRefs.length === 0) return;
 
     const candidateRunIds = [...new Set(strandedRefs.map((ref) => ref.runId))];
-    const snapshotRows: Array<{ runId: string; machineId: string }> = [];
-    for (const chunk of automationPortableQueryChunks({ values: candidateRunIds, bindingsPerValue: 1 })) {
-        snapshotRows.push(...await params.tx.automationRunAssignment.findMany({
-            where: { runId: { in: [...chunk] } },
-            select: { runId: true, machineId: true },
-        }));
-    }
-
-    const machinesById = new Map<string, {
-        id: string;
-        accountId: string;
-        revokedAt: Date | null;
-        replacedByMachineId: string | null;
-    }>();
-    for (const chunk of automationPortableQueryChunks({
-        values: [...new Set(snapshotRows.map((row) => row.machineId))],
-        bindingsPerValue: 1,
-    })) {
-        for (const machine of await params.tx.machine.findMany({
-            where: { id: { in: [...chunk] } },
-            select: {
-                id: true,
-                accountId: true,
-                revokedAt: true,
-                replacedByMachineId: true,
-            },
-        })) {
-            machinesById.set(machine.id, machine);
-        }
-    }
-
-    const snapshotsByRunId = new Map<string, typeof snapshotRows>();
-    for (const row of snapshotRows) {
-        const existing = snapshotsByRunId.get(row.runId);
-        if (existing) {
-            existing.push(row);
-        } else {
-            snapshotsByRunId.set(row.runId, [row]);
-        }
-    }
-
-    // Settlement requires positive proof that the complete snapshot points
-    // only at permanently revoked Machines. The Run keeps its own Account custody;
-    // a Team-granted controller need not belong to that same Account.
-    // Replacement is deliberately not enough: it is reversible, and undo can
-    // make that exact frozen assignment usable again without rewriting it.
-    // Missing rows are not proof of durable Machine loss and fail closed.
-    // This physical-loss fact grants no claim or dispatch authority.
-    const strandedRunIds = candidateRunIds.filter((runId) => {
-        const runSnapshot = snapshotsByRunId.get(runId) ?? [];
-        return runSnapshot.length > 0 && runSnapshot.every((row) => {
-            const machine = machinesById.get(row.machineId);
-            if (!machine) return false;
-            return classifyMachineAvailabilityState(machine) === "revoked"
-                || (params.machineEnded === true && machine.id === params.machineId);
-        });
-    });
+    const strandedRunIds = await readAutomationRunsWithoutMachineInTx(params.tx, candidateRunIds,
+        params.machineEnded ? params.machineId : undefined);
     if (strandedRunIds.length === 0) return;
+    await settleEndedWorkflowRunsWithoutMachineTx(params.tx, strandedRunIds, params.lifecyclePoolSelections);
 
     const strandedRunRows: Array<Awaited<ReturnType<typeof params.tx.automationRun.findMany<{ select: typeof automationRunItemSelect }>>>[number]> = [];
     const terminalFixed = AUTOMATION_RUN_TERMINAL_STATES.length + 2;
