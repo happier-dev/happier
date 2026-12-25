@@ -877,6 +877,13 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'manager_forbidden', error: 'manager_forbidden' }, 'fallback'))
             .toBe(t('sessionWork.putUnder.errors.forbidden'));
     });
+    it('says that Manage is missing only when the Home names that cause', () => {
+        const refusal = (errorCode: string) => presentActionExecutionFailure({ ok: false, errorCode: 'credential_scope_denied',
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode } }).reason;
+        expect(refusal('machine_manage_required')).toBe(t('toolView.actionOutcome.cause.machineManageRequired'));
+        expect(refusal('access_denied')).toBe(t('errors.permissionDenied'));
+    });
+
     it.each(['credential_scope_denied', 'action_forbidden'])('uses the existing permission denial for %s refusals', (errorCode) => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode }, 'Fallback'))
             .toBe(t('errors.permissionDenied'));

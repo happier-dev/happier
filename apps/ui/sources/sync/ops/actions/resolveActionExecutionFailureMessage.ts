@@ -6,6 +6,7 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -197,13 +198,14 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
         return { message: t('machineDetailPage.security.reasons.needsAdminToCheck'), recovery: 'machine_security' };
     }
     if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied'
-        || code === 'machine_manage_required' || code === 'artifact_access_forbidden' || code === 'artifact_kind_internal'
+        || code === 'artifact_access_forbidden' || code === 'artifact_kind_internal'
         || code === 'project_account_access_denied' || code === 'session_access_denied' || code === 'deployment_access_denied'
         || code === 'forbidden' || code === 'access_denied'
         || code === 'permission_denied' || code === 'denied'
         || code === RPC_ERROR_CODES.FORBIDDEN) {
         return { message: t('errors.permissionDenied'), recovery: 'access' };
     }
+    if (code === MACHINE_MANAGE_REQUIRED) return { message: t('toolView.actionOutcome.cause.machineManageRequired'), recovery: 'access' };
     if (code === 'manager_forbidden') return { message: t('sessionWork.putUnder.errors.forbidden'), recovery: 'access' };
     return null;
 }
