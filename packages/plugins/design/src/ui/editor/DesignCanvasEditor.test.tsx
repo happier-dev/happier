@@ -744,7 +744,12 @@ describe('DesignCanvasEditor', () => {
       new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, button: 0, buttons: 1, clientX: 300, clientY: 300 }));
     try {
       await act(async () => key({ key: 'c' }));
-      await act(async () => { press(editor.container.querySelector('[aria-label="Design canvas"]')!, 'pointerdown'); });
+      const canvas = editor.container.querySelector<HTMLElement>('[aria-label="Design canvas"]')!;
+      await act(async () => {
+        press(canvas, 'pointerdown');
+        // A browser shows the sheet and its field before the rest of this press runs, so the canvas may not take the keyboard here.
+        expect(document.activeElement).not.toBe(canvas);
+      });
       const sheet = editor.container.querySelector('.dce-sheet')!;
       expect(sheet.contains(document.activeElement)).toBe(true);
       expect(press(sheet, 'mousedown')).toBe(false);

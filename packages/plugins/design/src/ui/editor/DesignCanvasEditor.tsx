@@ -3329,8 +3329,9 @@ function Canvas(props: CanvasProps) {
     };
     latest.current.commandsRef.current = commands;
     // A press on the bare canvas takes keyboard focus, so V / F / T / P / C / Esc and ⌘± reach the editor in the frame.
+    // One that opened a field leaves it there: a phone sheet's field is outside the canvas.
     const takeFocus = (event: PointerEvent) => {
-      if (isDesignEditableEvent(event)) return;
+      if (openedField || isDesignEditableEvent(event)) return;
       if (event.composedPath().some((target) => target instanceof Element && target.matches('.dce-flt, input, textarea, [contenteditable]'))) return;
       const active = viewport.ownerDocument.activeElement;
       if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
