@@ -9,16 +9,17 @@ import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, A
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../../actions/executor/resultProjection.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { readActionFailureEnvelope } from '../../actions/executor/actionFailureEnvelope.js';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
-import { MemoryMutationResultV1Schema } from '../../prompts/library/memoryActionsV1.js';
+import { MemorySemanticMutationResultV1Schema, type MemoryMutationResultV1 } from '../../prompts/library/memoryActionsV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
+import { setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { numberSessionPresetName } from '../../profiles/v2/schema.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1,
   type BotTemplateSavedSetupV1 } from './botTemplateActionsV1.js';
@@ -71,6 +72,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       || creation.discussionParticipant || creation.managedCreation || creation.attestedContext
       || creation.agentSessionStartupInstructionsV1) return fail('invalid_request');
     const { content } = resolved.release;
+    if (content.memoryRules.length && creation.promptStack?.some(entry => entry.id === 'session.memory')) return fail('invalid_request');
     const setup = prepareBotTemplateSetupV1(content.needs, input.setup);
     const serverId = executionTarget.serverId;
     if (!serverId || request.context.serverId && !port.isSameServerId?.(request.context.serverId, serverId)
@@ -134,8 +136,12 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       } } } : {}),
       title: input.name ?? content.identity.name,
       identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
+    // The start names the pet, memory and Skills this Copy makes first; everything else of it is known now.
+    const { identity: _identity, promptStack: _promptStack, capabilitySelection: _capabilitySelection, ...knownSpawnInput } = spawnInput;
     const children: HostReviewedChildrenPreparationV1['children'] = [
-      { action: 'session.spawn_new', role: 'create_bot', ...(!selectedPet ? { input: projectNativeJsonValueForTransport(spawnInput) } : {}) },
+      { action: 'session.spawn_new', role: 'create_bot', ...(selectedPet || content.memoryRules.length || content.startsAs.skills.length
+        ? { scopeInput: readRecord(projectNativeJsonValueForTransport(knownSpawnInput)) as Record<string, JsonValue> }
+        : { input: projectNativeJsonValueForTransport(spawnInput) }) },
       ...(spawnInput.executionTarget
         && needsEnrolledSessionProjectFilesOpenV1({ placement: spawnInput.sessionPlacement, executionTarget: spawnInput.executionTarget })
         ? sessionProjectFilesOpenChildrenV1(spawnInput) : []),
@@ -164,20 +170,25 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         const execute = async (context: ActionExecutorContext): Promise<ActionExecuteResult> => {
         let knownSessionId: string | undefined;
         let savedSetup: BotTemplateSavedSetupV1 | undefined;
+        let starting = false;
         let contentFailure: { error: unknown } | undefined;
         let acceptedInstance: BotTemplateInstance | undefined;
         const resourceIds: string[] = [];
         try {
-          const invoke = async (action: typeof children[number]['action'], role: string, value: unknown,
+          const invokeRaw = async (action: typeof children[number]['action'], role: string, value: unknown,
             invocationServices?: Parameters<NonNullable<typeof context.hostReviewedChild>['invoke']>[0]['invocationServices']) => {
             context.signal?.throwIfAborted();
             if (!context.hostReviewedChild) return fail('admission_unavailable');
             const result = await context.hostReviewedChild.invoke({ action, role, input: projectNativeJsonValueForTransport(value),
               ...(invocationServices ? { invocationServices } : {}) });
             if (!result.ok) throw result;
-            const failed = readActionFailureEnvelope(result.result);
-            if (failed) throw failed;
             return result.result;
+          };
+          const invoke = async (...request: Parameters<typeof invokeRaw>) => {
+            const result = await invokeRaw(...request);
+            const failed = readActionFailureEnvelope(result);
+            if (failed) throw failed;
+            return result;
           };
           await recipient.requireStartTarget?.({ serverId, machineId: executionTarget.machineId }, context);
           let role: ReturnType<typeof RoleActionOutputSchemasV1['roles.create']['parse']>;
@@ -231,6 +242,41 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             } else petOutcome = outcome ?? { kind: 'could_not_add', errorCode: 'invalid_action_output' };
           }
           savedSetup = { roleId: role.roleId, presetId: preset.id };
+          context.operationProgress?.update({ phase: 'content' });
+          // The Role stays the same when a refused Copy is tried again, so its memory and Skills do too.
+          const copySource = (item: string) => ({ templateCopySource: JSON.stringify(['happier:bot-copy:v1', role.roleId, resolved.release.version, item]) });
+          let memory: Required<Pick<MemoryMutationResultV1, 'ref' | 'revision'>> | undefined;
+          for (const rule of content.memoryRules) {
+            const remembered = MemorySemanticMutationResultV1Schema.parse(await invokeRaw('memory.remember', `memory:${rule.key}`, {
+              ...(memory ? { ref: memory.ref, expectedRevision: memory.revision } : {}),
+              text: rule.text, ...(rule.topic === undefined ? {} : { topic: rule.topic }),
+            }, memory ? undefined : copySource('memory')));
+            if (!remembered.ok) {
+              // The refused Copy already saved this rule.
+              if (remembered.candidates.some(candidate => candidate.match === 'exact')) continue;
+              throw readActionFailureEnvelope(remembered) ?? createActionExecuteFailureError({ ok: false, errorCode: remembered.errorCode, error: remembered.errorCode });
+            }
+            const ref = remembered.ref ?? memory?.ref;
+            if (!ref || !remembered.revision) return fail('invalid_action_output');
+            if (!memory) resourceIds.push(remembered.artifactId);
+            memory = { ref, revision: remembered.revision };
+          }
+          const skillIds: Record<string, string> = {};
+          for (const skill of content.startsAs.skills) {
+            const entry = skill.entries.find(file => file.path === 'SKILL.md');
+            const name = entry && readSkillFrontmatterV1(new TextDecoder().decode(decodeBase64(entry.contentBase64, 'base64'))).name;
+            if (!name) return fail('invalid_skill_name');
+            const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await invoke('skills.create', `skill:${skill.key}`,
+              { name, files: skill.entries }, copySource(`skill:${skill.key}`)));
+            resourceIds.push(created.skillId);
+            skillIds[skill.key] = created.skillId;
+          }
+          if (memory) birthInput = { ...birthInput, promptStack: [...(birthInput.promptStack ?? []),
+            { id: 'session.memory', ref: memory.ref, enabled: true, placement: 'system_append' }] };
+          const newSkillIds = Object.values(skillIds);
+          if (newSkillIds.length) birthInput = { ...birthInput, capabilitySelection: newSkillIds.reduce(
+            (selection, id) => setSessionCapabilitySelectionItemV1(selection, 'skill', id, 'on'), birthInput.capabilitySelection ?? {}) };
+          starting = true;
           const result = await invoke('session.spawn_new', 'create_bot', birthInput, { sessionCreation: {
             hostOnboarding: { ...(spawnInput.title ? { botName: spawnInput.title } : {}), templateName: content.identity.name, templateVersion: resolved.release.version,
               ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
@@ -239,7 +285,6 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
               try {
               knownSessionId = birth.sessionId;
               const ref = { serverId, sessionId: birth.sessionId };
-              context.operationProgress?.update({ phase: 'content' });
               if (birth.disposition === 'rejoined') {
                 const snapshot = await recipient.readSession(ref, context);
                 const existing = readBotTemplateInstance(readRecord(snapshot.metadata.work).templateInstance);
@@ -247,32 +292,6 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                   if (existing.acceptedVersion !== resolved.release.version || !sameStrictJsonValue(existing.source, resolved.source)) return fail('creation_conflict');
                   acceptedInstance = existing; return;
                 }
-              }
-              const expectedMetadataRevision = birth.metadataRevision
-                ?? (content.memoryRules.length ? (await recipient.readSession(ref, context)).revision : undefined);
-              let memoryTarget: { ref: NonNullable<ReturnType<typeof MemoryMutationResultV1Schema.parse>['ref']>;
-                expectedRevision: NonNullable<ReturnType<typeof MemoryMutationResultV1Schema.parse>['revision']> } | undefined;
-              for (const rule of content.memoryRules) {
-                const remembered = MemoryMutationResultV1Schema.parse(await invoke('memory.remember', `memory:${rule.key}`, {
-                  ...(memoryTarget ?? { sessionRef: ref, expectedMetadataRevision }),
-                  text: rule.text, ...(rule.topic === undefined ? {} : { topic: rule.topic }),
-                }));
-                resourceIds.push(remembered.artifactId);
-                if (remembered.attachment === 'conflict' || remembered.attachmentFailure) return fail('memory_target_unavailable');
-                if (remembered.ref && remembered.revision) memoryTarget = { ref: remembered.ref, expectedRevision: remembered.revision };
-                else if (content.memoryRules.at(-1) !== rule) return fail('invalid_action_output');
-              }
-              const skillIds: Record<string, string> = {};
-              for (const skill of content.startsAs.skills) {
-                const entry = skill.entries.find(file => file.path === 'SKILL.md');
-                const name = entry && readSkillFrontmatterV1(new TextDecoder().decode(decodeBase64(entry.contentBase64, 'base64'))).name;
-                if (!name) return fail('invalid_skill_name');
-                const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await invoke('skills.create', `skill:${skill.key}`,
-                  { name, files: skill.entries }, { templateSkillSessionId: birth.sessionId }));
-                resourceIds.push(created.skillId);
-                if (created.inclusion?.ok === false) return fail(created.inclusion.code);
-                if (created.incomplete || created.includedInSessionId !== birth.sessionId) return fail('invalid_action_output');
-                skillIds[skill.key] = created.skillId;
               }
               const mcpServerIds = await applyBotTemplateMcpSetupV1({ mcp: setup.mcp, sessionId: birth.sessionId,
                 invoke, randomId: port.randomId, nowMs: port.nowMs ?? Date.now,
@@ -314,7 +333,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         } catch (error) {
           const refused = failure(contentFailure?.error ?? error);
           if (knownSessionId) return { ...refused, details: { sessionId: knownSessionId, resourceIds } };
-          if (savedSetup && refused.effectAttempted === false) return {
+          if (savedSetup && (!starting || refused.effectAttempted === false)) return {
             ...refused, ...(resourceIds.length ? { effectAttempted: true } : {}),
             details: { savedSetup, ...(refused.details === undefined ? {} : { refusal: refused.details }) },
           };

@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { createAccountRoleActionExecutorV1 } from '../../prompts/roles/accountRoleActions.js';
 import { createProfileOperations } from '../../profiles/profileOperations.js';
@@ -24,7 +25,7 @@ import type { SkillRulesActionPortV1 } from '../../prompts/library/skillRulesAct
 import { setSessionCapabilityV1 } from '../../actions/executor/sessionCapabilities.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
+import { readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthority.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
@@ -52,7 +53,7 @@ const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', r
     skills: [],
   }, memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] }, firstTask: 'Review my change' } };
 
-function fixture(carried = false, operations = false, observeCommit = false, failSkillWrite: boolean | 'typed' = false, setup = false, report = false, awaiting = false,
+function fixture(carried = false, operations = false, observeCommit = false, failSkillWrite = false, setup = false, report = false, awaiting = false,
   executionContext: Partial<ActionExecutorContext> = {},
   copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
   softwareAuthorizationUnavailable = false,
@@ -86,6 +87,8 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   const presetRows = new Map<string, { record: ProfileRecordV1; revision: number }>();
   const removedPresetRevisions = new Map<string, number>();
   const docs = new Map<string, PromptLibraryStoredArtifact>();
+  const createdFrom = new Map<string, string>();
+  let factCount = 0;
   let metadata: Record<string, unknown> = {};
   let revision = 0;
   let births = 0;
@@ -109,13 +112,31 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   let approval: ApprovalRequest | null = null;
   const store: PromptLibraryArtifactStore = {
     read: async id => docs.get(id) ?? null,
-    create: async input => { const artifactId = `doc-${docs.size + 1}`;
+    create: async input => {
+      if (input.creationSource !== undefined) {
+        const known = createdFrom.get(input.creationSource);
+        const row = known === undefined ? undefined : docs.get(known);
+        // As at the Home: the same creation again answers with the row it made.
+        if (row) return { artifactId: row.id, revision: row.revision!, acknowledgedBody: row.body };
+      }
+      if (failSkillWrite && input.header.kind === 'prompt_bundle.v2') {
+        failSkillWrite = false;
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
+      }
+      const artifactId = `doc-${docs.size + 1}`;
+      if (input.creationSource !== undefined) createdFrom.set(input.creationSource, artifactId);
       docs.set(artifactId, { id: artifactId, header: input.header, body: input.body,
         ...(input.savedBy ? { savedBy: input.savedBy } : {}), owned: true, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } });
       events.push(docs.size === 1 ? 'instructions-created' : 'content-created');
       return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, acknowledgedBody: input.body };
     },
-    update: async () => { throw new Error('Unexpected document update'); },
+    update: async ({ artifactId, header, body }) => {
+      const row = docs.get(artifactId)!;
+      const revision = { headerVersion: row.revision!.headerVersion + 1, bodyVersion: row.revision!.bodyVersion + 1 };
+      docs.set(artifactId, { ...row, header, body, revision });
+      events.push('content-updated');
+      return { revision };
+    },
   };
   const skillRules: SkillRulesActionPortV1 = { serverId: 'home', assertCurrent: () => {},
     ruleWriteContext: () => ({ nowMs: 1, newId: () => 'rule' }), listSkills: async () => [],
@@ -223,9 +244,9 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       return softwareBoundary.presentUserActionConfirmation ? softwareBoundary.presentUserActionConfirmation(request) : true;
     },
     promptDocCreate: input => createPromptDocInLibrary({ store, request: input }),
-    memoryLibrary: { serverId: 'home', store, randomId: () => 'seed-fact',
+    memoryLibrary: { serverId: 'home', store, randomId: () => `seed-fact-${++factCount}`,
       readSession: async () => ({ metadata, revision }),
-      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'recipient', access: 'owner', grants: [] }, publicShares: null }),
+      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'recipient', access: 'owner', grants: [] }, publicShares: { publicShares: [] } }),
     },
     skillActionExecute: ({ actionId, input, context }) => createSkillActionExecuteV1({ store, skillRules,
       randomId: () => 'rule', savedBy: artifactSavedByFromActionContextV1(context),
@@ -233,8 +254,6 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
         port: { readSession: async () => ({ metadata, sessionRunning: false,
           agent: { vendorResume: 'supported', skillsLiveReload: 'supported' }, launchRestart: 'automatic' }),
           resolveItem: async () => id, writeMetadata: async ({ update }) => {
-            if (failSkillWrite === 'typed') throw Object.assign(new Error('Session persistence unavailable'), { code: 'session_unavailable' });
-            if (failSkillWrite) return 'conflict';
             metadata = readRecord(update(metadata)); revision++; return 'updated';
           } } }),
     })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal),
@@ -278,15 +297,13 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
         }
         births++;
         metadata = { bot: input.identity?.bot, createdAsBot: input.identity?.createdAsBot,
-          ...(input.identity?.botFace ? { botFace: input.identity.botFace } : {}), summary: { text: input.title } };
+          ...(input.identity?.botFace ? { botFace: input.identity.botFace } : {}), summary: { text: input.title },
+          ...(input.admittedInput?.promptStack ? { work: { promptStack: input.admittedInput.promptStack } } : {}) };
+        if (input.admittedInput?.capabilitySelection) metadata = writeSessionCapabilitySelectionToMetadataV1(
+          metadata, input.admittedInput.capabilitySelection, { sessionActive: false });
         events.push('birth');
       }
-      try { await continuation?.beforeLaunch({ sessionId: instanceSessionId, disposition, metadataRevision: revision }); }
-      catch (error) {
-        if (!failSkillWrite) throw error;
-        // The ordinary creation adapter projects a failed callback to a typed launch result.
-        return { type: 'error', code: 'spawn_failed', retryable: true };
-      }
+      await continuation?.beforeLaunch({ sessionId: instanceSessionId, disposition, metadataRevision: revision });
       expect(metadata).toMatchObject({ bot: { kind: 'bot' }, createdAsBot: true,
         work: { templateInstance: { v: 1, acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
       expect(continuation?.hostOnboarding).toEqual({ botName: input.title, templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
@@ -877,10 +894,13 @@ describe('template instantiation through ordinary creation', () => {
       : { ok: true });
     expect(f.counts()).toEqual(software ? { births: 0, launches: 0 } : { births: 1, launches: 1 });
   });
-  it('seeds real Bot memory and binary skill content with recipient inclusion and instantiator attribution before launch', async () => {
+  it('starts the Bot with its own memory and binary Skill, which exist before the start', async () => {
     const f = fixture(true);
     const result = await f.run();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.birthInput()).toMatchObject({ admittedInput: { capabilitySelection: { skills: { forceIncludeSkillIds: ['doc-2'] } },
+      promptStack: [{ id: 'session.memory', ref: { kind: 'doc', artifactId: 'doc-1' }, enabled: true, placement: 'system_append' }] } });
+    expect(f.events.indexOf('content-created')).toBeLessThan(f.events.indexOf('birth'));
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
     expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-2' }, follow: true } } });
     expect(f.docs.get('doc-1')?.body).toContain('Prefer small changes.');
@@ -907,14 +927,25 @@ describe('template instantiation through ordinary creation', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
-  it.each([true, 'typed'] as const)('preserves the Session inclusion cause before launch (failure=%s)', async failure => {
-    const f = fixture(true, false, false, failure);
-    expect(await f.run()).toMatchObject({ ok: false, errorCode: failure === 'typed' ? 'session_unavailable' : 'conflict',
-      details: { sessionId, resourceIds: [f.roleArtifactId, [...f.presetRows.keys()][0], 'doc-1', ...(failure === 'typed' ? [] : ['doc-2'])] } });
-    expect(f.counts()).toEqual({ births: 1, launches: 0 });
-    expect(f.docs.has('doc-2')).toBe(true);
-    expect(f.metadata()).not.toHaveProperty('work.templateInstance');
-    expect(f.boundary.rows.has(baseId)).toBe(false);
+  it.each(['a Skill was not saved', 'the start was refused'] as const)('makes nothing twice when a copy is tried again after %s', async stop => {
+    const memoryRules = [{ key: 'style', text: 'Prefer small changes.' }, { key: 'tone', text: 'Answer in short sentences.' }];
+    const f = fixture(true, false, false, stop === 'a Skill was not saved', false, false, false, {}, undefined, false, {},
+      { content: { memoryRules } });
+    if (stop === 'the start was refused') f.refuseNextBirth();
+    const refused = await f.run();
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(refused).toMatchObject({ ok: false, errorCode: stop === 'the start was refused' ? 'permission_denied' : 'content_unavailable',
+      details: { savedSetup: { roleId: f.roleArtifactId } } });
+    if (refused.ok) throw new Error('Expected a refusal');
+
+    const retry = await f.run(true, false, { ...f.input, savedSetup: readRecord(refused.details).savedSetup,
+      creation: { ...f.input.creation, creationKey: 'template-copy-2' } }, 'copy-retry');
+    expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect([...f.docs.keys()]).toEqual(['doc-1', 'doc-2']);
+    for (const { text } of memoryRules) expect(f.docs.get('doc-1')!.body!.split(text)).toHaveLength(2);
+    expect(f.birthInput()).toMatchObject({ admittedInput: { capabilitySelection: { skills: { forceIncludeSkillIds: ['doc-2'] } },
+      promptStack: [{ id: 'session.memory', ref: { artifactId: 'doc-1' } }] } });
   });
   it('commits recipient content and base before real launch, under one addressed source admission', async () => {
     const f = fixture();

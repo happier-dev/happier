@@ -300,7 +300,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     caller: SkillActionCallerV1, where: SkillLibraryActionInputByIdV1['skills.create']['where'], signal?: AbortSignal, sourceFolderName?: string,
     owner?: SkillLibraryActionInputByIdV1['skills.create']['owner']) {
     const templateSessionId = caller.invocationServices?.templateSkillSessionId;
-    const reach = templateSessionId === undefined
+    const creationSource = caller.invocationServices?.templateCopySource;
+    const reach = creationSource !== undefined ? { ok: true as const, rules: [], includeInSessionId: null } : templateSessionId === undefined
       ? resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } })
       : { ok: true as const, rules: [], includeInSessionId: templateSessionId };
     if (!reach.ok) return reach;
@@ -312,6 +313,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     const lock: SkillLockV1 = { provenance, updatePolicy: 'manual', ...(sourceFolderName ? { sourceFolderName } : {}),
       ...(imported ? { importedDigest: computePromptBundleDigestV1({ v: 1, entries: [...files], createdAtMs: 0, updatedAtMs: 0 }) } : {}) };
     const store: PromptLibraryArtifactStore = { ...port.store, create: port.store.create ? input => port.store.create!({ ...input,
+      ...(creationSource === undefined ? {} : { creationSource }),
       ...(port.savedBy ? { savedBy: port.savedBy } : {}), header: { ...input.header, skillLock: lock } }) : undefined };
     const created = await createPromptBundleInLibrary({ store, request: { title: name, bundleSchemaId: 'skills.skill_md_v1', entries: files,
       origin: provenance.kind === 'written' ? 'user' : 'imported', ...(owner ? { owner } : {}) }, nowMs, signal });

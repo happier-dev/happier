@@ -155,6 +155,9 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: attached.ref.artifactId, signal: context.signal });
       target = { ref: { ...attached.ref, kind: 'doc' }, expectedRevision: currentRead.artifact.revision };
     }
+  } else if (!('ref' in request) && context.invocationServices?.templateCopySource !== undefined) {
+    // A Copy starts its Bot with this memory, so there is no Session to read yet.
+    return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }), createScope: 'bot' };
   } else if (!('ref' in request)) {
     sessionRef = request.sessionRef
       ?? (context.defaultSessionId ? { serverId: port.serverId, sessionId: context.defaultSessionId } : refuse('session_not_selected'));
@@ -266,8 +269,9 @@ export async function executeMemoryWriteV1(args: Readonly<{
   if (args.actionId === 'memory.remember' || decisionRequest) {
     const request = decisionRequest ?? MemoryRememberInputV1Schema.parse(args.input);
     if (!('ref' in request) && admission.target === null) {
-      if (!store.create || (admission.createScope === 'bot' ? !args.sessionStateFieldSet : !(admission.attachMemory ?? admission.attachAccountMemory))) refuse('memory_target_unavailable');
-      const creationSource = !decisionRequest && context.actionRequestId
+      const copySource = context.invocationServices?.templateCopySource;
+      if (!store.create || copySource === undefined && (admission.createScope === 'bot' ? !args.sessionStateFieldSet : !(admission.attachMemory ?? admission.attachAccountMemory))) refuse('memory_target_unavailable');
+      const creationSource = copySource !== undefined ? copySource : !decisionRequest && context.actionRequestId
         ? JSON.stringify(['happier:memory-remember-create:v1', context.actionRequestId, admission.createScope,
           'projectRef' in request ? request.projectRef.projectKey
             : admission.createScope === 'bot' ? admission.sessionRef?.sessionId : null])
@@ -279,6 +283,7 @@ export async function executeMemoryWriteV1(args: Readonly<{
       }, ...author, signal: context.signal });
       const { artifactId, factId } = created;
       const ref = { kind: 'doc' as const, artifactId, serverId: port.serverId };
+      if (copySource !== undefined) return { ...created, ok: true as const, artifactId, factId, ref };
       let attachment: 'attached' | 'conflict' = 'conflict';
       let attachmentFailure: MemoryAttachmentFailureV1 | undefined;
       try {

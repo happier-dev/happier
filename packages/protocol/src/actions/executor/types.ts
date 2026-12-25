@@ -1771,6 +1771,8 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
   templateInstructionsSessionId?: string;
   /** Explicit recipient inclusion for a template's new skill; never an Everywhere default. */
   templateSkillSessionId?: string;
+  /** A Copy makes this item before its Session exists: it stands alone, and repeating the Copy answers with the same item. */
+  templateCopySource?: string;
   /** Same host-admitted purpose seed; carried beside, never inside, child operands. */
   connectedAccountPurposeBinding?: import('../../connect/connectedAccountInvocationPurposeBinding.js').ConnectedAccountInvocationPurposeBinding;
   /** SCM-owned selected purposes; the committed target fills its own finite admission facts. */
