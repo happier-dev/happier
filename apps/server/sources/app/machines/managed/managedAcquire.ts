@@ -190,7 +190,7 @@ Promise<ManagedAcquireAdmissionResult> {
             continuation: request.continuationPresent ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
                 ...(params.workflowRoot ? { workflowRoot: params.workflowRoot } : {}) } : null,
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
-            ...(request.reuseIdle ? { reuseIdle: true } : {}) });
+            ...(request.reuseIdle ? { reuseIdle: true as const } : {}) });
         const hostedEscrowArmingGrantId = params.hostedPreset ? params.hostedEscrowArmingGrantId : undefined;
         const privateAllocationId = params.hostedPreset ? params.privateProvisionAllocationId : undefined;
         if (privateAllocationId && hostedEscrowArmingGrantId) throw new ManagedMachineError('request_conflict');

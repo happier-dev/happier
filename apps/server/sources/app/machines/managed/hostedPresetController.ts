@@ -61,6 +61,7 @@ import {
     readManagedOpaquePresetContent,
     sameManagedInput,
     type StoredManagedMachine,
+    type StoredManagedAdmission,
 } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
@@ -1199,7 +1200,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
     selection?: HostedReusableMachineCandidate['selection'];
     /** A person asks for it instead of a scheduled Run: their request, which the Home keeps like that of a computer it makes for them. */
-    press?: Prisma.InputJsonObject;
+    press?: Pick<StoredManagedAdmission, 'computeInput' | 'continuation' | 'acquisitionMode' | 'reuseIdle' | 'requestEnvelopeDigest' | 'homeCreation'>;
 }>): Promise<Readonly<{
     managedId: string;
     enrolledMachineId: string;
