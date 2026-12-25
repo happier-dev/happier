@@ -193,19 +193,37 @@ fn resolve_pet_overlay_monitor_geometry<R: Runtime>(
         }, overlay_scale_factor))
 }
 
+/// `None` while the window is still opening; the newest state is applied once it exists.
 pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     app: &AppHandle<R>,
     always_on_top: bool,
-) -> Result<WebviewWindow<R>, String> {
-    if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-        let _ = window.set_always_on_top(always_on_top);
-        let _ = window.set_visible_on_all_workspaces(true);
-        apply_pet_overlay_macos_mouse_settings(&window)?;
-        // The route is supplied during creation. Avoid reading WKWebView.URL()
-        // while the hidden webview may still be loading its initial document.
-        return Ok(window);
-    }
+) -> Result<Option<WebviewWindow<R>>, String> {
+    let state = app.state::<super::DesktopPetOverlayState>().inner().clone();
+    let window = state.0.window.clone().window_or_open(
+        app,
+        PET_OVERLAY_WINDOW_LABEL,
+        move |app| build_pet_overlay_window(app, always_on_top),
+        move |app, opened| {
+            if let Err(error) = opened.and_then(|()| super::apply_latest_pet_overlay_state(app, &state)) {
+                log::warn!("Pet overlay window could not open: {error}");
+            }
+        },
+    );
+    let Some(window) = window else {
+        return Ok(None);
+    };
+    let _ = window.set_always_on_top(always_on_top);
+    let _ = window.set_visible_on_all_workspaces(true);
+    apply_pet_overlay_macos_mouse_settings(&window)?;
+    // The route is supplied during creation. Avoid reading WKWebView.URL()
+    // while the hidden webview may still be loading its initial document.
+    Ok(Some(window))
+}
 
+fn build_pet_overlay_window<R: Runtime>(
+    app: &AppHandle<R>,
+    always_on_top: bool,
+) -> Result<WebviewWindow<R>, String> {
     let spec = build_pet_overlay_window_spec(always_on_top);
     let builder = crate::web_resource_response::configure(WebviewWindowBuilder::new(app, spec.label, WebviewUrl::App(spec.route.into())))
         .title(spec.title)
@@ -229,7 +247,6 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     window
         .set_background_color(spec.background_color)
         .map_err(|error| error.to_string())?;
-    apply_pet_overlay_macos_mouse_settings(&window)?;
     Ok(window)
 }
 

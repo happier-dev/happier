@@ -47,6 +47,8 @@ mod first_open;
 mod activity_overlay;
 
 #[cfg(desktop)]
+mod desktop_overlay_window;
+#[cfg(desktop)]
 mod desktop_panel;
 
 #[cfg(desktop)]

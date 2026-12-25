@@ -63,6 +63,7 @@ pub struct DesktopPetOverlayState(Arc<DesktopPetOverlayStateInner>);
 #[derive(Default)]
 struct DesktopPetOverlayStateInner {
     runtime: Mutex<DesktopPetOverlayRuntimeState>,
+    window: Arc<crate::desktop_overlay_window::OverlayWindowOpener>,
     persist_io: Mutex<()>,
     persist_flush_running: AtomicBool,
 }
@@ -428,7 +429,7 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
         caller_window.label(),
     )?;
 
-    let (drag_offset, element_metrics) = {
+    {
         let mut guard = state
             .0
             .runtime
@@ -453,16 +454,36 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
         if !payload.visible || !payload.policy.enabled {
             guard.momentum_remaining_ticks = 0;
         }
-        (guard.drag_offset.clone(), guard.element_metrics.clone())
+    }
+    apply_latest_pet_overlay_state(&app, state.inner())
+}
+
+/// Applies the newest recorded state. A window that is still opening applies it when it exists.
+fn apply_latest_pet_overlay_state<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &DesktopPetOverlayState,
+) -> Result<(), String> {
+    let (payload, drag_offset, element_metrics) = {
+        let guard = state
+            .0
+            .runtime
+            .lock()
+            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        let Some(payload) = guard.last_sync_payload.clone() else {
+            return Ok(());
+        };
+        (payload, guard.drag_offset.clone(), guard.element_metrics.clone())
     };
 
-    let applied = apply_desktop_pet_overlay_payload_with_monitor(
-        &app,
+    let Some(applied) = apply_desktop_pet_overlay_payload_with_monitor(
+        app,
         &payload,
         drag_offset,
         element_metrics.as_ref(),
         None,
-    )?;
+    )? else {
+        return Ok(());
+    };
 
     let (window_state, should_persist, window_state_changed) = {
         let mut guard = state
@@ -473,15 +494,15 @@ pub fn sync_desktop_pet_overlay_state<R: Runtime>(
         apply_runtime_overlay_payload_result(&mut guard, applied)
     };
     if should_persist {
-        schedule_drag_offset_persist(&app, state.inner());
+        schedule_drag_offset_persist(app, state);
     }
     configure_pet_overlay_native_pointer(
-        &app,
+        app,
         should_enable_pet_overlay_native_pointer(Some(&payload)),
     )?;
 
     if window_state_changed {
-        emit_pet_window_state(&app, &window_state)?;
+        emit_pet_window_state(app, &window_state)?;
     }
     Ok(())
 }
@@ -516,7 +537,7 @@ pub fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
         caller_window.label(),
     )?;
 
-    let (sync_payload, drag_offset, element_metrics) = {
+    {
         let mut guard = state
             .0
             .runtime
@@ -527,43 +548,8 @@ pub fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
             return Ok(());
         }
         guard.element_metrics = Some(payload);
-        (
-            guard.last_sync_payload.clone(),
-            guard.drag_offset.clone(),
-            guard.element_metrics.clone(),
-        )
-    };
-
-    let Some(sync_payload) = sync_payload else {
-        return Ok(());
-    };
-
-    let applied = apply_desktop_pet_overlay_payload_with_monitor(
-        &app,
-        &sync_payload,
-        drag_offset,
-        element_metrics.as_ref(),
-        None,
-    )?;
-    let (window_state, should_persist, window_state_changed) = {
-        let mut guard = state
-            .0
-            .runtime
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(&mut guard, applied)
-    };
-    if should_persist {
-        schedule_drag_offset_persist(&app, state.inner());
     }
-    configure_pet_overlay_native_pointer(
-        &app,
-        should_enable_pet_overlay_native_pointer(Some(&sync_payload)),
-    )?;
-    if window_state_changed {
-        emit_pet_window_state(&app, &window_state)?;
-    }
-    Ok(())
+    apply_latest_pet_overlay_state(&app, state.inner())
 }
 
 #[tauri::command]
@@ -713,13 +699,15 @@ pub fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
     };
 
     if let Some(payload) = sync_payload {
-        let applied = apply_desktop_pet_overlay_payload_with_monitor(
+        let Some(applied) = apply_desktop_pet_overlay_payload_with_monitor(
             &app,
             &payload,
             drag_offset,
             element_metrics.as_ref(),
             resolved_monitor,
-        )?;
+        )? else {
+            return Ok(());
+        };
         let should_persist = {
             let mut guard = state
                 .0
@@ -860,13 +848,15 @@ pub fn desktop_pet_overlay_reset_position<R: Runtime>(
     }
 
     if let Some(payload) = payload {
-        let applied = apply_desktop_pet_overlay_payload_with_monitor(
+        let Some(applied) = apply_desktop_pet_overlay_payload_with_monitor(
             &app,
             &payload,
             PersistedPetOverlayDragOffset::default(),
             element_metrics.as_ref(),
             None,
-        )?;
+        )? else {
+            return Ok(());
+        };
         let should_persist = {
             let mut guard = state
                 .0
@@ -1281,17 +1271,18 @@ fn apply_desktop_pet_overlay_payload<R: Runtime>(
     payload: &DesktopPetOverlaySyncPayload,
     drag_offset: PersistedPetOverlayDragOffset,
     element_metrics: Option<&DesktopPetOverlayMeasuredContentMetricsPayload>,
-) -> Result<AppliedDesktopPetOverlayPayload, String> {
+) -> Result<Option<AppliedDesktopPetOverlayPayload>, String> {
     apply_desktop_pet_overlay_payload_with_monitor(app, payload, drag_offset, element_metrics, None)
 }
 
+/// `None` while the overlay window is still opening: nothing was applied yet.
 fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
     app: &AppHandle<R>,
     payload: &DesktopPetOverlaySyncPayload,
     drag_offset: PersistedPetOverlayDragOffset,
     element_metrics: Option<&DesktopPetOverlayMeasuredContentMetricsPayload>,
     resolved_monitor: Option<DesktopPetOverlayMonitorRect>,
-) -> Result<AppliedDesktopPetOverlayPayload, String> {
+) -> Result<Option<AppliedDesktopPetOverlayPayload>, String> {
     let window_size = sanitize_pet_overlay_window_size(payload.window.clone());
     if !payload.visible || !payload.policy.enabled {
         if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
@@ -1309,7 +1300,7 @@ fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
                 }
             }
         }
-        return Ok(AppliedDesktopPetOverlayPayload {
+        return Ok(Some(AppliedDesktopPetOverlayPayload {
             drag_offset,
             window_state: DesktopPetOverlayWindowStatePayload {
                 visible: false,
@@ -1323,10 +1314,12 @@ fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
                 activity: payload.activity.clone(),
                 layout: None,
             },
-        });
+        }));
     }
 
-    let window = ensure_pet_overlay_window(app, payload.policy.always_on_top)?;
+    let Some(window) = ensure_pet_overlay_window(app, payload.policy.always_on_top)? else {
+        return Ok(None);
+    };
     let target_monitor = resolved_monitor.unwrap_or_else(|| {
         resolve_pet_overlay_monitor_rect_with_id(app, &window, drag_offset.monitor_id.as_deref())
     });
@@ -1426,7 +1419,7 @@ fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
     ));
     show_pet_overlay_window_if_hidden(&window)?;
 
-    Ok(AppliedDesktopPetOverlayPayload {
+    Ok(Some(AppliedDesktopPetOverlayPayload {
         drag_offset: normalized_drag_offset,
         window_state: DesktopPetOverlayWindowStatePayload {
             visible: true,
@@ -1447,7 +1440,7 @@ fn apply_desktop_pet_overlay_payload_with_monitor<R: Runtime>(
             activity: payload.activity.clone(),
             layout,
         },
-    })
+    }))
 }
 
 fn sanitize_pet_overlay_window_size(
@@ -1580,13 +1573,15 @@ fn apply_pet_overlay_momentum_delta<R: Runtime>(
     let Some(payload) = payload else {
         return Ok(false);
     };
-    let applied = apply_desktop_pet_overlay_payload_with_monitor(
+    let Some(applied) = apply_desktop_pet_overlay_payload_with_monitor(
         app,
         &payload,
         drag_offset,
         element_metrics.as_ref(),
         resolved_monitor,
-    )?;
+    )? else {
+        return Ok(false);
+    };
     let (window_state, should_persist, window_state_changed) = {
         let mut guard = state
             .0
@@ -1705,11 +1700,28 @@ mod tests {
         }
     }
 
+    fn pet_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(DesktopPetOverlayState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn opened_window_state(app: &tauri::App<tauri::test::MockRuntime>) -> DesktopPetOverlayWindowStatePayload {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(state) = app.state::<DesktopPetOverlayState>().0.runtime.lock().unwrap().window_state.clone() {
+                return state;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the opened window applied no state");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn repeated_disabled_payloads_do_not_create_a_pet_window() {
-        let app = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let app = pet_app();
         let mut payload = sync_payload_with_input_lock(false);
         payload.policy.enabled = false;
         // A renderer can still report visible during the disable transition.
@@ -1719,7 +1731,7 @@ mod tests {
                 &payload,
                 PersistedPetOverlayDragOffset::default(),
                 None,
-            ).unwrap();
+            ).unwrap().unwrap();
             assert!(!applied.window_state.visible);
             assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_none());
             configure_pet_overlay_native_pointer(app.handle(), false).unwrap();
@@ -1729,33 +1741,28 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         {
             payload.policy.enabled = true;
-            let applied = apply_desktop_pet_overlay_payload(
-                app.handle(),
-                &payload,
-                PersistedPetOverlayDragOffset::default(),
-                None,
-            ).unwrap();
-            assert!(applied.window_state.visible);
+            let state = app.state::<DesktopPetOverlayState>();
+            state.0.runtime.lock().unwrap().last_sync_payload = Some(payload);
+            apply_latest_pet_overlay_state(app.handle(), state.inner()).unwrap();
+            assert!(opened_window_state(&app).visible);
             assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_some());
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn hidden_enabled_payload_keeps_the_existing_pet_window() {
-        let app = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        ensure_pet_overlay_window(app.handle(), true).unwrap();
+    fn a_hide_sent_while_the_pet_window_opens_wins_and_keeps_the_window() {
+        let app = pet_app();
+        let state = app.state::<DesktopPetOverlayState>();
         let mut payload = sync_payload_with_input_lock(false);
         payload.visible = false;
-        let applied = apply_desktop_pet_overlay_payload(
-            app.handle(),
-            &payload,
-            PersistedPetOverlayDragOffset::default(),
-            None,
-        ).unwrap();
-        assert!(!applied.window_state.visible);
+        {
+            // Holding the state keeps the opened window waiting until the hide is recorded.
+            let mut guard = state.0.runtime.lock().unwrap();
+            assert!(ensure_pet_overlay_window(app.handle(), true).unwrap().is_none());
+            guard.last_sync_payload = Some(payload);
+        }
+        assert!(!opened_window_state(&app).visible);
         assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_some());
     }
 

@@ -107,6 +107,11 @@ pub fn is_active<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|state| state.active.load(Ordering::SeqCst))
 }
 
+#[cfg(test)]
+pub(crate) fn activate_for_test<R: tauri::Runtime>(app: &AppHandle<R>) {
+    app.state::<MenuBarState>().active.store(true, Ordering::SeqCst);
+}
+
 /// App start. A login start (`--menu-bar`) begins tray-only: no window was created
 /// (`window_chrome::register`), so there is no web UI to load.
 pub fn register(app: &AppHandle) {

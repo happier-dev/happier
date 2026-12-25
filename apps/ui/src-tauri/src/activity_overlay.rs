@@ -236,6 +236,7 @@ impl MainMovedCoalescer {
 pub struct ActivityOverlayState(
     Arc<Mutex<ActivityOverlayRuntimeState>>,
     Arc<MainMovedCoalescer>,
+    Arc<crate::desktop_overlay_window::OverlayWindowOpener>,
 );
 
 #[cfg(desktop)]

@@ -184,10 +184,15 @@ pub(super) fn apply_overlay_state_with_placement<R: Runtime>(
     state: &ActivityOverlayState,
     precomputed_placement: Option<PrecomputedOverlayPlacement>,
 ) -> Result<(), String> {
-    match settle_host_application(
-        state,
-        apply_overlay_state_inner(app, state, precomputed_placement),
-    ) {
+    finish_host_application(app, state, apply_overlay_state_inner(app, state, precomputed_placement))
+}
+
+fn finish_host_application<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &ActivityOverlayState,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    match settle_host_application(state, result) {
         Ok(()) => Ok(()),
         Err(reason) => {
             log::warn!("Overlay host unavailable: {reason}");
@@ -251,8 +256,9 @@ fn apply_overlay_state_inner<R: Runtime>(
         }
         return publish_overlay_state(app, state);
     }
-    let existed = app.get_webview_window(OVERLAY_WINDOW_LABEL).is_some();
-    let window = ensure_overlay_window(app, payload.policy.always_on_top)?;
+    let Some(window) = ensure_overlay_window(app, state, payload.policy.always_on_top)? else {
+        return publish_overlay_state(app, state);
+    };
     if present.is_none() {
         return publish_overlay_state(app, state);
     }
@@ -307,7 +313,7 @@ fn apply_overlay_state_inner<R: Runtime>(
         .map_err(|_| "pointer_unavailable".to_string())?;
     let layer_policy_changed = cfg!(target_os = "linux")
         && previous_host.map(|value| (value.0, value.2)) != Some((settings.0, settings.2));
-    let frame_reapplied = previous_envelope != Some(rect) || previous_scale != Some(selected.scale) || !native_visible || !existed || layer_policy_changed;
+    let frame_reapplied = previous_envelope != Some(rect) || previous_scale != Some(selected.scale) || !native_visible || layer_policy_changed;
     if frame_reapplied {
         native_frame = panel_host::apply_overlay_frame(&window, rect, monitor, display.as_ref(), selected.scale, settings.0, settings.2)
             .map_err(|_| "panel_position_unavailable".to_string())?;
@@ -339,7 +345,7 @@ fn apply_overlay_state_inner<R: Runtime>(
     if previous_host.is_some_and(|(_, was_open, _)| was_open) && (!show || !present.surface.is_open()) {
         set_keyboard_wanted(&window, false)?;
     }
-    if show && (!native_visible || !existed) {
+    if show && !native_visible {
         show_overlay_window_without_activation(&window)?;
     } else if !show && native_visible {
         window.hide().map_err(|error| error.to_string())?;
@@ -465,19 +471,42 @@ fn resolve_overlay_window_background_color() -> Option<Color> {
     Some(Color(0, 0, 0, 0))
 }
 
-pub(crate) fn ensure_overlay_window<R: Runtime>(
+/// `None` while the window is still opening; the newest state is applied once it exists.
+pub(super) fn ensure_overlay_window<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &ActivityOverlayState,
+    always_on_top: bool,
+) -> Result<Option<WebviewWindow<R>>, String> {
+    let owner = state.clone();
+    let window = state.2.window_or_open(
+        app,
+        OVERLAY_WINDOW_LABEL,
+        move |app| build_overlay_window(app, always_on_top),
+        move |app, opened| {
+            // A new window starts hidden, whatever the previous one showed.
+            if let Ok(mut guard) = owner.0.lock() {
+                guard.native_visible = false;
+            }
+            let applied = opened.and_then(|()| apply_overlay_state_inner(app, &owner, None));
+            if let Err(error) = finish_host_application(app, &owner, applied) {
+                log::warn!("Overlay state publication failed: {error}");
+            }
+        },
+    );
+    #[cfg(target_os = "linux")]
+    if let Some(window) = window.as_ref() {
+        super::linux_layer::initialize(window)?;
+    }
+    // The route is supplied to WebviewWindowBuilder below and the runtime
+    // config is applied by the webview bootstrap. Querying WKWebView.URL()
+    // here can panic while a newly-created webview is still loading.
+    Ok(window)
+}
+
+fn build_overlay_window<R: Runtime>(
     app: &AppHandle<R>,
     always_on_top: bool,
 ) -> Result<WebviewWindow<R>, String> {
-    if let Some(window) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        #[cfg(target_os = "linux")]
-        super::linux_layer::initialize(&window)?;
-        // The route is supplied to WebviewWindowBuilder below and the runtime
-        // config is applied by the webview bootstrap. Querying WKWebView.URL()
-        // here can panic while a newly-created webview is still loading.
-        return Ok(window);
-    }
-
     let builder = crate::web_resource_response::configure(WebviewWindowBuilder::new(
         app,
         OVERLAY_WINDOW_LABEL,
