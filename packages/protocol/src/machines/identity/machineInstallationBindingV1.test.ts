@@ -12,6 +12,7 @@ import {
     computeMachineInstallationPairingAccountDigestV1,
     createMachineInstallationBindingSigningInputV1,
     readVerifiedMachineInstallationPairingCandidateV1,
+    readOwnMachineExecutorKeyPinV1,
     readOwnMachineRecipientV1,
     sealMachineInstallationKeySelfBindingV1,
     signMachineInstallationBindingV1,
@@ -63,6 +64,23 @@ describe('own Machine installation self-binding', () => {
         expect(read(row(installationXWingPublicKey))).toEqual({ machineId: target.machineId, installationId: target.installationId,
             installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) });
         expect(read(row(otherRecipient))).toBeNull();
+    });
+
+    it('never takes a Restricted computer for one that may receive the sign-in', async () => {
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+        const currentTarget = { ...target, installationXWingPublicKey };
+        const read = (restricted?: true) => {
+            const binding = sealMachineInstallationKeySelfBindingV1({ target: currentTarget, contentRoot, randomBytes: fixedRandom, restricted });
+            const row = { homeId: target.homeId, accountId: target.accountId, contentRoot, machine: { id: target.machineId,
+                installationId: target.installationId, installationPublicKey: encodeBase64(target.installationPublicKey),
+                installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey), installationKeySelfBindingV1: binding } };
+            return { signIn: readOwnMachineExecutorKeyPinV1(row)?.machineId, recipient: readOwnMachineRecipientV1(row)?.machineId,
+                full: verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot }),
+                either: verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot, acceptRestricted: true }) };
+        };
+        expect(read()).toEqual({ signIn: target.machineId, recipient: target.machineId, full: true, either: true });
+        // Its keys are the person's own, so it can still receive work made for it.
+        expect(read(true)).toEqual({ signIn: undefined, recipient: target.machineId, full: false, either: true });
     });
 });
 

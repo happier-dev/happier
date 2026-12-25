@@ -69,7 +69,7 @@ export async function signManagedEnrollmentInstallation(input: Readonly<{
   if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) {
     throw new ManagedMachineControllerError('controller_pairing_required');
   }
-  return { installationBinding, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes,
+  return { installationBinding, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
     target: { homeId, accountId, machineId, installationId: installation.installationId,
       installationPublicKey: Buffer.from(installation.installationEd25519Pk, 'base64url'),
       installationXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url') } }) };

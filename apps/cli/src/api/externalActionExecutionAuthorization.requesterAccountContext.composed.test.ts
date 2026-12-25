@@ -69,6 +69,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { text } from 'node:stream/consumers';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -82,6 +83,8 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { signOwnInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
   signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1761,6 +1764,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   sealCurrentness?: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>>;
   /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
   machineContentInstallationPublicKey?: Uint8Array;
+  /** What the person's Account key confirmed for their computers; nothing for a computer it never confirmed. */
+  ownComputerSeals?: Partial<Record<'alice-machine' | 'alice-controller', 'full' | 'restricted'>>;
+  accountEnrolled?: boolean;
   switchedRequesterFingerprint?: string;
   rotatedRequesterFingerprint?: string;
   requesterAccountScopedWriteV2At?: number | null;
@@ -1861,6 +1867,18 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     const controller = { ...machine, id: 'alice-controller', installationId: 'controller-installation',
       installationPublicKey: encodeBase64(controllerPublicKey),
       access: { ...machine.access, custodian: { accountId: options.controllerCustodianAccountId ?? 'alice', displayName: 'Alice' } } };
+    if (options.ownComputerSeals) {
+      const xWing = new Uint8Array(1216).fill(22);
+      for (const [row, installedKey] of [[machine, publicKey], [controller, controllerPublicKey]] as const) {
+        const seal = options.ownComputerSeals[row.id as 'alice-machine' | 'alice-controller'];
+        Object.assign(row, { installationXWingPublicKey: encodeBase64(xWing, 'base64url'),
+          ...(seal ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(23)), randomBytes: length => new Uint8Array(randomBytes(length)),
+            ...(seal === 'restricted' ? { restricted: true as const } : {}),
+            target: { homeId: homeIdentityId, accountId: 'bob', machineId: row.id, installationId: row.installationId,
+              installationPublicKey: installedKey, installationXWingPublicKey: xWing } }) } : {}) });
+      }
+    }
     if (options.deliverInstallationAction && request.url === '/v1/machines/read-batch') {
       let raw = '';
       for await (const chunk of request) raw += String(chunk);
@@ -1925,6 +1943,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(mode === 'e2ee' ? { contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({
           secret: new Uint8Array(32).fill(23) }).contentKeyFingerprint } : {}) }),
         ...(contentKeyFingerprint ? { accountScopedWriteV2At, contentKeyFingerprint } : {}),
+        ...(options.accountEnrolled ? { pqEnrollmentAvailable: true } : {}),
         ...(options.rotatedRequesterFingerprint ? { rotatedContentKeyFingerprint: options.rotatedRequesterFingerprint } : {}) });
     }
     if (request.url === '/v1/account/encryption') {
@@ -4621,6 +4640,36 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         machineId: 'alice-controller', installationId: 'controller-installation', serverIdentityId: homeIdentityId,
         installationPrivateKey: target.controllerPrivateKey });
       expect(Object.keys(controllerContext ?? {}).filter(key => key !== 'accountXWingPublicKey')).toEqual(['token']);
+    });
+  });
+
+  it.each([
+    { name: 'a Full computer', accountEnrolled: true, seal: 'full', sent: true },
+    { name: 'a Restricted computer the Home calls Full', accountEnrolled: true, seal: 'restricted', sent: false },
+    { name: 'a computer nothing confirms', accountEnrolled: true, seal: undefined, sent: false },
+    { name: 'a computer nothing confirms, when only this computer knows the Account has its new keys', accountEnrolled: false, paired: true, seal: undefined, sent: false },
+    { name: 'a computer paired before 0.3, while the Account waits for its new keys', accountEnrolled: false, seal: undefined, sent: true },
+    { name: 'a sleeping computer its Full controller starts', accountEnrolled: true, seal: 'full', controllerSeal: 'full', sent: true },
+    { name: 'a sleeping computer a Restricted controller starts', accountEnrolled: true, seal: 'full', controllerSeal: 'restricted', sent: false },
+  ] as const)('sends the sign-in only to the person\'s confirmed computers: $name', async row => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-own-sign-in-' }, async () => {
+      const controllerSeal = 'controllerSeal' in row ? row.controllerSeal : undefined;
+      if ('paired' in row) expect(await signOwnInstallationBinding({ installation: await readOrCreateInstallationIdentity(), machineId: 'bob-computer',
+        token: token('terminal'), homeServerIdentityId: homeIdentityId, recoverySecret: new Uint8Array(32).fill(23) })).toBe(true);
+      const events: string[] = [];
+      const target = await home('e2ee', events, { originalOwnAction: 'session.spawn_new', authenticationKind: 'terminal', custodianAccountId: 'bob',
+        accountEnrolled: row.accountEnrolled, ownComputerSeals: { 'alice-machine': row.seal, 'alice-controller': controllerSeal },
+        ...(controllerSeal ? { finiteWake: true, controllerCustodianAccountId: 'bob' } : {}) });
+      const executor = createCliActionExecutorFromCredentials({ credentials: { token: token('terminal'), credentialProvenance: 'stored_session',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+      externalActionClient: true, serverId: 'home', serverIdentityId: homeIdentityId, serverApiUrl: target.url,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+      const result = await executor.execute('session.spawn_new', SessionSpawnNewInputV2Schema.parse({ creationKey: 'own-sign-in',
+        executionTarget: { serverId: homeIdentityId, machineId: 'alice-machine' }, directory: { kind: 'path', path: '/tmp' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
+      { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: row.sent ? 'fixture_receipt' : 'installation_key_unbound' });
+      expect(events.includes('dispatch')).toBe(row.sent);
     });
   });
 

@@ -13,7 +13,7 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema,
   type ManagedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
-import { readOwnMachineRecipientV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -261,12 +261,15 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     const { machine } = (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${personToken}`,
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
     expect(machine).toMatchObject({ id: machineId, accessClass: 'restricted' });
-    const recognize = (row: typeof machine) => readOwnMachineRecipientV1({ homeId, accountId, contentRoot, machine: {
+    const published = (row: typeof machine) => ({ homeId, accountId, contentRoot, machine: {
       id: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey,
       installationXWingPublicKey: row.installationXWingPublicKey ?? guest.facts.installationXWingPk,
       installationKeySelfBindingV1: row.installationKeySelfBindingV1 } });
+    const recognize = (row: typeof machine) => readOwnMachineRecipientV1(published(row));
     expect(recognize(machine)).toEqual({ machineId, installationId: guest.facts.installationId, installationXWingPublicKey: guest.facts.installationXWingPk });
     expect(recognize({ ...machine, id: 'another-computer' })).toBeNull();
+    // Its keys are the person's own, but whatever a Home calls it, it never counts as one for their sign-in.
+    expect(readOwnMachineExecutorKeyPinV1(published({ ...machine, accessClass: 'full' }))).toBeNull();
   });
 
   it.each<Readonly<{ reason: string; code: string; change: (world: Setup) => Promise<StoredCredentials['encryption'] | void> }>>([

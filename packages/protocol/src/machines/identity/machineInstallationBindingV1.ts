@@ -76,10 +76,11 @@ export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
 function installationKeySelfBindingDigestV1(
     target: MachineInstallationKeySelfBindingTargetV1,
     recipient: Uint8Array | undefined,
+    restricted?: true,
 ): Uint8Array {
     return sha256(encodeCanonicalLengthDelimited([
-        'happier:machine-installation-key-binding', recipient ? '2' : '1', target.homeId, target.accountId,
-        target.machineId, target.installationId, target.installationPublicKey,
+        restricted ? 'happier:restricted-machine-installation-key-binding' : 'happier:machine-installation-key-binding',
+        recipient ? '2' : '1', target.homeId, target.accountId, target.machineId, target.installationId, target.installationPublicKey,
         ...(recipient ? [recipient] : []),
     ]));
 }
@@ -88,10 +89,12 @@ export function sealMachineInstallationKeySelfBindingV1(input: Readonly<{
     target: MachineInstallationKeySelfBindingTargetV1;
     contentRoot: Uint8Array;
     randomBytes(length: number): Uint8Array;
+    /** The computer never receives this person's sign-in. */
+    restricted?: true;
 }>): string {
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: selfBindingPurpose,
         contentRoot: input.contentRoot,
-        dataKey: installationKeySelfBindingDigestV1(input.target, input.target.installationXWingPublicKey),
+        dataKey: installationKeySelfBindingDigestV1(input.target, input.target.installationXWingPublicKey, input.restricted),
         randomBytes: input.randomBytes }));
 }
 
@@ -101,6 +104,8 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     contentRoot: Uint8Array;
     /** The row's recipient when this check establishes only the installation identity. */
     publishedInstallationXWingPublicKey?: Uint8Array;
+    /** For work made for this computer. What only a Full computer may receive must leave this out. */
+    acceptRestricted?: true;
 }>): boolean {
     const binding = MachineInstallationKeySelfBindingV1Schema.safeParse(input.binding);
     if (!binding.success) return false;
@@ -110,15 +115,16 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     if (!digest) return false;
     const requiredRecipient = input.expected.installationXWingPublicKey;
     const recipient = requiredRecipient ?? input.publishedInstallationXWingPublicKey;
-    if (recipient && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))) return true;
+    if (recipient && (equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))
+        || input.acceptRestricted && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient, true)))) return true;
     // The older digest authenticates the signing identity only.
     return requiredRecipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
 }
 
 /**
- * The executor pin of the Account's own Machine: the published key when the binding sealed by the Account content
- * root names it, null when no such binding exists. The Machine's own content cannot confirm the key, because the
- * Home delivers that content's key as well.
+ * The executor pin of the Account's own Full Machine, which may receive the person's sign-in: the published key when
+ * the binding sealed by the Account content root names it, null when no such binding exists or it names a Restricted one.
+ * The Machine's own content cannot confirm the key, because the Home delivers that content's key as well.
  */
 export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
     homeId: string;
@@ -138,13 +144,13 @@ export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
         ? { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) } : null;
 }
 
-/** The key that receives work for the Account's own Machine, only when the Account content root sealed exactly it. */
+/** The key that receives work for the Account's own Machine, Full or Restricted, only when the Account content root sealed exactly it. */
 export function readOwnMachineRecipientV1(input: Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]):
     Readonly<{ machineId: string; installationId: string; installationXWingPublicKey: string }> | null {
     const { machine } = input;
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
     if (!machine.installationId || typeof machine.installationPublicKey !== 'string' || !xWing.success) return null;
-    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot, acceptRestricted: true,
         expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId,
             installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64'),
             installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } })

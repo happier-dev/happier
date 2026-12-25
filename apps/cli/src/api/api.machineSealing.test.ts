@@ -16,7 +16,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@hap
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -318,6 +318,24 @@ it('confirms its key again by itself after the recovery key was replaced', async
     readRow: () => f.run(() => readPublishedMachineRow('machine', current)), readHomeId: () => f.homeId })).resolves.toBeNull();
   const restarted = await startAndReadPin(f, current, current);
   expect(restarted.pin).toEqual(restarted.published);
+});
+
+it('confirms its key as a Full computer by itself once the person signed in on a computer made Restricted', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.markUnregistered();
+  const credentials: StoredCredentials = { token: f.token, encryption: { type: 'legacy', secret: f.secret } };
+  await startAndReadPin(f, credentials, credentials);
+  const made = f.registration() as { installationId: string; installationPublicKey: string; installationXWingPublicKey: string };
+  const installationPublicKey = Buffer.from(made.installationPublicKey, 'base64url');
+  f.publish({ installationId: made.installationId, installationPublicKey: installationPublicKey.toString('base64'),
+    installationXWingPublicKey: made.installationXWingPublicKey, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+      contentRoot: deriveAccountContentRootV2(f.secret), randomBytes: length => new Uint8Array(randomBytes(length)), restricted: true,
+      target: { homeId: f.homeId, accountId: f.accountId, machineId: 'machine', installationId: made.installationId, installationPublicKey,
+        installationXWingPublicKey: Buffer.from(made.installationXWingPublicKey, 'base64url') } }) });
+
+  const started = await startAndReadPin(f, credentials, credentials);
+  expect(started.pin).toEqual(started.published);
 });
 
 it('requires re-linking when an enrolled Full Machine has no current root at first registration', async () => {

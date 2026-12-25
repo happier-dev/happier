@@ -220,7 +220,12 @@ duplicate delivery under their existing identifiers.
 The Machine's daemon publishes an optional `installationKeySelfBindingV1` during
 registration. It contains a SELF-sealed, versioned digest of the Home, Account,
 Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
-After key delivery, the fresh daemon can publish the binding during registration.
+The computer that creates a Restricted one seals this binding for it with a
+digest word of its own (`restricted`). Such a binding confirms the keys of the
+person's own computer (`readOwnMachineRecipientV1`), and never one that may
+receive their sign-in (`readOwnMachineExecutorKeyPinV1`), whatever access class
+Home reports. Once the person signs in on that computer, its daemon replaces the
+binding by an ordinary one at its next start. After key delivery, the fresh daemon can publish the binding during registration.
 See [Machine installation binding](#machine-installation-binding-unreleased-03)
 for its verification and retirement rules.
 
@@ -306,8 +311,8 @@ sealing, the sealing owner compares that key with the expected fingerprint.
 It uses `installation_key_mismatch` and `installation_key_unbound` for pin
 failures.
 
-For the Account's own Machine, requester sign-ins, prepared Session starts and
-workspace steps take the pin from `installationKeySelfBindingV1`, which the
+For the Account's own Machine, requester sign-ins, managed codecs, finite wakes,
+prepared Session starts and workspace steps take the pin from `installationKeySelfBindingV1`, which the
 Machine's daemon seals with the Account content root at its start
 (`readOwnMachineExecutorKeyPinV1`). A missing or non-matching binding refuses
 with `installation_key_unbound`. The daemon replaces a binding from an earlier
@@ -315,6 +320,15 @@ root by itself. A computer paired before 0.3 gets the root from an App that
 holds the recovery key and publishes the binding at its daemon's next start. A
 sender without the content root cannot check the binding and reads the Machine's
 content instead.
+
+Prepared Session starts, handoffs and workspace steps always need the binding. A
+sign-in, codec or wake sent with an Action needs it as soon as Home reports the
+Account as enrolled (`pqEnrollmentAvailable`), or the sending device knows it
+itself: it holds keys that replaced the recovery key's, or, on a computer, the
+Account signing key it verified and kept while pairing. Until then the pin comes
+from the Machine's content, so a computer paired before 0.3 keeps working. Known
+limit: before an Account has the new keys, the device takes the Home's word for
+that.
 
 Where the pin still reads the Machine's E2EE content, it detects a Home
 that changes only the delivered key, since Home cannot write content under
@@ -356,8 +370,8 @@ envelope can then read the substituted installation key.
   publishes no key refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
   operation reads; app dispatch of requester credentials, controller codecs
   and finite wakes to a Machine whose content the app has opened; and CLI
-  dispatch of requester credentials and codecs to an own-Account Machine, read
-  from the installed publication that dispatch already fetches. Requests sealed for
+  dispatch of requester credentials, codecs and finite wakes to an own-Account
+  Machine, read from its installed publication. Requests sealed for
   an installed Machine (`sealInstalledRequest`) take the same pin: the app's
   prepared Session start and the CLI's handoff and workspace requests.
   An operation reader compares
@@ -379,7 +393,7 @@ Machine or Environment content are server-readable by contract. A Machine whose
 content the reader cannot open, such as a foreign custodian's managed
 controller without a content grant, has no unforgeable source. The owner
 accepted that residual (2026-11-20). Not yet pinned (open, 2026-11-22): CLI
-finite wakes and scoped managed controllers, the managed creation codec, the
+finite wakes through another person's controller, scoped managed controllers, the managed creation codec, the
 codec of a remote Setup receiver, and the daemon's requester-projection seal.
 
 The Environment pin is trust-on-first-use: it is only as trustworthy as Home was

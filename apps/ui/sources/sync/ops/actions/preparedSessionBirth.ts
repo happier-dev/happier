@@ -35,9 +35,7 @@ import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepare
 import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
-import { readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
-import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readConfirmedOwnExecutorKeyPin, readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
 import { takesPreparedSessionBirth } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
@@ -113,12 +111,8 @@ async function resolvePreparedBirthNativeSandbox(
  */
 function readPreparedBirthExecutorKeyPin(account: LazyActionAccountContext, accountMode: 'plain' | 'e2ee', machine: MachinePublishedRowV1) {
     if (accountMode === 'plain') return undefined;
-    const contentRoot = readAccountE2eeCustody(account.credentials) === 'active'
-        ? resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true).contentRoot : undefined;
-    if (!contentRoot) return readOpenedExecutorKeyPin(account, machine.id);
-    if (!account.serverIdentityId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
-        error: 'home_identity_unavailable', effectAttempted: false });
-    return readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
+    const confirmed = readConfirmedOwnExecutorKeyPin(account, machine);
+    return confirmed === undefined ? readOpenedExecutorKeyPin(account, machine.id) : confirmed;
 }
 
 /**

@@ -58,7 +58,7 @@ import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from 
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
@@ -91,6 +91,9 @@ import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } fr
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -242,6 +245,36 @@ export function readOpenedExecutorKeyPin(account: LazyActionAccountContext, mach
     if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) return undefined;
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
         installationPublicKey: machine.metadata.installationPublicKey });
+}
+
+function readActiveContentRoot(account: LazyActionAccountContext): Uint8Array | undefined {
+    return readAccountE2eeCustody(account.credentials) === 'active'
+        ? resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true).contentRoot : undefined;
+}
+
+/**
+ * The key of the person's own computer that may receive their sign-in, confirmed by the binding their Account content
+ * root sealed: null when nothing confirms it, undefined when this device holds no root and can't tell.
+ */
+export function readConfirmedOwnExecutorKeyPin(account: LazyActionAccountContext, machine: MachinePublishedRowV1 | null) {
+    const contentRoot = readActiveContentRoot(account);
+    if (!contentRoot) return undefined;
+    if (!account.serverIdentityId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
+        error: 'home_identity_unavailable', effectAttempted: false });
+    return machine && readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
+}
+
+/**
+ * The pin for a sign-in to the person's own computer. Until the Account is enrolled, a computer paired before 0.3 can't
+ * have the binding yet, so the key its content names still counts there.
+ */
+async function readOwnSignInExecutorKeyPin(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+    if (readActiveContentRoot(account)) {
+        const confirmed = readConfirmedOwnExecutorKeyPin(account, (await readPublishedMachineAtHome(account, machineId, signal)) ?? null);
+        if (confirmed || holdsReplacedAccountKeys(account.credentials)
+            || (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable) return confirmed;
+    }
+    return readOpenedExecutorKeyPin(account, machineId);
 }
 
 /** Whether this device lists the Session as encrypted. An older one stays encrypted after its Account moved to Plain. */
@@ -551,15 +584,20 @@ function readLocalProviderDescribeCatalog(
     );
 }
 
-/** Home's exact read; `notFound` is its answer that this Account sees no such Machine. */
-export async function readActionMachineAtHome(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+async function readPublishedMachineAtHome(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
     const readTransport = account.readTransport;
-    if (!readTransport) return { row: null, notFound: false };
+    if (!readTransport) return undefined;
     const machines = await withActionAccountRequestSignal(account, signal, ownedSignal => readMachineRows({
         readTransport, machineIds: [machineId], signal: ownedSignal, projection: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
     }));
     account.assertCurrent();
-    return { row: projectActionMachine(machines.get(machineId)), notFound: machines.get(machineId) === null };
+    return machines.get(machineId);
+}
+
+/** Home's exact read; `notFound` is its answer that this Account sees no such Machine. */
+export async function readActionMachineAtHome(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+    const machine = await readPublishedMachineAtHome(account, machineId, signal);
+    return { row: projectActionMachine(machine), notFound: machine === null };
 }
 
 /** Account discovery has content; validate the canonical identity projection. */
@@ -1122,6 +1160,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         const notLeft = await params.movesSession?.leave();
         if (notLeft) return notLeft;
+        // Runs beside the Home's admission, so an own computer waits for no extra round trip.
+        const ownSignInPin = custody && !foreignGuest && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier
+            ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal)) : undefined;
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -1296,6 +1337,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             candidateAuthorization = executionAuthorization.token;
             params.onDeploymentCandidateAuthorized?.(candidateAuthorization);
         }
+        const readSignInPin = async (machineId: string, own: boolean) => {
+            if (!own || root.accountEncryptionMode !== 'e2ee') return readOpenedExecutorKeyPin(account, machineId);
+            const read = machineId === receivingMachineId ? await ownSignInPin : undefined;
+            if (read && !read.ok) throw read.error;
+            return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal);
+        };
         const wake = executionAuthorization.managedFiniteWake;
         let controllerPublicKey: Uint8Array | undefined;
         if (wake) {
@@ -1368,7 +1415,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url'),
                     randomBytes: getRandomBytes,
                     ...(root.custodianAccountId === account.accountId ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
-                    executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                    executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, root.custodianAccountId === account.accountId),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -1431,7 +1478,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}), ...(installationXWing ? { installationXWing } : {}),
                         ...await prepareSyncRows(),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
-                        executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                        executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
                         ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
@@ -1439,14 +1486,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
                 if (wake?.target.controller && controllerPublicKey) {
                     const controllerMachineId = wake.target.controller.machineId;
+                    const ownController = readManagedFiniteWakeControllerOwnerAccountIdV1(executionAuthorization) === account.accountId;
                     const credentials = await prepareRequesterAccountCredentials(account,
-                        { machineId: controllerMachineId, ownMachine:
-                            readManagedFiniteWakeControllerOwnerAccountIdV1(executionAuthorization) === account.accountId }, params.signal);
+                        { machineId: controllerMachineId, ownMachine: ownController }, params.signal);
                     params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'managed_finite_wake', target: wake.target }, installationPublicKey: controllerPublicKey, randomBytes: getRandomBytes,
                         ...(wakeDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
-                        executorKeyPin: readOpenedExecutorKeyPin(account, controllerMachineId),
+                        executorKeyPin: await readSignInPin(controllerMachineId, ownController),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
             } catch (error) {

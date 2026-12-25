@@ -148,6 +148,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -916,6 +917,35 @@ export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine
     installationPublicKey: metadata.installationPublicKey });
 }
 
+function readOwnContentRoot(credentials: StoredCredentials): Readonly<{ accountId: string; contentRoot: Uint8Array }> | null {
+  const accountId = readAccountIdFromToken(credentials.token);
+  const contentRoot = readAccountE2eeCustody(credentials) === 'active'
+    ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined;
+  return accountId && contentRoot ? { accountId, contentRoot } : null;
+}
+
+/**
+ * The pin for a sign-in to the person's own computer, confirmed by the binding their Account content root sealed: null
+ * when nothing confirms it. Undefined when this device holds no root and can't tell, or while the Account isn't enrolled:
+ * a computer paired before 0.3 can't have the binding until then.
+ */
+export async function readOwnSignInExecutorKeyPin(input: Readonly<{
+  credentials: StoredCredentials;
+  homeId: string;
+  readMachine: () => Promise<Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]['machine'] | null>;
+  readCurrentness: () => Promise<Pick<AccountEncryptionCurrentnessResponse, 'pqEnrollmentAvailable'>>;
+}>): Promise<InstallationKeyPinV1 | null | undefined> {
+  const { credentials, homeId } = input;
+  const own = readOwnContentRoot(credentials);
+  if (!own) return undefined;
+  const machine = await input.readMachine();
+  const pin = machine && readOwnMachineExecutorKeyPinV1({ ...own, homeId, machine });
+  if (pin || credentials.encryption?.type === 'rotatedContent') return pin;
+  const { holdsPairedAccountSigningKey } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+  return await holdsPairedAccountSigningKey({ accountId: own.accountId, homeId })
+    || (await input.readCurrentness()).pqEnrollmentAvailable ? null : undefined;
+}
+
 /** The sender's own decode of a Machine's content; a Machine it cannot open stays Home-vouched. */
 export async function readOpenedMachineExecutorKeyPin(input: Readonly<{
   credentials: StoredCredentials; machineId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
@@ -948,19 +978,17 @@ export async function readRecipientMachineExecutorKeyPin(input: Parameters<typeo
   readHomeId: () => string | null | undefined | Promise<string | null>;
 }>): Promise<InstallationKeyPinV1 | null | undefined> {
   const { credentials } = input;
-  const accountId = readAccountIdFromToken(credentials.token);
-  const contentRoot = readAccountE2eeCustody(credentials) === 'active'
-    ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined;
-  const machine = accountId && contentRoot ? await input.readRow() : null;
+  const own = readOwnContentRoot(credentials);
+  const machine = own && await input.readRow();
   // A row without an access projection is the reader's own.
-  if (!accountId || !contentRoot || !machine || machine.access && machine.access.custodian.accountId !== accountId) {
+  if (!own || !machine || machine.access && machine.access.custodian.accountId !== own.accountId) {
     return readOpenedMachineExecutorKeyPin(input);
   }
   const homeId = await input.readHomeId();
   // Not knowing the Home says nothing about the computer, so it must not read as "update that computer".
   if (!homeId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
     error: 'home_identity_unavailable', effectAttempted: false });
-  return readOwnMachineExecutorKeyPinV1({ homeId, accountId, contentRoot, machine });
+  return readOwnMachineExecutorKeyPinV1({ ...own, homeId, machine });
 }
 
 /** Existing callers need only an installed/not-installed answer from the same owner. */
@@ -1868,7 +1896,18 @@ async function prepareOriginalAccountAction(
   let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial;
   let transportMaterial: ExternalActionInvocationMaterialV2 | undefined;
   let requesterStorage: Awaited<ReturnType<typeof readAccountStorage>> | undefined;
-  let enrollment: boolean | undefined;
+  let currentness: AccountEncryptionCurrentnessResponse | undefined;
+  // Most calls already read currentness for their seal; the rest read these public Account facts once.
+  const readCurrentness = async () => currentness ??= await fetchAccountEncryptionCurrentness({
+    token: input.credentials.token, credentials: input.credentials, serverBaseUrl: homeUrl, signal: input.signal,
+    authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
+  });
+  const readOwnSignInPin = async (machineId: string, installed: InstalledMachine | null) => {
+    if (mode.mode !== 'e2ee') return undefined;
+    const pin = await readOwnSignInExecutorKeyPin({ credentials: input.credentials, homeId: input.serverIdentityId!, readCurrentness,
+      readMachine: async () => installed ?? await readInstalledPublication(machineId) });
+    return pin === undefined && installed ? await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode) : pin;
+  };
   if (controllerMaterial) actionCrypto = { material: controllerMaterial, writePolicy: 'invocation' };
   if (mode.mode === 'e2ee') {
     if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
@@ -1881,7 +1920,7 @@ async function prepareOriginalAccountAction(
           material = projectExternalActionAccountMaterialV2(retained);
         } else {
           const account = await phase('account_write_currentness', readAccountStorage);
-          enrollment = hasSessionMachineAccountEnrollment(account.currentness);
+          currentness = account.currentness;
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
           const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
             foreignCustodian: workflowRecipient ? workflowRecipient.custodianAccountId !== accountId : foreign,
@@ -2068,13 +2107,8 @@ async function prepareOriginalAccountAction(
   const foreignSealRefusal = async (custodianAccountId: string, scopedStart = false): Promise<ActionExecuteFailure | null> => {
     if (input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
     if (mode.mode !== 'e2ee' || !readsAccountContentOnMachineV1(input.actionId)) return null;
-    // Most calls already read currentness for their seal. A retained-work refusal only needs the public enrollment facts.
-    enrollment ??= hasSessionMachineAccountEnrollment(await fetchAccountEncryptionCurrentness({
-      token: input.credentials.token, credentials: input.credentials, serverBaseUrl: homeUrl, signal: input.signal,
-      authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
-    }));
     return readSessionMachineEncryptionRefusal({ actorAccountId: accountId, custodianAccountId,
-      accountEncryptionMode: mode.mode, enrolled: enrollment, scopedStart });
+      accountEncryptionMode: mode.mode, enrolled: hasSessionMachineAccountEnrollment(await readCurrentness()), scopedStart });
   };
   const nativeCredentialSpawnChild = spawnChild ? (() => {
     if (managedAdmission?.actionId !== 'machines.managed.credentials.install') return null;
@@ -2140,7 +2174,7 @@ async function prepareOriginalAccountAction(
         } else {
           const credentials = controllerMaterial ? undefined : await prepareRequesterCredentials(input.credentials, {
             machineId: root.machineId, ownMachine: !foreignLeaf, serverHttpBaseUrl: homeUrl, signal: input.signal });
-          const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
+          const executorKeyPin = foreignLeaf ? undefined : await readOwnSignInPin(root.machineId, installed);
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
@@ -2406,8 +2440,7 @@ async function prepareOriginalAccountAction(
               if (!await isCurrent()) return fail('target_unavailable', 'dispatch.provider_credentials.currentness');
               invocation = { ...invocation, selectedProviderConnection };
             }
-            const executorKeyPin = foreign || !installedPublication ? undefined
-              : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
+            const executorKeyPin = foreign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
               ...(foreign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
@@ -2427,11 +2460,12 @@ async function prepareOriginalAccountAction(
             return fail('requester_account_material_unavailable');
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
+          const ownMachine = readManagedFiniteWakeControllerOwnerAccountIdV1(authorization) === authorization.binding.accountId;
           const credentials = await prepareRequesterCredentials(input.credentials, { machineId: wakeController.machineId,
-            ownMachine: readManagedFiniteWakeControllerOwnerAccountIdV1(authorization) === authorization.binding.accountId,
-            serverHttpBaseUrl: homeUrl, signal });
+            ownMachine, serverHttpBaseUrl: homeUrl, signal });
+          const executorKeyPin = ownMachine ? await readOwnSignInPin(wakeController.machineId, null) : undefined;
           const installationPublicKey = decodeBase64(wake.installationPublicKey, 'base64url');
-          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials,
+          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials, executorKeyPin,
             ...(wake.requesterCredentialDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
             installationPublicKey, randomBytes });
         }
@@ -2690,7 +2724,11 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
       if (root.custodianAccountId === root.accountId) {
         const accountMode = root.accountEncryptionMode ?? input.authorization.requesterAccountProjection?.accountEncryptionMode;
         if (accountMode === undefined) return fail('content_unavailable');
-        executorKeyPin = await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
+        executorKeyPin = accountMode === 'e2ee' ? await readOwnSignInExecutorKeyPin({ credentials: input.credentials,
+          homeId: root.serverIdentityId, readMachine: async () => installed.machine,
+          readCurrentness: () => fetchAccountEncryptionCurrentness({ token: input.credentials.token, credentials: input.credentials,
+            serverBaseUrl: homeUrl, signal: input.signal, authorizationHeaders: buildCurrentAccountStoredContentCompatibilityHttpHeaders() }) }) : undefined;
+        if (executorKeyPin === undefined) executorKeyPin = await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
       }
       const sealed = await seal({
         authorization,

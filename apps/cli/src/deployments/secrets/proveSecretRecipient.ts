@@ -146,7 +146,7 @@ export function createSecretRecipientProof(input: Readonly<{
                 if (!homeId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
                     error: 'home_identity_unavailable', effectAttempted: false });
                 if (!accountId || !contentRoot || !machine.installationPublicKey || machine.installationId !== installationId
-                    || !verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot,
+                    || !verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot, acceptRestricted: true,
                         expected: { homeId, accountId, machineId, installationId, installationXWingPublicKey,
                             installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64') } }))
                     return refuseUnbound(machineId, facts.credentials);

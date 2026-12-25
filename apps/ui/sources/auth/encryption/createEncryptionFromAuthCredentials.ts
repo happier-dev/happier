@@ -75,6 +75,11 @@ function readReplacedKeyLocator(credentials: AuthCredentials): Uint8Array | null
     } finally { secret.fill(0); }
 }
 
+/** Keys from after a recovery-key replacement: this device knows its Account is enrolled, whatever a Home answers. */
+export function holdsReplacedAccountKeys(credentials: AuthCredentials): boolean {
+    return readReplacedKeyLocator(credentials) !== null;
+}
+
 /**
  * The replaced-key binding that kept keys prove by themselves, for an Account whose Home names none.
  * Null when they come from before a replacement: those keys open the older content directly.

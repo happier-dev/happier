@@ -194,6 +194,12 @@ export async function readPairedAccountSigningKey(params: Readonly<{
         && binding.data.homeId === params.homeId && binding.data.accountId === params.accountId ? pin : undefined;
 }
 
+/** This device knows from its own pairing that the Account is enrolled, whatever a Home answers. */
+export async function holdsPairedAccountSigningKey(params: Readonly<{ accountId: string; homeId: string }>): Promise<boolean> {
+    const machineId = (await readMachineRegistration()).machineIdByAccountId?.[params.accountId];
+    return machineId !== undefined && await readPairedAccountSigningKey({ ...params, machineId }) !== undefined;
+}
+
 /** The kept binding, only while it still names this installation and Account. */
 export async function readPairedInstallationBinding(params: Readonly<{
     machineId: string;
