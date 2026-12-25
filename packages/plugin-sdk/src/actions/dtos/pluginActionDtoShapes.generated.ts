@@ -26595,6 +26595,9 @@ export type ActionDtoShape_6e8ce08df2aa8095 = [
 export type ActionDtoShape_6e8d90b5774cf9bc = [
     undefined | ActionDtoShape_90cc9898e2ad1604 | ActionDtoShape_e63a62edfc7f7b12
 ][0];
+export type ActionDtoShape_6e968bbda0cf9938 = [
+    undefined | ActionDtoShape_77b4387b93dd3040
+][0];
 export type ActionDtoShape_6e9ca587a80f6caa = [
     {
         active: null | string;
@@ -28795,6 +28798,12 @@ export type ActionDtoShape_77b16e18f314f967 = [
     {
         id: string;
         itemKinds: ('goal' | 'task' | 'todo')[];
+    }
+][0];
+export type ActionDtoShape_77b4387b93dd3040 = [
+    {
+        reason?: string | undefined;
+        runtimeIssueV1?: ActionDtoShape_019df9af8bcf870b;
     }
 ][0];
 export type ActionDtoShape_77b46e0891e349d5 = [

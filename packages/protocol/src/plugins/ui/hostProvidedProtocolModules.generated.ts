@@ -2963,6 +2963,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1': () => import('../../sessions/creation/requesterCustodyAccessV1.js'),
     '@happier-dev/protocol/sessions/creation/resolveSessionStartV1': () => import('../../sessions/creation/resolveSessionStartV1.js'),
     '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1': () => import('../../sessions/creation/restrictedSessionStartValuesV1.js'),
+    '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1': () => import('../../sessions/creation/restrictedStartAgentV1.js'),
     '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1': () => import('../../sessions/creation/restrictedStartPromptsV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1': () => import('../../sessions/creation/sessionAttestedContextV1.js'),
     '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1': () => import('../../sessions/creation/sessionBirthLaunchWitnessV1.js'),
