@@ -192,7 +192,7 @@ describe('agent setup steps', () => {
   });
 
   it('finishes a just-installed agent that works without a sign-in, and offers an account as a choice', async () => {
-    const installedHere = job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded' });
+    const installedHere = job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded', version: null });
     const agent = pi({ installed: true, signIn: 'unknown', signInRequired: false, job: installedHere });
     const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent} machineName="devbox" layout="full" handlers={HANDLERS} />);
     expect(screen.findAllByTestId('setup.steps')).toHaveLength(0);
@@ -280,8 +280,8 @@ describe('agent setup steps', () => {
 
   it.each([true, false])('shows how to connect an account when a sign-in is unknown, and no sign-in step when nothing offers one (%s)', async (offered) => {
     const onConnectService = vi.fn();
-    const agent = pi({ installed: true, signIn: 'unknown', loginSupport: 'status_only', job: job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded' }),
-      connectedServices: offered ? [{ serviceId: 'happier.agent.cursor/cursor-account', title: 'Cursor', profiles: [] }] : [] });
+    const agent = pi({ installed: true, signIn: 'unknown', loginSupport: 'status_only', job: job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded', version: null }),
+      connectedServices: offered ? [{ serviceId: 'happier.agent.cursor/cursor-account', title: 'Cursor', connected: false, healthy: false, profileLabel: null, profiles: [] }] : [] });
     const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent} machineName="devbox"
       layout="full" handlers={{ ...HANDLERS, onConnectService }} />);
     try {
@@ -333,7 +333,7 @@ describe('agent setup steps', () => {
     });
     const agent = projectMachineAgent({
       agentId: facts.agentId, title: facts.title, facts, checking: false, stale: false, connectedServices: [],
-      job: { ...job([], { kind: 'failed', code: 'update_not_available', stepId: null, message: null }), intent: 'update' },
+      job: { ...job([], { kind: 'failed', code: 'update_not_available', stepId: cliStep, message: 'Refused' }), intent: 'update' },
     });
     const onAction = vi.fn(), onOpenGuide = vi.fn(), onRetry = vi.fn(), onSetUpAnother = vi.fn(), onCheckAgain = vi.fn();
     const screen = await renderScreen(<>

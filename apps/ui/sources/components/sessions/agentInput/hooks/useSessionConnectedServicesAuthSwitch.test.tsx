@@ -430,7 +430,7 @@ function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'r
                 ...readSessionConnectedServiceBindings({ metadata: params.sessionMetadata, agentId })?.bindingsByServiceId,
             };
             const options: RoutingOption[] = [];
-            const add = (service: string, binding: RoutingOption['bindings']['bindingsByServiceId'][string],
+            const add = (service: string, binding: NonNullable<RoutingOption['bindings']['bindingsByServiceId']>[string],
                 operands: Partial<RoutingOption> = {}) => {
                 options.push({ agentId, selectedServiceId: service, bindings: {
                     v: 2, bindingsByServiceId: { ...current, [service]: binding },
@@ -875,7 +875,8 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
             route: { phase: 'running', transitionPending: true, appliedSelection: null,
                 selection: { agentTargetKey, providerConnectionId: null, modelId: 'sonnet' },
-                reportedSelection: { agentTargetKey, providerConnectionId: runningConnectionId, modelId: 'opus' } },
+                reportedSelection: runningConnectionId === null ? { agentTargetKey, providerConnectionId: null, modelId: 'opus' }
+                    : { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse(runningConnectionId), modelId: 'opus' } },
         }));
         expect(hook.getCurrent().armedRouteSourceLabel).toBe(expected);
     });

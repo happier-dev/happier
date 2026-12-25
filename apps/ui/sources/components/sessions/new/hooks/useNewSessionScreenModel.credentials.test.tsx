@@ -475,7 +475,7 @@ describe('New Session selected credential launch gate', () => {
             writeNewSessionDraftToRepository({ scope, draftId, draft: {
                 input: 'hello', selectedMachineId: null, selectedPath: null, targetServerId: scope.serverId,
                 selectedProfileId: null, selectedSecretId: null,
-                ...(choices.agentUsedLast ? {} : { agentType: agent.agentId, agentTarget }), permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
+                agentType: agent.agentId, agentTarget: choices.agentUsedLast ? null : agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
                 backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
                     cloudSelected: true,
                     ...(choices.environmentOpen ? {} : { providerEnvironment: { selection: { savedEnvironmentId: agent.savedEnvironmentId } } }),
@@ -1100,7 +1100,7 @@ describe('New Session selected credential launch gate', () => {
                 if (current.variant !== 'wizard') return null;
                 // Supply the schema-parsed daemon catalog at the Wizard's projection input. Its
                 // picker, draft Action and exact connected credential all run their real paths.
-                return <NewSessionWizard {...current.wizardProps} sectionPresentation={{ models: 'expanded' }}
+                return <NewSessionWizard {...current.wizardProps} sectionPresentation={{ models: 'list' }}
                     agent={{ ...current.wizardProps.agent, providerModelGroups: nativeProjection.groups }} />;
             }
             const screen = await renderScreen(<Wizard />);

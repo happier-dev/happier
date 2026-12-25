@@ -118,7 +118,7 @@ describe('TranscriptEventRow', () => {
         { status: 'recovered', reason: undefined, text: 'The Agent is working again' },
     ] as const)('names what a recovery was about when it ended (%j)', async ({ reason, text, ...ended }) => {
         const screen = await renderScreen(<TranscriptEventRow event={{
-            type: 'connected-service-runtime-auth-recovery', status: 'status' in ended ? ended.status : 'cancelled', terminal: true,
+            type: 'connected-service-runtime-auth-recovery', status: ('status' in ended && ended.status) || 'cancelled', terminal: true,
             serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', ...(reason ? { reason } : {}),
         }} />);
         expect(screen.getTextContent()).toContain(text);

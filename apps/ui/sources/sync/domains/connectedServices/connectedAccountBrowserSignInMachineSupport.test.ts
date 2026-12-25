@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
+import { PluginConnectedAccountDescriptorContributionV2Schema, type PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 
 import { connectedAccountSignInNeedsMachine, readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement, readConnectedAccountSignInMachineSupport } from './connectedAccountBrowserSignInMachineSupport';
 
@@ -10,7 +10,7 @@ const mode = (id: string, extra: object): PluginConnectedAccountAuthenticationMo
 const unreachable = [mode('oauth', { browserReachability: 'unreachable' }), mode('token', { browserReachability: 'unreachable' })];
 
 describe('connected account browser sign-in Machine support', () => {
-  const machine = (happyCliVersion: string | null, extra: object = {}) => createMachineFixture({
+  const machine = (happyCliVersion: string | null, extra: NonNullable<Parameters<typeof createMachineFixture>[0]> = {}) => createMachineFixture({
     metadata: happyCliVersion ? { ...createMachineFixture().metadata!, happyCliVersion } : null, ...extra });
 
   it('asks for an update only when the version is known to be too old, else waits for the Machine to say what it supports', () => {
@@ -26,7 +26,7 @@ describe('connected account browser sign-in Machine support', () => {
 });
 
 describe('connected account sign-in on a Restricted Machine', () => {
-  const capable = { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } };
+  const capable: NonNullable<Parameters<typeof createMachineFixture>[0]> = { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } };
 
   it.each([true, false])('names the Restricted Machine whatever else it supports (browser method: %s)', browserRequired => {
     for (const extra of [capable, { operationProtocolCapabilities: {} }]) {
@@ -54,8 +54,7 @@ describe('connected account sign-in placement', () => {
 
   it('keeps Boat OAuth in the browser and routes its API key to a Machine', async () => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-boat/src/manifest');
-    const modes = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]?.authentication.modes;
-    if (!modes) throw new Error('Missing Boat connected account modes');
+    const { modes } = PluginConnectedAccountDescriptorContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.[0]).authentication;
 
     expect(readConnectedAccountModePlacement(modes, true)).toMatchObject({
       modeIds: ['oauth'],

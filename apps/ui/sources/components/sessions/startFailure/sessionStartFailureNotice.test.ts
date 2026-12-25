@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { readSessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { t } from '@/text';
@@ -37,7 +38,7 @@ describe('resolveSessionStartFailureNotice', () => {
         expect(resolveSessionStartFailureNotice({ issue: failed, sessionActive: false })).toBeNull();
     });
     const appliedProviderBinding = {
-        connectionId: 'pc_work',
+        connectionId: ProviderConnectionIdSchema.parse('pc_work'),
         displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
     } satisfies Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'displaySnapshot'>;
 

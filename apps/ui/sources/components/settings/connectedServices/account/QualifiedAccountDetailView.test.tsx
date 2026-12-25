@@ -107,7 +107,7 @@ it.each([null, { kind: 'apiKey' as const, keySuffix: null }])('offers no connect
     const screen = await renderDetail({ status: 'connected', accessMode, onReconnect: vi.fn(), onDisconnect: vi.fn() });
     expect(screen.findByTestId('qualified-account-detail:test-connection')).toBeNull();
     expect(screen.findByTestId('qualified-account-detail:action:test-connection')).toBeNull();
-    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => menu.props.items as { id: string }[]);
+    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => [...menu.props.items]);
     expect(menuItems.map((item) => item.id)).not.toContain('test-connection');
 });
 
@@ -116,7 +116,7 @@ it('offers the connection test once, in Sign-in, with its unsupported reason', a
     const screen = await renderDetail({ testConnection: { run, pending: false } });
     await screen.pressByTestIdAsync('qualified-account-detail:action:test-connection');
     expect(run).toHaveBeenCalledTimes(1);
-    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => menu.props.items as { id: string }[]);
+    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => [...menu.props.items]);
     expect(menuItems.map((item) => item.id)).not.toContain('test-connection');
     await screen.update(<QualifiedAccountDetailView account={ACCOUNT} serviceLabel="Codex"
         presentation={{ primaryLabel: 'Work account', accessibilityLabel: 'Work account' }}
@@ -134,7 +134,7 @@ it('keeps rename, connection testing and sign-in on the connected account page',
         onReconnect: vi.fn(),
         onDisconnect: vi.fn(),
     });
-    const ids = screen.root.findAllByType(DropdownMenu).flatMap((menu) => (menu.props.items as { id: string }[]).map((item) => item.id));
+    const ids = screen.root.findAllByType(DropdownMenu).flatMap((menu) => menu.props.items.map((item) => item.id));
     expect(ids).toContain('copy-account-id');
     for (const onPage of ['rename', 'test-connection', 'reconnect']) expect(ids).not.toContain(onPage);
     expect(screen.findByTestId('qualified-account-detail:action:edit-label')).toBeTruthy();
@@ -160,7 +160,7 @@ it('gives an API-key account no Sign-in section and ends its page with Remove ke
     expect(screen.findByTestId('qualified-account-detail:test-connection')).toBeNull();
     expect(rowTitleOf(screen.root, 'qualified-account-detail:action:disconnect')).toBe('Remove key');
     // Testing a key stays reachable, from the overflow, since the page has no Sign-in section for it.
-    const menu = screen.root.findAllByType(DropdownMenu).find((candidate) => (candidate.props.items as { id: string }[]).some((item) => item.id === 'test-connection'));
+    const menu = screen.root.findAllByType(DropdownMenu).find((candidate) => candidate.props.items.some((item) => item.id === 'test-connection'));
     expect(menu).toBeTruthy();
     await act(async () => { await menu!.props.onSelect('test-connection'); });
     expect(run).toHaveBeenCalledOnce();

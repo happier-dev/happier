@@ -70,7 +70,9 @@ describe('an Agent the person uses through their own connection', () => {
 
     it('is ready but names nothing when no model of the connection can be chosen in Settings', async () => {
         const catalog = await savedZai(true);
-        const models = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.contributionKey === 'happier.provider.zai/zai')!.definition.catalog.staticModels ?? [];
+        const declared = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.contributionKey === 'happier.provider.zai/zai')!.definition.catalog;
+        if (declared.source !== 'static') throw new Error('Expected Z.AI to declare its models');
+        const models = declared.staticModels;
         const claude = claudeHere({ ...catalog, modelVisibilityByRef: Object.fromEntries(models.map(model => [
             serializeModelVisibilityRefV1({ scope: 'allAgents', providerConnectionId: catalog.connections[0]!.id, modelId: model.id }), 'hidden' as const])) }).agents[0]!;
         expect(claude).toMatchObject({ state: 'ready', ownConnection: { label: null, startsAgent: true } });

@@ -1736,7 +1736,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         const { executionRunLauncherDraftFieldPath, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         // The Run authoring of the new Session opens with the Action's own defaults.
         await waitForHomeGovernance(() => {
-            const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' })?.document;
+            const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' })?.document ?? null;
             expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('review', 'selection'))?.value).toMatchObject({
                 actionInput: { permissionMode: 'read_only', changeType: 'uncommitted' },
             });

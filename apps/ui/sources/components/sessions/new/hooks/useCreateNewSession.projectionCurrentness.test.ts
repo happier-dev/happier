@@ -411,12 +411,12 @@ async function readCurrentProjection() {
  */
 async function serveOwnMachineSpawnAdmission() {
     if (managedActionHttp) return;
-    const { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+    const { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
     managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
         serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
         actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'required',
         execute: async (input, { invocation }) => {
-            spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
+            spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input)));
             spawnConfirmations.push(invocation.presentUserConfirmation);
             // The Action wire carries the public sectionId projection; the UI owner reads it back to folderId.
             return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
@@ -507,13 +507,13 @@ describe('shared guest Send through the screen action caller', () => {
         purposeRowForbidden = true;
         sharedGuestMachine = true;
         const inputs = await readCurrentProjection();
-        const { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
         managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
             custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
             accessClass: 'restricted', sessionStart: 'scoped', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
             execute: async input => {
-                spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
+                spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input)));
                 return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
             },
         });
@@ -628,7 +628,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const legacySignatures: string[] = [];
         let currentSignature = '';
         let readCurrentSignature = () => currentSignature;
-        let project: Parameters<typeof mount>[3];
+        let project: Parameters<typeof mount>[2];
         project = params => {
             const [, setCreating] = React.useState(false);
             React.useSyncExternalStore(listener => subscribeSessionDraft(scope, address, listener), () => getSessionDraftSnapshot(scope, address));
@@ -1841,21 +1841,22 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 ? [{ homeId: row.homeId, managedId: row.id, expectedIntentRevision: 0 }] : []);
         } finally { await hook.unmount(); }
     });
-    it.each([
+    it.each<Readonly<{ left: string; expected: 'new' | 'stays' | 'waits'; removal?: string; owner?: string;
+        desired?: ManagedMachineV1['desired']; operation?: Record<string, unknown> }>>([
         { left: 'it can be removed', expected: 'new' }, { left: 'its removal fails', removal: 'native_effect_failed', expected: 'stays' },
         { left: 'an earlier removal failed', desired: 'delete', expected: 'new' },
         { left: 'its creation still runs', operation: { state: 'running' }, expected: 'waits' },
         { left: 'it was made for somebody else', owner: 'account-b', expected: 'waits' },
-    ] as const)('tries again after a computer was made but never joined, never beside it, when $left: $expected', async ({ expected, ...left }) => {
+    ])('tries again after a computer was made but never joined, never beside it, when $left: $expected', async ({ expected, ...left }) => {
         const { Modal } = await import('@/modal');
         const selection = await createManagedDraft();
-        const row: ManagedMachineV1 = { id: 'left-behind', homeId: runtime.serverIdentityId, custodianAccountId: 'owner' in left ? left.owner : 'account-a',
+        const row: ManagedMachineV1 = { id: 'left-behind', homeId: runtime.serverIdentityId, custodianAccountId: left.owner ?? 'account-a',
             launch: selection.receipt.launch, controller: selection.receipt.controller, allocation: 'may-exist', creationState: 'active',
-            desired: 'desired' in left ? left.desired : 'start', desiredWhen: 'now', intentRevision: 2,
+            desired: left.desired ?? 'start', desiredWhen: 'now', intentRevision: 2,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         managedMachine = row;
-        managedDeleteFailure = 'removal' in left ? left.removal : null;
-        managedFirstOperation = 'operation' in left ? left.operation : { settledAt: 2, state: 'failed', error: { errorCode: 'action_failed', error: 'action_failed' },
+        managedDeleteFailure = left.removal ?? null;
+        managedFirstOperation = left.operation ?? { settledAt: 2, state: 'failed', error: { errorCode: 'action_failed', error: 'action_failed' },
             domainRef: { kind: 'managedMachine', id: row.id, controller: row.controller } };
         managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'], 'machines.managed.acquire': ['ui'] } });
         const { storage } = await import('@/sync/domains/state/storageStore');

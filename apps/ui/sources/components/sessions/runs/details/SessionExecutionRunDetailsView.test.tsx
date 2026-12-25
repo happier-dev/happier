@@ -1242,10 +1242,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             expect(box()).toHaveLength(1);
         });
     });
-    it.each([
+    it.each<Readonly<{ form: 'decision' | 'json'; answer: Record<string, string>; rows: [string, string][] }>>([
         { form: 'decision', answer: { decision: 'continue', reason: 'One check is still red.' }, rows: [['Decision', 'continue'], ['Reason', 'One check is still red.']] },
         { form: 'json', answer: { ticket: 'A-17', verdict: 'ready' }, rows: [['Ticket', 'A-17'], ['Verdict', 'ready']] },
-    ] as const)('shows every field of an answer in the asked $form form in words', async ({ form, answer, rows }) => {
+    ])('shows every field of an answer in the asked $form form in words', async ({ form, answer, rows }) => {
         latestToolResult = answer;
         runState = liveRun({ inputTurns: { occurrenceId: 'run-occurrence', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'completed',
             result: form === 'json' ? { kind: 'json', value: answer } : { kind: 'decision', value: JSON.stringify(answer) } } } });
@@ -1697,7 +1697,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const { access, accessLevel } = createSessionFixture({ accessLevel: 'edit', canApprovePermissions: false });
         getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
         getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
-            metadata: { path: '/repo', flavor: 'codex' } })]);
+            metadata: { path: '/repo', host: 'owner-computer', flavor: 'codex' } })]);
     }
 
     it.each(['before its transcript marker', 'from its transcript marker'] as const)(
