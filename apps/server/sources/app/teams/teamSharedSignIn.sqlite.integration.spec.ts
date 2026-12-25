@@ -24,7 +24,7 @@ import { registerReviewReadRoutes } from '@/app/reviews/readRoutes';
 import { listReviewsInTx } from '@/app/reviews/reviewListService';
 import { registerReviewHumanRoutes } from '@/app/reviews/reviewHumanRoutes';
 import { db } from '@/storage/db';
-import { createDbMaintenanceClient } from '@/storage/prisma';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { inTx } from '@/storage/inTx';
 import { injectJson } from '@/testkit/injectJson';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -172,7 +172,7 @@ describe('What a person shares with a Team asks for that Team\'s sign-in (SQLite
         const { team } = await restrictedTeam(member.id);
         const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
         let queries = 0;
-        client.$on('query', () => { queries++; });
+        onDbClientQuery(client, () => { queries++; });
         const cost = async (read: () => Promise<unknown>) => { queries = 0; await read(); return queries; };
         const signedInComputer = { env: process.env, authority: 'account_automation' as const, authenticationEvidence: signedIn };
         const listReviews = () => cost(() => listReviewsInTx(client, { actorAccountId: member.id, authentication: signedInComputer, limit: 50 }));

@@ -346,6 +346,7 @@ describe("external Session historical import create-race settlement", () => {
                     machine: {
                         id: "machine-race",
                         kind: "persistent",
+                        accessClass: "full",
                         accountId: "account-race",
                         account: {
                             id: "account-race",

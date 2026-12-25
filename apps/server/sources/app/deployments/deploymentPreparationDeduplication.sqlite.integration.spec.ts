@@ -445,7 +445,7 @@ describe('Item 2 P03 proof conditions', () => {
                 body,
                 routeInput: body,
             },
-            { tokenEpoch: f.account.tokenEpoch },
+            { authenticatedTokenEpoch: f.account.tokenEpoch },
         ));
         expect(allowed).toBe(true);
     });

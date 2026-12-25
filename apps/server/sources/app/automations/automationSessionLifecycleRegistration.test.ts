@@ -158,7 +158,6 @@ describe("Session lifecycle trigger registration", () => {
                 tx: txFixture(),
                 accountId: "account",
                 automationTargetType: "new_session",
-                serverIdentityId,
                 input: {
                     kind: "sessionLifecycle",
                     enabled: true,

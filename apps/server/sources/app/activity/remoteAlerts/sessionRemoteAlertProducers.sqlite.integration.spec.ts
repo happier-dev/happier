@@ -56,7 +56,7 @@ async function applySessionTurnMutation(
 ) {
     return await applySessionTurnMutationWithAuthentication({
         ...input,
-        authentication: { env: process.env, authority: "present_user", authenticationEvidence: [] },
+        authentication: { env: process.env, authority: "present_user" as const, authenticationEvidence: [] },
     });
 }
 

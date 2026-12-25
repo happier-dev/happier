@@ -211,6 +211,7 @@ function validIngressDerivation(overrides?: Readonly<{
         causeSourceTurnId: null,
         causeSourceProjectId: null,
         causeRunLifecycleEvidenceJson: null,
+        causeActionEvidenceJson: null,
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,

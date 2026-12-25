@@ -311,6 +311,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
                     tx,
                     automations: [{
                         id: automationId,
+                        accountId: soloAccountId,
                         enabled: true,
                         triggers: [triggerRow as AutomationTriggerItem],
                     }],
