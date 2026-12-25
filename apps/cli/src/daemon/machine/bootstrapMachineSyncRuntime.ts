@@ -42,7 +42,7 @@ import { resolveRegistryItemDownloadSource } from '@/registries/registryTransfer
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveDirectPeerServerEnabled } from '@/machines/transfer/transferRuntimeConfig';
-import { prepareWorkspaceSyncSeedExport } from '@/machines/transfer/prepareWorkspaceSyncSeedExport';
+import { prepareWorkspaceSyncSeedExport, publishWorkspaceSyncFileList } from '@/machines/transfer/prepareWorkspaceSyncSeedExport';
 import { resolveComposerMediaStageDownloadSource } from '@/transfers/targets/resolveComposerMediaStageDownloadSource';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import type {
@@ -957,18 +957,7 @@ export async function bootstrapMachineSyncRuntime(
             if (!params.prepareWorkspaceSyncResolutionExport) throw new Error('Reviewed workspace conflict export is unavailable');
             const { t: _transferKind, ...request } = input;
             const prepared = await params.prepareWorkspaceSyncResolutionExport(request, context);
-            const published = await directPeerServerLifecycle.publishTransferWhenReady({
-              transferId: input.operationId,
-              payloadSource: prepared.payloadSource,
-              onDemandScope: prepared.onDemandScope,
-            });
-            return {
-              transferId: published.transferId,
-              endpointCandidates: published.endpointCandidates,
-              expiresAt: published.expiresAt,
-              ...(prepared.payloadSource.sizeBytes === undefined ? {} : { sizeBytes: prepared.payloadSource.sizeBytes }),
-              ...(prepared.payloadSource.manifestHash === undefined ? {} : { manifestHash: prepared.payloadSource.manifestHash }),
-            };
+            return await publishWorkspaceSyncFileList({ lifecycle: directPeerServerLifecycle, operationId: input.operationId, prepared });
           }
           const resolvedSource =
             input.t === 'prompt_registry_download_v1'
