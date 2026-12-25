@@ -102,7 +102,7 @@ export function resolveDeclaredAgentIdFromSessionMetadata(
 }
 
 /** Which evidence tier decided the Agent identity carried by Session metadata. */
-export type SessionMetadataAgentIdentityBasis = 'declared' | 'flavor' | 'vendorResumeKey' | 'birth' | 'none';
+export type SessionMetadataAgentIdentityBasis = 'declared' | 'flavor' | 'vendorResumeKey' | 'birth' | 'presentation' | 'none';
 
 /**
  * Canonical Agent-identity reading of Session metadata.
@@ -110,6 +110,8 @@ export type SessionMetadataAgentIdentityBasis = 'declared' | 'flavor' | 'vendorR
  * Precedence is authority-ordered, not evidence-counting: a declared runtime or
  * linked-external identity wins, then `flavor`, then a flat vendor resume key.
  * Only before a runtime identity exists can the committed birth select its Agent.
+ * A record its person's device sealed before the start names none of these; the computer
+ * that runs the Session then names the Agent in the shared presentation.
  * Several non-empty flat keys with no
  * higher authority are ambiguous and fail closed rather than silently selecting
  * the first Agent in catalog order.
@@ -210,6 +212,15 @@ function resolveSessionMetadataAgentIdentityInternal(
       return {
         agentId: resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity),
         basis: 'birth',
+        vendorResumeKeyAgentIds: resolvedVendorResumeKeyAgentIds,
+        ambiguousVendorResumeKeys: false,
+      };
+    }
+    const presentedAgentId = normalizeResolvedAgentId(asRecord(record.agentPresentation)?.agentId);
+    if (presentedAgentId) {
+      return {
+        agentId: presentedAgentId,
+        basis: 'presentation',
         vendorResumeKeyAgentIds: resolvedVendorResumeKeyAgentIds,
         ambiguousVendorResumeKeys: false,
       };

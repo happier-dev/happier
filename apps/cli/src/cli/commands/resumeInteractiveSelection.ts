@@ -3,6 +3,7 @@ import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/r
 
 import {
   buildCliSessionRowModel,
+  runsOnAnotherComputer,
   UNKNOWN_CLI_SESSION_AGENT_LABEL,
   type CliSessionRowModel,
 } from '@/cli/output/session/buildCliSessionRowModel';
@@ -165,6 +166,8 @@ export async function buildResumeSelectionModel(params: Readonly<{
   fetchSessionsPageFn: FetchSessionsPageFn;
   contributionRegistry: ResumeContributionRegistry | null;
   accountEncryptionMode: 'plain' | 'e2ee';
+  currentMachineId?: string | null;
+  currentMachineHost?: string | null;
   /** The command's recovery-history lease; read only when a row current custody cannot open is listed. */
   history?: ResourceDataKeyHistory;
 }>): Promise<ResumeSelectionModel> {
@@ -210,7 +213,9 @@ function buildResumeSelectionModelFromSessions(params: Readonly<
     }
 
     const baseRow = buildBaseRow(rowModel);
-    if (rowModel.vendorResume.eligible && rowModel.path) {
+    const reopensElsewhere = !rowModel.vendorResume.eligible && rowModel.vendorResume.reasonCode === 'vendor_resume_id_missing'
+      && runsOnAnotherComputer(rowModel, { currentMachineId: params.currentMachineId ?? null, currentMachineHost: params.currentMachineHost ?? null });
+    if (reopensElsewhere || rowModel.vendorResume.eligible && rowModel.path) {
       rows.push(baseRow);
       resumableCount += 1;
       continue;

@@ -80,7 +80,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   // A committed birth can precede the first runtime publication. The Session
   // client needs the Agent from its immutable birth target or its
   // admitted launch before the ordinary startup merge runs.
-  const metadata = (identity.basis === 'none' || identity.basis === 'birth') && !identity.ambiguousVendorResumeKeys
+  const metadata = ['none', 'birth', 'presentation'].includes(identity.basis) && !identity.ambiguousVendorResumeKeys
     && !readAcpConfiguredBackendV1FromMetadata(persistedMetadata)
     && runnerAgentId && (admittedLaunchAgent || (birthTarget
       && (!birthTarget.definitionId || runtimeDescriptor?.agent.definitionId === birthTarget.definitionId)))

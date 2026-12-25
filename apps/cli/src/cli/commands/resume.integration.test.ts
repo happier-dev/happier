@@ -227,9 +227,15 @@ describe('happier resume --background (integration)', () => {
     // Its Agent belongs in that sandbox, so this terminal must not run it, asked for or not.
     { where: 'in its sandbox without --background', machineOwner: undefined, path: '/v1/actions/session.open', read: (request: unknown) => request,
       sandbox: { managedId: 'guest', workspaceRoot: '/workspace' } },
-  ])('asks Home to reopen the Session as this person $where', async ({ machineOwner, path, read, sandbox }) => {
+    // The conversation lies on the other computer. An encrypted guest's record can't even name it.
+    { where: 'on another person\u2019s computer without --background', machineOwner: 'account-machine-owner', path: '/v1/actions/session.open/execution-authorization',
+      read: (request: unknown) => (request as { envelope: unknown }).envelope, record: { host: 'their-computer', claudeSessionId: 'vendor-session' } },
+    { where: 'on another person\u2019s computer without --background, from a sealed record', machineOwner: 'account-machine-owner',
+      path: '/v1/actions/session.open/execution-authorization', read: (request: unknown) => (request as { envelope: unknown }).envelope,
+      record: { flavor: undefined, agentPresentation: { agentId: 'claude' } } },
+  ])('asks Home to reopen the Session as this person $where', async ({ machineOwner, path, read, sandbox, record }) => {
     const sessionId = 'sess_background_resume';
-    const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineOwner ? { machineOwner } : {}),
+    const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineOwner ? { machineOwner } : {}), ...(record ? { metadata: record } : {}),
       ...(sandbox ? { metadata: { claudeSessionId: 'vendor-session', sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'user', creationKey: 'sandboxed' },
         recipe: { execution: { machineId: SESSION_MACHINE_ID, directory: { kind: 'path', path: '/tmp' } }, organization: { folderId: null, tagIds: [] },
@@ -242,10 +248,11 @@ describe('happier resume --background (integration)', () => {
         provenance: { v: 1, kind: 'account', authority: 'present_user' } };
       const launchForeground = vi.fn(async () => async () => {});
       // This Home refuses, as after a share has ended: its own reason reaches the person and nothing starts here.
-      await expect(handleResumeCommand([...(sandbox ? [] : ['--background']), sessionId], {
+      await expect(handleResumeCommand([...(sandbox || record ? [] : ['--background']), sessionId], {
         readCredentialsFn: async () => ({ credentialProvenance: 'stored_session', encryption: null,
           token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig` }),
         resolveAgentHandlerFn: launchForeground,
+        attachDeps: { readActiveMachineIdFn: async () => 'machine-of-this-terminal' },
         chdirFn: () => {},
       })).rejects.toThrow(/credential_scope_denied/u);
       expect(home.actionRequests.map((asked) => asked.path)).toEqual([path]);
@@ -257,6 +264,23 @@ describe('happier resume --background (integration)', () => {
     } finally {
       await home.stop();
     }
+  });
+
+  it.each([{ machineName: 'Ada\u2019s Mac mini', says: 'Ada\u2019s Mac mini' }, { machineName: undefined, says: 'their-computer' }])(
+    'says where the Session was started again and how to look at it ($says)', async ({ machineName, says }) => {
+    const sessionId = 'sess_started_elsewhere';
+    const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineName ? { machineName } : {}),
+      metadata: { host: 'their-computer', claudeSessionId: 'vendor-session' }, actionResult: { status: 'success', sessionId },
+      answer: () => ({ ok: false, errorCode: 'FORBIDDEN', error: 'Forbidden' }) });
+    const said: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((...line) => { said.push(line.join(' ')); });
+    try {
+      const { handleResumeCommand } = await import('./resume');
+      await handleResumeCommand([sessionId], { ...signedIn, attachDeps: { readActiveMachineIdFn: async () => 'machine-of-this-terminal' }, chdirFn: () => {} });
+      expect(said.join('\n')).toContain(says);
+      expect(said.join('\n')).toContain(`http://127.0.0.1:3000/session/${sessionId}`);
+      expect(said.join('\n')).toContain(`happier session send ${sessionId}`);
+    } finally { log.mockRestore(); await home.stop(); }
   });
 
   const present = { sub: 'account-integration-1', session: 'sign-in-1', tokenEpoch: 0,

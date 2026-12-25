@@ -1,3 +1,4 @@
+import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { RESUME_USAGE, printResumeHelp } from './resumeHelp';
@@ -43,7 +44,7 @@ import {
 } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
-import { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel, runsOnAnotherComputer } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
 import { buildContinueSelectionModel } from './resumeInteractiveSelection';
 import { handleAttachCommand } from './attach';
@@ -281,7 +282,7 @@ export async function handleResumeCommand(
     const retiredKey = !rowModel.vendorResume.eligible && rowModel.vendorResume.reasonCode === 'session_key_retired';
     if (background) {
       if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
-      return { kind: 'background' as const, rawSession };
+      return { kind: 'background' as const, rawSession, rowModel };
     }
 
     const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
@@ -296,12 +297,12 @@ export async function handleResumeCommand(
     // runner absence allows normal same-Session resume past stale relay activity.
     const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
       && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
+    const currentMachine = { currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(), currentMachineHost: hostname() };
     let openRestorationCandidate = false;
     if (!retiredKey && rowModel.active !== true && !resumeInInheritedHerdrPane) {
       const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
         credentials, rawSession, accountEncryptionMode,
-        currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),
-        currentMachineHost: hostname(),
+        ...currentMachine,
         localAttachmentInfo: await (deps?.attachDeps?.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo)({
           happyHomeDir: configuration.happyHomeDir, sessionId: rawSession.id,
         }),
@@ -319,7 +320,9 @@ export async function handleResumeCommand(
 
     // The Agent of a Session in a managed target runs there, never in this terminal.
     const recipe = readSessionCreationCorrespondence(sessionMetadata)?.recipe;
-    if (recipe && readRetainedSessionPlacement(recipe, rowModel.path ?? '')) return { kind: 'background' as const, rawSession };
+    if (recipe && readRetainedSessionPlacement(recipe, rowModel.path ?? '')) return { kind: 'background' as const, rawSession, rowModel };
+    // Nor does one that runs on another computer, the person's own or somebody else's.
+    if (runsOnAnotherComputer(rowModel, currentMachine)) return { kind: 'background' as const, rawSession, rowModel };
 
     const directory = rowModel.path;
     if (!directory) {
@@ -357,7 +360,10 @@ export async function handleResumeCommand(
   if (plan.kind === 'background') {
     // The Session's own Machine reopens it, also when it belongs to someone else: the Action carries this person's authority there.
     if (!await runSessionAction(credentials, 'session.open', { sessionId: rawSession.id, intent: 'resume' })) return;
-    console.log(`Session is running in the background: ${rawSession.id}`);
+    const url = new URL(`/session/${encodeURIComponent(rawSession.id)}`, configuration.webappUrl);
+    console.log(`Started again on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
+    console.log(`  Look at it: ${url}`);
+    console.log(`  Write to it: happier session send ${rawSession.id} "<message>"`);
     return;
   }
 
@@ -472,6 +478,14 @@ export async function handleResumeCommand(
 }
 
 /** False when the Action waits for this person's approval, which it has then said. */
+/** The name its owner gave it, else its host name. The Session has started by now, so an unreadable name never fails the command. */
+async function readSessionComputerName(credentials: StoredCredentials, row: Readonly<{ machineId: string | null; host: string | null }>): Promise<string> {
+  const { machineId } = row;
+  const [machine] = machineId === null ? []
+    : await listCurrentAccountMachines({ credentials, token: credentials.token, machineIds: [machineId] }).catch(() => []);
+  return (machine && machine.label !== machineId ? machine.label : row.host) ?? 'its computer';
+}
+
 async function runSessionAction(
   credentials: StoredCredentials,
   actionId: 'session.open' | 'session.unarchive',

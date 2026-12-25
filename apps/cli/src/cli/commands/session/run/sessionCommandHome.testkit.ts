@@ -1,3 +1,4 @@
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Mock } from 'vitest';
@@ -39,6 +40,10 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   actions?: Readonly<Record<string, unknown>>;
   /** Private facts of the stored Session beside its folder, Agent and Machine. */
   metadata?: Readonly<Record<string, unknown>>;
+  /** What the Session's own Machine calls itself. */
+  machineName?: string;
+  /** Lets this Home carry out an Action on the person's own Machine; the result is the Machine's. */
+  actionResult?: unknown;
   answer: (call: SessionRpcCall) => unknown;
 }>) {
   const mode = options.mode ?? 'e2ee';
@@ -99,6 +104,9 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     dataEncryptionKey: dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER,
     access: { custodian: { accountId: options.machineOwner ?? ACCOUNT_ID, displayName: 'Owner' }, role: options.machineOwner ? 'use' : 'manage', resourceMode: mode, accessState: 'ready' },
   });
+  const machineName = options.machineName ? { metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({
+    host: 'their-computer', displayName: options.machineName, platform: 'linux', happyCliVersion: 'test',
+    homeDir: '/home/them', happyHomeDir: '/home/them/.happier' }), metadataVersion: 1 } : {};
   const read = (route: string): unknown => {
     switch (route) {
       // Only an authorization for someone else's Machine names this Home.
@@ -109,7 +117,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case 'GET /v1/account/encryption/currentness':
         return createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 });
       case 'GET /v1/machines': return [machine];
-      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine,
+      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine, ...machineName,
         // A request to someone else's Machine is sealed for its installation.
         ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
       case `POST /v2/sessions/${options.sessionId}/unarchive`:
@@ -130,7 +138,13 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     if (request.method === 'POST' && path.startsWith('/v1/actions/')) {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
-      home.actionRequests.push({ path, request: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      const asked = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      home.actionRequests.push({ path, request: asked });
+      if (options.actionResult !== undefined) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ v: 1, actionId: path.split('/').at(-1), requestId: asked.requestId, execution: { ok: true, result: options.actionResult } }));
+        return;
+      }
       response.writeHead(403, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ error: 'credential_scope_denied' }));
       return;

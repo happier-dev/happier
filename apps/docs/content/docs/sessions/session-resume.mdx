@@ -150,6 +150,8 @@ If the session is running and attachable, Happier uses the same attachment as `h
 4. resumes the provider session
 5. reconnects that provider session to the same Happier session
 
+In development builds, a stopped session that runs on another computer, yours or one shared with you, starts again there, as with `--background`. Its Agent never starts in this terminal.
+
 An active session that cannot be attached fails with a clear error; Happier does not start another Agent as a fallback. Stopped sessions without the required resume information also fail. If you turned Unarchive off or set it to ask in your Action settings, that choice applies here too: the session stays archived until you approve.
 
 ### Resume in the background

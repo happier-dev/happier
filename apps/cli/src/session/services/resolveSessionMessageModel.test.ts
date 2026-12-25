@@ -27,6 +27,13 @@ describe('resolveSessionMessageModel', () => {
         modelSelectionInput: selection.ref, nowMs: 42 })).toEqual({ modelId: 'model', selection });
     });
 
+  it('keeps the model of a Session whose own record names its Agent only in the shared part', () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: {
+      source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model' } });
+    expect(resolveSessionMessageModel({ sessionActive: false, metadata: { machineId: 'machine-shared', path: '/workspace',
+      agentPresentation: { agentId: 'codex' }, modelSelectionIntentV2: selection } })).toEqual({ modelId: 'model', selection });
+  });
+
   it('preserves persisted V2 Team intent for inactive resume', () => {
     const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: {
       source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',

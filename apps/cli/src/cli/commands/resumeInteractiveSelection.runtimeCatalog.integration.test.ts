@@ -52,6 +52,11 @@ describe('buildContinueSelectionModel', () => {
       id: 'sid-no-vendor-id', active: false, encryptionMode: 'plain',
       metadata: JSON.stringify({ host: 'local-host', path: '/p', flavor: 'claude' }),
     });
+    // Only the other computer knows the Agent's own conversation, and it reopens the Session.
+    const onAnotherComputer = createSessionRecordFixture({
+      id: 'sid-another-computer', active: false, encryptionMode: 'plain', updatedAt: active.updatedAt - 2000,
+      metadata: JSON.stringify({ machineId: 'machine-shared', path: '/p', agentPresentation: { agentId: 'claude' } }),
+    });
     const model = await buildContinueSelectionModel({
       credentials,
       accountSettings: accountSettingsParse({}),
@@ -60,7 +65,7 @@ describe('buildContinueSelectionModel', () => {
       currentMachineId: 'machine-local',
       currentMachineHost: 'local-host',
       fetchSessionsPageFn: async ({ activeOnly }) => ({
-        sessions: activeOnly ? [active, olderActive] : [recentVersion, stopped, missingVendorId],
+        sessions: activeOnly ? [active, olderActive] : [recentVersion, stopped, missingVendorId, onAnotherComputer],
         nextCursor: null,
         hasNext: false,
       }),
@@ -69,7 +74,8 @@ describe('buildContinueSelectionModel', () => {
         : null,
       isTmuxAvailableFn: async () => true,
     });
-    expect(model.rows.map((row) => row.sessionId)).toEqual(['sid-active', 'sid-stopped', 'sid-older-active', 'sid-no-vendor-id']);
+    expect(model.rows.map((row) => row.sessionId)).toEqual(['sid-active', 'sid-stopped', 'sid-older-active', 'sid-another-computer', 'sid-no-vendor-id']);
+    expect(model.rows.find((row) => row.sessionId === 'sid-another-computer')).toMatchObject({ disabled: false, annotation: 'stopped' });
     expect(model.rows.find((row) => row.sessionId === 'sid-active')).toMatchObject({ disabled: false, annotation: 'running' });
     expect(model.rows.find((row) => row.sessionId === 'sid-stopped')).toMatchObject({ disabled: false, annotation: 'stopped' });
     expect(model.rows.find((row) => row.sessionId === 'sid-no-vendor-id')).toMatchObject({ disabled: true });

@@ -171,6 +171,14 @@ describe('resolveSessionMetadataAgentIdentity', () => {
     expect(identity.ambiguousVendorResumeKeys).toBe(false);
   });
 
+  it('takes the Agent a Session shows when its private record names none, and never over one it names', () => {
+    // A person's device seals the private record for a start on somebody else's computer; that computer names the Agent in the shared part.
+    const record = { machineId: 'machine-shared', path: '/workspace', agentPresentation: { agentId: 'opencode' } };
+    expect(resolveSessionMetadataAgentIdentity(record)).toMatchObject({ agentId: 'opencode', basis: 'presentation' });
+    expect(resolveAgentIdFromSessionMetadata({ ...record, flavor: 'claude' })).toBe('claude');
+    expect(resolveAgentIdFromSessionMetadata({ ...record, claudeSessionId: 'a', codexSessionId: 'b' })).toBeNull();
+  });
+
   it('reports unknown identity for metadata with no Agent evidence', () => {
     const identity = resolveSessionMetadataAgentIdentity({ path: '/tmp/project' });
 

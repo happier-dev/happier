@@ -21,7 +21,11 @@ import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/se
 import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 describe('ordinary Session Send selected pending target', () => {
-  it('a paired terminal\u2019s message can start a stopped Session whose key is from 0.2', async () => {
+  it.each([
+    { record: 'without a model', runtime: {} },
+    { record: 'with the model chosen for a start on somebody else\u2019s computer', runtime: { modelSelectionIntentV2: { v: 2, updatedAt: 42,
+      ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model' } } } },
+  ])('a paired terminal\u2019s message can start a stopped Session whose key is from 0.2 ($record)', async ({ runtime }) => {
     const app = fastify();
     const sessionId = 'c123456789012345678901237';
     const origin = 'http://paired-send.test';
@@ -33,14 +37,16 @@ describe('ordinary Session Send selected pending target', () => {
     // Anyone holding the public key could have sealed this key, so only the sender can show that the wake is wanted.
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: dek,
       recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(11) }));
-    const openedOwner = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' } });
+    const openedOwner = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' }, runtime });
+    // The person's device seals this record before the start; only the computer names the Agent, in the shared part.
+    const sharedMetadata = { v: 1 as const, agentPresentation: { agentId: 'codex' } };
     const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: { type: 'dataKey', machineKey }, ownerMetadata: openedOwner, randomBytes: length => new Uint8Array(length).fill(24) });
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
       id: sessionId, active: false, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
-      metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }), metadataLayoutVersion: 1, ownerMetadata }) }));
+      metadata: encryptSessionPayload({ ctx, payload: sharedMetadata }), metadataLayoutVersion: 1, ownerMetadata }) }));
     const machineRow = { id: 'machine-a', kind: 'persistent', managedResource: null, metadata: 'sealed', metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: 'installation', seq: 1, active: true,
       lastActiveAt: new Date(), revokedAt: null, createdAt: new Date(), updatedAt: new Date() };
@@ -74,7 +80,7 @@ describe('ordinary Session Send selected pending target', () => {
         binding: buildPendingSessionWakeBindingV1({
           target: { homeId: 'srv_home', accountId: 'owner', sessionId, machineId: 'machine-a', installationId: 'installation' },
           localId: 'paired-input', sessionKey: dek,
-          launch: projectSessionWakeLaunchFromMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: openedOwner })),
+          launch: projectSessionWakeLaunchFromMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: openedOwner })),
         }) });
       expect(started).not.toBeNull();
     } finally {

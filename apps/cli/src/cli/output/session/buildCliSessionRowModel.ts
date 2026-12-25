@@ -9,6 +9,8 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
+import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
+
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -35,6 +37,8 @@ export type CliSessionRowModel = Readonly<{
   tag: string | null;
   title: string | null;
   path: string | null;
+  machineId: string | null;
+  host: string | null;
   isSystem: boolean;
   systemPurpose: string | null;
   vendorResume: CliSessionResumeEligibility;
@@ -174,6 +178,14 @@ function resolveArchivedAtValue(raw: RawSessionListRow | RawSessionRecord): numb
   return archivedAt;
 }
 
+/** Its Agent's own conversation lies on that computer, which a sealed record can't even name, so only that computer can reopen it. */
+export function runsOnAnotherComputer(row: Pick<CliSessionRowModel, 'machineId' | 'host'>,
+  current: Readonly<{ currentMachineId: string | null; currentMachineHost: string | null }>): boolean {
+  return row.machineId !== null && row.machineId !== current.currentMachineId
+    && (current.currentMachineId !== null || row.host !== null)
+    && !compareMachineHosts(row.host, current.currentMachineHost);
+}
+
 export function buildCliSessionRowModel(params: Readonly<{
   rawSession: RawSessionListRow | RawSessionRecord;
   accountSettings?: AccountSettings | null;
@@ -219,6 +231,8 @@ export function buildCliSessionRowModel(params: Readonly<{
   const tag = metaRecord ? readOptionalNonEmptyString(metaRecord, 'tag') : null;
   const title = metaRecord ? readTitleFromMetadata(metaRecord) : null;
   const path = metaRecord ? readOptionalNonEmptyString(metaRecord, 'path') : null;
+  const machineId = metaRecord ? readOptionalNonEmptyString(metaRecord, 'machineId') : null;
+  const host = metaRecord ? readOptionalNonEmptyString(metaRecord, 'host') : null;
 
   const system = metaRecord ? readSystemSessionMetadataFromMetadata({ metadata: metaRecord }) : null;
   const isSystem = system !== null;
@@ -263,6 +277,8 @@ export function buildCliSessionRowModel(params: Readonly<{
     tag,
     title,
     path,
+    machineId,
+    host,
     isSystem,
     systemPurpose,
     vendorResume,
