@@ -3,7 +3,7 @@ import { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isDeepStrictEqual } from "node:util";
-import { modelParticipantLaunchesEqual } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
+import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
@@ -470,7 +470,12 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
         if (row.modelLaunch != null) {
             const projected = projectModelParticipant(row);
             if (!projected.ok) return projected;
-            participants.push(projected.value);
+            if (row.createdByAccountId === input.actorAccountId) {
+                participants.push(projected.value);
+            } else {
+                const { launch, ...shared } = projected.value;
+                participants.push({ ...shared, display: projectDiscussionModelParticipantDisplayV1(launch) });
+            }
             continue;
         }
         const parsed = DiscussionSessionParticipantV1Schema.safeParse({ participant: { kind: "session", sessionId: row.sessionId },

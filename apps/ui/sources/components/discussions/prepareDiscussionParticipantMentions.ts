@@ -1,3 +1,4 @@
+import type { DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import type { DiscussionComposerValue } from './DiscussionComposer';
@@ -29,27 +30,26 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
         const roster = await input.repository.participants(input.discussionId);
         if (!input.isCurrent()) return refuse('canceled');
         if (roster.kind !== 'succeeded') return { kind: 'refused', outcome: roster };
-        const participantBySlot = new Map<string, typeof roster.value.participants[number]>();
+        const participantBySlot = new Map<string, Extract<typeof roster.value.participants[number], { sessionId: string | null }>>();
         for (const row of roster.value.participants) {
-            if (row.participant.kind === 'model' && !participantBySlot.has(row.participant.participantSlotId)) {
+            if ('sessionId' in row && !participantBySlot.has(row.participant.participantSlotId)) {
                 participantBySlot.set(row.participant.participantSlotId, row);
             }
         }
         const sessions = new Map<string, string>();
-        const toLaunch: Array<Readonly<{ slot: string; participant: typeof roster.value.participants[number] & { launch: NonNullable<unknown> } }>> = [];
+        const toLaunch: DiscussionModelParticipantV1[] = [];
         for (const slot of slots) {
             if (!input.isCurrent()) return refuse('canceled');
             const participant = participantBySlot.get(slot);
-            if (!participant || !('launch' in participant)) return refuse('discussion_invalid_mention');
+            if (!participant) return refuse('discussion_invalid_mention');
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
-            toLaunch.push({ slot, participant: participant as typeof toLaunch[number]['participant'] });
+            if (!('launch' in participant)) return refuse('discussion_invalid_mention');
+            toLaunch.push(participant);
         }
         if (toLaunch.length > 0) {
-            const launched = await Promise.all(toLaunch.map(async ({ slot, participant }) => ({
+            const launched = await Promise.all(toLaunch.map(async ({ participant: { participantSlotId: slot }, launch, answerPolicy }) => ({
                 slot,
-                started: await input.inviteExecutable({ kind: 'model', launch: participant.launch as never }, {
-                    participantSlotId: slot, answerPolicy: participant.answerPolicy,
-                }),
+                started: await input.inviteExecutable({ kind: 'model', launch }, { participantSlotId: slot, answerPolicy }),
             })));
             if (!input.isCurrent()) return refuse('canceled');
             for (const { slot, started } of launched) {

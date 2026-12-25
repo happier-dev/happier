@@ -40,7 +40,7 @@ import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
 import { readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
-import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { deriveWorkflowDiscussionReplyLocalIdV1, isDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowInvocationObservationRunWhere } from '@/app/workflows/workflowRunAccess';
 import { SessionMessageDiscussionReplyReturnV1Schema, type SessionMessageDiscussionReplyReturnV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -660,6 +660,7 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
     parentProducerV1?: unknown;
+    workflowQuestion?: boolean;
     canvasComment?: boolean;
     sourceAdapter?: ResourceContextStorageAdapter;
 }>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[];
@@ -667,6 +668,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
+    const askEveryMessage = humanPost && !input.workflowQuestion;
     const repliedProducer = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
     if (repliedProducer && !repliedProducer.success) return discussionFailure('discussion_invalid_content');
     const repliedSessionId = repliedProducer?.data.kind === 'agent' ? repliedProducer.data.sessionId : undefined;
@@ -676,7 +678,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     }
     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null,
         OR: [{ sessionId: { in: [...ids] } }, { answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } },
-            ...(humanPost ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
+            ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
     if ([...ids].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
     const eligible: Array<Readonly<{ sessionId: string; watcher: boolean; informational: boolean }>> = [];
@@ -688,7 +690,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
                     || participant.sessionId === repliedSessionId)) continue;
         } else {
             const explicitlySelected = participant.answerPolicy === 'when_mentioned' ? mentions.has(participant.sessionId) : ids.has(participant.sessionId);
-            if (!explicitlySelected && !(humanPost && participant.answerPolicy === 'every_message')) continue;
+            if (!explicitlySelected && !(askEveryMessage && participant.answerPolicy === 'every_message')) continue;
         }
         if (!participant.session || participant.session.archivedAt) {
             if (ids.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
@@ -880,6 +882,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     }) : undefined;
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
         mentionedSessionIds: intent.mentionedSessionIds,
+        workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
         informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
         canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter });

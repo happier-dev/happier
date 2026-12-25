@@ -1,3 +1,4 @@
+import { resolveModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -206,8 +207,9 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
         const privateSession = Boolean(sessionId && !isSessionVisible({ serverId: props.serverId, sessionId }));
         const display = sessionId && props.serverId && !privateSession ? readComposerSessionSuggestionDisplay({ serverId: props.serverId, sessionId }) : null;
         const launch = !privateSession && 'launch' in participant ? participant.launch : null;
+        const agentIdentity = privateSession ? null : 'display' in participant ? participant.display.agentIdentity : launch?.agentTarget.identity;
         return {
-          agentId: display?.agentId ?? sessionAgentIds[index] ?? (launch ? resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity) : null),
+          agentId: display?.agentId ?? sessionAgentIds[index] ?? (agentIdentity ? resolveBundledAgentIdFromContributionIdentity(agentIdentity) : null),
           machineId: display?.machineId ?? launch?.executionTarget.machineId ?? null,
           serverId: display?.serverId ?? props.serverId ?? null,
         };
@@ -639,13 +641,14 @@ function useDiscussionRosterAgentSections(
         sessionId:
           participant.participant.kind === 'session'
             ? participant.participant.sessionId
-            : 'launch' in participant ? (participant.sessionId ?? '') : '',
+            : 'sessionId' in participant ? (participant.sessionId ?? '') : '',
       })),
     [props.serverId, roster.participants],
   );
   const agentTitles = useSessionDisplayTitles(agentSessions);
   const isSessionVisible = useSessionRecordingVisibility();
-  const machines = useMachineListForServer(props.serverId) ?? NO_MACHINES;
+  const namesMachine = roster.participants.some(participant => 'launch' in participant);
+  const machines = useMachineListForServer(props.serverId, namesMachine) ?? NO_MACHINES;
   const modelViews = management?.modelParticipants;
   // This Account's own mutes, read once for the roster (CR3); unknown until its owner has read them.
   const mutedScopes = useActivityPersonalSessionMembership().accountDeliveryMutesByServerId?.[props.serverId]?.scopes ?? null;
@@ -664,21 +667,23 @@ function useDiscussionRosterAgentSections(
       const sessionId = agentSessions[index]?.sessionId || null;
       const privateSession = Boolean(sessionId && !isSessionVisible({ sessionId, serverId: props.serverId }));
       const policy = answerPolicyLabel(participant.answerPolicy);
-      if (participant.participant.kind === 'model' && 'launch' in participant) {
+      if ('sessionId' in participant) {
         const slotId = participant.participant.participantSlotId;
         const view = modelViewBySlotId?.get(slotId) ?? null;
-        const machineId = participant.launch.executionTarget.machineId;
+        const launch = 'launch' in participant ? participant.launch : null;
+        const display = view?.display ?? ('display' in participant ? resolveModelParticipantDisplay(participant.display) : null);
+        const machineId = launch?.executionTarget.machineId ?? null;
         // Said inside a sentence: a machine still loading reads "this machine", never "Loading…".
-        const shownMachine = view?.display.machineLabel;
+        const shownMachine = display?.machineLabel;
         const machine = shownMachine && shownMachine !== t('common.loading')
           ? shownMachine
-          : getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' });
+          : machineId ? getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' }) : null;
         // A model left at its agent's own settings is named by its agent (lab T2-S names the model).
-        const namedModel = view !== null && view.display.modelLabel !== t('agentInput.model.useCliSettings');
-        const name = view?.display.name ?? (namedModel ? view?.display.modelLabel : view?.display.agentLabel);
+        const namedModel = display !== null && display.modelLabel !== t('agentInput.model.useCliSettings');
+        const name = display?.name ?? (namedModel ? display?.modelLabel : display?.agentLabel);
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
-          birth === 'started'
+          machine === null ? null : birth === 'started'
             ? t('session.collaboration.discussion.manage.modelSessionOn', { machine })
             : birth === 'starting'
               ? t('session.collaboration.discussion.manage.modelStartingOn', { machine })
@@ -686,10 +691,11 @@ function useDiscussionRosterAgentSections(
                 ? t('session.collaboration.discussion.manage.modelFailedOn', { machine })
                 : t('session.collaboration.discussion.manage.modelNotStartedOn', { machine });
         // Try again leads only after a failure seen here; an unstarted slot starts again from its menu.
-        const canRetry = manager !== null && !sessionId && birth === 'failed' && view?.canRetry === true;
+        const canRetry = launch !== null && manager !== null && !sessionId && birth === 'failed' && view?.canRetry === true;
         const retry = () => {
+          if (!launch) return;
           void manager?.inviteExecutable(
-            { kind: 'model', launch: participant.launch },
+            { kind: 'model', launch },
             { participantSlotId: slotId, answerPolicy: participant.answerPolicy },
           );
         };
@@ -699,11 +705,11 @@ function useDiscussionRosterAgentSections(
           label: privateSession ? t('session.collaboration.discussion.participants.session')
             : name ?? agentTitles[index] ?? t('session.collaboration.discussion.participants.model'),
           subtitle: [privateSession ? t('session.collaboration.discussion.participants.session')
-            : view?.display.name || namedModel ? view?.display.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
+            : display?.name || namedModel ? display?.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
             .filter(Boolean).join(' · '),
           loading: birth === 'starting',
           icon: () => <ParticipantAgentMark
-            agentId={privateSession ? null : resolveBundledAgentIdFromContributionIdentity(participant.launch.agentTarget.identity)}
+            agentId={privateSession ? null : display?.agentId ?? (launch ? resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity) : null)}
             machineId={privateSession ? null : machineId} serverId={props.serverId ?? null} size={ICON_SIZE.md} />,
           ...(manager || sessionId
             ? {
@@ -953,7 +959,7 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(management && unstarted
+      ...(management && unstarted && 'launch' in participant
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
@@ -982,7 +988,7 @@ function DiscussionAgentMenu(
         : []),
     ];
     return [...policies, ...operations];
-  }, [follow.enabled, management, model, muted, participant.answerPolicy, props.sessionId, props.testID, theme.colors.text.secondary]);
+  }, [follow.enabled, management, model, muted, participant, props.sessionId, props.testID, theme.colors.text.secondary]);
   return (
     <View ref={follow.anchorRef} collapsable={false}>
     <DropdownMenu

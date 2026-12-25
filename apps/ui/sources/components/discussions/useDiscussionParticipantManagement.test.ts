@@ -485,6 +485,7 @@ it('keeps one model slot across an uncertain reservation retry and does not ackn
     const requests = homes.requestsFor(`${f.path}/participants/invite`);
     expect(requests).toHaveLength(2);
     expect(requests[0]!.input).toEqual(requests[1]!.input);
-    expect(requests[0]!.input).toMatchObject({ participant: { kind: 'model', participantSlotId: expect.any(String), launch: selection.launch } });
+    expect(requests[0]!.input).toMatchObject({ participant: { kind: 'model', participantSlotId: expect.any(String),
+        launch: JSON.parse(JSON.stringify(selection.launch)) } });
     await f.hook.unmount();
 });

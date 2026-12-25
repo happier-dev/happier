@@ -4,7 +4,7 @@ import {
   type AuthoredExecutableParticipantSelectionV1,
   type ExecutableParticipantSelectionV1,
 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { projectDiscussionModelParticipantDisplayV1, type DiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
@@ -17,24 +17,30 @@ import { resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
+export function resolveModelParticipantDisplay(
+  { agentIdentity, modelId }: DiscussionModelParticipantDisplayV1,
+  machineLabel: string | null = null,
+  name: string | null = null,
+) {
+  const agentId = resolveBundledAgentIdFromContributionIdentity(agentIdentity);
+  const agentLabel = resolveAgentCatalogTitle(agentId ?? agentIdentity.localId);
+  // Match ordinary Session authoring: a selected freeform id remains its label
+  // when the Agent catalog supplies none; it is never reinterpreted as default.
+  const modelLabel = resolveSessionModelLabel(agentId ?? agentIdentity.localId, null, modelId ?? 'default')
+    ?? (modelId && modelId !== 'default' ? findBundledModelName(modelId) ?? modelId : t('agentInput.model.useCliSettings'));
+  return { agentId, agentLabel, modelLabel, machineLabel, name,
+    displayLabel: [name, agentLabel, name ? null : modelLabel, machineLabel].filter(Boolean).join(' · ') };
+}
+
 /** Read-only naming from the selected recipe and this Home's existing inventory. */
 export function resolveExecutableModelParticipantDisplay(
   launch: Extract<ExecutableParticipantSelectionV1, { kind: 'model' }>['launch'],
   machines: readonly Machine[],
 ) {
-  const agentId = resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity);
-  const agentLabel = resolveAgentCatalogTitle(agentId ?? launch.agentTarget.identity.localId);
-  const modelId = readAuthoredSessionModelSelection(launch)?.ref.modelId ?? launch.configuration?.model.value;
-  // Match ordinary Session authoring: a selected freeform id remains its label
-  // when the Agent catalog supplies none; it is never reinterpreted as default.
-  const modelLabel = resolveSessionModelLabel(agentId ?? launch.agentTarget.identity.localId, null, modelId ?? 'default')
-    ?? (modelId && modelId !== 'default' ? findBundledModelName(modelId) ?? modelId : t('agentInput.model.useCliSettings'));
   const machine = machines.find(entry => entry.id === launch.executionTarget.machineId);
   const machineLabel = getMachineDisplayName(machine ?? { id: launch.executionTarget.machineId, absence: 'unlisted' }, machines);
   // A participant started from a saved Preset or Role carries that name in its launch.
-  const name = launch.title?.trim() || null;
-  return { agentId, agentLabel, modelLabel, machineLabel, name,
-    displayLabel: [name, agentLabel, name ? null : modelLabel, machineLabel].filter(Boolean).join(' · ') };
+  return resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(launch), machineLabel, launch.title?.trim() || null);
 }
 
 function readSelections(

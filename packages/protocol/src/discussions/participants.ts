@@ -9,7 +9,7 @@ export { DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantRe
 export type { DiscussionAccountParticipantRefV1, DiscussionSessionParticipantRefV1, DiscussionParticipantRefV1,
   DiscussionAddressingV1, DiscussionMessageAddressingV1 } from './references.js';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema } from './access.js';
-import { DiscussionModelParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantDisplayV1Schema, DiscussionModelParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
 import { AuthoredAgentParticipantSelectionV1Schema } from './executableParticipants.js';
 export { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 
@@ -49,6 +49,9 @@ export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictOb
   createdAt: z.number().check(z.int()),
 }));
 export type DiscussionModelParticipantV1 = z.infer<typeof DiscussionModelParticipantV1Schema>;
+export const DiscussionSharedModelParticipantV1Schema = lazyZodSchema(() =>
+  z.extend(z.omit(DiscussionModelParticipantV1Schema, { launch: true }), { display: DiscussionModelParticipantDisplayV1Schema }));
+
 export const DiscussionInviteResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantMutationResponseV1Schema, {
   modelParticipant: z.optional(DiscussionModelParticipantV1Schema),
 }));
@@ -64,7 +67,9 @@ export const DiscussionRemoveParticipantResponseV1Schema = lazyZodSchema(() => z
 export type DiscussionRemoveParticipantResponseV1 = z.infer<typeof DiscussionRemoveParticipantResponseV1Schema>;
 
 export const DiscussionParticipantsListResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantsListResponseV1Schema, {
-  participants: z.array(z.union([DiscussionSessionParticipantV1Schema, DiscussionModelParticipantV1Schema])),
+  participants: z.array(z.union([
+    DiscussionSessionParticipantV1Schema, DiscussionModelParticipantV1Schema, DiscussionSharedModelParticipantV1Schema,
+  ])),
 }));
 export type DiscussionParticipantsListResponseV1 = z.infer<typeof DiscussionParticipantsListResponseV1Schema>;
 

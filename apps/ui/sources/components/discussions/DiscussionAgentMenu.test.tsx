@@ -15,6 +15,8 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
 }));
 
 // Navigation and the Home feature bits are host boundaries; the row's menu logic stays real.
+// The App's sync runtime is the boundary; these rows only ask it for their Sessions.
+vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows: async () => {} } }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => vi.fn() }));
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => true }));
 
@@ -51,6 +53,25 @@ describe('Discussion agent row menu (P2)', () => {
       expect(ids).toEqual(['follow', 'mute', 'open']);
       expect(ids).not.toContain('remove');
       expect(ids).not.toContain('when_addressed');
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows a shared model by name and withholds restart from a Discussion manager who did not create its slot', async () => {
+    const management = { operation: { kind: 'idle' }, remove: vi.fn(), setPolicy: vi.fn(), inviteExecutable: vi.fn(), modelParticipants: [] } as unknown as DiscussionParticipantManagement;
+    const roster = DiscussionParticipantsListResponseV1Schema.parse({
+      discussionId: 'thread', ownerAccountId: 'viewer', access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'model', participantSlotId: 'review-slot' }, sessionId: null,
+        answerPolicy: 'when_addressed', createdAt: 1, display: {
+          agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'review-model',
+        } }],
+    });
+    const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={lifetime} serverId="roster-home" roster={roster}
+      management={management} canManage />);
+    try {
+      expect(screen.getTextContent()).toContain('review-model');
+      const ids = itemIds('discussion-agent-participant-0:menu');
+      expect(ids).toContain('remove');
+      expect(ids).not.toContain('restart');
     } finally { await screen.unmount(); }
   });
 

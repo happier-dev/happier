@@ -321,10 +321,8 @@ export function DiscussionComposer(props: Readonly<{
         if (roster) {
             for (const participant of roster.participants) {
                 if (participant.participant.kind === 'session') sessionIds.add(participant.participant.sessionId);
-                else if ('launch' in participant) {
-                    if (participant.sessionId) sessionIds.add(participant.sessionId);
-                    else modelParticipants.push(participant);
-                }
+                else if ('sessionId' in participant && participant.sessionId) sessionIds.add(participant.sessionId);
+                else if ('launch' in participant) modelParticipants.push(participant);
             }
         } else if (invited) {
             for (const participant of invited.participants) {

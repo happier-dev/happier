@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
@@ -7,6 +7,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+
+// The App's sync runtime is the boundary; these rows only ask it for their Sessions.
+vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows: async () => {} } }));
 
 import {
   DiscussionAgentsPanel,
@@ -38,13 +41,19 @@ describe('resolveDiscussionOwnerTransferAvatar', () => {
 });
 
 
-it('makes the private participant Agent mark neutral in an open Discussion roster', async () => {
+it.each(['session', 'shared model'])('makes the private participant Agent mark neutral in an open Discussion roster (%s)', async (kind) => {
   const previous = storage.getState();
   const session = createSessionFixture({ id: 'private-agent', serverId: 'roster-home', metadata: { name: 'Private reviewer', path: '/secret', flavor: 'codex', host: 'tester.local' } });
   storage.setState({ sessions: { [session.id]: session } });
   const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'thread', ownerAccountId: 'viewer', access: 'owner', grants: [],
-    participants: [{ participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'when_addressed', createdAt: 1 }] });
+    participants: [kind === 'session'
+      ? { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'when_addressed', createdAt: 1 }
+      : { participant: { kind: 'model', participantSlotId: 'slot' }, sessionId: session.id, answerPolicy: 'when_addressed', createdAt: 1,
+        display: { agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'secret-model' } }] });
   const screen = await renderScreen(React.createElement(DiscussionRosterFaces, { roster, serverId: 'roster-home', accountActors: new Map(), viewerAccountId: 'viewer', accessibilityLabel: 'People' }));
+  const accountLifetime = { scope: { serverId: 'roster-home', accountId: 'viewer' }, isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) };
+  const agents = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: null,
+    children: React.createElement(DiscussionAgentsPanel, { accountLifetime, serverId: 'roster-home', roster, management: null, canManage: false }) }));
   try {
     expect(screen.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
     await act(async () => {
@@ -53,10 +62,12 @@ it('makes the private participant Agent mark neutral in an open Discussion roste
       setScreenSharingPrivacyActive(true);
     });
     expect(screen.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+    expect(agents.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+    expect(agents.getTextContent()).not.toMatch(/secret-model|codex|Private reviewer/i);
     expect(storage.getState().sessions[session.id]).toBe(session);
     await act(async () => setScreenSharingPrivacyActive(false));
     expect(screen.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
-  } finally { await screen.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous); }
+  } finally { await screen.unmount(); await agents.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous); }
 });
 
 it('keeps the People panel idle on agent title and Machine updates while the header and Agents stay current', async () => {

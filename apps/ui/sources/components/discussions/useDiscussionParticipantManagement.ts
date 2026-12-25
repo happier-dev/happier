@@ -9,7 +9,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
-import { resolveExecutableModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { resolveExecutableModelParticipantDisplay, resolveModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
@@ -309,14 +309,13 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             : 'sessionId' in participant ? participant.sessionId : null;
         return sessionId ? { serverId: accountLifetime.scope.serverId, sessionId } : null;
     }, [accountLifetime]);
-    // Only a model participant's label reads Machine names; a roster without one demands no Machine inventory.
-    const namesModel = roster?.participants.some(participant => participant.participant.kind === 'model') === true;
-    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesModel, true, 'name');
+    const namesMachine = roster?.participants.some(participant => 'launch' in participant) === true;
+    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesMachine, true, 'name');
     const modelParticipants = React.useMemo<readonly DiscussionModelParticipantViewModel[]>(() => {
         if (!roster || !accountLifetime?.isCurrent()) return [];
         const unsettled = operation.kind === 'working' || operation.kind === 'approval_pending';
         return roster.participants.flatMap(participant => {
-            if (participant.participant.kind !== 'model' || !('launch' in participant)) return [];
+            if (!('sessionId' in participant)) return [];
             const participantSlotId = participant.participant.participantSlotId;
             const attempt = currentResult?.modelAttempt?.participantSlotId === participantSlotId ? currentResult.modelAttempt : null;
             let birth: DiscussionModelParticipantBirth;
@@ -328,10 +327,12 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             else if (operation.kind === 'approval_pending') birth = { kind: 'unknown', reason: 'approval_pending' };
             else birth = { kind: 'unknown', reason: attempt.sessionStart?.type === 'pending' && attempt.sessionStart.outcome === 'accepted'
                 ? 'pending' : 'outcome_unknown' };
-            const canRetry = !unsettled && (birth.kind === 'unknown'
+            const canRetry = 'launch' in participant && !unsettled && (birth.kind === 'unknown'
                 || birth.kind === 'failed' && birth.sessionStart?.retryable !== false)
                 && input.summary?.capabilities.manageAccess === true;
-            return [{ participantSlotId, display: resolveExecutableModelParticipantDisplay(participant.launch, machines ?? []), birth, canRetry }];
+            const display = 'launch' in participant ? resolveExecutableModelParticipantDisplay(participant.launch, machines ?? [])
+                : resolveModelParticipantDisplay(participant.display);
+            return [{ participantSlotId, display, birth, canRetry }];
         });
     }, [accountLifetime, currentResult, input.summary?.capabilities.manageAccess, machines, operation, roster]);
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;

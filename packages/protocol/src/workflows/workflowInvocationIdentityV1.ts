@@ -34,6 +34,17 @@ export function deriveBackupReceiverSetupRunIdV1(
     native.receiverInstallationId, binding.requestEnvelopeDigest]);
 }
 
+const WORKFLOW_QUESTION_PREFIX = 'workflow-run:';
+
+/** Start and reconciliation share one ordinary-post mutation identity. */
+export function buildDiscussionWorkflowQuestionLocalId(runId: string): string {
+    return `${WORKFLOW_QUESTION_PREFIX}${runId}`;
+}
+
+export function isDiscussionWorkflowQuestionLocalId(localId: string): boolean {
+  return localId.startsWith(WORKFLOW_QUESTION_PREFIX) && localId.length > WORKFLOW_QUESTION_PREFIX.length;
+}
+
 /** One Discussion mutation identity for one accepted leaf attempt, shared by all transports and recovery. */
 export function deriveWorkflowDiscussionReplyLocalIdV1(input: Readonly<{ runId: string; invocationRecordId: string; invocationAttempt: string }>): string {
   return deriveWorkflowReplacementId(['workflow.discussion.reply', input.runId, input.invocationRecordId, input.invocationAttempt]);

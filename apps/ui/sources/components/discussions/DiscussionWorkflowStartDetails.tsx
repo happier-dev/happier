@@ -21,7 +21,7 @@ import { buildDiscussionContent } from './discussionComposerDocument';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { useDiscussionWorkflowRunStarted } from './useDiscussionManagedWorkflowRuns';
 import { useDiscussionWorkflowProject } from './useDiscussionWorkflowProject';
-import { buildDiscussionWorkflowQuestionLocalId } from './discussionWorkflowQuestionReference';
+import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 
 type DiscussionWorkflowStartResource = WorkflowStartResource & Readonly<{
     origin: Readonly<{ kind: 'discussion'; discussion: DiscussionAddressV1 }>;

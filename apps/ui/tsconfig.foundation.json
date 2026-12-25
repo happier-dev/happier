@@ -858,7 +858,6 @@
     "sources/components/discussions/discussionFailureLabel.ts",
     "sources/components/discussions/discussionPresenceLine.ts",
     "sources/components/discussions/discussionRightSidebarPanels.ts",
-    "sources/components/discussions/discussionWorkflowQuestionReference.ts",
     "sources/components/expressions/expressionCatalog.ts",
     "sources/components/expressions/expressionChoice.ts",
     "sources/components/expressions/expressionRecents.ts",

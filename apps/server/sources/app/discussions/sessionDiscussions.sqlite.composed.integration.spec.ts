@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
+import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentPublisherResponseV1Schema,
@@ -1963,6 +1964,76 @@ describe('First-class Discussions service (SQLite)', () => {
             .toMatchObject({ ok: true, value: { changed: false, modelParticipant: { sessionId: created.session.id, launch } } });
     });
 
+    it('shares model identity while keeping launch settings with the participant creator', async () => {
+        const { owner, invitee, discussionId } = await fixture();
+        const machine = await plainMachine(invitee.id);
+        const participant = { kind: 'model' as const, participantSlotId: crypto.randomUUID() };
+        const launch = {
+            executionTarget: { serverId: 'private-home-alias', machineId: machine.id },
+            directory: { kind: 'path' as const, path: '/private/model-workspace' },
+            title: 'Private launch title',
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: { v: 1 as const, ref: { agentTargetKey: 'happier.agent.codex/codex',
+                providerConnectionId: 'private-provider-connection', modelId: 'selected-model' }, updatedAt: 1 },
+        };
+        const emit = vi.fn();
+        const ownerRoom = getAccountStoredContentV3SocketRoom(owner.id);
+        eventRouter.setIo({ to: room => ({ emit: room === ownerRoom ? emit : vi.fn(), disconnectSockets: vi.fn() }) });
+        onTestFinished(() => { eventRouter.clearIo(); });
+        const url = (route: string) => route.replace(':discussionId', discussionId);
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const invite = (accountId: string) => app.inject({ method: 'POST', url: url(DISCUSSION_HTTP_PATHS_V1.invite),
+                headers: { 'x-test-user-id': accountId }, payload: { participant: { ...participant, launch } } });
+            const read = async (accountId: string, route: string) => {
+                const response = await app.inject({ method: 'GET', url: url(route), headers: { 'x-test-user-id': accountId } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const reserved = await invite(invitee.id);
+            expect(reserved.statusCode, reserved.body).toBe(200);
+            expect(reserved.json()).toMatchObject({ changed: true, modelParticipant: { participant, launch } });
+            const creatorRoster = await read(invitee.id, DISCUSSION_HTTP_PATHS_V1.participants);
+            expect(creatorRoster.participants).toMatchObject([{ participant, launch, sessionId: null }]);
+            const retry = await invite(invitee.id);
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(retry.json()).toMatchObject({ changed: false, modelParticipant: { participant, launch } });
+            expect((await invite(owner.id)).json()).toEqual({ error: 'discussion_idempotency_conflict' });
+
+            const defaultParticipant = { ...participant, participantSlotId: crypto.randomUUID() };
+            const defaultReservation = await app.inject({
+                method: 'POST', url: url(DISCUSSION_HTTP_PATHS_V1.invite), headers: { 'x-test-user-id': invitee.id },
+                payload: { participant: { ...defaultParticipant, launch: {
+                    executionTarget: launch.executionTarget, directory: launch.directory, agentTarget: launch.agentTarget,
+                    configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+                        permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} },
+                } } },
+            });
+            expect(defaultReservation.statusCode, defaultReservation.body).toBe(200);
+
+            const readerRoster = await read(owner.id, DISCUSSION_HTTP_PATHS_V1.participants);
+            expect(readerRoster.participants).toHaveLength(2);
+            expect.soft(readerRoster.participants).toContainEqual(expect.objectContaining({
+                participant, sessionId: null, display: { agentIdentity: launch.agentTarget.identity, modelId: 'selected-model' },
+            }));
+            expect.soft(readerRoster.participants).toContainEqual(expect.objectContaining({
+                participant: defaultParticipant, sessionId: null, display: { agentIdentity: launch.agentTarget.identity },
+            }));
+            for (const entry of readerRoster.participants) expect.soft(entry).not.toHaveProperty('launch');
+            const collection = await read(owner.id, DISCUSSION_HTTP_PATHS_V1.collection);
+            expect(collection.discussions).toContainEqual(expect.objectContaining({ id: discussionId }));
+            const details = await read(owner.id, DISCUSSION_HTTP_PATHS_V1.discussion);
+            expect(details.discussion.id).toBe(discussionId);
+            expect(emit.mock.calls).toContainEqual(['update', expect.objectContaining({
+                body: expect.objectContaining({ t: 'account-change', changeKinds: expect.arrayContaining(['discussion']) }),
+            })]);
+            const readerPayloads = JSON.stringify([readerRoster, collection, details, emit.mock.calls]);
+            for (const privateSetting of [machine.id, launch.executionTarget.serverId, launch.directory.path, launch.title,
+                launch.modelSelection.ref.providerConnectionId]) {
+                expect.soft(readerPayloads.includes(privateSetting), `Reader received private setting ${privateSetting}`).toBe(false);
+            }
+        });
+    });
+
     it('reserves a model slot once before allocation and refuses a changed launch on retry', async () => {
         const { owner, discussionId } = await modelDiscussionFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -2452,6 +2523,39 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: postRequest('Here is my update'),
             producer: { v: 1, kind: 'agent', sessionId: mentioned.id } })).toMatchObject({
             ok: true, value: { message: { addressingV1: { participantSessionIds: [] } } },
+        });
+    });
+
+    it('asks only explicitly mentioned Sessions for a Workflow question', async () => {
+        const { owner, discussionId } = await fixture();
+        const addSession = async (answerPolicy: 'every_message' | 'when_mentioned') => {
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } });
+            expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+                request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy } })).toMatchObject({ ok: true });
+            return session.id;
+        };
+        const automatic = await addSession('every_message');
+        const mentioned = await addSession('when_mentioned');
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const post = async (request: ReturnType<typeof postRequest>) => {
+                const response = await app.inject({ method: 'POST',
+                    url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussionId),
+                    headers: { 'x-test-user-id': owner.id }, payload: request });
+                expect(response.statusCode).toBe(200);
+                return response.json().message;
+            };
+            const workflowQuestion = await post({ ...postRequest('What should we ship?'), localId: buildDiscussionWorkflowQuestionLocalId('round-one') });
+            const addressedQuestion = await post({
+                ...postRequest('Please review'), localId: buildDiscussionWorkflowQuestionLocalId('round-two'),
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: mentioned } }] } },
+                mentionedSessionIds: [mentioned],
+            });
+            const ordinaryQuestion = await post(postRequest('What is next?'));
+            expect.soft(workflowQuestion.addressingV1.participantSessionIds).toEqual([]);
+            expect.soft(addressedQuestion.addressingV1.participantSessionIds).toEqual([mentioned]);
+            expect(ordinaryQuestion.addressingV1.participantSessionIds).toEqual([automatic]);
         });
     });
 
