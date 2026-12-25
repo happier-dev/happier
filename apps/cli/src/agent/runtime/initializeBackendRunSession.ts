@@ -213,6 +213,10 @@ function normalizeExistingSessionId(existingSessionId: string | undefined): stri
   return readNonBlankOpaqueIdentifier(existingSessionId) ?? ''
 }
 
+function isTerminalStartedSession(metadata: Metadata): boolean {
+  return String(metadata.startedBy ?? '').trim().toLowerCase() === 'terminal'
+}
+
 /** Returns the server session ID, excluding offline placeholders. */
 function readOnlineSessionId(session: ApiSessionClient): string | null {
   const sessionId = readNonBlankOpaqueIdentifier(session.sessionId)
@@ -294,7 +298,9 @@ export async function initializeBackendRunSession(
     && (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId)
   const startDaemonReport = async (sessionId: string, metadata: Metadata, mode: DaemonReportMode): Promise<void> => {
     const reportPromise = (async () => {
-      await opts.waitForDaemonReportReadiness?.()
+      if (opts.waitForDaemonReportReadiness) {
+        await opts.waitForDaemonReportReadiness()
+      }
       await reportSessionToDaemonIfRunningFn(
         { sessionId, metadata },
         opts.onDaemonSessionReported
@@ -431,6 +437,10 @@ export async function initializeBackendRunSession(
 
   const reportedSessionId = response ? response.id : null
   let ranStartupSideEffects = false
+  const freshSessionDaemonReportMode: DaemonReportMode =
+    opts.waitForDaemonReportReadiness || isTerminalStartedSession(metadata)
+      ? 'background'
+      : 'await'
   const runStartupSideEffectsOnce = async (sessionToUse: ApiSessionClient, sessionId: string): Promise<void> => {
     if (ranStartupSideEffects) return
     ranStartupSideEffects = true
@@ -438,7 +448,7 @@ export async function initializeBackendRunSession(
       sessionToUse,
       sessionId,
       metadata,
-      opts.waitForDaemonReportReadiness ? 'background' : 'await',
+      freshSessionDaemonReportMode,
     )
   }
 
