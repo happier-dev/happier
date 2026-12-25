@@ -2224,8 +2224,12 @@ async function readBundledAgentRuntimeFacts(params: Readonly<{
     ? manifestSerializer.serializeCanonicalPluginManifest(compactActionSchemas(runtimeSource.evaluated.manifest))
     : runtimeSource.evaluated.canonicalManifestJson;
   if (runtimeCanonicalManifest !== staticCanonicalManifest) {
+    let differsAt = 0;
+    while (runtimeCanonicalManifest[differsAt] === staticCanonicalManifest[differsAt]) differsAt += 1;
+    const excerpt = (manifest: string) => JSON.stringify(manifest.slice(Math.max(0, differsAt - 120), differsAt + 80));
     throw new Error(
-      `Bundled plugin source manifest differs from the statically projected canonical manifest: '${params.manifest.id}'`,
+      `Bundled plugin source manifest differs from the statically projected canonical manifest: '${params.manifest.id}'`
+      + ` (source ${excerpt(runtimeCanonicalManifest)}, projected ${excerpt(staticCanonicalManifest)})`,
     );
   }
   return runtimeSource;
