@@ -7,7 +7,7 @@ export type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerC
 import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
 import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
-import { isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
+import { canWatchMcpServerEventsOnMachineV1, isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
 import { applyReachRulesChangeV1, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
 export type McpServerCatalogWriteContextV1 = ReachRulesWriteContextV1 & Readonly<{ pluginItemIds?: readonly string[] }>;
 
@@ -91,8 +91,11 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
     if (server) {
       const updatedAt = Math.max(server.updatedAt, ctx?.nowMs ?? 0, server.updatedAt + 1);
       const { events, ...toolsSnapshot } = change.snapshot;
-      const witnessedEvents = events && server.origin?.kind === 'machine' && server.remote
-        && server.origin.machineId === change.snapshot.machineId ? { ...events, configUpdatedAt: updatedAt } : undefined;
+      const held = server.toolsSnapshot?.events;
+      // Without a new list, the one found for this same configuration stays.
+      const current = events && canWatchMcpServerEventsOnMachineV1(server, change.snapshot.machineId) ? events
+        : held?.configUpdatedAt === server.updatedAt ? held : undefined;
+      const witnessedEvents = current && { ...current, configUpdatedAt: updatedAt };
       return McpServerCatalogV1Schema.parse({ ...catalog,
         servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, updatedAt,
           toolsSnapshot: { ...toolsSnapshot, ...(witnessedEvents ? { events: witnessedEvents } : {}) } } : entry),

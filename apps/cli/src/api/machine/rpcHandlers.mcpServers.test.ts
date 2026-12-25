@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonMcpServersTestResponseSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
-import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { MCP_EVENTS_EXTENSION_ID } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { readMachineMcpServerEventsObservationV1, type McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { McpServerCatalogRowMutationV1Schema, McpServerCatalogV1Schema, openMcpServerCatalogContentV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { projectMcpToolLaunchPolicyV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -96,7 +97,7 @@ function register(conflict = false, env: NodeJS.ProcessEnv = process.env, stored
       handlers.set(method, async raw => handler(raw, { ...createMcpOwnerRpcContext(),
         verifyMachineAdmissionCurrent: async () => machineIsCurrent() }));
     } } as never,
-    deps: { env, hostHomeServerIdentityId: MCP_TEST_HOME_ID, readCredentials: async () => ({ token: 'rpc-mcp-account', encryption: null }),
+    deps: { env, hostHomeServerIdentityId: MCP_TEST_HOME_ID, readLocalMachineId: () => 'm1', readCredentials: async () => ({ token: 'rpc-mcp-account', encryption: null }),
       ...(issueRequestAuth ? { issueRequestAuth } : {}),
       bootstrapAccountSettingsContext: input => bootstrapAccountSettingsContext({ ...input,
         honorAccountSettingsModeEnv: false, deps: { resolveCachePath: resolveAccountSettingsCachePath,
@@ -126,6 +127,39 @@ describe('Machine MCP Test pipeline', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required' });
       expect(owner.writes).toEqual([]);
     } finally { await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve())); }
+  }, 60_000);
+
+  it('finds the events of a server its owner typed in, and withdraws them once the server stops offering events', async () => {
+    let offersEvents = true;
+    const remote = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { id?: unknown; method?: string };
+        const result = body.method === 'server/discover' ? { supportedVersions: ['2026-07-28'],
+          capabilities: { tools: {}, ...(offersEvents ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } } : {}) },
+          _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'shop', version: '1' } } }
+          : body.method === 'events/list' ? { events: [{ name: 'orders.created', delivery: ['poll'] }] } : { tools: [] };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result } }));
+      })();
+    });
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+    const address = remote.address();
+    if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
+    try {
+      const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture',
+        transport: 'http', remote: { url: `http://127.0.0.1:${address.port}/mcp`, headers: {} },
+        env: {}, createdAt: 1, updatedAt: 1 }] });
+      const request = { t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' };
+      const events = () => readMachineMcpServerEventsObservationV1(owner.readStoredCatalog().servers[0]!, 'm1')?.descriptors;
+      expect(await owner.test(request)).toMatchObject({ ok: true });
+      expect(events()).toMatchObject([{ name: 'orders.created' }]);
+      offersEvents = false;
+      resetInMemoryAccountSettingsContextForTests();
+      expect(await owner.test(request)).toMatchObject({ ok: true });
+      expect(events()).toEqual([]);
+    } finally { await new Promise<void>((resolve, reject) => { remote.close(error => error ? reject(error) : resolve()); remote.closeAllConnections(); }); }
   }, 60_000);
 
   it('preserves a missing signed OAuth credential through materialization as the typed sign-in repair', async () => {

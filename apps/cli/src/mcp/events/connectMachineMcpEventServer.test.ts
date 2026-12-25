@@ -17,7 +17,10 @@ import { buildMcpEventContributionLocalId } from './projectMcpEventsToAutomation
 describe('Machine MCP event source custody', () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    it('lets Home renew a plain event and keeps an event with routed arguments on this computer', async () => {
+    it.each([
+        ['found on this computer', { kind: 'machine' as const, machineId: 'declaring-machine', agentId: 'codex' }],
+        ['typed in by its owner', undefined],
+    ])('lets Home renew a plain event of a server %s and keeps an event with routed arguments on this computer', async (_label, origin) => {
         vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
             const body = await new Request(input, init).json() as { id: string | number; method: string };
             const complete = (result: Record<string, unknown>) => Response.json({
@@ -38,7 +41,7 @@ describe('Machine MCP event source custody', () => {
         const connection = await connectMachineMcpEventServer({ machineId: 'declaring-machine', serverId: 'release-server',
             settings: McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
                 id: 'release-server', name: 'release', transport: 'http',
-                origin: { kind: 'machine', machineId: 'declaring-machine', agentId: 'codex' },
+                ...(origin ? { origin } : {}),
                 remote: { url, headers: {} }, env: {}, createdAt: 1, updatedAt: 1,
             }] }) });
         try {

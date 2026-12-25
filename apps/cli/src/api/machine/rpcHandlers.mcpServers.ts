@@ -8,7 +8,7 @@ import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp
 import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
-import { isMcpPluginItemIdV1, type McpPluginItemV1, type McpServerToolsSnapshotV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { canWatchMcpServerEventsOnMachineV1, isMcpPluginItemIdV1, type McpPluginItemV1, type McpServerToolsSnapshotV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { DaemonMcpServersPreviewResponse, DaemonMcpServersTestErrorCode, DaemonMcpServersDetectResponse, DaemonMcpServersDetectWarningV1, DaemonMcpServersTestRequest, DaemonMcpServersTestResponse, McpServersSettingsV1, McpServerMaterializationV1 } from '@happier-dev/protocol';
 
 import type { McpServerConfig } from '@/agent';
@@ -121,9 +121,8 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
-    const events = params.discoverEvents && mcpServerAdvertisesEventsExtension(client)
-      ? await discoverMcpEventDefinitions({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal }).catch(() => undefined)
-      : undefined;
+    const events = !params.discoverEvents ? undefined : !mcpServerAdvertisesEventsExtension(client) ? []
+      : await discoverMcpEventDefinitions({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal }).catch(() => undefined);
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();
@@ -525,9 +524,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           if (!nativeProbe) await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity },
             requesterOperation?.placement === 'daemon' ? isolationSnapshot?.enabled : undefined);
           const savedSource = request.t === 'byId' ? accountMcpSettings?.servers.find(server => server.id === request.serverId) : undefined;
-          const declaringMachineId = params.deps?.readLocalMachineId?.();
-          const discoverEvents = !requesterOperation && savedSource?.origin?.kind === 'machine'
-            && savedSource.origin.machineId === declaringMachineId;
+          const localMachineId = params.deps?.readLocalMachineId?.();
+          const discoverEvents = !requesterOperation && savedSource !== undefined && localMachineId !== undefined
+            && canWatchMcpServerEventsOnMachineV1(savedSource, localMachineId);
           const probe: McpServerProbeResult & Pick<McpServerToolsSnapshotV1, 'events'> = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config!,
             selectedMaterials: mcpConfig.selectedMaterials ?? [], directory: request.directory,
             sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,

@@ -5,7 +5,7 @@ import type { McpServersSettingsV1 } from '@happier-dev/protocol';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { isMcpProtocol2026OrNewer, readSep3415HomeRenewalUrlV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { canWatchMcpServerEventsOnMachineV1, readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
@@ -33,7 +33,7 @@ export async function connectMachineMcpEventServer(input: Readonly<{
 }>) {
     input.signal?.throwIfAborted();
     const declared = input.settings.servers.find(server => server.id === input.serverId);
-    if (declared?.origin?.kind !== 'machine' || declared.origin.machineId !== input.machineId || !declared.remote) return null;
+    if (!declared || !canWatchMcpServerEventsOnMachineV1(declared, input.machineId)) return null;
     const resolved = resolveSessionCapabilitiesForDirectory({
         settings: input.settings, machineId: input.machineId, directory: null,
         selection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [declared.id], forceExcludeServerIds: [] } },
@@ -131,7 +131,7 @@ export function createMachineMcpEventConnector(input: Readonly<{
                     const refreshed = await refreshStore.readCatalogForOperation();
                     if (refreshed.status !== 'ready' || refreshed.authority !== 'active') return;
                     const current = refreshed.catalog.servers.find(server => server.id === serverId);
-                    if (!current?.toolsSnapshot || current.toolsSnapshot.machineId !== machineId
+                    if (!current?.toolsSnapshot || !readMachineMcpServerEventsObservationV1(current, machineId)
                         || current.updatedAt !== declared.updatedAt || isDeepStrictEqual(current.toolsSnapshot.events?.descriptors, descriptors)) return;
                     await refreshStore.mutate({ kind: 'tools-snapshot', serverId, snapshot: { ...current.toolsSnapshot,
                         events: { v: 1, configUpdatedAt: current.updatedAt, descriptors } } }, refreshed.revision, refreshed);

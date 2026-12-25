@@ -98,11 +98,18 @@ export const McpServerToolsSnapshotV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type McpServerToolsSnapshotV1 = z.infer<typeof McpServerToolsSnapshotV1Schema>;
 
-/** Use an Event observation only on the Machine and remote configuration that produced it. */
+/** A server found on a Machine is watched only there; any other remote server on each of its owner's Machines. */
+export function canWatchMcpServerEventsOnMachineV1(server: McpServerCatalogEntryV1, machineId: string): boolean {
+  return server.remote !== undefined && (server.origin?.kind !== 'machine' || server.origin.machineId === machineId);
+}
+
+/**
+ * The Events the last test that looked for them found, for the configuration that was tested.
+ * They belong to the server: a later test on another Machine doesn't take them from a saved trigger.
+ */
 export function readMachineMcpServerEventsObservationV1(server: McpServerCatalogEntryV1, machineId: string): McpServerToolsSnapshotV1['events'] {
   const observation = server.toolsSnapshot?.events;
-  return server.origin?.kind === 'machine' && server.origin.machineId === machineId && server.remote
-    && server.toolsSnapshot?.machineId === machineId && observation?.configUpdatedAt === server.updatedAt
+  return observation?.configUpdatedAt === server.updatedAt && canWatchMcpServerEventsOnMachineV1(server, machineId)
     ? observation : undefined;
 }
 export const McpServerPluginSettingsV1Schema = lazyZodSchema(() => z.strictObject({

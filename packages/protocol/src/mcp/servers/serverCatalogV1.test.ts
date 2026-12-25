@@ -6,7 +6,8 @@ import { sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1, sealMcpSe
   parseMcpServerCatalogMigrationContentV1, McpServerCatalogContentV1Schema,
   type McpServerCatalogV1 } from './serverRowsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
-import { mcpPluginItemIdV1 } from './settingsV1.js';
+import { McpServerCatalogV1Schema } from './serverRowsV1.js';
+import { mcpPluginItemIdV1, readMachineMcpServerEventsObservationV1 } from './settingsV1.js';
 
 const oldReference = formatSharedSavedSecretRefV1('old');
 const newReference = formatSharedSavedSecretRefV1('new');
@@ -207,6 +208,37 @@ describe('MCP catalog row authority', () => {
     expect(checked.bindings).toEqual(catalog.bindings);
     expect(() => applyMcpServerCatalogMutationV1(catalog, { kind: 'tools-snapshot', serverId: pluginServerId, snapshot },
       { ...ctx, pluginItemIds: [] })).toThrow('Server not found');
+  });
+
+  it.each([
+    ['typed in', undefined, 'other', true],
+    ['found on a computer', { kind: 'machine', machineId: 'home', agentId: 'codex' }, 'home', false],
+  ] as const)('keeps the events of a server %s through a later test elsewhere', (_label, origin, testedOn, elsewhere) => {
+    const descriptors = [{ name: 'orders.created', delivery: ['poll' as const] }];
+    const remote = { id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} },
+      env: {}, createdAt: 1, updatedAt: 1, ...(origin ? { origin } : {}) };
+    let held = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [remote] });
+    const test = (machineId: string, events?: typeof descriptors) => {
+      held = applyMcpServerCatalogMutationV1(held, { kind: 'tools-snapshot', serverId: 'shop', snapshot: { checkedAt: 20, machineId, tools: [],
+        ...(events ? { events: { v: 1, configUpdatedAt: 0, descriptors: events } } : {}) } }, { nowMs: 20, newId: () => 'unused' });
+    };
+    const read = (machineId: string) => readMachineMcpServerEventsObservationV1(held.servers[0]!, machineId)?.descriptors;
+    test(testedOn, descriptors);
+    expect(read('home')).toEqual(descriptors);
+    expect(read('laptop')).toEqual(elsewhere ? descriptors : undefined);
+    // A test that did not look for events, such as an Agent's, says nothing about them.
+    test('laptop');
+    expect(held.servers[0]!.toolsSnapshot?.machineId).toBe('laptop');
+    expect(read('home')).toEqual(descriptors);
+    // An edited address is another server until it is tested; no later test brings the old list back.
+    held = { ...held, servers: held.servers.map(server => ({ ...server, updatedAt: server.updatedAt + 1,
+      remote: { url: 'https://moved.example.test/mcp', headers: {} } })) };
+    expect(read('home')).toBeUndefined();
+    test('laptop');
+    expect(read('home')).toBeUndefined();
+    test(testedOn, descriptors);
+    test(testedOn, []);
+    expect(read('home')).toEqual([]);
   });
 
   it('retains registry and machine origins through the canonical catalog reader', () => {
