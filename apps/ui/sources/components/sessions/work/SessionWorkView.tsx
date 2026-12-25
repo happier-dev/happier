@@ -56,7 +56,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useStorage } from '@/sync/domains/state/storage';
 import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
-import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
+import { readSessionGivenTitle } from '@/utils/sessions/sessionUtils';
 import { useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -423,7 +423,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     );
     const crewOffer = useSessionCrewOffer({
         sessionId: props.sessionId, serverId: sessionServerId, session, roles: hasCrew ? roles : null, presented,
-        title: roles?.startedCrewRow?.title ?? (session ? readSessionOwnTitle(session) : null),
+        title: roles?.startedCrewRow?.title ?? (session ? readSessionGivenTitle(session) : null),
     });
     const roleMenuActions = useSessionWorkMenuActions({
         sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,

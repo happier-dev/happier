@@ -4,7 +4,7 @@ import { z } from "zod/mini";
 import * as zMini from 'zod/mini';
 import { applyRuntimeDescriptorSessionMetadata, normalizeLegacyAgentVocabularySessionMetadata } from "@happier-dev/agents/session/state/metadataWriters";
 import { AgentModelOptionOverrideRuleReadSchema, AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
-import { SessionOwnerCompatibilityViewV1Schema, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionOwnerCompatibilityViewV1Schema, SessionOwnerModeCatalogV2Schema, SessionSharedSummaryV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionForkVisualsV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { createAgentRuntimeFacetsV1Schema } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
@@ -81,7 +81,8 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
     approvalReviewerEnabled: z.optional(z.boolean()),
     summary: z.optional(z.object({
         text: z.string(),
-        updatedAt: z.number()
+        updatedAt: z.number(),
+        source: z.catch(SessionSharedSummaryV1Schema.shape.source, undefined),
     })),
     machineId: z.optional(z.string()),
     placementOrigin: z.optional(createStoredReadSchema(MachinePoolSelectionOriginV1Schema)),

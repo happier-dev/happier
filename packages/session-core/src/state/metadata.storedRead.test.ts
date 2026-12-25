@@ -12,6 +12,13 @@ describe('stored Session metadata', () => {
         expect(MetadataSchema.parse({ path: '/repo', host: 'work', approvalProfileId: 42 })
             .approvalProfileId).toBeUndefined();
     });
+    it('retains who wrote the title, and the title itself when that is malformed', () => {
+        const summary = { text: 'Look at the changes', updatedAt: 1 };
+        expect(MetadataSchema.parse({ path: '/repo', host: 'work', summary: { ...summary, source: 'background_task' } }).summary)
+            .toEqual({ ...summary, source: 'background_task' });
+        expect(MetadataSchema.parse({ path: '/repo', host: 'work', summary: { ...summary, source: 'someone' } }).summary).toEqual(summary);
+        expect(MetadataSchema.parse({ path: '/repo', host: 'work', summary }).summary).toEqual(summary);
+    });
     it('retains whom the Session is shared with and drops a malformed statement', () => {
         const stated = { v: 1, teamIds: ['team-1'], accountIds: ['person-1'] };
         expect(MetadataSchema.parse({ path: '/repo', host: 'work', teamShareStatementV1: stated }).teamShareStatementV1).toEqual(stated);

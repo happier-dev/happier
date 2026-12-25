@@ -2377,6 +2377,15 @@ describe('getSessionName', () => {
         expect(getSessionName(session)).toBe('Summary Title');
     });
 
+    it('tells a title somebody gave from the first message Happier stored as one', async () => {
+        const { getSessionName, readSessionGivenTitle } = await import('./sessionUtils');
+        const named = (source?: 'background_task') => createBaseSession({ metadata: { path: '/tmp', host: 'mac',
+            summary: { text: 'Look at the uncommitted changes in this project', updatedAt: 1, ...(source ? { source } : {}) } } });
+        expect(getSessionName(named('background_task'))).toBe('Look at the uncommitted changes in this project');
+        expect(readSessionGivenTitle(named('background_task'))).toBeNull();
+        expect(readSessionGivenTitle(named())).toBe('Look at the uncommitted changes in this project');
+    });
+
     // An imported or not-yet-summarized session with no name and no project path has no title. It
     // reads as untitled, not as "unknown" (which claimed Happier did not know something it had never
     // been told), and the untitled marker is recognised where a missing title matters.

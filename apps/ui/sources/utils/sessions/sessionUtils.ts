@@ -644,6 +644,16 @@ export function readSessionOwnTitle(session: SessionDisplayNameSource): string |
 }
 
 /**
+ * The title a person or an Agent gave the Session, or null while Happier's own naming still stands in for one: its
+ * first message, or what a background model made of it. The title's writers record which it is (`summary.source`).
+ */
+export function readSessionGivenTitle(session: SessionDisplayNameSource): string | null {
+    const summary = projectSessionSummaryV1((session.metadata as { summary?: unknown } | null)?.summary)
+        ?? projectSessionSummaryV1(readDisplayOwnerMetadata(session)?.summary);
+    return summary?.source === 'background_task' ? null : readSessionOwnTitle(session);
+}
+
+/**
  * Extracts a display name from a session's metadata path.
  * Returns the last segment of the path, or "Untitled session" when nothing names it.
  */
