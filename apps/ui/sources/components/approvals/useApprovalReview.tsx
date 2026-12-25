@@ -517,6 +517,14 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       // Fails closed for a programmatic press too, not only for the dimmed control.
       if (decision === 'approve' && !triggerConsent && (approvalWithheld || secretPrompt || proposal?.approveWithheld)) return;
 
+      // "Next time in this Session" is saved with an accepted approval; a refused one saves nothing. It starts before
+      // the answer is reported, because the page it was given on may close with that report.
+      let consentSave: Promise<void> | null = null;
+      const recordAnswer = (delivery?: SessionInputAdmissionResultV1, failed = false) => {
+        if (decision === 'approve' && !failed) consentSave ??= sessionConsentChoice.saveChoice();
+        setRecordedDecision(question, decision, delivery, failed);
+      };
+
       try {
         if (!cancelingChecks) {
           decisionInFlightRef.current = true;
@@ -531,10 +539,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           // the exact executor, including on another Account's Machine.
           if (!await decideActionApproval(decision)) return;
           if (!runningApproved) {
-            setRecordedDecision(question, decision);
-            // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
-            const consentSave = decision === 'approve' ? sessionConsentChoice.saveChoice() : null;
-            if (consentSave) await consentSave;
+            recordAnswer();
+            await consentSave;
           }
         } else {
           // An agent's window choice is approved with the exact window the person picked.
@@ -550,16 +556,14 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
-            onExecution: (execution, delivery) => setRecordedDecision(question, decision, delivery, execution?.ok === false),
+            onExecution: (execution, delivery) => recordAnswer(delivery, execution?.ok === false),
           })) {
             throw new Error('approval_decision_failed');
           }
           // The decision owner accepted the answer. A request another device placed reads open
           // until its host replays the decision, so the page says the answer it recorded.
-          setRecordedDecision(question, decision);
-          // "Next time in this Session" follows an accepted approval; a refused one saves nothing.
-          const consentSave = decision === 'approve' ? sessionConsentChoice.saveChoice() : null;
-          if (consentSave) await consentSave;
+          recordAnswer();
+          await consentSave;
         }
         await refreshArtifact({ joinInFlight: true, reuseLoadedAccessGrants: true });
       } catch (err) {

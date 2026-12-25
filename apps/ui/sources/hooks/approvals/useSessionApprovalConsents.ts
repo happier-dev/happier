@@ -174,7 +174,7 @@ export function useSessionApprovalConsents(
             session: { sessionId },
             ...(change.scope ? { scope: change.scope } : {}),
             mode: change.mode,
-          })
+          }, { retainEffectResult: true })
         : Promise.resolve({
             ok: false as const,
             errorCode: 'invalid_parameters',

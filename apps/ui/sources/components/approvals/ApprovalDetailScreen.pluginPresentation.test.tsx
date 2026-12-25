@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -292,6 +293,43 @@ it.each(['home unavailable', 'held by its computer', 'executing'] as const)('off
         { artifactId, decision: 'approve', serverIdentityId: 'srv_plugin_home', originServerId: 'capture-home' }));
     expect(reopened.getTextContent()).toContain('approvals.status.executed');
     expect(reopened.findByTestId('approvals.retry')).toBeNull();
+});
+
+it('saves "Always" for the Session when the answer closes the page it was given on', async () => {
+    const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
+        machines: [createMachineFixture({ id: 'machine-exact' })] });
+    storage.getState().applySessions([createSessionFixture({ id: 'asking-session', serverId: account.serverId })]);
+    const artifactId = await storePluginApproval(TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: {}, secretInputPaths: [], inputFields: [],
+        sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
+        replayPlacement: { serverId: 'asking-home', machineId: 'machine-exact', defaultSessionId: 'asking-session' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'asking-home',
+            serverIdentityId: 'srv_plugin_home', accountId, machineId: 'machine-exact', sessionId: 'asking-session', actionId: 'action.invoke',
+            requestId: 'publish-notes', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } },
+    }));
+    servePluginDecision(account.serverId, acceptedDecision('approve'));
+    // The Inbox pane moves on as soon as the answer is recorded, before the Home has answered the save.
+    let closePane = () => {};
+    const paneClosed = new Promise<void>(resolve => { closePane = resolve; });
+    function Pane() {
+        const [open, setOpen] = React.useState(true);
+        return open ? <ApprovalDetailScreen artifactId={artifactId} onDecisionRecorded={() => setOpen(false)} /> : null;
+    }
+    const screen = await renderScreen(<Pane />);
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('approvals.session-consent:always');
+    account.home.answer(account.serverId, 'GET /v1/account/encryption',
+        { body: { mode: 'plain', updatedAt: 1 }, respondAfter: paneClosed });
+    await screen.pressByTestIdAsync('approvals.approve');
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')).toBeNull());
+    closePane();
+    await vi.waitFor(() => expect(account.home.requestsFor('/v1/artifacts')
+        .map(request => request.input as { approvalSessionId?: string; body?: string } | null)
+        .filter(input => input?.approvalSessionId === 'asking-session')
+        .map(input => atob(input?.body ?? ''))).toEqual([expect.stringMatching(/releases\/publish.*allowed/)]));
 });
 
 it.each(['approve', 'reject'] as const)('routes plugin %s from the creator profile through this device profile for the same Home', async decision => {
