@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import nacl from 'tweetnacl';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -20,7 +20,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime';
 import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
@@ -35,6 +35,7 @@ import { createWorkspaceSyncExecutionRegistry } from '@/workspaces/sync/workspac
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createWorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
 
@@ -87,6 +88,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     });
     let mutate!: Parameters<typeof createWorkspaceSyncRelationshipOwner>[0]['mutateProjectSnapshot'];
     const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      releaseChannel: 'publicdev',
       happyHomeDir, activeServerDir: happyHomeDir, activeServerId: SERVER_ID,
       localMachineId: 'source-own-local', credentials: { token: 'requester-token', encryption: null },
     }, {
@@ -114,13 +116,14 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
           try {
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
               machineId?: string;
-              envelope?: { v: 1; requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown };
+              envelope?: unknown;
             };
             if (!body.envelope || !body.machineId) {
               res.writeHead(200, { 'content-type': 'application/json' });
               res.end(JSON.stringify({ ok: true }));
               return;
             }
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({
               v: 1,
@@ -130,8 +133,8 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
                 machineId: body.machineId,
                 installationId: 'target-inst-1',
                 target: { kind: 'machine', machineId: body.machineId },
-                requestId: body.envelope.requestId,
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+                requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 handoffPreflight: {
                   rootRequestId: root.binding.requestId,
                   rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
@@ -182,7 +185,8 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         observedContexts.push(context);
         throw Object.assign(new Error('stop_after_context_check'), { code: 'workspace_sync_prepare_failed' });
       }),
-      commit: vi.fn(async () => ({ ok: true })),
+      finalize: vi.fn(async () => { throw new Error('Prepare must succeed before finalize'); }),
+      commit: vi.fn(async () => { throw new Error('Prepare must succeed before commit'); }),
       abort: vi.fn(async () => undefined),
     };
 
@@ -200,9 +204,11 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         }),
         resolveWorkspaceTransferRoot: async () => ({ repositoryRoot: '/src', sessionRelativeCwd: '' }),
         refreshProjectSnapshot: async () => ({
-          v: 1,
+          source: 'network',
+          accountMode: 'plain',
           scopeKey: SERVER_ID,
-          version: 1,
+          graphRevision: 1,
+          loadedAtMs: 1,
           workspaceRefs: [
             { id: 'ws-src', serverId: SERVER_ID, machineId: targetMachineId, rootPath: '/src', createdAtMs: 1 },
             { id: 'ws-tgt', serverId: SERVER_ID, machineId: targetMachineId, rootPath: '/target', createdAtMs: 1 },
@@ -219,7 +225,8 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
             createdAtMs: 1,
             updatedAtMs: 1,
           }],
-          projects: [],
+          organizations: [],
+          rows: [],
         }),
         workspaceSyncAdapter,
         callMachine: vi.fn(async ({ method }) => {
@@ -283,13 +290,16 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     const foreignRef: WorkspaceRefV1 = { id: 'ws-foreign', serverId: SERVER_ID, machineId: 'foreign-guest-2', rootPath: '/srv/happier/members/u/foreign', createdAtMs: 1 };
 
     const snapshot = {
-      v: 1 as const,
+      source: 'network',
+      accountMode: 'plain',
       scopeKey: SERVER_ID,
-      version: 1,
+      graphRevision: 1,
+      loadedAtMs: 1,
       workspaceRefs: [sourceRef, targetRef, foreignRef],
       relationships: [],
-      projects: [],
-    };
+      organizations: [],
+      rows: [],
+    } satisfies ActiveProjectAccountRowsSnapshot;
 
     const rpcCalls: Array<{ machineId: string; method: string; externalAction?: unknown }> = [];
     const callMachineRpc = vi.fn(async (params: { machineId: string; method: string; externalAction?: unknown }) => {
@@ -315,6 +325,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     let capturedTargetAuthority: WorkspaceSyncTargetAuthority | undefined;
     let capturedOwnerOptions: Parameters<typeof import('@/workspaces/sync/workspaceSyncRelationshipOwner').createWorkspaceSyncRelationshipOwner>[0] | undefined;
     const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      releaseChannel: 'publicdev',
       happyHomeDir,
       activeServerDir: happyHomeDir,
       activeServerId: SERVER_ID,
@@ -329,14 +340,14 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         capturedTargetAuthority = createWorkspaceSyncTargetAuthority(deps);
         return capturedTargetAuthority;
       },
-      createRelationshipOwner: (options => {
+      createRelationshipOwner: options => {
         capturedOwnerOptions = options;
         return {
           prepareCreate: vi.fn(),
           materializeEndpoints: vi.fn(),
           retireRelationship: vi.fn(),
         } as never;
-      }) as never,
+      },
     });
     onTestFinished(() => runtime.stop());
     expect(capturedTargetAuthority).toBeDefined();
@@ -804,7 +815,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         },
         bindTargetPhaseContext: ctx => { boundContext = ctx; },
         nativeSync: {
-          prepareBootstrapHere: async (req) => {
+          prepareBootstrapHere: async (req: Parameters<WorkspaceSyncTargetAuthority['prepareBootstrapHere']>[0]) => {
             const seed = await prepareSourceSeed({
               operationId: req.bootstrapOperationId,
               sourceMachineId: 'source-own-local',
@@ -833,12 +844,11 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       },
     });
 
-    const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
-    registerMachineWorkspaceSyncRpcHandlers({
-      rpcHandlerManager: {
-        registerHandler: (method, handler) => { handlers.set(method, handler); },
-      } as never,
-    });
+    const handlers: RpcHandlerMap = new Map();
+    const registrar: RpcHandlerRegistrar = {
+      registerHandler: (method, handler) => { handlers.set(method, handler); },
+    };
+    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: registrar });
 
     const machineAdmission = {
       actorAccountId: 'requester-1',
@@ -1145,15 +1155,16 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     const sourceRef: WorkspaceRefV1 = { id: 'ws-src', serverId: SERVER_ID, machineId: 'source-own-local', rootPath: '/src', createdAtMs: 1 };
     const targetRef: WorkspaceRefV1 = { id: 'ws-tgt', serverId: SERVER_ID, machineId: 'target-guest-1', rootPath: join(happyHomeDir, 'tgt'), createdAtMs: 1 };
     const snapshot = {
-      source: 'network' as const,
+      source: 'network',
+      accountMode: 'plain',
       workspaceRefs: [sourceRef, targetRef],
       relationships: [],
       organizations: [],
       rows: [],
-      graphRevision: 'absent' as const,
+      graphRevision: 'absent',
       loadedAtMs: 0,
       scopeKey: 'requester-1',
-    };
+    } satisfies ActiveProjectAccountRowsSnapshot;
 
     const refreshCalls: Array<Record<string, unknown>> = [];
     const rpcCalls: Array<{ machineId: string; method: string; request: unknown }> = [];
@@ -1225,13 +1236,15 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     };
 
     // Blocking #2a: Owner's own second machine uses installed credentials (not refreshRows({ authorization }))
-    const ownSnap = await capturedDeps!.refreshProjectSnapshot(ownCtx.signal, ownCtx);
+    const refreshSnapshot = capturedDeps?.refreshProjectSnapshot;
+    if (!refreshSnapshot) throw new Error('Expected the Workspace Sync snapshot reader');
+    const ownSnap = await refreshSnapshot(ownCtx.signal, ownCtx);
     expect(ownSnap).toBe(snapshot);
     expect(refreshCalls).toHaveLength(1);
     expect(refreshCalls[0]).not.toHaveProperty('authorization');
 
     // Blocking #2b: Shared Manage target fails closed without calling refreshProjectRows
-    await expect(capturedDeps!.refreshProjectSnapshot(sharedManageCtx.signal, sharedManageCtx))
+    await expect(refreshSnapshot(sharedManageCtx.signal, sharedManageCtx))
       .rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
     expect(refreshCalls).toHaveLength(1);
 
@@ -1244,6 +1257,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       contentPolicy: policy,
       materializationReceiptPath: join(happyHomeDir, 'receipt.json'),
       originalTargetExists: false,
+      targetFence: { state: 'missing', identity: null },
       context: ownCtx,
     });
     expect(materialized).toMatchObject({ created: true });
