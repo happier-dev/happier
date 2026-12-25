@@ -93,7 +93,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
             if (requirements.secretReferenceOverlay && capability.errorCode === 'execution_run_protocol_unsupported') {
                 throw createSessionInputFailureError('execution_run_secret_reference_overlay_update_required');
             }
-            throw new Error(capability.error);
+            throw createActionExecuteFailureError(capability);
         }
         if (capability.exactMachineId !== machineId) throw createSessionInputFailureError('execution_run_target_changed');
     };

@@ -2648,6 +2648,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toHaveLength(1);
         if (roleId) expect(emittedStarts[0]).toMatchObject({ roleId });
     });
+    it('says in words that the chosen computer did not answer what it supports, and keeps the draft', async () => {
+        await mount();
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked'), screen.getTextContent()).toBeNull());
+        await chooseRole('scout');
+        const baseTransport = transport.call.getMockImplementation()!;
+        transport.call.mockImplementation(async (request) => {
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+                throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+            }
+            return baseTransport(request);
+        });
+        await send();
+        expect(emittedStarts).toHaveLength(0);
+        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.execution_run_target_unavailable'));
+        expect(input().props.value).toBe('Inspect this');
+    });
     // What the Home answers when the Session has no host, or its host lacks the method.
     it.each([
         { error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false as const },

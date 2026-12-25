@@ -650,6 +650,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
     if (code === 'session_not_found') return t('errors.sessionNotFound');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
+    // The computer chosen for a Run did not answer.
+    if (code === 'execution_run_target_unavailable') return t('session.startFailure.cause.execution_run_target_unavailable');
     if (code === 'execution_run_contribution_snapshot_unavailable') return t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable');
     // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
     if (code === 'invalid_response') return t('errors.unreadableReply');
