@@ -729,15 +729,16 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     ...props.sourceChoices.filter(choice => !current.sources.some(entry => entry.sourceId === choice.sourceId))],
   [current, props.sourceChoices]);
   const [sourceIds, setSourceIds] = React.useState(() => {
+    // A database server's dump is its backup; copying its folder too would stop it every time. An SQLite dump is only one file.
+    const dumped = new Set(props.sourceChoices.flatMap(choice => choice.kind === 'dump'
+      && !props.detail.content?.template?.data?.some(row => row.service === choice.service && row.engine === 'sqlite') ? [choice.service] : []));
+    const proposed = props.sourceChoices.filter(choice => choice.kind === 'dump' || !dumped.has(choice.service));
     if (saved) {
-      const added = (props.mode === 'intent' ? [] : props.add ?? []).flatMap(service => {
-        const own = props.sourceChoices.filter(choice => choice.service === service);
-        const dumps = own.filter(choice => choice.kind === 'dump');
-        return dumps.length > 0 ? dumps : own;
-      });
+      const added = (props.mode === 'intent' ? [] : props.add ?? []).flatMap(service =>
+        proposed.filter(choice => choice.service === service));
       return [...saved.sources, ...added].map(choice => choice.sourceId);
     }
-    const nativeChoices = props.sourceChoices.filter(choice => !readDeploymentBackupManagedTargetLinkIdV1([choice]));
+    const nativeChoices = proposed.filter(choice => !readDeploymentBackupManagedTargetLinkIdV1([choice]));
     return (nativeChoices.length === 0 && props.sourceChoices.length === 1 ? props.sourceChoices : nativeChoices)
       .map(choice => choice.sourceId);
   });

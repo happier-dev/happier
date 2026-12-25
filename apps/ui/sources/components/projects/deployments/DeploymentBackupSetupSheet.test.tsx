@@ -120,6 +120,29 @@ describe('Backup destination setup fields', () => {
             else expect(onSchedule).toHaveBeenCalledWith(schedule);
         });
 
+    it.each([
+        { engine: 'postgres' as const, copied: ['dump', 'uploads'] },
+        // An SQLite dump copies one file; whatever else the app keeps in its folder needs the folder's own copy.
+        { engine: 'sqlite' as const, copied: ['dump', 'folder', 'uploads'] },
+    ])('proposes a database dump without also stopping the database to copy its folder ($engine)', async ({ engine, copied }) => {
+        const base = environmentDetail();
+        const digest = `sha256:${'a'.repeat(64)}`;
+        const detail = { ...base, content: { ...base.content, template: { services: ['database'],
+            templateRef: { sourceId: 'apps', itemId: engine, version: '1', ref: { kind: 'content' as const, digest } },
+            definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: digest }, data: [{ engine, service: 'database' }] } } };
+        const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
+            sourceChoices={[{ kind: 'dump', sourceId: 'dump', service: 'database', consistency: 'logical' },
+                { kind: 'volume', sourceId: 'folder', service: 'database', volume: 'folder', consistency: 'stopDuringCopy' },
+                { kind: 'volume', sourceId: 'uploads', service: 'web', volume: 'uploads', consistency: 'stopDuringCopy' }]}
+            machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
+            onChanged={() => {}} onClose={() => {}} testID="setup" />);
+        expect(screen.findByTestId('setup.source.folder')).not.toBeNull();
+        await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
+        await screen.pressByTestIdAsync('setup.save');
+        expect(configure.mock.calls[0]![0].configuration.sources.map(source => source.sourceId)).toEqual(copied);
+    });
+
     describe('provider presets', () => {
         const preset: typeof destination = { ...destination, id: 'com.acme.backups/archive-preset', definition: {
             ...destination.definition, id: 'archive-preset', title: 'Archive preset', fieldHints: { fields: [{
