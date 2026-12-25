@@ -191,6 +191,32 @@ describe('resolvePackagedRuntimeEntrypoint', () => {
         }
     });
 
+    it.each([
+        ['its exact version', (layout: ReturnType<typeof resolveFirstPartyInstallLayout>) => join(layout.versionsDir, 'version-a')],
+        ['the current pointer', (layout: ReturnType<typeof resolveFirstPartyInstallLayout>) => layout.currentPath],
+    ])('recognizes a server-wide install from %s when the terminal does not name its home', (_label, launchRoot) => {
+        const scratchDir = mkdtempSync(join(tmpdir(), 'happier-packaged-server-wide-'));
+        const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel: 'publicdev',
+            processEnv: { HAPPIER_FIRST_PARTY_INSTALL_HOME: join(scratchDir, 'opt', 'happier') } });
+        const versionRoot = join(layout.versionsDir, 'version-a');
+        try {
+            mkdirSync(join(versionRoot, 'package-dist'), { recursive: true });
+            writeFileSync(join(layout.installRoot, 'current.version'), 'version-a\n', 'utf8');
+            const root = launchRoot(layout);
+            expect(resolveAuthoritativePackagedRuntimeCustody({
+                moduleUrl: pathToFileURL(join(root, 'package-dist', 'chunk.js')).href,
+                currentExecPath: join(root, 'happier'),
+                argv: [join(root, 'happier'), join(root, 'package-dist', 'index.mjs')],
+                processEnv: { HAPPIER_HOME_DIR: join(scratchDir, 'home', '.happier') },
+            })).toMatchObject({
+                root: realpathSync(versionRoot),
+                packagedRuntime: { kind: 'cli_version_root', versionRootId: 'version-a' },
+            });
+        } finally {
+            rmSync(scratchDir, { recursive: true, force: true });
+        }
+    });
+
     it('accepts a physical package-dist module under an aliased managed home', () => {
         const scratchDir = mkdtempSync(join(tmpdir(), 'happier-packaged-aliased-home-'));
         const homeDir = join(scratchDir, 'home-alias');

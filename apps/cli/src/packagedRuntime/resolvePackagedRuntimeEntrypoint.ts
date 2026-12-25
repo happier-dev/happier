@@ -117,12 +117,17 @@ export function resolveAuthoritativePackagedRuntimeCustody(
   // immutable module can outlive channel/version pointer changes, so validate
   // every ring there through the same identity owner as the configured home.
   const argv = params.argv ?? process.argv;
-  const shimLayouts = [...new Set([params.currentExecPath ?? process.execPath, argv[0] ?? ''])]
-    .map((execPath) => resolveInstalledCliRuntimeLayout(execPath, processEnv));
+  // So does the installed executable itself (`<home>/<component>/versions/<id>/happier`, or under `current`): a
+  // server-wide home such as `/opt/happier` is named only in its service's environment, not in a terminal's.
+  const installHomes = [...new Set([params.currentExecPath ?? process.execPath, argv[0] ?? ''])].flatMap((execPath) => {
+    const shimHome = resolveInstalledCliRuntimeLayout(execPath, processEnv)?.happyHomeDir;
+    if (shimHome) return [shimHome];
+    const root = dirname(execPath);
+    if (basename(dirname(root)) === 'versions') return [dirname(dirname(dirname(root)))];
+    return basename(root) === 'current' ? [dirname(dirname(root))] : [];
+  });
   const installEnvs = [
-    ...shimLayouts.flatMap((layout) => layout
-      ? [{ ...processEnv, [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: layout.happyHomeDir }]
-      : []),
+    ...installHomes.map((home) => ({ ...processEnv, [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: home })),
     processEnv,
   ];
   const layouts = installEnvs.flatMap((env) => PUBLIC_RELEASE_RING_IDS.map((channel) => (
