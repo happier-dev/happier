@@ -662,11 +662,13 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       transferId: string;
       transferToken: string;
       outcome: PreparedFilesystemExportOutcome;
+      admission?: FiniteCarrierAdmission;
     }>): Promise<Readonly<{ success: true } | { success: false; error: string; errorCode?: string }>> {
       const stored = publishedTransfers.get(input.transferId);
       if (!stored?.filesystemScope?.destinationId || !stored.filesystemSettlement
         || stored.filesystemScope.destinationId !== input.outcome.destinationId
-        || !readPublishedTransfer(input)) return { success: false, error: 'Prepared filesystem export is unavailable' };
+        || !readPublishedTransfer({ ...input, finiteCarrierGrantId: input.admission?.grantId,
+          requesterAccountId: input.admission?.accountId })) return { success: false, error: 'Prepared filesystem export is unavailable' };
       if (input.outcome.success) {
         try { await stored.payloadSource.assertCurrentAuthority?.(); }
         catch (error) { return { success: false, error: 'Prepared filesystem export is unavailable',
@@ -797,7 +799,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
   }>) => Promise<TransferPayloadSource | null>;
   importSessionManager?: DirectTransferImportSessionManager;
   completeFilesystemExport?: (input: Readonly<{ transferId: string; transferToken: string;
-    outcome: PreparedFilesystemExportOutcome }>) => Promise<Readonly<{ success: true } | { success: false; error: string; errorCode?: string }>>;
+    outcome: PreparedFilesystemExportOutcome; admission: FiniteCarrierAdmission }>) => Promise<Readonly<{ success: true } | { success: false; error: string; errorCode?: string }>>;
   onPublishedTransferCacheReady?: (releaseHandles: (transferToken: string) => Promise<void>) => void;
 }>): FastifyInstance {
   const OPEN_METADATA_CACHE_MAX_ENTRIES = 256;
@@ -1082,14 +1084,18 @@ export function createDirectPeerTransferApp(params: Readonly<{
       },
     },
   }, async (request, reply) => {
-    if (!request.params.uploadId) {
+    const admission = readAdmission(request.raw.socket);
+    if (!admission) {
       reply.code(400);
-      return { success: false as const, error: 'Missing uploadId' };
+      return { success: false as const, error: 'Upload transfer admission is unavailable' };
     }
-    // Like chunk/finalize, this incumbent data-plane route consumes the opaque
-    // prepared uploadId as a bearer capability. It does not derive requester
-    // identity from the finite carrier grant. Raw RPC retains null scope.
-    await importSessionManager.abortImportTransferSession({ uploadId: request.params.uploadId });
+    try {
+      await importSessionManager.abortImportTransferSession({ uploadId: request.params.uploadId, admission });
+    } catch (error) {
+      if (readFilesystemTransferErrorCode(error) !== 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH') throw error;
+      reply.code(400);
+      return { success: false as const, error: 'Upload transfer admission does not match' };
+    }
     return { success: true as const };
   });
 
@@ -1241,12 +1247,13 @@ export function createDirectPeerTransferApp(params: Readonly<{
   }, async (request, reply) => {
     const transferId = decodeDirectPeerTransferPathKey(request.params.transferId);
     const transferToken = readDirectPeerAuthorizationToken(request.headers.authorization);
-    if (!transferId || !transferToken || transferToken.length > DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS
+    const admission = readAdmission(request.raw.socket);
+    if (!admission || !transferId || !transferToken || transferToken.length > DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS
       || !params.completeFilesystemExport) {
       reply.code(400);
       return { success: false as const, error: 'Prepared filesystem export is unavailable' };
     }
-    const result = await params.completeFilesystemExport({ transferId, transferToken, outcome: request.body });
+    const result = await params.completeFilesystemExport({ transferId, transferToken, outcome: request.body, admission });
     if (!result.success) reply.code(400);
     return result;
   });

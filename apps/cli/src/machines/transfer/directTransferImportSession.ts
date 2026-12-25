@@ -62,6 +62,10 @@ type FiniteImportStartInput = Readonly<{
 
 const finiteImportAdmissionMismatch = Object.freeze({ success: false as const, error: 'Upload transfer admission does not match' });
 
+function matchesFiniteImportRequester(scope: PreparedFilesystemTransferScope | undefined, admission: FiniteCarrierAdmission | undefined): boolean {
+  return !admission || !scope || admission.accountId === scope.requesterAccountId;
+}
+
 function readFiniteImportStart(finite: FiniteImport, session: NonNullable<ReturnType<TransferSessionStore['getUploadSession']>>,
   input: FiniteImportStartInput, mayStart: boolean): ReturnType<typeof openFiniteTransfer> | null {
   const { admission, encryptedDataKeyEnvelopeBase64: envelope, uploadId } = input;
@@ -119,7 +123,7 @@ export type DirectTransferImportSessionManager = Readonly<{
     >
   >;
   abortImportTransferSession: (
-    input: Readonly<{ uploadId: string }>,
+    input: Readonly<{ uploadId: string; admission?: FiniteCarrierAdmission }>,
     filesystemScope?: PreparedFilesystemTransferScope | null,
   ) => Promise<void | Readonly<{ aborted: boolean }>>;
   waitForImportTransferSettlement: (uploadId: string, filesystemScope: PreparedFilesystemTransferScope) => Promise<PreparedImportTransferSettlement>;
@@ -486,7 +490,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       try {
         const active = activeImportSessionIds.get(input.uploadId);
         const scope = active?.filesystemScope;
-        if (input.admission && scope && scope.requesterAccountId !== input.admission.accountId) {
+        if (!matchesFiniteImportRequester(scope, input.admission)) {
           return finiteImportAdmissionMismatch;
         }
         if (scope) {
@@ -533,7 +537,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       try {
         const active = activeImportSessionIds.get(input.uploadId);
         const scope = active?.filesystemScope;
-        if (input.admission && scope && scope.requesterAccountId !== input.admission.accountId) return finiteImportAdmissionMismatch;
+        if (!matchesFiniteImportRequester(scope, input.admission)) return finiteImportAdmissionMismatch;
         if (scope) {
           try { await assertCurrentFilesystemOwner(scope); }
           catch (error) {
@@ -579,10 +583,15 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     },
 
     async abortImportTransferSession(input, filesystemScope) {
-      if (!activeImportSessionIds.has(input.uploadId)) return { aborted: false };
-      assertPreparedFilesystemTransferScope(activeImportSessionIds.get(input.uploadId)?.filesystemScope, filesystemScope);
+      const active = activeImportSessionIds.get(input.uploadId);
+      if (!active) return { aborted: false };
+      const scope = active.filesystemScope;
+      assertPreparedFilesystemTransferScope(scope, filesystemScope);
+      if (!matchesFiniteImportRequester(scope, input.admission)) {
+        throw Object.assign(new Error(finiteImportAdmissionMismatch.error), { errorCode: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
+      }
       try {
-        const native = activeImportSessionIds.get(input.uploadId)?.filesystemScope?.nativeImport;
+        const native = scope?.nativeImport;
         const result = native ? await native.abortImportTransferSession(input) : await abortUploadTransferSession({
           lifecycle, uploadId: input.uploadId,
         });

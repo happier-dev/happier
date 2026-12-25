@@ -502,7 +502,9 @@ describe('direct peer machine transfer', () => {
       { category: 'transfer', ownerRef: 'binary-export', state: 'active' },
     ] });
     const settlement = registry.waitForFilesystemExportSettlement(published.transferId, scope);
+    let accountId = 'account-two';
     const app = createDirectPeerTransferApp({ readPublishedTransfer: registry.readPublishedTransfer,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: { homeId: 'home', accountId, grantId: published.transferId } }),
       completeFilesystemExport: registry.completeFilesystemExport });
     try {
       await expect(registry.completeFilesystemExport({ transferId: published.transferId, transferToken: published.transferToken,
@@ -511,9 +513,14 @@ describe('direct peer machine transfer', () => {
       await expect(registry.completeFilesystemExport({ transferId: published.transferId, transferToken: published.transferToken,
         outcome: { destinationId: 'destination-one', success: true, sizeBytes: 4, manifestHash: 'sha256:wrong' } }))
         .resolves.toMatchObject({ success: false });
+      const completionUrl = `/machine-transfers/direct/${encodeDirectPeerTransferPathKey(published.transferId)}/complete`;
+      const headers = { authorization: `Bearer ${published.transferToken}` };
+      const refused = await app.inject({ method: 'POST', url: completionUrl, headers,
+        payload: { destinationId: 'destination-one', success: false, error: 'Download cancelled' } });
+      expect(refused.statusCode).toBe(400);
       expect(registry.countPublishedTransfers()).toBe(1);
-      const completed = await app.inject({ method: 'POST', url: `/machine-transfers/direct/${encodeDirectPeerTransferPathKey(published.transferId)}/complete`,
-        headers: { authorization: `Bearer ${published.transferToken}` },
+      accountId = scope.requesterAccountId;
+      const completed = await app.inject({ method: 'POST', url: completionUrl, headers,
         payload: { destinationId: 'destination-one', success: true, sizeBytes: 4, manifestHash: payloadSource.manifestHash! } });
       expect(completed.statusCode).toBe(200);
       expect(completed.json()).toEqual({ success: true });
@@ -521,10 +528,12 @@ describe('direct peer machine transfer', () => {
       expect(registry.countPublishedTransfers()).toBe(0);
     } finally { await app.close(); await registry.dispose(); }
   });
-  it('uses the incumbent opaque import capability for HTTP cleanup while raw RPC cancellation remains scoped', async () => {
+  it('cancels a prepared upload only for its admitted requester', async () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-scoped-http-abort-'));
     const manager = createDirectTransferImportSessionManager();
-    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+    let admission: FiniteCarrierAdmission | undefined;
+    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager,
+      readTransferEnvelope: () => admission ? { format: 'finite_manifest_v1', admission } : undefined });
     try {
       const opened = await manager.openTrustedImportSession({ workingDirectory,
         t: 'session_file_upload_v1', path: 'binary.dat', sizeBytes: 4, overwrite: false },
@@ -535,9 +544,13 @@ describe('direct peer machine transfer', () => {
       const missing = await app.inject({ method: 'POST', url: '/machine-transfers/direct/imports/abort' });
       expect(missing.statusCode).not.toBe(200);
       await app.inject({ method: 'POST', url: '/machine-transfers/direct/imports/not-an-owned-capability/abort' });
+      const url = `/machine-transfers/direct/imports/${opened.response.uploadId}/abort`;
+      expect.soft((await app.inject({ method: 'POST', url })).statusCode).toBe(400);
+      admission = { homeId: 'home', accountId: 'account-two', grantId: opened.response.uploadId };
+      expect.soft((await app.inject({ method: 'POST', url })).statusCode).toBe(400);
       expect(manager.countActiveImportSessions()).toBe(1);
-      const response = await app.inject({ method: 'POST',
-        url: `/machine-transfers/direct/imports/${opened.response.uploadId}/abort` });
+      admission = { ...admission, accountId: 'account-one' };
+      const response = await app.inject({ method: 'POST', url });
       expect(response.statusCode).toBe(200);
       expect(manager.countActiveImportSessions()).toBe(0);
     } finally {

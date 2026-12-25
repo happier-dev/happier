@@ -33,8 +33,8 @@ export function assertPreparedFilesystemTransferScope(
   ownedScope: PreparedFilesystemTransferScope | undefined,
   requesterScope: PreparedFilesystemTransferScope | null | undefined,
 ): void {
-  // Undefined is trusted owning-lifecycle or incumbent data-plane bearer
-  // admission, never a remotely supplied requester identity.
+  // Undefined is used by owning-lifecycle cleanup and caller-bound byte phases.
+  // A raw RPC cannot supply a filesystem scope.
   if (requesterScope === undefined) return;
   if (ownedScope && requesterScope
     && ownedScope.requesterAccountId === requesterScope.requesterAccountId
