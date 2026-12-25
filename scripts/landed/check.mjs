@@ -195,7 +195,6 @@ export async function types({ entry, sha, tell }) {
   });
   entry.notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
   const known = entry.packages ?? {};
-  const before = entry.sha;
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
   entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
   entry.sha = sha;
@@ -212,14 +211,17 @@ export async function types({ entry, sha, tell }) {
     return changes.get(from);
   };
   const due = [];
+  // Of those never read, the ones somebody works on come first.
+  const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
   for (const [folder, one] of Object.entries(entry.packages)) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
     else if (SLOWEST.includes(folder) && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
-    else if (one.tried !== sha) due.push({ folder, changed: Boolean((one.sha ?? before) && since(one.sha ?? before).own.has(folder)) });
+    else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
   const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
-  due.sort((a, b) => b.changed - a.changed || place(a) - place(b));
+  const unread = ({ folder }) => !entry.packages[folder].sha;
+  due.sort((a, b) => b.changed - a.changed || unread(b) - unread(a) || place(a) - place(b));
   const read = async folder => {
     tell({ now: [folder] });
     const started = Date.now();
@@ -245,7 +247,8 @@ export async function types({ entry, sha, tell }) {
   // lands every minute, so without that they would never be read.
   for (const { folder } of due.filter(one => SLOWEST.includes(one.folder))) await read(folder);
   const until = Date.now() + FILL * MINUTE;
-  for (const { folder, changed } of due.filter(one => !SLOWEST.includes(one.folder))) if (changed || Date.now() < until) await read(folder);
+  const slowestDue = () => SLOWEST.some(folder => entry.packages[folder] && Date.now() >= entry.packages[folder].began + EVERY * MINUTE);
+  for (const { folder, changed } of due.filter(one => !SLOWEST.includes(one.folder))) if (!slowestDue() && (changed || Date.now() < until)) await read(folder);
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */

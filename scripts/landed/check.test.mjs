@@ -131,6 +131,17 @@ test('reads the slowest packages every two hours, the others whenever they chang
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/cli \|.*next reading after/u);
 });
 
+test('reads first what was never read and changed lately', async t => {
+  const { write, commit, start, types } = repository(t);
+  const add = folder => { write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } })); write(`${folder}/src/own.ts`, "import 'node:fs';\n"); };
+  for (const folder of ['packages/a', 'packages/protocol']) add(folder);
+  start();
+  await types();
+  write('packages/a/src/own.ts', "import 'node:os';\n");
+  add('packages/z');
+  commit('feat: add one, change one', 'ONE');
+  assert.deepEqual((await types()).checked, ['packages/z', 'packages/a']);
+});
 test('without the database clients a reading is no result, whatever its compiler says', async t => {
   const { repo, write, commit, start, types } = repository(t);
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'cat messages; exit 1' } }));
