@@ -27,7 +27,7 @@ export { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpc
 export type SessionHost = Readonly<{
   /** Same contract as the daemon's add call: resolves with the Session's exit code when it ends. */
   addSession(request: SessionHostAddRequest): Promise<SessionHostCommandEnd>;
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason): LocalSessionHostEndResult;
+  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
   /** This running Session's end, for a daemon that re-observes it after a restart. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** Hand every Session to a newer host (see `LocalSessionHostAdmission.handOver`). */
@@ -247,10 +247,11 @@ export async function startSessionHost(params: Readonly<{
     });
     return session.ended;
   };
-  const endSession = (trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason): LocalSessionHostEndResult => {
+  const endSession = (trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult => {
     const scope = sessions.get(trackingKey)?.scope;
     if (!scope) return { status: 'not_hosted' };
-    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...(lifecycleStateReason ? { lifecycleStateReason } : {}) });
+    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM',
+      ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
     return { status: 'termination_requested' };
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;

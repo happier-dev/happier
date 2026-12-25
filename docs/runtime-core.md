@@ -1139,6 +1139,12 @@ and preserves the explicit Stop hold for local Sessions when deletion remains
 incomplete. Runner retirement passes a host shutdown or Session disposal reason
 through the SDK so an observation-only Cloud runtime can close its local stream.
 The explicit Abort path sends user cancellation to the admitted turn.
+When a person ends a working Session, from its own page or from Processes, the
+daemon tells the Session host so (`stoppedByPerson`), next to an optional
+`lifecycleStateReason`. The host records that turn's cancellation with the cause
+`user`, also for an Agent that reports only that its turn was cancelled, and the
+transcript shows "Stopped" to everyone who reads it. Guard, cleanup and restarts
+don't say it, so their turns keep the Agent's own cause.
 Processes, widgets, Guard, Storage holder cleanup and
 Machine Runs Stop release the runner without creating or clearing a hold, so the
 next ordinary message remains eligible for automatic wake under the existing

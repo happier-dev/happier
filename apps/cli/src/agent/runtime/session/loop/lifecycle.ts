@@ -937,7 +937,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // cannot establish a clean process end, even when host cleanup exits zero.
   let runtimeEndedWithoutCleanExit = false;
   let requestRuntimeEndedTermination = (): void => undefined;
-  const observeRuntimeLifecycleMessage = (message: AgentSessionRuntimeEvent): void => {
+  // Some Agents say only that their turn was cancelled. Who asked for it, a person or a restart, is known here.
+  let turnStoppedByPerson: string | null = null;
+  const observeRuntimeLifecycleMessage = (reported: AgentSessionRuntimeEvent): void => {
+    const message = reported.kind === 'turn-cancelled' && reported.turnId === turnStoppedByPerson
+      ? { ...reported, cause: 'user' as const } : reported;
     if (message.kind === 'connected-account-identity-observed') {
       const signal = abortController.signal;
       connectedAccountObservationSerial = connectedAccountObservationSerial.then(async () => {
@@ -1355,7 +1359,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]).then(() => undefined);
     return { permissions, completed, isExplicitStop: () => explicitStop };
   };
-  const handleAbort = () => cancelCurrentTurn('foreground', 'user').completed;
+  const handleAbort = () => {
+    turnStoppedByPerson = activeRuntimeTranscriptTurnId;
+    return cancelCurrentTurn('foreground', 'user').completed;
+  };
   const settleExplicitlyStoppedTurn = async (): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;
     // Successful disposal after an admitted person Stop establishes host
@@ -1563,6 +1570,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (async () => {
         runtimeDisposeReason = resolveRunnerRuntimeDisposalReason(event);
+        const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
+        if (stoppedByPerson) turnStoppedByPerson = activeRuntimeTranscriptTurnId;
         shouldExit = true;
         try {
           let permissionRetirement = Promise.resolve();
@@ -1585,7 +1594,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           // Native disposal stays independent of provider cancellation. Keep
           // the transport alive until request retirement has read Stop intent.
           await permissionRetirement;
-          if (isExplicitStop()) await settleExplicitlyStoppedTurn();
+          if (stoppedByPerson || isExplicitStop()) await settleExplicitlyStoppedTurn();
           params.session.prepareForClose();
           unsubscribeRuntimeEventsOnce();
           await drainRuntimeTranscriptProjections();

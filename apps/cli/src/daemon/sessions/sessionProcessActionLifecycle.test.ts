@@ -74,6 +74,29 @@ describe('Session process Action lifecycle', () => {
     expect(f.tracked.stopRequestedAtMs).toBeUndefined();
   });
 
+  it.each([
+    ['the owner of the computer', { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, true],
+    ['the Guard', { surface: 'rpc', authority: 'account_automation', actionCaller: { kind: 'host' } }, undefined],
+  ] as const)("tells a guest's Session whether a person ends it: %s", async (_label, actionContext, stoppedByPerson) => {
+    const f = fixture();
+    f.peer.requesterWorkAttributionV1 = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installed' };
+    const ends: unknown[] = [];
+    f.peer.hostedSession = hostedSessionFixture({
+      hasReportedCommandEnd: () => !f.sessions.has(f.peer.trackingKey),
+      end: async (...told) => {
+        ends.push(told);
+        f.sessions.delete(f.peer.trackingKey);
+        return { status: 'termination_requested' } as const;
+      },
+    });
+    await expect(f.lifecycle.stopExactSession({ sessionId: 'session-b', pid: 301, start: { startTimeMs: 100 }, actionContext,
+      rpcContext: { signal: new AbortController().signal,
+        machineAdmission: { actorAccountId: 'custodian', custodianAccountId: 'custodian', machineId: 'machine',
+          installationId: 'installed', role: 'manage', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true } })).resolves.toMatchObject({ status: 'stopped' });
+    expect(ends).toEqual([[undefined, stoppedByPerson]]);
+  });
+
   it('keeps automatic Guard cleanup physical without authoring a person Stop hold', async () => {
     const f = fixture(async () => { throw new Error('Guard cleanup must not write person Stop custody'); });
     const stamp = await f.lifecycle.prepareKill({ targets: [{ pid: 300, start: { startTimeMs: 100 } }],

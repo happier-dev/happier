@@ -66,7 +66,7 @@ export type HostedSessionHandle = Readonly<{
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
   /** Signal only this command. A request is not an observed exit. */
-  end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<LocalSessionHostEndResult>;
+  end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): Promise<LocalSessionHostEndResult>;
 }>;
 
 export type HostedSessionEnd = Readonly<{ exitCode: number | null; signal: NodeJS.Signals | null; hostLost: boolean; failureCause?: SessionHostCommandEnd['failureCause'] }>;
@@ -274,7 +274,7 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
     ended: end.promise,
     reportHostMissing: host.reportMissing,
     waitForCommandEnd: () => active?.completion ?? Promise.resolve(hostExit !== undefined),
-    end: async (lifecycleStateReason?: SessionLifecycleStateReason): Promise<LocalSessionHostEndResult> => {
+    end: async (lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): Promise<LocalSessionHostEndResult> => {
       if (!active && !host.isRunning()) return { status: 'host_unavailable' };
       if (await endHostWithoutEndpoint(host)) {
         reportedCommandEnd = true;
@@ -287,7 +287,7 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
         return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
       const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey,
-        ...(lifecycleStateReason ? { lifecycleStateReason } : {}) });
+        ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
       if (result.status !== 'termination_requested') {
         logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
       }

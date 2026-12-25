@@ -960,7 +960,8 @@ describe('createStopSession', () => {
     // Clock boundary: the wait Stop already grants a runner is over at once.
     const wait = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
     handOverLocalSessionStopReason.mockImplementation(async input => {
-      order.push({ sessionId: input.sessionId, expectedHostPid: input.expectedHostPid, reason: input.reason });
+      const { signal: _signal, ...told } = input;
+      order.push(told);
       return await answer(input);
     });
     const stopWith = (sessionId: string, options?: Parameters<ReturnType<typeof createStopSession>>[1]) => createStopSession({
@@ -973,6 +974,11 @@ describe('createStopSession', () => {
     await expect(stopWith('sess-own-process', { lifecycleStateReason: reason })).resolves.toMatchObject({ status: 'stopped' });
     expect(order).toEqual([{ sessionId: 'sess-own-process', expectedHostPid: 553, reason }, 'SIGTERM']);
     expect(wait).toHaveBeenCalledWith(configuration.daemonStopSessionWaitForExitMs);
+    for (const person of [{ stoppedByPerson: true }, { stopIntent: 'explicit_stop' }] as const) {
+      order.length = 0;
+      await stopWith('sess-own-process', person);
+      expect(order).toEqual([{ sessionId: 'sess-own-process', expectedHostPid: 553, stoppedByPerson: true }, 'SIGTERM']);
+    }
     order.length = 0;
     await stopWith('sess-own-process');
     expect(order).toEqual(['SIGTERM']);

@@ -116,7 +116,7 @@ export type LocalSessionRpcTarget = Readonly<{
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork | null>;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
-  keepStopReason?: (reason: SessionLifecycleStateReason) => void;
+  keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
    * server admission (another person's runtime of a shared Session). Restricted credential kinds
@@ -387,7 +387,8 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.url === STOP_REASON_PATH) {
-    const { sessionId, reason } = (body && typeof body === 'object' ? body : {}) as { sessionId?: unknown; reason?: unknown };
+    const { sessionId, reason, stoppedByPerson } = (body && typeof body === 'object' ? body : {}) as {
+      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown };
     const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
     if (!registered?.target.keepStopReason) {
       reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
@@ -398,11 +399,11 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     const parsed = SessionLifecycleStateReasonSchema.safeParse(reason);
-    if (!parsed.success) {
+    if (!parsed.success && stoppedByPerson !== true) {
       reply(response, 400, { error: 'Invalid stop reason', errorCode: 'RPC_FORBIDDEN' });
       return;
     }
-    registered.target.keepStopReason(parsed.data);
+    registered.target.keepStopReason(parsed.success ? parsed.data : null, stoppedByPerson === true);
     reply(response, 200, { ok: true });
     return;
   }
@@ -805,13 +806,14 @@ export async function readLocalSessionLiveWork(input: Readonly<{
 export async function handOverLocalSessionStopReason(input: Readonly<{
   sessionId: string;
   expectedHostPid: number;
-  reason: SessionLifecycleStateReason;
+  reason?: SessionLifecycleStateReason;
+  stoppedByPerson?: true;
   signal: AbortSignal;
 }>): Promise<boolean> {
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.pid !== input.expectedHostPid) return false;
   const response = await postJson(descriptor, STOP_REASON_PATH,
-    { sessionId: input.sessionId, reason: input.reason }, input.signal).catch(() => null);
+    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson }, input.signal).catch(() => null);
   return response?.status === 200;
 }
 
@@ -1023,7 +1025,7 @@ export type LocalSessionHostAdmission = Readonly<{
   holdHomeFeatures?(serverId: string, signal: AbortSignal): (features: FeaturesResponse | null) => void;
   holdAccountCurrentness?(scope: SessionHostAccountCurrentnessScope, signal: AbortSignal): AccountCurrentnessListener;
   /** Ask one hosted Session to end, distinguishing absence from unavailable termination. */
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason): LocalSessionHostEndResult;
+  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
   /** This running Session's end (same result as its add), or null when this host does not run it. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** This running Session's current live work (unparsed), or null when it has none to report. */
@@ -1192,9 +1194,11 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   const trackingKey = (body as { trackingKey?: unknown } | null)?.trackingKey;
   if (request.url === HOST_END_PATH) {
     // Only this host's daemon reaches here; the reason it names rides on the Session's exit write.
-    const reason = SessionLifecycleStateReasonSchema.safeParse((body as { lifecycleStateReason?: unknown } | null)?.lifecycleStateReason);
+    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown } | null;
+    const reason = SessionLifecycleStateReasonSchema.safeParse(told?.lifecycleStateReason);
     reply(response, 200, typeof trackingKey === 'string'
-      ? host.endSession(trackingKey, reason.success ? reason.data : undefined) : { status: 'not_hosted' });
+      ? host.endSession(trackingKey, reason.success ? reason.data : undefined, told?.stoppedByPerson === true ? true : undefined)
+      : { status: 'not_hosted' });
     return;
   }
   if (request.url === HOST_IDLE_PATH) {
@@ -1525,9 +1529,10 @@ export function holdLocalSessionHost(input: Readonly<{ hostPid: number; preloadR
 
 /** Ask the session host to end one Session, retaining its refusal or transport outcome. */
 export async function endLocalSessionHostSession(input: Readonly<{ hostPid: number; trackingKey: string;
-  lifecycleStateReason?: SessionLifecycleStateReason }>): Promise<LocalSessionHostEndResult> {
+  lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true }>): Promise<LocalSessionHostEndResult> {
   const result = await callLocalSessionHost(input.hostPid, HOST_END_PATH, { trackingKey: input.trackingKey,
-    ...(input.lifecycleStateReason ? { lifecycleStateReason: input.lifecycleStateReason } : {}) });
+    ...(input.lifecycleStateReason ? { lifecycleStateReason: input.lifecycleStateReason } : {}),
+    ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) });
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
   const status = result?.status;
   if (status === 'termination_requested' || status === 'not_hosted' || status === 'termination_unavailable') return { status };

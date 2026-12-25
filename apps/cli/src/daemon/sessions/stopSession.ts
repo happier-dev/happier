@@ -87,6 +87,8 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
   keepsAutomaticRecovery?: true;
   /** `explicit_stop`: the caller says it recorded a person's Stop, not a Stop for a restart or cleanup. */
   stopIntent?: SessionStopIntent;
+  /** A person asked for this Stop without a hold, as from Processes. The Session says that its answer was stopped. */
+  stoppedByPerson?: true;
 }>;
 
 function isExactTrackedRunner(
@@ -813,6 +815,7 @@ export function createStopSession(params: Readonly<{
 
       try {
         if (!await observeStopPhase('signal_authority', claimSignalAuthority)) continue;
+        const stoppedByPerson = options?.stoppedByPerson || options?.stopIntent === 'explicit_stop' ? true : undefined;
         const hosted = session.hostedSession;
         if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
@@ -822,7 +825,7 @@ export function createStopSession(params: Readonly<{
             continue;
           }
           const end = await observeStopPhase('signal_request', () =>
-            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason)));
+            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason, stoppedByPerson)));
           if (end.status !== 'termination_requested') {
             // The exact end report can arrive before an unavailable endpoint responds to Stop.
             if (hosted.hasReportedCommandEnd()) confirmedExitedPids.push(pid);
@@ -863,13 +866,13 @@ export function createStopSession(params: Readonly<{
             ? { ...capturedRemainder, processFailure: tree.processFailure } : tree;
           delete session.ownerRemainderResult;
         }
-        if (options?.lifecycleStateReason) {
+        if (options?.lifecycleStateReason || stoppedByPerson) {
           // A signal carries no words, and a guest's own runner is the only process that can write them under the
           // Session key. A runner that never answers is stopped after the wait Stop already grants a runner.
-          const { lifecycleStateReason: reason } = options;
           const { handOverLocalSessionStopReason } = await import('@/session/transport/rpc/localSessionRpcChannel');
           const taken = await observeStopPhase('reason_handover', () => handOverLocalSessionStopReason({
-            sessionId: session.happySessionId ?? normalizedSessionId, expectedHostPid: runner.pid, reason,
+            sessionId: session.happySessionId ?? normalizedSessionId, expectedHostPid: runner.pid,
+            ...(options?.lifecycleStateReason ? { reason: options.lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}),
             signal: AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs),
           }));
           if (!taken) logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} runner did not take its stop reason`);

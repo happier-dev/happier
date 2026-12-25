@@ -628,7 +628,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     ["a shared Session's runtime of another person", OWNER, false],
   ] as const)('%s that writes a transcript accepts the registration on its channel, while its RPC calls keep the server path', async (_label, credentialToken, rpcCalls) => {
     const servedCredential = 'dummy-request-auth-served-to-restricted-runner';
-    const stopReasons: string[] = [];
+    const stopReasons: unknown[] = [];
     const created = createHost();
     let sameTurnLine!: () => unknown;
     const retire = await runAddedHostedSession({ environment: process.env, workingDirectory: process.cwd(), end: () => {} }, async () => {
@@ -639,7 +639,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
         readTrustedCaller: async () => trusted.birth,
         readLiveWork: async () => ({ session: 'settled', input: 'active' }),
-        keepStopReason: reason => { stopReasons.push(reason); },
+        keepStopReason: (...told) => { stopReasons.push(told); },
         registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
           for (const value of values) registerSessionTranscriptSecret(value);
         }) });
@@ -655,7 +655,9 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(await handOverLocalSessionStopReason({ ...stop, expectedHostPid: process.pid })).toBe(true);
       expect(await handOverLocalSessionStopReason({ ...stop, expectedHostPid: process.pid + 1 })).toBe(false);
       expect(await handOverLocalSessionStopReason({ ...stop, sessionId: 'sess-not-hosted', expectedHostPid: process.pid })).toBe(false);
-      expect(stopReasons).toEqual(['machine_access_withdrawn']);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, stoppedByPerson: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, signal: stop.signal, expectedHostPid: process.pid })).toBe(false);
+      expect(stopReasons).toEqual([['machine_access_withdrawn', false], [null, true]]);
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

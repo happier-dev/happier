@@ -140,6 +140,7 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
       const recorded = input.physicalStopEffect?.recordedSessionIds ?? new Set<string>();
       return await params.stopSession(input.sessionId, {
         source: readSessionStopRequestSource(input.actionContext), transport: 'process_action',
+        ...(isAutomaticHostCleanup(input) ? {} : { stoppedByPerson: true as const }),
         expectedTrackedRunner: witness,
         beforeSignalExactTrackedRunner: async () => {
           if (!await executionCurrent(input) || !current(witness)) return false;
