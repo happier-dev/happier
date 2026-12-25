@@ -1183,6 +1183,20 @@ function readTeamSetupApprovalReference(path: string, value: unknown, input: unk
   return undefined;
 }
 
+const ApprovalSessionQuestionsSchema = lazyZodSchema(() => z.object({ questions: z.array(z.object({
+  answerKey: z.string(), question: z.string(), choices: z.array(z.object({ value: z.string(), label: z.string() })) })) }));
+
+/** An assistant answers with the question's own ids; the person deciding reads the words the Session asked with. */
+function wordApprovalAnswers(answers: readonly ApprovalStructuredAnswer[], captured: unknown): readonly ApprovalStructuredAnswer[] {
+  const parsed = ApprovalSessionQuestionsSchema.safeParse(captured);
+  if (!parsed.success) return answers;
+  return answers.map(answer => {
+    const asked = parsed.data.questions.find(({ answerKey }) => answerKey === answer.question);
+    return asked ? { question: asked.question,
+      values: answer.values.map(value => asked.choices.find(choice => choice.value === value)?.label ?? value) } : answer;
+  });
+}
+
 export function projectApprovalStructuredAnswers(values: readonly unknown[]): ApprovalStructuredAnswersProjection {
   const entries = values.flatMap((value) => {
     if (value === undefined || value === null) return [];
@@ -1196,9 +1210,10 @@ export function projectApprovalStructuredAnswers(values: readonly unknown[]): Ap
     if (Object.hasOwn(candidate, entry.question)) {
       return { kind: 'unrepresentable', reason: 'duplicate_question' };
     }
-    const rawValues = Array.isArray(entry.values)
-      ? entry.values
-      : (entry.answer === undefined ? [] : [entry.answer]);
+    const rawValues = [
+      ...(Array.isArray(entry.values) ? entry.values : entry.answer === undefined ? [] : [entry.answer]),
+      ...[entry.freeText, entry.note].filter(added => added !== undefined && added !== ''),
+    ];
     if (rawValues.length === 0 || rawValues.some((value) => typeof value !== 'string')) {
       return { kind: 'unrepresentable', reason: 'malformed_entry' };
     }
@@ -1664,7 +1679,8 @@ export function describeApprovalActionFields(input: Readonly<{
         unrepresentable ??= { path: field.path, reason: projection.reason };
         rows.push({ kind: 'unrepresentable', path: field.path, title: field.title, reason: projection.reason });
       } else if (projection.answers.length > 0) {
-        rows.push({ kind: 'structuredAnswers', path: field.path, title: field.title, answers: projection.answers });
+        rows.push({ kind: 'structuredAnswers', path: field.path, title: field.title,
+          answers: wordApprovalAnswers(projection.answers, readApprovalPresentationPreview(input)?.sessionQuestions) });
       }
       continue;
     }

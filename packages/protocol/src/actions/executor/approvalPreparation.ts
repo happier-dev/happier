@@ -75,6 +75,7 @@ import { prepareScmApproval } from '../specs/scmApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
+import { buildAgentRequestSemanticSummary } from '../../activity/agentRequestSummary.js';
 import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { readCrewRowChangesV1 } from '../../sessions/crews/prepareCrewUpdateV1.js';
@@ -681,8 +682,10 @@ export async function prepareApprovalRequest(params: Readonly<{
   const summaryInput = libraryItem ? { ...readRecord(params.input), fragment: { name: libraryItem.name } } : params.input;
   const nativePermissionAnswer = params.actionId === 'session.permission.respond'
     && readRecord(params.input).nativeChoice !== undefined;
+  const questionAnswer = params.actionId === 'session.user_action.answer' && readRecord(params.input).answers !== undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
-  if (nativePermissionAnswer && params.deps.sessionStatusGet) {
+  let sessionQuestions: Record<string, unknown> | null = null;
+  if ((nativePermissionAnswer || questionAnswer) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
@@ -690,8 +693,12 @@ export async function prepareApprovalRequest(params: Readonly<{
         const status = SessionStatusResultSchema.safeParse(await params.deps.sessionStatusGet({ sessionId,
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
         const request = status.success && status.data.session.id === sessionId
-          ? status.data.pendingRequests?.find(request => request.kind === 'permission'
+          ? status.data.pendingRequests?.find(request => request.kind === (questionAnswer ? 'user_action' : 'permission')
             && request.requestId === readRecord(params.input).requestId) : undefined;
+        if (request && questionAnswer) sessionQuestions = { questions: buildAgentRequestSemanticSummary({
+          kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions
+          .map(({ answerKey, question, choices }) => ({ answerKey, question,
+            choices: choices.map(({ value, label }) => ({ value, label })) })) };
         if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
           ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
           nativeChoices: { ...request.nativeChoices,
@@ -846,6 +853,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     // The host's scoped read owns these labels; custom previews cannot replace them.
     ...(nativePermissionAnswer ? { sessionPermissionRequest } : {}),
+    ...(questionAnswer ? { sessionQuestions } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),
     ...(computerApprovalDisplay ? { computerApprovalDisplay } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),

@@ -514,6 +514,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.user_action.answer', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['requestId', 'requestCreatedAt', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Respond to user-action request',
     sideEffectClass: 'write', changesAccount: false,
