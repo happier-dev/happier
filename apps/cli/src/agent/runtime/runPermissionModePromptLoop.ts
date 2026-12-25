@@ -13,6 +13,7 @@ import { SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE, isPreDispatchInputRejection
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionPendingQueueDeliveryTiming, AgentSessionStartupInstructionsMarkerV1 } from '@happier-dev/protocol';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -375,6 +376,12 @@ function createModelTransitionPreTurnFailure(
   // The refusal of an unknown running model has one sentence, not its internal reason.
   const shown = transition.status === 'reconciliation_required' && !diagnostic ? SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC : diagnostic;
   return shown ? Object.assign(error, { diagnostic: shown }) : error;
+}
+
+/** A start refusal with its own sentence. The general `agent_startup_` codes may mean the model instead. */
+function namesRefusedStart(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? readAgentStartupFailureCode(error.code) : null;
+  return code !== null && !code.startsWith('agent_startup_');
 }
 
 function readPreTurnFailure(error: unknown): PreTurnFailure {
@@ -1482,6 +1489,7 @@ export async function runPermissionModePromptLoop(opts: {
         }
 
         let dispatchStatus: 'dispatched' | 'cancelled' | null = null;
+        let refusedReopen: unknown;
         const transition = await opts.transitionModelSelectionBeforePrompt(
           requestedSelection,
           async (transferPromptAdmission, routeModelChange) => {
@@ -1501,7 +1509,12 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
             await opts.permissionHandler.reset({ scope: 'agent_restart' });
-            await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
+            try {
+              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
+            } catch (error) {
+              refusedReopen = error;
+              throw error;
+            }
             currentRuntimeRestartModeHash = runtimeRestartModeHash;
             runtimePermissionModeApplied = null;
             pendingSessionSystemPromptDelivery = null;
@@ -1516,6 +1529,9 @@ export async function runPermissionModePromptLoop(opts: {
           } },
         );
         if (!transition.ok) {
+          // The Agent reopened for this message's permission or settings and refused them by name. That
+          // refusal is the answer, as it is for a stopped Session; no model was refused.
+          if (transition.status === 'apply_failed' && runtimeRestartRequired && namesRefusedStart(refusedReopen)) throw refusedReopen;
           throw createModelTransitionPreTurnFailure(transition);
         }
         if (dispatchStatus === null) {

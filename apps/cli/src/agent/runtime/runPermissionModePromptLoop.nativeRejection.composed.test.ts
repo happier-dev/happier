@@ -446,6 +446,8 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'provider A' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native', rearmAfterFailure: true },
+        // The message changes only the permission mode and names the model already in use.
+        { selection: 'explicit', failure: 'permission', proofPublication: 'available' },
     ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => {
         const abort = new AbortController();
         const agentId = 'acme-model-replacement-recovery';
@@ -510,6 +512,9 @@ describe('native prompt loop non-admission recovery', () => {
             runtime: { sessions: { open: async (request, context) => {
                 if (++opens === 1) incumbentRequests.push(request);
                 if (opens === 2 && scenario.failure === 'open') throw new Error('Native replacement open failed');
+                if (opens === 2 && scenario.failure === 'permission') {
+                    throw new PluginError({ code: 'agent_tool_list_unsupported', message: 'The list needs another mode', retryable: false });
+                }
                 if (opens === 2 && scenario.failure === 'provider') {
                     replacementRequests.push(request);
                     // The external native Agent reports the typed refusal at open.
@@ -641,8 +646,9 @@ describe('native prompt loop non-admission recovery', () => {
                         expect(failures).toEqual([]);
                         expect(completed).toEqual(['first']);
                         if (scenario.selection === 'armed') await coordinator.submit(nextSelection, { source: 'command', applyTiming: 'next_prompt' });
-                        queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: 'default',
-                            ...(scenario.selection === 'explicit' ? { modelSelection: nextSelection } : {}) });
+                        queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: scenario.failure === 'permission' ? 'yolo' : 'default',
+                            ...(scenario.selection === 'explicit'
+                                ? { modelSelection: scenario.failure === 'permission' ? oldSelection : nextSelection } : {}) });
                     } else if (ready === 2) {
                         expect(failures).toEqual([expect.anything()]);
                         if (scenario.failure === 'provider') {
@@ -702,6 +708,16 @@ describe('native prompt loop non-admission recovery', () => {
             if (rearmAfterFailure) {
                 expect(replacementSelections).toEqual([nextSelection]);
                 expect(coordinator.readActiveTarget().selection).toEqual(oldSelection);
+            }
+            if (scenario.failure === 'permission') {
+                // The refusal names what was refused; the model never changed.
+                expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failures[0], startupPhase: 'turn_start' }))
+                    .toMatchObject({ code: 'agent_tool_list_unsupported' });
+                expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+                    kind: 'rejected_before_effect', localId: 'failed', retryable: false,
+                    diagnostic: expect.objectContaining({ code: 'agent_tool_list_unsupported' }),
+                }));
+                return;
             }
             expect(failures).toEqual([expect.objectContaining({ name: 'PreTurnPromptFailure', diagnostic: expect.objectContaining({
                 details: expect.objectContaining({ failureCause: expect.objectContaining({ code: 'agent_startup_failed', phase: 'client_start',

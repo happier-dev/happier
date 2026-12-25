@@ -1567,6 +1567,40 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it('says once why a stopped Session cannot start and keeps the text and file', async () => {
+        sendMessageSpy.mockClear();
+        enqueuePendingMessageSpy.mockClear();
+        uploadSpy.mockClear();
+        modalAlertSpy.mockClear();
+        pendingFireAndForget.length = 0;
+        resumeSessionSpy.mockResolvedValue({ type: 'error', errorCode: 'agent_tool_list_unsupported',
+            errorMessage: 'This Agent can\u2019t keep to a tool list with these settings.' } as never);
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>)).tree;
+            pendingFireAndForget.length = 0;
+            const input = () => findTestInstanceByTypeWithProps(tree!, 'AgentInput' as any, {}) as any;
+            await act(async () => {
+                invokeTestInstanceHandler(input(), 'onChangeText', 'hello', 'AgentInput');
+                invokeTestInstanceHandler(input(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
+                ], 'AgentInput');
+            });
+            await act(async () => { invokeTestInstanceHandler(input(), 'onSend', undefined, 'AgentInput'); });
+            await act(async () => { await pendingFireAndForget[0]; });
+
+            expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+            expect(modalAlertSpy.mock.calls).toHaveLength(1);
+            expect(JSON.stringify(modalAlertSpy.mock.calls)).toContain('keep to a tool list with these settings');
+            expect(uploadSpy).not.toHaveBeenCalled();
+            expect(readComposerText(input())).toBe('hello');
+            expect(input().props.hasSendableAttachments).toBe(true);
+        } finally {
+            act(() => { tree?.unmount(); });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
     it('admits an attachment to the exact Execution Run target instead of refusing it', async () => {
         // A Session-owned Execution Run is an ordinary target of canonical Session input
         // admission: the same upload, the same encrypted Session media path, the same

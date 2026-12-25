@@ -8825,9 +8825,8 @@ export function useSessionComposerController({
                                     if (!resetStart && attachmentSendDestination.kind === 'sessionAgent'
                                         && !isSessionActive && isResumable && resumeEligibility !== 'unknown') {
                                         const resumed = await handleResumeSession();
-                                        if (!resumed || !outboundAccountLifetime.isCurrent()) {
-                                            throw new Error(t('session.resumeFailed'));
-                                        }
+                                        // Resume already said why it can't start; the text and file stay.
+                                        if (!resumed || !outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     }
 
                                     const sendUpload = attachmentDraftManager.beginSendUpload(composerPluginActionScopeSignal);
