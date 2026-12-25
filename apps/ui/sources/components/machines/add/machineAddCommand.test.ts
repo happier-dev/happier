@@ -85,7 +85,8 @@ describe('machine add commands', () => {
             const run = (homeDir: string, handoff = command) => promisify(execFile)(shell, ['-c', handoff], {
                 env: { ...process.env, HOME: homeDir, PATH: `${tools}:${process.env.PATH}` },
             });
-            await run(join(root, 'first-home'));
+            // The archive is large and the download itself is silent: the person must see that something runs.
+            expect((await run(join(root, 'first-home'))).stderr).toMatch(/Happier/);
             expect(readFileSync(calls, 'utf8')).toBe(`setup\n--home-url\n${homeUrl}\n`);
             expect(existsSync(extracted)).toBe(true);
             rmSync(calls); rmSync(extracted);

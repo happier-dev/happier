@@ -263,8 +263,9 @@ export function prepareManagedGuestCliPayloadInstallAndRunCommand(input: Readonl
     const plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload: selected, channel: input.guestCli.channel, managedGuest: false });
     const architecture = REMOTE_RELEASE_ARCHITECTURES.find(target => target.arch === payload.target.arch)!;
     const pattern = architecture.aliases.map(alias => `*${input.os}*/${alias}`).join('|');
+    // The download itself is silent and large, so the person who pasted this is told first.
     // The install subshell settles its staging cleanup before invoking personal setup.
-    return `${pattern}) (${plan.command}) && exec ${quoteRemotePathWithHomeExpansion(plan.binaryPath)}`;
+    return `${pattern}) printf '%s\\n' 'Installing Happier. The download can take a few minutes.' >&2; (${plan.command}) && exec ${quoteRemotePathWithHomeExpansion(plan.binaryPath)}`;
   });
   return runCommand => `(case "$(uname -s | tr '[:upper:]' '[:lower:]')/$(uname -m | tr '[:upper:]' '[:lower:]')" in ${branches.map(branch => `${branch} ${runCommand} ;;`).join(' ')} *) printf '%s\\n' guest_payload_missing >&2; exit 1 ;; esac)`;
 }
