@@ -115,7 +115,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; trusted?: boolean; boundRequester?: boolean;
+async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
   projectSecret?: 'saved' | 'missing' | 'stale' | 'overlay' | 'profile'; publishUnrelatedPreference?: boolean;
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   accountSettings?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['accountSettings'] }> = {}) {
@@ -137,7 +137,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   const api = { getMachine: async () => null };
   const cwd = join(f.directory, 'accepted-project');
   await mkdir(join(cwd, '.happier'), { recursive: true });
-  const manifest = { version: 1, toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
+  const manifest = { version: 1, toolchain: options.hostToolchain ? { kind: 'host' }
+    : { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
     ...(options.autostart ? { services: { web: { source: { kind: 'command', command: 'printf web' }, runtime: { autostart: true } } } } : {}),
     ...(options.projectSecret ? { environmentVariables: [{ name: 'TOKEN', kind: 'secret', required: true }] } : {}),
     ...(options.setup ? { workspace: { setup: [{ kind: 'command', command: 'printf setup' }] } } : {}) };
@@ -700,11 +701,24 @@ it('remeasures native Project inputs once per launch checkpoint without repeatin
       attempt, durationMs: Math.round(performance.now() - startedAt), toolReads,
     });
     // Installed tool identity is genuine OS-boundary work. One initial review
-    // and the three Exec checkpoints each remeasure it once; a second launch
+    // and the two Exec checkpoints each remeasure it once; a second launch
     // must do the same fresh work rather than reuse settled admission.
-    expect(toolReads).toBe(4);
+    expect(toolReads).toBe(3);
     expect(h.nativeEffects()).toBe(attempt + 1);
   }
+});
+
+it('reads Project rows only for admission and final launch with the host toolchain', async () => {
+  const h = await harness({ hostToolchain: true });
+  const post = vi.mocked(axios.post);
+  const before = post.mock.calls.length;
+  const launch = await h.launch();
+  await launch.release();
+
+  expect(h.nativeEffects()).toBe(0);
+  const paths = post.mock.calls.slice(before).map(([url]) => new URL(String(url)).pathname);
+  expect(paths.filter(path => path === '/v1/account/project-rows/list')).toHaveLength(2);
+  expect(paths.filter(path => path === '/v1/account/project-rows/read')).toHaveLength(2);
 });
 
 it('retains admitted requester authority across native launch checkpoints without Home rechecks', async () => {

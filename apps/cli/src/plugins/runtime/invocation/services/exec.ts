@@ -1091,7 +1091,8 @@ async function produceHostProjectEnvironment(input: HostProjectEnvironmentInput,
         fail('project_launch_preparation_unavailable', 'Project launch requires its admitted root and reviewed effect');
     }
     const { prepareProjectNativeToolchain } = await import('@/workspaces/toolchain/prepareProjectNativeToolchain');
-    await admitted.verifyCurrent?.();
+    // Check before toolchain effects or returning an environment. A process launch checks again just before starting.
+    if (admitted.toolchain.selection.kind !== 'host' || launch === undefined) await admitted.verifyCurrent?.();
     assertCurrent();
     const native = await prepareProjectNativeToolchain({
         ...admitted.toolchain, cwd: input.cwd, env: admitted.launchEnvironment ?? input.env, signal: input.signal,
@@ -1099,7 +1100,7 @@ async function produceHostProjectEnvironment(input: HostProjectEnvironmentInput,
             ...(launch ? { launch } : {}),
         } } : {}),
     });
-    await admitted.verifyCurrent?.();
+    if (launch === undefined) await admitted.verifyCurrent?.();
     assertCurrent();
     if (native.status === 'refused') fail(native.code, 'Project native environment production was refused');
     // Complete replacement preserves native removals. Only exact bindings may
