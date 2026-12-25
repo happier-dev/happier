@@ -961,10 +961,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts).toEqual([]);
     });
-    it('saves an ordinary detached Review with its selected project and no invented Session', async () => {
+    it.each(['Inspect this project', ''])('saves an ordinary detached Review with its selected project and no invented Session (focus: %j)', async (focus) => {
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
-        await type('Inspect this project');
+        if (focus) await type(focus);
         await screen.pressByTestIdAsync('review-start-advanced:header');
         const requestsBeforeSave = home.requests.length;
         await screen.pressByTestIdAsync('review-start-save-as-workflow');
@@ -975,7 +975,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const block = seed?.draft?.blocks[0];
         if (block?.kind !== 'action') throw new Error('Expected the ordinary Review Action');
         expect(block.input).toMatchObject({ target: { kind: 'literal', value: { kind: 'detached' } },
-            cwd: { kind: 'literal', value: '/repo' }, instructions: { kind: 'literal', value: 'Inspect this project' } });
+            cwd: { kind: 'literal', value: '/repo' }, instructions: { kind: 'literal', value: focus || t('reviewWalkthrough.dialog.defaultInstructions') } });
         expect(block.input).not.toHaveProperty('sessionId');
         expect(block.input).not.toHaveProperty('sourceSession');
         expect(emittedStarts).toEqual([]);

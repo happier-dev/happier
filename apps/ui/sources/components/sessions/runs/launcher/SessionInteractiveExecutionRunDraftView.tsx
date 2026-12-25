@@ -1238,7 +1238,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         const snapshot = readMountedComposerPresentationSnapshot({ ref: mountedComposerRef, scope: accountLifetime.scope });
         if (!snapshot) return { ok: false, code: 'stale_surface' };
         try {
-            const instructions = snapshot.text.trim();
+            const instructions = snapshot.text.trim() || t('reviewWalkthrough.dialog.defaultInstructions');
             const seed = buildReviewStartWorkflowDraftSeed({
                 input: launcher.prepareStartInput('review.start', { ...comparisonReview.launchInput,
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}) }),
