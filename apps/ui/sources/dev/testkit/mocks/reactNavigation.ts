@@ -58,8 +58,8 @@ export type CreateReactNavigationNativeMockOptions = Readonly<{
     renderInitialNavigatorScreen?: boolean;
     usePreventRemove?: (
         preventRemove: boolean,
-        callback: (event: { data: { action: unknown } }) => void,
-    ) => void;
+        callback: (event: { data: { action: unknown }; repeat?: () => void }) => void,
+    ) => void | (() => void);
 }>;
 
 export function createReactNavigationNativeMock(options: CreateReactNavigationNativeMockOptions = {}) {

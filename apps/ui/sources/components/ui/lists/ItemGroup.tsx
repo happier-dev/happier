@@ -102,7 +102,8 @@ export interface ItemGroupProps {
      * for sections that are about one thing. Page sections only.
      */
     titleLeading?: React.ReactNode;
-    children: React.ReactNode;
+    /** None for a section that is only a heading over content drawn beneath it. */
+    children?: React.ReactNode;
     accessibilityRole?: 'radiogroup';
     /** The group's accessible name; a string title is the default. */
     accessibilityLabel?: string;

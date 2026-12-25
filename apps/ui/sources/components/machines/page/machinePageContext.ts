@@ -42,7 +42,7 @@ export const MACHINE_PAGE_COLUMN: PageColumn = 'wide';
  * lead that scroller, and the page's pull-to-refresh. Absent while the page's one `ItemList` scrolls, and for a body
  * rendered on its own.
  */
-export type MachinePageListHost = Readonly<{ chrome: React.ReactElement; refreshControl: React.ReactElement }>;
+export type MachinePageListHost = Readonly<{ chrome: React.ReactElement | null; refreshControl: React.ReactElement }>;
 
 export const MachinePageListHostContext = React.createContext<MachinePageListHost | null>(null);
 

@@ -47,7 +47,7 @@ import {
 
 import { resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
 import type { MachineNetworkExposureFacts, MachineNetworkPortFact } from './networkExposureFacts';
-import { buildNetworkConsoleConfirmationChange, projectMachineNetworkAccessFacts } from './networkAccessFacts';
+import { buildNetworkConsoleConfirmationChange, builtinTailscaleMembershipSelection, projectMachineNetworkAccessFacts } from './networkAccessFacts';
 import { MachineFirewallRecovery } from './MachineFirewallRecovery';
 
 type ReviewControls = Readonly<{
@@ -999,7 +999,8 @@ function groupPortsByAudience(exposure: MachineNetworkExposureFacts | null) {
     const labels = [...new Set(facts.flatMap((port) => {
       if (port.domainId !== undefined) {
         const domain = exposure?.domains?.find((candidate) => candidate.domainId === port.domainId);
-        return domain ? [domain.hostname] : [];
+        // A Domain whose Provider still assigns its address has no name to list yet.
+        return domain?.hostname ? [domain.hostname] : [];
       }
       if (port.serviceId !== undefined) {
         const row = exposure?.services?.find((candidate) => candidate.service.serviceId === port.serviceId);
@@ -1325,7 +1326,7 @@ function NetworkReviewFoot(
       </ItemGroup>
     ) : null}
     {review.kind === 'review' && change?.kind === 'privateNetwork'
-      && change.selection.provider.kind === 'builtin' && change.selection.provider.id === 'tailscale' ? (
+      && accessProviderRefsEqualV1(change.selection.provider, builtinTailscaleMembershipSelection.provider) ? (
       <TailnetConnectionWarning intent={change.intent} testID="machine-network-tailnet-warning" />
     ) : null}
     {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it; a phone pins it. */}

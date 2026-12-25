@@ -20,6 +20,8 @@ import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 export type MachineIsolationKindSetup = Readonly<{
+  /** The Machine the setup runs on. */
+  hostMachineId: string;
   setup: MachineSetupState;
   /** The kind's prerequisite installs through Machine Setup here (its readiness carries the setup sources). */
   sourceBacked: boolean;
@@ -65,7 +67,7 @@ export function useMachineIsolationKindSetup(
   const review = React.useCallback(() => {
     if (sources && sourceBacked) void prepare({ kind: 'sources', sources });
   }, [prepare, sourceBacked, sources]);
-  return { setup, sourceBacked, review, running: setup.operationId !== null };
+  return { hostMachineId, setup, sourceBacked, review, running: setup.operationId !== null };
 }
 
 /** Whether the run this sheet started has finished well, so the kind's readiness is read again. */
@@ -110,6 +112,7 @@ export function MachineIsolationKindSetupBody(
         <MachineSetupRunProgress
           serverId={props.serverId}
           setup={setup}
+          machineId={props.kind.hostMachineId}
           machineName={props.machineName}
           localize={localize}
           onRetry={
@@ -127,7 +130,6 @@ export function MachineIsolationKindSetupBody(
   const failure = setup.failure
     ? presentActionFailureOutcome(
         setup.failure.failure ?? {
-          ok: false,
           errorCode: setup.failure.code,
           error: setup.failure.code,
         },

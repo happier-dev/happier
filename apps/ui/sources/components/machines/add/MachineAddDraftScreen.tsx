@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useNavigation } from 'expo-router';
+import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
+import { useDetailsTabNavigationKey } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { buildNewSessionPickerSubflowHref, completeNewSessionPickerReturn, hasNewSessionPickerContinuation, pickNewSessionRouteParams, setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
 
@@ -41,24 +44,22 @@ import { completeMachineAddWatch } from './machineAddTaskLifetime';
  * (58d §D2, `MachineAddForm`). A machine that joins replaces the draft; Discard stops watching (a machine that joins
  * later still shows up in the list).
  */
-type BeforeRemoveNavigation = Readonly<{
-    addListener(type: 'beforeRemove', listener: (event: { preventDefault(): void }) => void): () => void;
-}>;
-
-/** While `enabled` on native, the stack's own Back runs `onReturn` once instead of popping; later removals pass. */
-export function useNativeBackReturnsToComposer(navigation: BeforeRemoveNavigation, enabled: boolean, onReturn: () => void): void {
-    const onReturnRef = React.useRef(onReturn);
-    onReturnRef.current = onReturn;
-    React.useEffect(() => {
-        if (Platform.OS === 'web' || !enabled) return;
-        let returned = false;
-        return navigation.addListener('beforeRemove', (event) => {
-            if (returned) return;
-            returned = true;
-            event.preventDefault();
-            onReturnRef.current();
-        });
-    }, [navigation, enabled]);
+/**
+ * While `enabled` on native, the stack's own Back runs `onReturn` once instead of popping; later removals pass. A
+ * return this screen started itself (`returningRef`) passes too, so it keeps the machine it carries.
+ */
+export function useNativeBackReturnsToComposer(enabled: boolean, returningRef: Readonly<{ current: boolean }>, onReturn: () => void): void {
+    const [returned, setReturned] = React.useState(false);
+    // A view in a workspace tab is outside the native stack and has no removal to prevent; neither changes while mounted.
+    const hosted = useDetailsTabNavigationKey(useDestinationInstanceKey() ?? '') !== '';
+    if (Platform.OS === 'web' || hosted) return;
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const letRemovalsPass = usePreventRemove(enabled && !returned, ({ repeat }) => {
+        setReturned(true);
+        if (returningRef.current) { repeat(); return; }
+        letRemovalsPass();
+        onReturn();
+    });
 }
 
 /**
@@ -86,7 +87,9 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
     const requestedServerId = Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
     const returning = hasNewSessionPickerContinuation(params);
     const focused = useIsFocused();
+    const returningRef = React.useRef(false);
     const returnToComposer = React.useCallback((machine?: Readonly<{ machineId: string; serverId: string }>) => {
+        returningRef.current = true;
         if (machine) completeMachineAddWatch();
         completeNewSessionPickerReturn({ navigation, router, returnToHost,
             currentParams: pickNewSessionRouteParams(params),
@@ -155,7 +158,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
             back: () => { router.back(); },
         });
     }, [dockedHostDraft, navigation, params, returnToComposer, returnToHost, router]);
-    useNativeBackReturnsToComposer(navigation, returning && !pushedWay, nativeBackReturn);
+    useNativeBackReturnsToComposer(returning && !pushedWay, returningRef, nativeBackReturn);
     const startSession = React.useCallback(async (machine: Readonly<{ machineId: string; serverId: string }>) => {
         if (returning) { returnToComposer(machine); return; }
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -165,6 +168,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
         }, lifetime);
     }, [returning, returnToComposer]);
     const useCreatedMachine = React.useCallback<ManagedMachineUse>((draft, options) => {
+        returningRef.current = true;
         completeNewSessionPickerReturn({ navigation, router, currentParams: params, returnToHost,
             routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: serverId },
             managedMachineSelection: draft, managedMachineUseOptions: options });

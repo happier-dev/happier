@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isExecutionRunActive, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
     readExecutionRunAgentActivityStatus,
@@ -26,7 +27,9 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 
 
 export type ExecutionRunRowRun =
-    Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'backendTarget' | 'status' | 'display'>
+    Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
+    /** A Session's Run and a daemon marker name their Agent in different forms; the label owners read both. */
+    & Readonly<{ backendTarget: BackendTargetRefV2Input }>
     & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor'>>
     /** A daemon marker records only its failure code. */
     & Readonly<{ errorCode?: string }>

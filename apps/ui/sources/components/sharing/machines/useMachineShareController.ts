@@ -7,7 +7,7 @@ import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecuti
 import { useMachineHostsHome } from '@/hooks/machine/useMachineHostsHome';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessRefusalV1Schema, MachineAccessMutationResultV1Schema,
     MachineAccessGrantSetInputV1Schema, MachineKeyPreparationResultV1Schema, type MachineAccessGrantsListResponseV1,
     type MachineAccessLevelV1, type MachineAccessGrantRowV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -344,7 +344,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             ? { ...target, principal: mutation.principal, restrictSelf: mutation.restrictSelf }
             : { ...target, principal: mutation.principal, level: mutation.level, ...(mutation.accessClass ? { accessClass: mutation.accessClass } : {}) }
             : mutation.actionId === 'machines.access.grant.remove' ? { ...target, principal: mutation.principal } : target;
-        const fail = (code: string, reason?: string) => {
+        const fail = (code: string, result?: ActionExecuteFailure) => {
             if (lifetime.signal.aborted) return;
             if (isActionApprovalDeclinedErrorCode(code)) {
                 // The person said no: nothing changed and nothing failed, so the row returns to its saved level.
@@ -358,7 +358,9 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             const row = stateRef.current.response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === key);
             const issue = failure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
                 mutation.actionId === 'machines.access.grant.set' && !('restrictSelf' in mutation) && row && row.level !== mutation.level
-                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId, reason);
+                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId,
+                // `action_failed` only says that something threw; the result carries what it was.
+                code === 'action_failed' ? resolveActionExecutionFailureMessage(result, code) ?? code : code);
             // Replace the previous successful mutation's live-region status too.
             announceAccessibilityMessage(issue.message);
             if (isAuthorityLoss(code)) { clearProjection(issue); return; }
@@ -410,9 +412,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         if (lifetime.signal.aborted) { clearActiveMutation(); return; }
         if (!result?.ok) {
             clearActiveMutation();
-            const code = errorCode(result);
-            // `action_failed` only says that something threw; the result carries what it was.
-            fail(code, code === 'action_failed' ? resolveActionExecutionFailureMessage(result, code) ?? code : code);
+            fail(errorCode(result), result ?? undefined);
             return;
         }
         const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);

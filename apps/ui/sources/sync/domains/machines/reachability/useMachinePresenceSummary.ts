@@ -1040,15 +1040,15 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
  * Project presence into mounted roster rows. Attachment and structural changes establish the index;
  * a push or deadline changes only the rows that use those Machine facts.
  */
-export function useMachinePresenceRows<Row>(
+export function useMachinePresenceRows<Row, RowMachine extends PresenceMachine & Readonly<{ id?: string }>>(
     rows: readonly Row[],
-    readMachine: (row: Row) => Machine | null | undefined,
+    readMachine: (row: Row) => RowMachine | null | undefined,
     readServerId: (row: Row) => string,
     readKey: (row: Row) => string,
     projectRow: (row: Row, nowMs: number, resolveScopeId: ProfileScopeResolver) => Row,
 ): readonly Row[] {
     const rowIndices = React.useMemo(() => {
-        const byMachine = new Map<Machine, number[]>();
+        const byMachine = new Map<RowMachine, number[]>();
         for (const [index, row] of rows.entries()) {
             const machine = readMachine(row);
             if (!machine) continue;
@@ -1065,7 +1065,7 @@ export function useMachinePresenceRows<Row>(
     const previous = React.useRef<readonly Row[]>(rows);
     const readSnapshot = React.useMemo(() => {
         let current = previous.current;
-        return (nowMs: number, changedActivity?: ReadonlySet<Machine>) => {
+        return (nowMs: number, changedActivity?: ReadonlySet<RowMachine>) => {
             const resolveScopeId = captureServerProfileScopeResolver();
             if (changedActivity) {
                 let next: Row[] | undefined;
@@ -1088,7 +1088,7 @@ export function useMachinePresenceRows<Row>(
     }, [rowIndices, rows, projectRow, readKey]);
 
     const { targets, rowSelection } = React.useMemo(() => {
-        const rowsByHome = new Map<string, Map<string, Set<Machine>>>();
+        const rowsByHome = new Map<string, Map<string, Set<RowMachine>>>();
         for (const row of rows) {
             const machine = readMachine(row);
             if (!machine?.id) continue;
@@ -1100,7 +1100,7 @@ export function useMachinePresenceRows<Row>(
             else byId.set(machine.id, new Set([machine]));
         }
         const targets = [...rowsByHome].map(([serverId, byId]) => ({ serverId, machineIds: [...byId.keys()] }));
-        const rowSelection: PresenceRowSelection<Machine> = { *selectAttachedRows(serverId, machineIds) {
+        const rowSelection: PresenceRowSelection<RowMachine> = { *selectAttachedRows(serverId, machineIds) {
             const resolveScopeId = captureServerProfileScopeResolver();
             for (const [homeId, byId] of rowsByHome) {
                 if (!areServerProfileIdentifiersEquivalent(homeId, serverId, resolveScopeId)) continue;

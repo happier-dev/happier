@@ -28,8 +28,7 @@ export const SectionActionButton = React.memo(function SectionActionButton(props
     style?: React.ComponentProps<typeof RoundButton>['style'];
 } & (
     | Readonly<{ icon: IconName; destination?: never }>
-    | Readonly<{ icon?: never; destination: true }>
-    | Readonly<{ icon?: never; destination?: never }>
+    | Readonly<{ icon?: never; destination?: true }>
 )>) {
     const { theme } = useUnistyles();
     // Dropped beneath its row's label on a narrow page, the action keeps its own width on the label's edge rather than

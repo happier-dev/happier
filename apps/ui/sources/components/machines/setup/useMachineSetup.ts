@@ -547,7 +547,7 @@ export function findMachineSetupPresetMissingAddress(
 /** The apps in locally opened sources, in their original Plan order. */
 export function readMachineSetupApps(sources: readonly MachineSetupOpenedSourceV1[]) {
     return sources.flatMap(({ source, sourceIndex, presetName }) => (source.setup.items ?? []).flatMap((item, itemIndex) =>
-        item.kind === 'app' ? [{ key: `${sourceIndex}.${itemIndex}`, item, sourceIndex, source, presetName }] : []));
+        item.kind === 'app' ? [{ key: `${sourceIndex}.${itemIndex}` as const, item, sourceIndex, source, presetName }] : []));
 }
 
 /**

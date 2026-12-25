@@ -7,7 +7,7 @@ import {
   resolveStreamStatusDotVariant,
   type StreamStatusDotVariant,
 } from '@/components/stream/StreamStatusDot';
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { IconButton, type IconButtonGlyph } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   DropdownMenu,
@@ -30,7 +30,7 @@ export function isSimulatorStreamLive(phase: SimulatorPreviewViewModel['stream']
 
 export type SimulatorBarStatus = Readonly<{ label: string; variant: StreamStatusDotVariant }>;
 
-function SimulatorViewerMenuTrigger(props: Readonly<Partial<React.ComponentProps<typeof IconButton>> & {
+function SimulatorViewerMenuTrigger(props: Readonly<Partial<Omit<React.ComponentProps<typeof IconButton>, keyof IconButtonGlyph>> & {
   toggle: () => void;
   testID: string;
 }>): React.ReactElement {

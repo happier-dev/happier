@@ -26,7 +26,7 @@ export function SectionButtonRow(props: Readonly<{
     children: React.ReactNode;
     trailing?: React.ReactNode;
     /** One line under the buttons: the consequence of the destructive action, or a form's error. */
-    footnote?: string | null;
+    footnote?: React.ReactNode;
     footnoteTone?: 'secondary' | 'danger';
     footnoteTestID?: string;
     testID?: string;
@@ -53,7 +53,7 @@ export function SectionButtonRow(props: Readonly<{
 }
 
 /** The footnote's text stands where the section's titles and its rows' text do, not on the buttons' edge. */
-function SectionFootnote(props: Readonly<{ children: string; tone?: 'secondary' | 'danger' }>) {
+function SectionFootnote(props: Readonly<{ children: React.ReactNode; tone?: 'secondary' | 'danger' }>) {
     const page = useListPresentation() === 'page';
     const rowBleedPx = React.useContext(SectionRowBleedContext);
     const textInsetPx = page && rowBleedPx > 0 ? Math.max(0, PAGE_LIST_METRICS.rowPaddingHorizontalPx - rowBleedPx) : 0;

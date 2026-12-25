@@ -11,7 +11,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { createBuiltinRelayAccessSelection, relayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 
-const builtinTailscaleMembershipSelection = createBuiltinRelayAccessSelection('tailscale');
+export const builtinTailscaleMembershipSelection = createBuiltinRelayAccessSelection('tailscale');
 
 type NativeSshEndpoints = Extract<MachineReachabilityObservationV1['nativeFirewall'], { status: 'available' }>['retainedSshEndpoints'];
 type Input = Readonly<{

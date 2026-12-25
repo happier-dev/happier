@@ -897,7 +897,7 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
       executionEligible: isMachineSelectableForFleet(props.accountScope, entry.machine, undefined, undefined, entry.fleetPresence.reachability),
       platform: entry.machine.metadata?.platform ?? null,
       happyCliVersion: happyCliVersion || null,
-      cliUpdate,
+      cliUpdate: cliUpdate ?? null,
       guestCli: readGuestCliFacts(entry.machine),
     }, run, snapshot, home);
     return UPDATE_WAITING.has(cliItem.state);

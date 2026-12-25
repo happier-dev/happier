@@ -39,10 +39,13 @@ import {
  */
 export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' | 'preview' | 'fact' | 'columns' | 'labelled-columns' | 'readings';
 
+/** The layouts drawn as one instrument per metric; the others have a view of their own. */
+type InstrumentLayout = Exclude<MachineSummaryStripLayout, 'fact' | 'columns' | 'labelled-columns' | 'readings'>;
+
 /** The instrument widths the layouts draw (the figure slots are tabular and fixed so live values never shift). */
-const LINE_WIDTH = { under: 44, inline: 28, cells: 56, tiles: 120, preview: 36, fact: 0 } as const;
-const LINE_HEIGHT = { under: 12, inline: 10, cells: 14, tiles: 24, preview: 10, fact: 0 } as const;
-const RING_SIZE = { under: 16, inline: 14, cells: 16, tiles: 28, preview: 14, fact: 0 } as const;
+const LINE_WIDTH = { under: 44, inline: 28, cells: 56, tiles: 120, preview: 36 } as const satisfies Record<InstrumentLayout, number>;
+const LINE_HEIGHT = { under: 12, inline: 10, cells: 14, tiles: 24, preview: 10 } as const satisfies Record<InstrumentLayout, number>;
+const RING_SIZE = { under: 16, inline: 14, cells: 16, tiles: 28, preview: 14 } as const satisfies Record<InstrumentLayout, number>;
 /** The popover row's aligned columns (machine-surfaces-1204 round 3): one fixed cell per metric, its meter inside it. */
 const COLUMN_WIDTH = 46;
 const COLUMN_METER_WIDTH = 36;
@@ -212,7 +215,7 @@ const MachineSummaryInstrumentView = React.memo(function MachineSummaryInstrumen
     metric: MachineSummaryMetric;
     instrument: MachineSummaryInstrument | null;
     style: MachineSummaryStyle;
-    layout: Exclude<MachineSummaryStripLayout, 'fact'>;
+    layout: InstrumentLayout;
     fill: boolean;
     labelled: boolean;
     color: string;
@@ -295,7 +298,7 @@ function renderInstrument(props: Readonly<{
     metric: MachineSummaryMetric;
     instrument: MachineSummaryInstrument | null;
     style: MachineSummaryStyle;
-    layout: Exclude<MachineSummaryStripLayout, 'fact'>;
+    layout: InstrumentLayout;
     fill: boolean;
     inkColor: string;
     trackColor: string;

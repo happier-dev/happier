@@ -18,6 +18,8 @@ export type CollectionView = 'all' | 'found';
 export const CollectionViewSwitch = React.memo(function CollectionViewSwitch(
   props: Readonly<{
     view: CollectionView;
+    presentation?: never;
+    artifactPresentation?: never;
     /** What is found on the machines and not yet added; omitted while unknown. */
     foundCount?: number | null;
     /** The found option's full name ("Found on your machines"), from the domain's own copy. */
@@ -26,15 +28,17 @@ export const CollectionViewSwitch = React.memo(function CollectionViewSwitch(
     testIDPrefix: string;
   }> | Readonly<{
     presentation: CollectionTableCardPresentation;
+    artifactPresentation?: never;
     onChange: (view: CollectionTableCardPresentation) => void;
     testIDPrefix: string;
   }> | Readonly<{
     artifactPresentation: CollectionArtifactPresentation;
+    presentation?: never;
     onChange: (view: CollectionArtifactPresentation) => void;
     testIDPrefix: string;
   }>,
 ) {
-  if ('presentation' in props) {
+  if (props.presentation !== undefined) {
     return <SegmentedTabBar
       tabs={[
         { id: 'table', label: t('markdown.table.viewerTitle') },
@@ -47,7 +51,7 @@ export const CollectionViewSwitch = React.memo(function CollectionViewSwitch(
       segmentSizing="content"
     />;
   }
-  if ('artifactPresentation' in props) return <ArtifactPresentationSwitch {...props} />;
+  if (props.artifactPresentation !== undefined) return <ArtifactPresentationSwitch {...props} />;
   return <CollectionDiscoverySwitch {...props} />;
 });
 

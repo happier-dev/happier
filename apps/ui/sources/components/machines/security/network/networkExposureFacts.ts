@@ -18,7 +18,7 @@ export type MachineNetworkExposureInput = Readonly<{
 type DomainObservation = DeploymentDomainReadItemV1['domain']['networkExposure'];
 type DomainFact = Readonly<{
   domainId: string; environmentId: string; installationId: string; nativeServer: string;
-  hostname: string; targetService: string | null; targetPort: number | null; provider: AccessProviderRefV1 | null;
+  hostname: string | null; targetService: string | null; targetPort: number | null; provider: AccessProviderRefV1 | null;
   observedAtMs: number | null; observation: DeploymentDomainNetworkExposureV1;
 }> & (Readonly<{ state: 'ready'; localOrigin: boolean; fallback: boolean }>
   | Readonly<{ state: 'unavailable'; reason: string }>);

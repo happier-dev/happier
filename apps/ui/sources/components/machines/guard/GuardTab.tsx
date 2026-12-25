@@ -140,8 +140,7 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
                         readOnly={activity.offline} showDivider={index < recent.length - 1} />
                 )) : (
                     <SurfaceStateCard testID={`machine-guard-activity-${activityLine.id}`} kind={activityLine.kind} size="line"
-                        {...(activityLine.iconName ? { iconName: activityLine.iconName } : {})} title={activityLine.title}
-                        {...('reason' in activityLine ? { reason: activityLine.reason } : {})} />
+                        {...(activityLine.iconName ? { iconName: activityLine.iconName } : {})} title={activityLine.title} />
                 )}
             </ItemGroup>
         </View>

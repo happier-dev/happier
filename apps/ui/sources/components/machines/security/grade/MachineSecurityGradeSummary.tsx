@@ -593,15 +593,19 @@ const PROJECTION_REASON_KEYS = {
   local_admin_api_containment_unavailable: 'machineDetailPage.security.grade.reasons.tailscaleSocketUnverified',
 } as const satisfies Record<Exclude<ProjectionReason, keyof typeof SSH_REASON_KEYS>, string>;
 
+function hasReason<Keys extends object>(keys: Keys, reason: PropertyKey): reason is keyof Keys {
+  return Object.hasOwn(keys, reason);
+}
+
 function describeUnreadReason(row: UnreadRow): string {
   const { reason } = row;
-  if (Object.hasOwn(SSH_REASON_KEYS, reason)) {
-    const keys = SSH_REASON_KEYS[reason as keyof typeof SSH_REASON_KEYS];
+  if (hasReason(SSH_REASON_KEYS, reason)) {
+    const keys = SSH_REASON_KEYS[reason];
     return t(row.check === 'sshRootCredential' ? keys.root : keys.password);
   }
-  return Object.hasOwn(PROJECTION_REASON_KEYS, reason)
-    ? t(PROJECTION_REASON_KEYS[reason as ProjectionReason])
-    : describeMachineSetupReason(reason as MachineSetupObservationReason);
+  return hasReason(PROJECTION_REASON_KEYS, reason)
+    ? t(PROJECTION_REASON_KEYS[reason])
+    : describeMachineSetupReason(reason);
 }
 
 /** What a failure is based on; the title already says the failure itself. */
