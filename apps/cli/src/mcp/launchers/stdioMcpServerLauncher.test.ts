@@ -103,14 +103,14 @@ describe('stdioMcpServerLauncher', () => {
     }
   });
 
-  it('reports a spawn failure when initialize framing finishes after the child error', async () => {
+  it.each(['server/discover', 'initialize'])('reports a spawn failure on a first %s that arrives after the child error', async method => {
     const configPath = await writeSecureMcpRuntimeConfigFile({ prefix: 'happier-mcp-delayed-initialize', tmpDir: null,
       payload: { command: 'happier-fixture-missing-command', args: [] } });
     try {
       const invocation = resolveLauncherInvocation({ forceSource: true });
       const child = spawn(invocation.command, invocation.args, { env: { ...resolveEnvRecord(), ...invocation.env,
         HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE: configPath }, stdio: ['pipe', 'pipe', 'pipe'] });
-      const request = serializeMessage({ jsonrpc: '2.0', id: 7, method: 'initialize', params: {} });
+      const request = serializeMessage({ jsonrpc: '2.0', id: 7, method, params: {} });
       const split = request.length - 2;
       let output = '';
       let stderr = '';

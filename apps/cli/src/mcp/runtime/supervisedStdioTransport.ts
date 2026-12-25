@@ -50,6 +50,13 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
   let started = false;
   let closed = false;
   let closing: Promise<void> | undefined;
+  // A program that can't be started reports it at once, so listen before the client gets round to `start`.
+  let startFailure: Error | undefined;
+  const launched = process.child.pid === undefined ? new Promise<void>(resolve => {
+    process.child.once('spawn', () => resolve());
+    process.child.once('error', cause => { startFailure = cause; resolve(); });
+    void process.handle.wait().then(() => resolve(), () => resolve());
+  }) : undefined;
   const error = (value: unknown) => value instanceof Error ? value : new Error('mcp_stdio_transport_failed');
   const connectionClosed = async () => {
     const { SdkErrorCode, SdkError } = await import('@/mcp/sdk/server');
@@ -89,6 +96,8 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
         if (!closed && observed.kind === 'failed') transport.onerror?.(new Error(observed.diagnostic.code));
         finish();
       }, cause => { if (!closed) transport.onerror?.(error(cause)); finish(); });
+      await launched;
+      if (startFailure) throw startFailure;
     },
     async send(message) {
       if (!codec || closed) throw await connectionClosed();

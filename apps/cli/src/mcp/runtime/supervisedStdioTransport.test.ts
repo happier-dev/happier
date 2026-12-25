@@ -49,6 +49,18 @@ process.stdin.on('data', chunk => {
 `;
 
 describe('supervised MCP stdio transport', () => {
+  it('fails to connect with the reason a program could not be started', async () => {
+    const supervised = spawnSupervisedPluginProcess({ command: 'happier-fixture-missing-command', args: [], maxStdoutBytes: 0, maxStderrBytes: 0 });
+    const client = new Client({ name: 'missing-program-client', version: '1' });
+    try {
+      await expect(client.connect(createSupervisedMcpStdioTransport(supervised)))
+        .rejects.toMatchObject({ code: 'ENOENT', path: 'happier-fixture-missing-command' });
+    } finally {
+      await client.close();
+      await supervised.dispose();
+    }
+  });
+
   it.each(['normal', 'pending'] as const)('preserves the frame and settles the actual %s MCP child', async mode => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-framed-mcp-'));
     const marker = join(directory, 'pid');

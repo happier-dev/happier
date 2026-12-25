@@ -68,26 +68,27 @@ export async function runStdioMcpServerLauncher(): Promise<void> {
 
   let startupFailure: StdioMcpServerStartupFailure | undefined;
   let childStarted = false;
-  let initializeId: RequestId | undefined;
+  // Clients open with `server/discover` or `initialize`; whichever comes first gets the reason.
+  let firstRequestId: RequestId | undefined;
   let failureReported = false;
-  const initialization = new ReadBuffer();
+  const opening = new ReadBuffer();
   const reportStartupFailure = () => {
-    if (!startupFailure || initializeId === undefined || failureReported) return;
+    if (!startupFailure || firstRequestId === undefined || failureReported) return;
     failureReported = true;
-    process.stdout.write(serializeMessage({ jsonrpc: '2.0', id: initializeId,
+    process.stdout.write(serializeMessage({ jsonrpc: '2.0', id: firstRequestId,
       error: { code: ProtocolErrorCode.InternalError, message: 'MCP child process could not be started', data: startupFailure } }),
     () => process.exit(1));
   };
-  const observeInitialization = (chunk: Buffer) => {
-    initialization.append(chunk);
+  const observeOpening = (chunk: Buffer) => {
+    opening.append(chunk);
     try {
       for (;;) {
-        const message = initialization.readMessage();
+        const message = opening.readMessage();
         if (message === null) break;
-        if ('method' in message && message.method === 'initialize' && 'id' in message) {
-          initializeId = message.id;
-          process.stdin.off('data', observeInitialization);
-          initialization.clear();
+        if ('method' in message && 'id' in message) {
+          firstRequestId = message.id;
+          process.stdin.off('data', observeOpening);
+          opening.clear();
           reportStartupFailure();
           return;
         }
@@ -96,7 +97,7 @@ export async function runStdioMcpServerLauncher(): Promise<void> {
       // A failed child cannot serve malformed MCP input; stdin end/close still owns exit.
     }
   };
-  process.stdin.on('data', observeInitialization);
+  process.stdin.on('data', observeOpening);
   child.once('spawn', () => {
     childStarted = true;
   });

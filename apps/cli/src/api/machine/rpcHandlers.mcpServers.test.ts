@@ -195,7 +195,7 @@ describe('Machine MCP Test pipeline', () => {
     expect(writes).toEqual([expect.objectContaining({ expectedRevision: 3, content: { t: 'plain', v: {
       ...catalog, servers: [{ ...server, updatedAt: expect.any(Number), toolsSnapshot: expect.objectContaining({ machineId: 'machine',
         checkedAt: expect.any(Number), tools: [{ name: 'read_records', title: 'Read records', description: 'Lists records.',
-          annotations: { readOnlyHint: true }, tokens: 11 }] }) }],
+          annotations: { readOnlyHint: true }, visibility: ['model', 'app'], tokens: 11 }] }) }],
     } } })]);
     expect(JSON.stringify(result)).not.toContain('fixture-private-token');
   });
