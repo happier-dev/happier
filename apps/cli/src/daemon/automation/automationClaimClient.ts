@@ -96,8 +96,6 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       },
       automation: null,
       ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
-    ...(response.teamArmedStart ? { teamArmedStart: response.teamArmedStart } : {}),
-    ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
       accountCurrentness: response.accountCurrentness,
     };
   }
@@ -141,6 +139,8 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
     ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
+    ...(response.teamArmedStart ? { teamArmedStart: response.teamArmedStart } : {}),
+    ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
     accountCurrentness: response.accountCurrentness,
   };
 }
