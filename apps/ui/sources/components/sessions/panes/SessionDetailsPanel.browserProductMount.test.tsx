@@ -195,6 +195,11 @@ describe('SessionDetailsPanel browser product mount', () => {
         await screen.pressByTestIdAsync('session-details-open-browser');
         expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'browser' });
         expect(runtime.pane.scopeState?.details.tabs.map(tab => tab.key)).toEqual(['file:a.txt', 'file:b.txt']);
+        // With the page itself open in a tab, a second view of it is not offered beside it.
+        const { createBrowserLaunchpadDetailsTab } = await import('@/components/browser/surfaces');
+        await act(async () => runtime.pane.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' }));
+        await flushHookEffects();
+        expect(screen.findHostByTestId('session-details-open-browser')).toBeNull();
     });
 
     it('keeps the right-pane toggle reachable when one file’s header takes the pane controls', async () => {

@@ -546,12 +546,14 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         return (
             <>
                 {showDedicatedBoardAction ? boardOpenButton : null}
-                {browserOpenButton}
+                {/* The page is already open here: a second view of it beside itself would only compete for control. */}
+                {hasBrowserTab ? null : browserOpenButton}
             </>
         );
     }, [
         openBoardTab,
         showDedicatedBoardAction,
+        hasBrowserTab,
         openBrowserLaunchpadTab,
         sessionScreenTestIdsEnabled,
         theme.colors.text.secondary,
