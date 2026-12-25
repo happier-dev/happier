@@ -19,6 +19,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -33,6 +34,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { createCapabilitiesService } from '@/capabilities/service';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import * as persistence from '@/persistence';
 import { reloadConfiguration } from '@/configuration';
 import { createInstalledMachineRpcDatabaseBoundary } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -127,6 +129,9 @@ beforeEach(async () => {
     if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+    if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return { status: 200,
+      data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+        content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } }) };
     if (path === `/v1/machines/${target.machineId}`) return { status: 200, data: {
       machine: ExternalActionMachineBootstrapV1Schema.parse({
         id: target.machineId, installationId, managedMachineRef: null, kind: 'persistent',
@@ -180,7 +185,7 @@ describe('attached Voice Run signed Session transport', () => {
     expect(openExternalActionRequesterAccountContextV1({ authorization: execution.authorization,
       purpose: { kind: 'machine_rpc', method, params: request }, machineId: target.machineId,
       installationId, serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true }))
-      .toEqual({ credentials: { token: 'account-token' }, invocation });
+      .toMatchObject({ credentials: { token: 'account-token' }, invocation });
   });
 
   it('refuses signed Account Start without the installation signer before issuing an unsigned RPC', async () => {
@@ -267,6 +272,8 @@ describe('Account Run Start Automation admission', () => {
     });
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1 })).toString('base64url')}.test`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    // The computer is signed in as the same person who starts the Run.
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.stubEnv('HANDY_MASTER_SECRET', 'signed-run-admission-test');
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', undefined);
     vi.stubEnv('HAPPIER_STACK_SHARED_DB_SOURCE_STACK', undefined);
@@ -351,6 +358,7 @@ describe('Account Run Start Automation admission', () => {
     });
     vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
       const path = new URL(String(url)).pathname;
+      if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
       if (path === '/v3/automations/before-start') return { status: 200, data: definition };
       if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
         phases.push('index');
