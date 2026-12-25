@@ -8,7 +8,10 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1,
     ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -22,6 +25,7 @@ import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrant
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { auth } from '@/app/auth/auth';
+import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
@@ -149,7 +153,15 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
                 event, method: event, params, privateKey: keys.secretKey }) } }, (value: unknown) => { response = value; });
         return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
     };
-    return { app, hand, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
+    /** Whether Home lets the computer spend the start it holds on one of its own calls. */
+    const spend = (signed: ExternalActionExecutionAuthorizationV1, effectActionId: string, name: string, params: Readonly<Record<string, unknown>>) => {
+        const effect = { effectActionId, installationId, target: signed.binding.target };
+        const request = { method: `${machineId}:${name}`, requestId: randomUUID(), params };
+        return verifyExternalActionMachineRpcExecution({ v: 1, authorization: signed, ...effect,
+            machineSignature: signExternalActionMachineRpcRequestV1({ ...effect, ...request, authorizationToken: signed.token,
+                event: SOCKET_RPC_EVENTS.CALL, privateKey: keys.secretKey }) }, request);
+    };
+    return { app, hand, spend, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -241,6 +253,22 @@ it.each(['full', 'restricted'] as const)('brings the first message of a start by
             where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } });
         // A key sent it: nobody confirmed anything at a screen.
         expect(inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+    } finally { await j.app.close(); }
+});
+
+it.each(['full', 'restricted'] as const)("never lets a start by key decide its person's approval on a %s shared computer", async accessClass => {
+    const j = await createGuestJourney(accessClass);
+    try {
+        // Even a key that may approve: the start it began still isn't the person's decision.
+        const key = await j.createKey({ approve: true });
+        expect((await j.start(key.token, { initialInput: { text: 'Start here' } })).json()).toMatchObject({ execution: { ok: true } });
+        const signed = j.signedStart();
+        expect(await j.spend(signed, actionId, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, {})).not.toBeNull();
+        expect(await j.spend(signed, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, RPC_METHODS.APPROVAL_REQUEST_DECIDE,
+            { artifactId: 'request', decision: 'approve' })).toBeNull();
+        expect(isApprovalDecisionReviewerBindingV1(signed.binding)).toBe(false);
+        // The same start from the person's own sign-in would count as theirs.
+        expect(isApprovalDecisionReviewerBindingV1({ ...signed.binding, authentication: { kind: 'account', tokenEpoch: 0 } })).toBe(true);
     } finally { await j.app.close(); }
 });
 
