@@ -82,6 +82,7 @@ export function showPasteSupporterCodeModal(): void {
 
 const styles = StyleSheet.create((theme) => ({
     body: {
+        paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s8,
     },
 }));
