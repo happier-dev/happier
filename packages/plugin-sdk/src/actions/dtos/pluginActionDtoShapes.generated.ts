@@ -6860,6 +6860,9 @@ export type ActionDtoShape_1b69c990366a02cf = [
         when?: ActionDtoShape_6ade01a5392bf464;
     }
 ][0];
+export type ActionDtoShape_1b6db57252d1a8f1 = [
+    undefined | ActionDtoShape_ddb32984efb46f80 | ActionDtoShape_9c398660fadd5597 | ActionDtoShape_d2491745c61092ee | ActionDtoShape_0c6a54e659c2369c
+][0];
 export type ActionDtoShape_1b7316e582d4b073 = [
     {
         key: string;
@@ -7709,25 +7712,6 @@ export type ActionDtoShape_1f9a7a5dcb8b9627 = [
 ][0];
 export type ActionDtoShape_1f9c6ab46560c41c = [
     undefined | ActionDtoShape_fcd0590696a31575 | ActionDtoShape_97ea3c82e9e7d291 | ActionDtoShape_f9b72c0a3c4a1aa1 | ActionDtoShape_eb3b582542c26f49 | ActionDtoShape_373b6279658f9845 | ActionDtoShape_0c4de84d75acff15
-][0];
-export type ActionDtoShape_1f9eddfbf3656019 = [
-    {
-        v: 1;
-        automationRequestId: string;
-        status: 'canceled' | 'failed' | 'interrupted' | 'policy_denied' | 'stale' | 'succeeded' | 'timed_out' | 'unsupported';
-        durationMs: number;
-        adapterKind: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension';
-        fidelity: 'cdp' | 'injectedPage' | 'nativeWebView' | 'previewProxy' | 'streamedSurface' | 'unavailable' | 'webIframe';
-        trustedInput: boolean;
-        navigationGenerationBefore: number;
-        navigationGenerationAfter: number;
-        controlEpochBefore: number;
-        controlEpochAfter: number;
-        diagnostics: Record<string, unknown>;
-        resultSummary: Record<string, unknown>;
-        errorCode?: 'automation_busy' | 'blocked_by_policy' | 'cdp_method_blocked' | 'cross_origin_frame_unavailable' | 'debugger_detached' | 'human_interrupted' | 'navigation_mismatch' | 'not_implemented' | 'owner_conflict' | 'owner_disconnected' | 'owner_mismatch' | 'page_thread_blocked' | 'policy_denied' | 'runtime_unavailable' | 'selector_not_found' | 'stale_navigation' | 'timed_out' | 'unsupported_action' | 'url_scheme_blocked' | 'user_canceled' | 'user_revoked' | 'view_closed' | undefined;
-        interactionResult?: ActionDtoShape_d29392a3e17c1291;
-    }
 ][0];
 export type ActionDtoShape_1fa6393d6edb2974 = [
     undefined | ActionDtoShape_35771a3f166873c1
@@ -20106,9 +20090,6 @@ export type ActionDtoShape_5369dc50de7095b9 = [
         lastRun: ActionDtoShape_c2527449e57a14f7;
     }
 ][0];
-export type ActionDtoShape_536d35c664b5ada2 = [
-    ActionDtoShape_1f9eddfbf3656019 | ActionDtoShape_c13bc2313d6a9c6c
-][0];
 export type ActionDtoShape_537a166fb340b60a = [
     {
         url: string;
@@ -21679,12 +21660,6 @@ export type ActionDtoShape_5a193caa58eb0aa6 = [
         publicFiles?: ActionDtoShape_f888ff9e7e7232ed;
         document?: string | undefined;
         primaryService?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_5a2133d2f62e004b = [
-    {
-        kind: 'form';
-        form: ActionDtoShape_b02edb453d3c7276;
     }
 ][0];
 export type ActionDtoShape_5a24e7b5aeefb62f = [
@@ -47096,6 +47071,9 @@ export type ActionDtoShape_c3e66574190208f6 = [
         agentTargetKey?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_c3fd20275922711b = [
+    ActionDtoShape_d3017b5317bc11ae | ActionDtoShape_c13bc2313d6a9c6c
+][0];
 export type ActionDtoShape_c4031d7121b5508c = [
     {
         pathKind: 'claude_projects_dir' | 'linked_source_root' | 'session_dir' | 'transcript_file';
@@ -50602,6 +50580,13 @@ export type ActionDtoShape_d23e799783bfd821 = [
         targetId: string;
     }
 ][0];
+export type ActionDtoShape_d2491745c61092ee = [
+    {
+        kind: 'form';
+        form: ActionDtoShape_b02edb453d3c7276;
+        locator?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_d252d17753bb517c = [
     undefined | ActionDtoShape_d15507baef65fffa[]
 ][0];
@@ -50685,9 +50670,6 @@ export type ActionDtoShape_d2904247b3be68b0 = [
         profileField: string;
         when: ActionDtoShape_5b9449a64f44e272;
     }
-][0];
-export type ActionDtoShape_d29392a3e17c1291 = [
-    undefined | ActionDtoShape_ddb32984efb46f80 | ActionDtoShape_9c398660fadd5597 | ActionDtoShape_5a2133d2f62e004b | ActionDtoShape_0c6a54e659c2369c
 ][0];
 export type ActionDtoShape_d2982fef843e0382 = [
     {
@@ -50785,6 +50767,25 @@ export type ActionDtoShape_d2fee89a87237026 = [
         uses: ('probe' | 'runtime')[];
         destination: ActionDtoShape_952e110d2a58e409;
         additionalCredentials?: ActionDtoShape_6a710f857d7a7caa;
+    }
+][0];
+export type ActionDtoShape_d3017b5317bc11ae = [
+    {
+        v: 1;
+        automationRequestId: string;
+        status: 'canceled' | 'failed' | 'interrupted' | 'policy_denied' | 'stale' | 'succeeded' | 'timed_out' | 'unsupported';
+        durationMs: number;
+        adapterKind: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension';
+        fidelity: 'cdp' | 'injectedPage' | 'nativeWebView' | 'previewProxy' | 'streamedSurface' | 'unavailable' | 'webIframe';
+        trustedInput: boolean;
+        navigationGenerationBefore: number;
+        navigationGenerationAfter: number;
+        controlEpochBefore: number;
+        controlEpochAfter: number;
+        diagnostics: Record<string, unknown>;
+        resultSummary: Record<string, unknown>;
+        errorCode?: 'automation_busy' | 'blocked_by_policy' | 'cdp_method_blocked' | 'cross_origin_frame_unavailable' | 'debugger_detached' | 'human_interrupted' | 'navigation_mismatch' | 'not_implemented' | 'owner_conflict' | 'owner_disconnected' | 'owner_mismatch' | 'page_thread_blocked' | 'policy_denied' | 'runtime_unavailable' | 'selector_not_found' | 'stale_navigation' | 'timed_out' | 'unsupported_action' | 'url_scheme_blocked' | 'user_canceled' | 'user_revoked' | 'view_closed' | undefined;
+        interactionResult?: ActionDtoShape_1b6db57252d1a8f1;
     }
 ][0];
 export type ActionDtoShape_d3072f51edad641b = [
