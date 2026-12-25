@@ -1123,7 +1123,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && admitted.submittedEffect?.intent === 'stop') return false;
         const previousState = runStateById.get(candidate.admittedActionRequestId);
-        return previousState === undefined || isTerminalAutomationRunState(previousState);
+        // An interrupted Run does nothing until somebody continues it. Its files stay, and it goes on there like any other work.
+        return previousState === undefined || previousState === 'interrupted' || isTerminalAutomationRunState(previousState);
     });
     const isHeard = (candidate: (typeof unused)[number]) => isMachineReachableV1({ machine: serializeMachinePresence(candidate.enrolledMachine!) });
     /** On, and its Happier reported before, but nothing is heard from it now. Asked to stop, it stays that until the stop is recorded. */

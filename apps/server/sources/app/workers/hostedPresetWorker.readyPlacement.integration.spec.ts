@@ -73,7 +73,7 @@ import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalida
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
-import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workflowRunService';
+import { resolveAutomationWorkflowAcceptedSnapshot, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -3181,6 +3181,40 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(power).toEqual([]);
             expect(provisionSandbox).toHaveBeenCalledOnce();
         } finally { await worker.stop(); vi.useRealTimers(); }
+    });
+
+    it('gives the computer of an interrupted Run to the next one, and starts it again when that Run goes on', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        const { admittedActionRequestId: interruptedId } = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+        await db.automationRun.update({ where: { id: interruptedId }, data: { state: 'interrupted', finishedAt: null,
+            managedCreationId: seeded.managedId, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
+            assignments: { create: { machineId: seeded.machineId, priority: 0 } } } });
+        const rootId = randomUUID();
+        for (const step of [{ id: rootId, sequence: 1n, parentRecordId: null, lifecycle: 'running' },
+            { id: randomUUID(), sequence: 2n, parentRecordId: rootId, lifecycle: 'completed' }]) {
+            await db.workflowRunInvocation.create({ data: { ...step, runId: interruptedId, memberOrdinal: 0n, attempt: 0n,
+                contentRevision: 1n, contentEnvelope: '{}' } });
+        }
+        await seeded.hear(true);
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            const nextId = await seeded.admitRun();
+            await look();
+            expect(await seeded.readRun(nextId)).toMatchObject({ managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+            const interrupted = await seeded.readRun(interruptedId);
+            expect(interrupted).toMatchObject({ state: 'interrupted', managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+
+            await db.automationRun.update({ where: { id: nextId }, data: { state: 'succeeded', finishedAt: new Date() } });
+            await seeded.hear(false);
+            await db.managedMachine.update({ where: { id: seeded.managedId }, data: { desired: 'stop',
+                observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
+            await resumeWorkflowRunBoundary({ accountId: interrupted.accountId, runId: interruptedId, expectedRevision: interrupted.revision });
+            await look();
+            expect(power).toEqual([`start ${seeded.managedId}`]);
+            expect(await seeded.readRun(interruptedId)).toMatchObject({ state: 'queued', assignments: [{ machineId: seeded.machineId }] });
+            expect(provisionSandbox).not.toHaveBeenCalled();
+            expect(await db.managedMachine.count({ where: { presetId: seeded.presetId } })).toBe(1);
+        } finally { await worker.stop(); }
     });
 
     it("takes a free computer made for a Run before one of the person's Pool", async () => {
