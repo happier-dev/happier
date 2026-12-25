@@ -89,6 +89,13 @@ describe('repository scope snapshot publication and reuse', () => {
             serverId: scope.serverId, machineId: scope.machineId, rootPath,
         })).toBeNull();
 
+        // A folder that was not open yet is refused before any Git read: the daemon's plain failure reply.
+        machineRpc.mockResolvedValueOnce({ success: true, snapshot: null });
+        await refresh();
+        machineRpc.mockResolvedValueOnce({ error: 'The workspace is stopped', errorCode: 'managed_power_required' });
+        await refresh();
+        expect(readError()).toMatchObject({ errorCode: 'managed_power_required', nextAction: { kind: 'start_workspace' } });
+
         machineRpc.mockResolvedValueOnce({ success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: 'workspace_target_unavailable' });
         await refresh();
         expect(readError()).toMatchObject({ errorCode: 'BACKEND_UNAVAILABLE' });

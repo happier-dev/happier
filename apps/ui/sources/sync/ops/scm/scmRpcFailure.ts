@@ -1,6 +1,6 @@
 import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema, ScmOperationOutcomeSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema, type ScmOperationErrorCode, type ScmOperationOutcome, type ScmOperationReconciliation } from '@happier-dev/protocol/scm';
 import { getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readMachineRpcFailureReply, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
@@ -146,7 +146,8 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
 
 export function assertScmResponse<T extends { success: boolean; error?: string; errorCode?: string }>(value: unknown): T {
     if (!value || typeof value !== 'object' || typeof (value as { success?: unknown }).success !== 'boolean') {
-        throw new Error(SCM_UNSUPPORTED_RESPONSE_ERROR);
+        // The daemon refused before source control ran; its reply keeps its own cause.
+        throw readMachineRpcFailureReply(value) ?? new Error(SCM_UNSUPPORTED_RESPONSE_ERROR);
     }
     const outcome = (value as { outcome?: unknown }).outcome;
     // The machine RPC is an untyped transport boundary; validate its envelope and rich outcome here.
