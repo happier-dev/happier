@@ -54,7 +54,7 @@ import { createLiveWorkProducerGroup, createManagedActivityInventory } from '@/d
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
-import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -812,8 +812,14 @@ describe('a provider whose plan limits one run', () => {
 describe('an unused computer that E2B puts to sleep', () => {
     const start = 1_790_000_000_000, minute = 60_000;
     const settle = async () => { for (let turn = 0; turn < 300; turn++) await new Promise<void>(resolve => setImmediate(resolve)); };
+    /** The Home's answer while the computer has no connection. */
+    const offline = () => createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+        failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+        machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+    /** The computer is connected, and its daemon has not registered what it answers yet. */
+    const unregistered = () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
     /** E2B counts whole seconds: idle since half a second earlier, it ends that much after the unused time is over. */
-    async function unusedComputer(member: boolean, effect: 'stop' | 'delete' = 'stop', since = start) {
+    async function unusedComputer(member: boolean, effect: 'stop' | 'delete' = 'stop', since = start, notReady?: () => Error) {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         vi.setSystemTime(start);
         const computer = await e2bComputer(start);
@@ -821,11 +827,8 @@ describe('an unused computer that E2B puts to sleep', () => {
         test.setMachine({ retention: { kind: 'unused', afterMs: 6 * minute, effect },
             ...(member ? { enrollmentAccountId: 'member' } : {}) });
         test.setMachine(ManagedMachineV1Schema.parse(test.readMachine()));
-        const guest = { busy: false, since, cut: false };
-        // The Home finds no computer online: its owner hears that no such method is there, the paying person that a
-        // member's computer is not theirs to ask.
-        const lost = () => member ? new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN)
-            : new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        const guest = { busy: false, since, cut: notReady !== undefined };
+        const lost = notReady ?? offline;
         const reachable = () => sandbox.state === 'running' && !guest.cut;
         const waiting = new Set<{ resolve(): void; reject(error: unknown): void }>();
         // A change between two waits is kept for the next one, as the real transport does.
@@ -877,6 +880,68 @@ describe('an unused computer that E2B puts to sleep', () => {
             expect(h.actions).toEqual(['succeeded']);
             expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
             expect(h.test.readMachine().observation).toMatchObject({ availability: 'present', power: 'suspended' });
+        } finally { await h.dispose(); }
+    });
+    it.each([['is still offline', offline], ['has not registered yet', unregistered]] as const)(
+        'waits for a woken computer that %s and counts nothing as failed', async (_name, notReady) => {
+        const h = await unusedComputer(true, 'stop', start, notReady);
+        try {
+            expect(h.actions).toEqual([]);
+            // The Home says that the computer changed: first to a daemon that is still starting, then to a ready one.
+            h.release(); await settle();
+            expect(h.actions).toEqual([]);
+            h.guest.cut = false; h.release(); await settle();
+            expect(h.sandbox.endAt).toBe(start + 6 * minute);
+            await h.pass(7 * minute);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            expect(h.actions).toEqual(['succeeded']);
+        } finally { await h.dispose(); }
+    });
+    it('lets a woken computer sleep when its daemon never gets ready', async () => {
+        const h = await unusedComputer(true, 'stop', start, offline);
+        try {
+            // It never came online, so the Home has nothing to say when E2B pauses it.
+            h.sandbox.onPaused = () => {};
+            // Other news makes the daemon look again, and gives the computer no more time.
+            for (let round = 0; round < 3; round++) { await h.pass(15 * minute); h.release(); await settle(); }
+            expect(h.actions).toEqual([]);
+            expect(h.sandbox.endAt).toBe(start + 60 * minute);
+            await h.pass(20 * minute);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            for (let round = 0; round < 3; round++) { await h.runtime.notifyChanged(); await h.pass(30 * minute); }
+            expect(h.actions).toEqual(['succeeded']);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            expect(h.sandbox.timeouts).toHaveLength(1);
+        } finally { await h.dispose(); }
+    });
+    it('says why it could not delete a woken computer whose daemon never gets ready', async () => {
+        const h = await unusedComputer(true, 'delete', start, offline);
+        try {
+            h.sandbox.onPaused = () => {};
+            await h.pass(59 * minute);
+            expect(h.actions).toEqual([]);
+            await h.pass(2 * minute);
+            expect(h.actions).toEqual([`failed: ${RPC_ERROR_CODES.FORBIDDEN}`]);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+        } finally { await h.dispose(); }
+    });
+    it.each(['suspend', 'delete', 'daemon stops'] as const)('ends the wait for a woken computer by the event itself (%s)', async event => {
+        const h = await unusedComputer(true, 'stop', start, offline);
+        try {
+            expect(h.actions).toEqual([]);
+            if (event === 'daemon stops') await h.runtime.stop();
+            else {
+                h.test.setMachine({ desired: event, intentRevision: h.test.readMachine().intentRevision + 1 });
+                await h.runtime.notifyChanged(); await settle();
+            }
+            expect(h.actions).toEqual(['withdrawn']);
+            expect(h.sandbox.power).toEqual([]);
+        } finally { await h.dispose(); }
+    });
+    it('shows a refusal by the woken computer or its Home as failed', async () => {
+        const h = await unusedComputer(true, 'stop', start, () => new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN));
+        try {
+            expect(h.actions).toEqual([`failed: ${RPC_ERROR_CODES.FORBIDDEN}`]);
         } finally { await h.dispose(); }
     });
     it('keeps a computer on that is still running when its answer about activity is lost', async () => {

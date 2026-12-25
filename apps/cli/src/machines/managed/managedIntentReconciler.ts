@@ -8,6 +8,7 @@ import type { ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/mana
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal, ManagedRetentionWaitSuperseded, isUncertainManagedControllerRequest } from './controllerErrors';
 import { createManagedNativeInvocation, reconcileManagedAcquisitionIdentity, reconcileManagedMachine, type ManagedMachineReconciliationInput } from './reconcile';
@@ -100,6 +101,13 @@ function isUnavailableGuestActivity(error: unknown): boolean {
         || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
 }
 
+/** Offline, or connected before its daemon registered what it answers: just after a start both pass by themselves. */
+function isGuestNotReady(error: unknown): boolean {
+    const code = readRpcErrorCode(error);
+    return code === 'target_unavailable' || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || error instanceof Error && 'details' in error
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(error.details).data?.requiredFact === 'machine_online';
+}
+
 function remainingIdleDuration(activity: Extract<ManagedActivityBridgeResultV1, { kind: 'idle' }>, duration: number): number {
     if (!('evidence' in activity) && duration > 0) throw new ManagedMachineControllerError('admission_unavailable');
     const elapsed = 'evidence' in activity ? activity.evidence.decision.confirmedAt - activity.evidence.decision.since : 0;
@@ -113,6 +121,8 @@ async function waitForIdle(params: Readonly<{
     onWait?: (deadlineAt?: number) => Promise<number | undefined>;
     /** The guest gave no answer. */
     onLostCoverage?: () => Promise<unknown>;
+    /** The guest is not ready to answer. True once it is worth asking again; false when its silence is lost coverage. */
+    onNotReady?: (error: unknown) => Promise<boolean>;
 }>) {
     const assertCurrent = async () => {
         assertLive(params.signal);
@@ -143,6 +153,7 @@ async function waitForIdle(params: Readonly<{
             // Retired idle work settles through its currentness owner before
             // any guest transport failure is classified for that old intent.
             await assertCurrent();
+            if (isGuestNotReady(error) && await params.onNotReady?.(error)) continue;
             // Losing coverage cannot retain an idle-shortened native lifetime,
             // or leave this operation waiting for an optional reconnect wake.
             await params.onLostCoverage?.();
@@ -186,7 +197,7 @@ function publishActivity(options: ManagedMachineReconciliationInput['options'], 
                 : kind === 'waiting' ? 'Waiting for unused machine' : 'Guest activity unavailable' } });
 }
 
-/** The unused time is over and the provider says that the computer sleeps, so its guest has nothing to answer. */
+/** Its time is over and its provider ends it or has done so, so its guest has nothing to answer. */
 class UnusedComputerAsleep extends Error {}
 
 /** Policy preparation shares the same selected timer, actual guest inventory and drain owner. */
@@ -212,6 +223,8 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
     /** Until when the computer is wanted on; without it, for as long as work may go on there. One to be stopped when
      *  unused is wanted on once its guest has said so to this operation: otherwise each new operation could start it. */
     let wantedUntil: number | undefined = machine.retention.kind === 'unused' && machine.retention.effect === 'stop' ? 0 : undefined;
+    /** The guest has answered this operation. Before that it may still be starting; afterwards its silence is a failure. */
+    let answered = false;
     /** Its time is over and its provider has put it to sleep. */
     let asleep = false;
     const maintainNativeLifetime = async (deadlineAt?: number) => {
@@ -283,7 +296,18 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
         const waitUntilUnusedExpiry = async () => {
             try {
                 const fresh = await waitForIdle({ machine, bridge, duration, signal: options.signal,
-                    isCurrent, onActivity: kind => publishActivity(options, machine, kind),
+                    isCurrent, onActivity: kind => { answered = true; publishActivity(options, machine, kind); },
+                    onNotReady: async error => {
+                        if (answered) return false;
+                        publishActivity(options, machine, 'unknown');
+                        // Its provider gives it one full time to get ready. Asking again gives it no more.
+                        if (!renewal) await maintainUnused();
+                        const endsAt = renewal?.result.kind === 'renewed' ? renewal.result.nativeExpiry : undefined;
+                        if (await waitForChangeOrDeadline({ waitForChange: async signal => { await bridge.waitForChange(signal); },
+                            signal: options.signal, remainingMs: endsAt === undefined ? undefined : Math.max(0, endsAt - Date.now()) }) !== 'deadline') return true;
+                        // Nothing announces the end of a computer that was never online, so its provider is asked from here on.
+                        throw providerEndsIt ? new UnusedComputerAsleep() : error;
+                    },
                     ...(params.renew ? {
                         onWait: async (idleUntil?: number) => {
                             wantedUntil = providerEndsIt ? idleUntil : undefined;

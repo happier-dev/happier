@@ -368,13 +368,15 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
         runtime.notifyChanged(); await drain();
         if (scenario === 'read-abort') {
             await vi.waitFor(() => expect(readinessPending).toBe(true));
+            // The other rows don't wait for this read.
+            await vi.waitFor(() => expect([...policyPreparations].sort()).toEqual(['cleanup', 'deadline']));
             await runtime.stop();
-            expect(failures).toEqual([]);
-            expect(policyPreparations).toEqual([]);
-            // The other rows don't wait for this read; stopping cancels them before anything is sent.
+            // Stopping ends the read; its row never became an operation, and nothing is left running.
             const started = await list();
+            expect(started).toHaveLength(2);
             expect(started.some(item => item.domainRef?.kind === 'managedMachine' && item.domainRef.id === machine.id)).toBe(false);
-            expect(started.every(item => item.state === 'cancelled')).toBe(true);
+            expect(started.some(item => item.state === 'running')).toBe(false);
+            expect(failures).toEqual([]);
             expect(wire.reads).toBe(0);
             return;
         }
@@ -516,6 +518,21 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
             expect(await list()).toHaveLength(0); expect(wire.reads).toBe(0);
             registered = true;
             await sync('guest');
+        }
+        if (scenario === 'target-unavailable' || scenario === 'method-unavailable') {
+            // A computer that has just been started can count as running before it answers: that is no failure.
+            const waiting = async () => expect(await list()).toMatchObject([{ state: 'running',
+                progress: { phase: 'managed.intent.activity-unknown' } }]);
+            await vi.waitFor(waiting);
+            for (let i = 0; i < 8; i++) await sync('controller');
+            await waiting(); expect(wire.reads).toBe(1);
+            wire.busyGuest = true;
+            for (const receive of wire.updates) receive({ id: 'guest-ready', seq: 1, createdAt: 1,
+                body: { t: 'update-machine', machineId: 'guest' } });
+            await vi.waitFor(async () => expect(await list()).toMatchObject([{ state: 'running',
+                progress: { phase: 'managed.intent.busy' } }]));
+            expect(wire.reads).toBe(2);
+            return;
         }
         await vi.waitFor(async () => expect(await list()).toMatchObject([{ state: 'failed' }]));
         expect((await list())[0]).toMatchObject({ error: { errorCode: wire.refusal },
