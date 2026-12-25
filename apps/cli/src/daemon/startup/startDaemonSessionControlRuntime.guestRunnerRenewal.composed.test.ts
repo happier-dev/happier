@@ -14,7 +14,7 @@ import { readLocalSessionLiveWork } from '@/session/transport/rpc/localSessionRp
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
+import { hashProcessCommand, listStoppedScopedSessions, writeSessionMarker } from '../sessionRegistry';
 import { reattachTrackedSessionsFromMarkers } from '../sessions/reattachFromMarkers';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
@@ -111,7 +111,11 @@ it.each([
         ...witness, processCommand: identity.command, respawn,
         runnerAgentSourceCustodyV1: sameVersion ? currentAgentSource : { kind: 'development', registeredRootId: 'the-older-version' },
         scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: {
-          accountId, serverId: 'home-identity', machineId: 'machine', installationId: 'installation' } } });
+          accountId, serverId: 'home-identity', machineId: 'machine', installationId: 'installation' },
+          start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: 'e2ee', accountId, custodianAccountId: 'owner', serverIdentityId: 'home-identity', machineId: 'machine',
+            installationId: 'installation', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true,
+            target: { kind: 'machine', machineId: 'machine' } } } } });
       // What a restarted daemon has: the Session from its marker, and an Agent that is installed but not used yet.
       await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: sessions, credentials });
       expect([...sessions.values()].map(tracked => tracked.happySessionId)).toEqual([sessionId]);
@@ -137,10 +141,14 @@ it.each([
         expect(result).toMatchObject({ ok: true, status: 'restarted', sessionId });
         await exited;
         expect(sessions.size).toBe(0);
+        // Their next message opens it from this, on the newer version and in the same conversation.
+        expect(await listStoppedScopedSessions()).toMatchObject([{ sessionId, conversationId: 'agent-conversation',
+          scopedSessionRequester: { attribution: { accountId } } }]);
       } else {
         expect(result).toMatchObject(sameVersion ? { status: 'already_current' } : work ? { status: 'busy' }
           : { status: 'partial_failure', diagnostics: { activityObservation: 'unavailable' } });
         expect(child.exitCode === null && child.signalCode === null).toBe(true);
+        expect(await listStoppedScopedSessions()).toEqual([]);
       }
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
