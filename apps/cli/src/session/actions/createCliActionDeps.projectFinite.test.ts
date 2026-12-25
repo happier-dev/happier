@@ -300,7 +300,9 @@ describe('Project finite Actions through exact Machine transport', () => {
       expect(request.url).toMatch(/^https:\/\/home\.test\//);
       expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
       if (new URL(request.url!).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return reply({ v: 1, rows: [] });
-      if (request.url?.endsWith('/v1/account/encryption')) return reply({ mode: 'plain', updatedAt: 1 });
+      if (request.url?.endsWith('/v1/account/encryption/currentness')) return reply({
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      });
       if (request.url?.endsWith('/v1/projects/execution/config/read')) return reply({
         status: 'present', revision: 1, content: { t: 'plain', v: { enabled: true, destination,
           unavailable: 'ask', allowAdHoc: false, scriptOverrides: {}, services: {} } },
