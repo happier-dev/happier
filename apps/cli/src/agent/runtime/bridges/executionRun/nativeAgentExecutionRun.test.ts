@@ -53,6 +53,7 @@ import { createPiRuntimeEventProjector } from '@happier-dev/plugins-pi/agent/run
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { projectExecutionRunError, readExecutionRunErrorCode } from './errors';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
+import type { ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 
 import {
     createNativeAgentExecutionRunHostRuntime,
@@ -124,7 +125,7 @@ it.each([
             localAgentId: 'default', occurrenceId: 'schema-run', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'schema-run', scope: 'session_owned' as const, backendId: 'acme.schema/default',
             modelId: 'schema-model', permissionMode: 'read_only' as const, selectedModelSupportsStructuredOutput,
-            start: { intent: 'review', runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const, structuredInput: { v: 1 as const } } },
+            start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const, structuredInput: { v: 1 as const } } },
         createSessionContext: (({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} })) satisfies NativeAgentSessionContextLeaseFactory,
     };
     const host = createNativeAgentSessionInteractionHostRuntime({
@@ -162,6 +163,11 @@ it.each(['bounded', 'long_lived'] as const)('refuses an unavailable native mode 
     } finally { await host.dispose(); }
 });
 
+/** A detached conversation opens through its own port, never through the Agent's Run factory. */
+const unusedExecutionRuns: NonNullable<AgentRuntime['executionRuns']> = {
+    async open() { throw new Error('A detached conversation opened an execution Run'); },
+};
+
 it.each(['session', 'detached', 'execution-only'] as const)(
     'keeps Review intent separate from native Session input through the %s facet', async (facet) => {
         // The native process boundary validates the same envelope Muse and OpenCode accept.
@@ -198,7 +204,7 @@ it.each(['session', 'detached', 'execution-only'] as const)(
                 const runtime: AgentRuntime = facet === 'session' ? { sessions: { async open() { return {
                     async send(request) { accept(request.input); return { status: 'admitted' as const }; },
                     watch() { return { dispose() {} }; }, async dispose() {},
-                }; } } } : facet === 'detached' ? {} : { executionRuns };
+                }; } } } : { executionRuns: facet === 'detached' ? unusedExecutionRuns : executionRuns };
                 const common = {
                     runtime, supportsResume: false,
                     lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
@@ -272,7 +278,7 @@ it.each(['retained-session', 'detached', 'execution-only'] as const)(
                             text: input.input.text, nativeContent: [{ type: 'text', text: input.input.text }] });
                         return { status: 'admitted' as const };
                     }, watch(next) { listener = next; return { dispose() {} }; }, async dispose() {} };
-                } } } : facet === 'detached' ? {} : { executionRuns };
+                } } } : { executionRuns: facet === 'detached' ? unusedExecutionRuns : executionRuns };
             const resolveStructuredInputForDispatch: NonNullable<NativeAgentSessionContextLeaseFactory['resolveStructuredInputForDispatch']> = async ({ input }) => {
                 return input;
             };
@@ -1131,7 +1137,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             beforeProviderInput: async () => undefined,
         });
         const outcomes: unknown[] = [];
-        const runtimeEvents: AgentExecutionRunEvent[] = [];
+        const runtimeEvents: ExecutionRunHostRuntimeEvent[] = [];
         host.subscribeRuntimeEvents?.((event) => runtimeEvents.push(event));
         delivery.delivery.subscribeProviderInputOutcomes?.((outcome) => outcomes.push(outcome));
         try {
