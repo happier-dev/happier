@@ -1961,6 +1961,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+        const { captureNewSessionDraftLaunchCurrentness } = await import('@/components/sessions/new/modules/newSessionDraftLifecycle');
         onTestFinished(await installRealActionExecutorModuleLoader());
         const accountId = 'catalog-authoring-asleep-retry';
         const homeId = 'srv_asleep_retry';
@@ -2016,6 +2017,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             selectedMachineId: null, selectedPath: '/work', agentType: 'claude', backendTarget: bundledTarget,
             acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
             managedMachineSelection: selection, managedMachineAcquisition: acquisition } });
+        // A Send notes its attempt on the draft, which keeps it until that attempt ended without a Session.
+        captureNewSessionDraftLaunchCurrentness({ scope: fixture.scope, draftId: fixture.draftId,
+            launchUserAttemptId: acquisition.requestId, configurationUpdatedAtMs: 1 });
         const host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
             kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
             setParams: () => {}, openDraft: vi.fn(), onHandedOff: vi.fn() };
