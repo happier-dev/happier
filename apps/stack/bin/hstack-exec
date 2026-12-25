@@ -9,6 +9,7 @@
 #
 # A run here, and one on a worker that names its tests or runs a patch, gets 8 GB of memory, any other 16.
 # --large gives it 16 too.
+# --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --queue-first takes the next place on a worker before all runs of its size that wait without it.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
@@ -19,14 +20,14 @@
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
   for one in "$@"; do
     case "$one" in
       --|--script=*|[!-]*) break ;;
-      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*|--large) ;;
+      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*|--large|--arch=*) ;;
       *) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
     esac
   done
@@ -41,6 +42,8 @@ parse() {
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
       --queue-first) first=1 ;;
+      --arch=x64) arch=x86_64 ;;
+      --arch=arm64) arch=aarch64 ;;
       --workers=?*) config=${1#--workers=} ;;
       --cwd=?*) cwd=${1#--cwd=} ;;
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
@@ -284,7 +287,7 @@ default_places() { # size
 }
 
 # What has to be free, in GB, before a run starts.
-needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
+needed_memory() { [ "$1" = small ] && echo 12 || echo 20; }
 
 # A run with --queue-first leaves a mark at each try. While the mark is fresh, the others leave it the next place.
 gives_way() { # size
@@ -297,13 +300,14 @@ gives_way() { # size
 # the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
 # a run takes about 4 GB of disk where it takes 16 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
-probe_worker() { # caller size docker|- places
+probe_worker() { # caller size needs(docker, a type of computer, or both) places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
   disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs 20"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
-  [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
+  case "$3" in -|docker|*",$(uname -m)") ;; *) echo "its type is $(uname -m), needs ${3##*,}"; return ;; esac
+  case "$3" in *docker*) docker info >/dev/null 2>&1 ;; esac || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   if gives_way "$2"; then echo 'a run with --queue-first is next'; return; fi
   for place in $(seq "${4:-$(default_places "$2")}"); do
@@ -511,6 +515,7 @@ run_there() {
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
+  needs=$needs${arch:+,$arch}
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)

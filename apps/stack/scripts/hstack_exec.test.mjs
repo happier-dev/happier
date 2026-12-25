@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
 const skip = process.platform !== 'linux' ? 'uses flock and /proc'
-  : freemem() < 26 * 2 ** 30 && 'a worker starts a run only with 24 GB of free memory';
+  : freemem() < 22 * 2 ** 30 && 'a worker starts a run only with 20 GB of free memory';
 
 function checkout(t) {
   const base = mkdtempSync(join(tmpdir(), 'hx-'));
@@ -399,24 +399,39 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
 test('of several workers that fit, the one with the most room for runs is taken, in memory and on the disk', { skip }, t => {
   const { base, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
-  const fake = (name, freeDiskGb, dockerStatus) => {
+  const fake = (name, freeDiskGb, dockerStatus, type) => {
     const bin = join(base, name);
     mkdirSync(bin);
     symlinkSync(pnpm, join(bin, 'pnpm'));
     writeFileSync(join(bin, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${freeDiskGb * 1e6} 0% /\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
     return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), dirname(process.execPath)] };
   };
-  const order = (names, ...command) => {
+  const order = (names, command = [], options = []) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
-      targets: [fake(names[0], 500, 1), fake(names[1], 21, 0)] }));
-    return run('--worker', '--', 'true', ...command).stderr.match(/running on (\w+)/)?.[1];
+      targets: [fake(names[0], 500, 1, 'aarch64'), fake(names[1], 21, 0, 'x86_64')] }));
+    return run('--worker', ...options, '--', 'true', ...command).stderr.match(/running on (\w+)/)?.[1];
   };
   // Both have the same memory. The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
   // A journey starts its database in Docker, which the first of the two does not have.
-  assert.equal(order(['e', 'f'], 'suites/a.slow.e2e.test.ts'), 'f');
+  assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'f');
+  // What is compiled for one type of computer is no use when the other type made it.
+  assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
+  assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
+});
+
+test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
+  const { base, run } = checkout(t);
+  const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  const { stdout, stderr } = run('--worker', '--large', '--', 'echo', 'ran');
+  assert.equal(stdout, 'ran\n', stderr);
+  assert.doesNotMatch(stderr, /waiting/);
 });
 
 test('a worker takes as many small runs at once as its list entry says', { skip }, async t => {
