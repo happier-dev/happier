@@ -54,7 +54,7 @@ export function useMemberRemovalSelection(input: Readonly<{
             const removed = { teamId: input.address.teamId, membershipIds: members.map(member => member.id) };
             const confirmed = await Modal.confirm(
                 t('teams.members.removal.bulkTitle', { count: members.length, team: input.teamName }),
-                [t('teams.members.removal.bulkBody', { count: members.length }), readTeamSeatRemovalNotice(scope, removed),
+                [t('teams.members.removal.bulkBody', { count: members.length }), await readTeamSeatRemovalNotice(scope, removed),
                     readTeamMemberRejoinNotice(scope, removed)].filter(Boolean).join('\n\n'),
                 { confirmText: t('common.remove'), destructive: true },
             );

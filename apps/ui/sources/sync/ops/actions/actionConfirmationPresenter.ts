@@ -139,8 +139,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       const [{ readTeamSeatRemovalNotice }, { readTeamMemberRejoinNotice }] = await Promise.all([
         import('@/components/settings/teams/plan/teamSeatRemovalNotice'), import('@/components/settings/teams/members/teamMemberRejoin')]);
       const removed = { teamId: removedMember.data.teamId, membershipIds: [removedMember.data.membershipId] };
-      removalNotices.push(readTeamSeatRemovalNotice(accountContext.accountLifetime.scope, removed),
+      removalNotices.push(await readTeamSeatRemovalNotice(accountContext.accountLifetime.scope, removed),
         readTeamMemberRejoinNotice(accountContext.accountLifetime.scope, removed));
+      throwIfAborted(context.signal);
+      accountContext.assertCurrent();
     }
     const creationReview = isSessionSpawnNewActionIdV1(actionId)
       ? (context as UiActionExecutorContext).sessionCreationReview : undefined;

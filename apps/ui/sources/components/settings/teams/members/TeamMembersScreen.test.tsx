@@ -207,6 +207,31 @@ describe('TeamMembersScreen', () => {
         }
     });
 
+    it('reads the seats for the billing owner before asking to remove several people', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }) }));
+        const capabilities = { ...teamMembershipFixture().capabilities, remove: true };
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [
+            teamMembershipFixture({ id: 'seated', accountId: 'seated', capabilities }),
+            teamMembershipFixture({ id: 'guest', accountId: 'guest', role: 'guest', capabilities }),
+        ], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/billing/seats', { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+            monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
+            billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false,
+                periodEndsAt: '2027-01-24T12:00:00.000Z' } } });
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-row:seated');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const store = screen.findAllByType(List)[0].props.selection.multiple.store;
+        act(() => store.selectAllVisible());
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        const question = String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]);
+        expect(question).toContain('teams.members.removal.seatPaidUntil(count=1');
+        expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(0);
+    });
+
     it('retains the Action owner’s typed refusal under explicit Ask after count confirmation', async () => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
         await harness.requireUiApproval(serverId, 'teams.members.remove');
