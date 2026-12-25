@@ -32,18 +32,8 @@ import { registerSessionClientRuntimeHandlers } from './registerSessionClientRun
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
 // The runner of a guest's Session can't open their Account; the background program there answers from what their start brought.
-const delegate = { intent: 'delegate', instructions: 'Look around.' } as const;
-const review = { intent: 'review', instructions: 'Read it.' } as const;
-it.each([
-    { asks: 'the built-in Scout of a guest who never changed a Role', start: { ...delegate, roleId: 'scout' },
-        overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
-    { asks: 'a Role the guest made', start: { ...delegate, roleId: 'own-scout' }, overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
-    { asks: 'a Review by a Reviewer the guest changed', start: { ...review, roleId: 'reviewer' },
-        overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' } } }, reaches: 'no_agents_installed' },
-    { asks: 'a Role when the start could not read the guest’s', start: { ...delegate, roleId: 'scout' },
-        overrides: { status: 'unavailable', reason: 'unreachable' }, reaches: 'target_unavailable' },
-] satisfies ReadonlyArray<{ asks: string; start: object; overrides: AccountRoleOverridesReadV1; reaches: string }>)(
-'starts a Run with a Role in a guest’s Session: $asks', async ({ start, overrides, reaches }) => {
+async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
+    use: (runner: Readonly<{ rpc: RpcHandlerManager; sessionId: string; staged: unknown[] }>) => Promise<void>): Promise<void> {
     await withTempDir('happier-guest-role-', async (directory) => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
         vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -52,6 +42,7 @@ it.each([
         const serverUrl = 'http://127.0.0.1:1';
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
         const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+        const staged: unknown[] = [];
         const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex' });
         const settings = accountSettingsParse({});
         const startRoles = RequesterRolesV1Schema.parse(JSON.parse(JSON.stringify(projectRequesterRolesV1({ overrides,
@@ -102,6 +93,7 @@ it.each([
                 session: applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext, getBackendTarget: () => backendTarget }),
                 metadata, metadataPath: directory, getSessionMetadata: () => metadata, readOwnerAccountCredentials: async () => credentials,
                 sessionRuntimeControls: { readAppliedChildSelection, resolveAccountSettingsSnapshot: Object.assign(unexpected, { readAdmittedFacts }) as never },
+                enqueueRegisteredSessionStateFieldMutation: async (mutation: unknown) => { staged.push(mutation); },
                 enqueueSessionUserMessage: unexpected, enqueueUserTextMessageCommitted: unexpected,
                 enqueueAgentMessageCommitted: unexpected, enqueueVoiceAgentTranscriptTurnCommitted: unexpected,
                 sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
@@ -109,18 +101,59 @@ it.each([
                 persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
             }) };
         });
-        try {
-            // Past Role preparation the start reaches the Run host, which has no installed Agents here.
-            expect(await rpc.handleRequest({
-                method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, callerAuthority: 'present_user',
-                params: { ...start, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-                    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
-                authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
-            }, undefined, 'authenticated_home_socket')).toMatchObject({ ok: false, errorCode: reaches });
-        } finally {
+        try { await use({ rpc, sessionId, staged }); }
+        finally {
             await registration.dispose();
             await parent.close();
             await authority.close();
         }
+    });
+}
+
+const delegate = { intent: 'delegate', instructions: 'Look around.' } as const;
+const review = { intent: 'review', instructions: 'Read it.' } as const;
+it.each([
+    { asks: 'the built-in Scout of a guest who never changed a Role', start: { ...delegate, roleId: 'scout' },
+        overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
+    { asks: 'a Role the guest made', start: { ...delegate, roleId: 'own-scout' }, overrides: { status: 'ready', overrides: {} }, reaches: 'no_agents_installed' },
+    { asks: 'a Review by a Reviewer the guest changed', start: { ...review, roleId: 'reviewer' },
+        overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' } } }, reaches: 'no_agents_installed' },
+    { asks: 'a Role when the start could not read the guest’s', start: { ...delegate, roleId: 'scout' },
+        overrides: { status: 'unavailable', reason: 'unreachable' }, reaches: 'target_unavailable' },
+] satisfies ReadonlyArray<{ asks: string; start: object; overrides: AccountRoleOverridesReadV1; reaches: string }>)(
+'starts a Run with a Role in a guest’s Session: $asks', async ({ start, overrides, reaches }) => {
+    await withGuestRunner(overrides, async ({ rpc, sessionId }) => {
+        // Past Role preparation the start reaches the Run host, which has no installed Agents here.
+        expect(await rpc.handleRequest({
+            method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, callerAuthority: 'present_user',
+            params: { ...start, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+        }, undefined, 'authenticated_home_socket')).toMatchObject({ ok: false, errorCode: reaches });
+    });
+});
+
+// Home says who pressed. The sign-in their start lent this Session doesn't.
+it.each([
+    { who: 'the guest', callerAuthority: 'present_user', answers: { updated: true }, saves: 1 },
+    { who: 'an unnamed caller', callerAuthority: 'account_automation', answers: { ok: false }, saves: 0 },
+] as const)('changes the Role of a guest’s running Session for $who', async ({ callerAuthority, answers, saves }) => {
+    await withGuestRunner({ status: 'ready', overrides: {} }, async ({ rpc, sessionId, staged }) => {
+        expect(await rpc.handleRequest({
+            method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_ROLE_SET}`, callerAuthority, params: { sessionId, roleId: 'builder' },
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+        }, undefined, 'authenticated_home_socket')).toMatchObject(answers);
+        expect(staged).toHaveLength(saves);
+        if (saves) expect(staged[0]).toMatchObject({ fieldId: 'intent.role', op: { kind: 'set', value: 'builder' }, source: 'ui' });
+    });
+});
+
+// Nothing forbids this Session to write, so a program working for the guest may choose a Role that writes too.
+it('lets the guest’s own automation choose a Role that writes', async () => {
+    await withGuestRunner({ status: 'ready', overrides: {} }, async ({ rpc, sessionId, staged }) => {
+        expect(await rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_ROLE_SET, { sessionId, roleId: 'builder' }, {
+            localActionContext: { authority: 'account_automation', actionCaller: { kind: 'host' } },
+        })).toMatchObject({ updated: true });
+        expect(staged).toMatchObject([{ fieldId: 'intent.role', source: 'runtime' }]);
     });
 });

@@ -1187,7 +1187,7 @@ export function registerSessionClientRuntimeHandlers(
                 scopeKey: roleAccountScopeKey, allowEnvironmentOverride: false,
                 getAccountSettings: () => operationContext.readSnapshot()?.settings ?? null,
             }),
-            ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles } : {}),
+            ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles, getCurrentWorkspaceWrites: sessionRoles.readWorkspaceWrites } : {}),
             readReadyAccountRoleOverrides,
             ...(operationContext.settingsWithheld ? { readAgentStartPolicy: async (readSignal?: AbortSignal) =>
                 await (await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'))

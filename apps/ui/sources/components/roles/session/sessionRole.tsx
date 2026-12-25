@@ -82,7 +82,7 @@ type SessionRoleWriteResult = Readonly<{ ok: boolean; errorCode?: string; error?
  * What a refused session-role write tells the person: the typed refusals the role Action host returns
  * (`apps/cli/src/session/actions/roleActions.ts`) in words, each with its next step. A hands-off role
  * on an agent that cannot hold back its own edits is `role_policy_unenforceable` (ORC §3.3); a
- * refusal with no words here keeps the host's own detail under the generic failure.
+ * refusal with no words here keeps the host's own detail under the generic failure, never a bare code.
  */
 export function describeSessionRoleRefusal(result: SessionRoleWriteResult): Readonly<{ title: string; message: string }> {
     switch (result.errorCode) {
@@ -98,7 +98,8 @@ export function describeSessionRoleRefusal(result: SessionRoleWriteResult): Read
         case 'role_target_unavailable':
             return { title: t('roles.session.refusal.roleUnavailableTitle'), message: t('roles.session.refusal.roleUnavailableBody') };
         default:
-            return { title: t('roles.session.saveFailed'), message: resolveActionExecutionErrorMessage(result, result.error ?? '') };
+            return { title: t('roles.session.saveFailed'), message: resolveActionExecutionErrorMessage(result,
+                result.error && result.error !== result.errorCode ? result.error : t('errors.tryAgain')) };
     }
 }
 

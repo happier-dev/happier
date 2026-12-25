@@ -620,8 +620,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
     const credential = params.credentials && hasStoredSessionCredentialProvenance(params.credentials) ? 'terminal' : 'api_token';
     let surface = context?.surface ?? 'cli';
     // RPC receivers already have the verified caller stamp; an unstamped RPC stays automation.
-    let authority = surface === 'rpc'
-      ? credential === 'terminal' ? context?.authority ?? 'account_automation' : 'account_automation'
+    // This process's own sign-in says nothing about who called.
+    let authority = surface === 'rpc' ? context?.authority ?? 'account_automation'
       : context?.authority === 'account_automation' ? 'account_automation' : resolveInvocationAuthority({
         credential, surface,
       });

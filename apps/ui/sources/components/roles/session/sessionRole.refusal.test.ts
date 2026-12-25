@@ -33,6 +33,11 @@ describe('a refused session-role write', () => {
             .toEqual({ title: 'roles.session.refusal.runtimeUnavailableTitle', message: 'roles.session.refusal.runtimeUnavailableBody' });
     });
 
+    it('shows no raw code for a refusal it has no words for', () => {
+        expect(describeSessionRoleRefusal({ ok: false, errorCode: 'role_policy_denied', error: 'role_policy_denied' }))
+            .toEqual({ title: 'roles.session.saveFailed', message: 'errors.tryAgain' });
+    });
+
     it('keeps the generic failure and its detail for a refusal it has no words for', () => {
         expect(describeSessionRoleRefusal({ ok: false, errorCode: 'transport_error', error: 'The daemon did not answer' }))
             .toEqual({ title: 'roles.session.saveFailed', message: 'The daemon did not answer' });
