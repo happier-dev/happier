@@ -1001,7 +1001,7 @@ it('reportManagedAcquire rejects a mismatched expectedPresetContentDigest withou
 });
 
 /** The computer a Home made for a scheduled Run of an encrypted Account: it is on, its Happier answers, and nobody uses it. */
-async function createIdleEncryptedComputer(sandboxId: string, retention: Readonly<{ kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' }>, connectedKey?: string) {
+async function createIdleEncryptedComputer(sandboxId: string, retention: Readonly<{ kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' | 'stop' }>, connectedKey?: string) {
     const { account, row, secretResourceId, connected } = await createEncryptedHostedCleanupFixture({ sandboxId, ...(connectedKey ? { connectedKey } : {}) });
     const idleSince = new Date(Date.now() - 2 * 3_600_000);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', active: true, lastActiveAt: new Date(),
@@ -1044,7 +1044,7 @@ it('deletes a computer it made for an encrypted Account when nobody has used it 
 });
 
 /** The same computer at E2B, which can be paused and connected again; `powered` lists what it was asked, in order, and `renewals` when it was asked to keep running. */
-async function createPausableEncryptedComputer(sandboxId: string, retention: Parameters<typeof createIdleEncryptedComputer>[1] | Readonly<{ kind: 'unused'; afterMs: number; effect: 'stop' }>, connectedKey?: string) {
+async function createPausableEncryptedComputer(sandboxId: string, retention: Parameters<typeof createIdleEncryptedComputer>[1], connectedKey?: string) {
     const computer = await createIdleEncryptedComputer(sandboxId, retention, connectedKey);
     /** The keys the provider was asked with. */
     const keys = new Set<string | null>();
@@ -1073,7 +1073,7 @@ async function createPausableEncryptedComputer(sandboxId: string, retention: Par
         }
         const answer = await deletes(input, init);
         return pathname.endsWith(`/sandboxes/${sandboxId}`) && (init?.method ?? 'GET') === 'GET' && answer.ok
-            ? Response.json({ ...await answer.json(), ...(endAt ? { endAt } : {}), state: paused ? 'paused' : 'running' }) : answer;
+            ? Response.json({ ...await answer.json() as object, ...(endAt ? { endAt } : {}), state: paused ? 'paused' : 'running' }) : answer;
     }) as typeof fetch;
     const errors: unknown[] = [];
     const startWorker = () => startHostedPresetWorker({ redisEnabled: false, fetch: e2b, onError: error => { errors.push(error); } });
