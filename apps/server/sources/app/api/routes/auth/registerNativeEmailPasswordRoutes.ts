@@ -319,7 +319,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             if (error instanceof TeamInvitationAcceptanceAbort) return null;
             if (error instanceof TeamInvitationFreshAccountAdmissionAbort) return null;
             if (error instanceof FreshAccountProvisionAbort) {
-                if (error.code === 'terms_acceptance_required') return { error: error.code };
+                if (error.code === 'terms_acceptance_required') return { error: "terms_acceptance_required" as const };
                 return null;
             }
             if (error instanceof ProviderAlreadyLinkedError) return null;

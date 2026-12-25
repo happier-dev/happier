@@ -4977,7 +4977,6 @@ export type UpdateSessionMetadataEnvelopeTupleInput =
         actorUserId: string;
         sessionId: string;
         authentication: SessionAccessAuthentication;
-        usageTimingV1?: UsageSessionTimingV1;
       }>)
     | Readonly<{
         mode: "shared_editor";

@@ -69,7 +69,7 @@ export function registerSessionFollowRoutes(app: Fastify) {
         403: z.union([SessionFollowRuleErrorResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
         404: SessionFollowRuleErrorResponseV1Schema, 409: SessionFollowRuleErrorResponseV1Schema };
     const ruleConfig = { allowApiToken: true as const,
-        restrictedCredentialBinding: { scope: 'account' as const, allowSessionRuntime: false } };
+        restrictedCredentialBinding: { scope: 'account' as const, allowSessionRuntime: false as const } };
     const ruleFeature = createServerFeatureGatePreHandler('sessions.following', process.env, { error: 'feature_unavailable' });
     app.get(SESSION_FOLLOW_HTTP_PATHS_V1.otherSource, { preHandler: [app.authenticate, ruleFeature],
         config: { ...ruleConfig, apiTokenSessionAction: 'follow.get' },

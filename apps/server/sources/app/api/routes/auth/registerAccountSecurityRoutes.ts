@@ -160,9 +160,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}), ...proofPolicy });
     });
 
-    const accountRelationLoad = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
+    const accountRelationLoad: Readonly<{ relationLoadStrategy?: "join" }> = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
         ? {}
-        : { relationLoadStrategy: "join" as const };
+        : { relationLoadStrategy: "join" };
 
     app.post(NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, { attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.reset.submit") }, schema: { body: PlainPasswordResetSubmitRequestV1Schema, response: { 200: PlainPasswordResetSubmitResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);

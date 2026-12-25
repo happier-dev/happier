@@ -266,7 +266,7 @@ export async function setAccountAvatar(input: Readonly<{
  */
 export async function removeAccountAvatar(input: Readonly<{
     accountId: string;
-}>): Promise<AccountAvatarMutationResult> {
+}>): Promise<Extract<AccountAvatarMutationResult, { ok: true }>> {
     let displacedPath: string | null = null;
 
     await inTx(async (tx) => {

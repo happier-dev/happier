@@ -152,7 +152,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return ageMs > policy.ttlMs;
         };
 
-        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(publicKey);
+        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(new Uint8Array(publicKey));
         const existing = await db.accountAuthRequest.findUnique({
             where: { publicKey: publicKeyHex },
         });
@@ -332,7 +332,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
 
         const { profile, publicKey } = recipient;
         const protectedToken = profile === 'xwing-other';
-        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(publicKey);
+        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(new Uint8Array(publicKey));
         const requiresBoundContinuation = profile !== getHomeEnrollmentTokenRecipientProfile();
         const accountAuthPolicy = resolveAccountAuthRequestPolicyFromEnv(requestHomeEnv);
         const classifyCurrentCompletion = async () => await inReadSnapshot(async (tx) => {
@@ -387,7 +387,8 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         });
         const outcome = await inTx(async (tx) => {
             const approver = await admitPairingApproverInTx(tx, request);
-            if (approver !== "admitted") return { status: approver } as const;
+            if (approver === "invalid_token") return { status: "invalid_token" } as const;
+            if (approver === "present_user_required") return { status: "present_user_required" } as const;
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {

@@ -341,7 +341,9 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "workspace_execution_config"
             | "project_rows"
             | "project_trust"
-            | "saved_secret_resources",
+            | "saved_secret_resources"
+            | "managed_machine_presets"
+            | "private_labels",
         readonly status:
             | "not_empty"
             | "migration_incomplete"

@@ -84,9 +84,6 @@ export function registerAccountAvatarRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         const result = await removeAccountAvatar({ accountId: request.userId });
-        if (!result.ok) {
-            return reply.code(avatarErrorStatus(result.error)).send({ error: result.error });
-        }
         return reply.send(recordAssembledResponse(AccountAvatarUpdateResponseV1Schema, result.response));
     });
 }
