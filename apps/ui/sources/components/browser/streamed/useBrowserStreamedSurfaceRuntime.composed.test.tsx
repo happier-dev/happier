@@ -472,6 +472,28 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             network.setRpcAckResponder(async () => ({ ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
         }
     });
+    it('shows a page opened again while the daemon was still telling that it was closed', async () => {
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const command = { kind: 'openView', commandId: 'first-open', browserSessionId: view.browserSessionId, viewId: view.viewId,
+            platform: 'web', target: view.target, focus: true };
+        boundary.views = [{ ...daemonView(), sourceId: 'restarted:view_1', closedAfterRestart: command, events: [] }];
+        // The page opened before this watch began, and the watch only knows pages by their id.
+        boundary.watchViews = () => new Promise(() => {});
+        const hook = await renderHook(({ shown }: { shown: typeof view | null }) => useBrowserStreamedSurfaceRuntime({
+            view: shown, browserSessionId: view.browserSessionId, machineId: 'machine_1', serverId }), { initialProps: { shown: null } });
+        try {
+            await flushHookEffects();
+            expect(hook.getCurrent()).toMatchObject({ closedAfterRestart: command });
+            boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+                supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
+            await hook.rerender({ shown: view });
+            await waitForStreamAdmission();
+            expect(hook.getCurrent()?.closedAfterRestart).toBeUndefined();
+        } finally {
+            await hook.unmount();
+            boundary.watchViews = null;
+        }
+    });
     it('tells somebody the Session is shared with that its Machine is offline, and looks again when it is back', async () => {
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
         const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');

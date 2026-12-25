@@ -358,6 +358,17 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     }, [pictureFailed, retryPicture]);
     const closedAfterRestart = discovery.status === 'ready' && discovery.scope === discoveryScope
         ? discovery.closedAfterRestart : undefined;
+    // The watch knows pages by their id, so it can miss that the page it last told as closed was opened again
+    // before it began. The page shown again says so.
+    const closedViewId = closedAfterRestart?.viewId;
+    const previousViewId = React.useRef(viewId);
+    React.useEffect(() => {
+        const openedAgain = previousViewId.current === null && viewId !== null && viewId === closedViewId;
+        previousViewId.current = viewId;
+        if (!openedAgain) return;
+        setDiscovery({ status: 'discovering' });
+        setAttempt((current) => current + 1);
+    }, [closedViewId, viewId]);
     const reopen = useEventCallback(async () => {
         if (!closedAfterRestart || !machineId) return;
         const command = { ...closedAfterRestart, commandId: randomUUID() };
@@ -405,7 +416,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         // discovery names. Any other discovery failure stays quiet.
         if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart,
             // Whoever only watches is told the page is closed; opening it is not theirs.
-            ...(interactionEnabled ? { onReopen: reopen } : {}) };
+            ...(interactionEnabled ? { onReopen: reopen } : {}),
+            // A page still on screen says that it ended, with the same way back.
+            ...(view ? { terminal: true, ...(interactionEnabled ? { onRetry: () => { void reopen(); } } : {}) } : {}) };
         if (!view) return firstUse || unavailableReason === 'managed_package_missing'
             ? { machineName, playerState: null, ...(unavailableReason === 'managed_package_missing' ? { unavailableReason } : {}),
                 ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}),

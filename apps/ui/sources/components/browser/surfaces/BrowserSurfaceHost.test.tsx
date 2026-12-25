@@ -1297,7 +1297,7 @@ describe('BrowserSurfaceHost', () => {
             expect(browserPanelPane!.scopeState?.details.isOpen).toBe(false);
             expect(browserPanelPane!.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'browser' });
             await screen.update(workspace('workspace'));
-            expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl);
+            await act(async () => { await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl)); });
             expect(browserPanelPane!.scopeState?.details.tabs).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
