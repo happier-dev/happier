@@ -38,7 +38,6 @@ import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
 import { logger } from '@/ui/logger';
-import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
@@ -664,14 +663,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(registerRunTargets).not.toHaveBeenCalled();
     });
 
-    it.each([true, false])('preserves quota refusal evidence in the materialized Run (incomplete %s)', async (incomplete) => {
+    it('preserves quota refusal evidence in the materialized Run', async () => {
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
         const serviceId = 'happier.agent.codex/openai-codex';
         const credentials = { token: 'fixture-home-token', encryption: null };
         const api = await ApiClient.create(credentials);
         const group = QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-row', displayName: 'Pool',
-            policy: { autoSwitch: true, preTurnProbeMode: incomplete ? 'when_stale' : 'never' }, activeConnectedAccountId: 'first', generation: 7,
+            policy: { autoSwitch: true, preTurnProbeMode: 'never' }, activeConnectedAccountId: 'first', generation: 7,
             runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
             members: ['first', 'second'].map((connectedAccountId, priority) => ({
                 v: 1, connectedAccountId, priority, enabled: true,
@@ -685,7 +684,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 configurationReady: true, configurationRevision: null, scopes: [],
             })),
         });
-        // Only Home HTTP is substituted. Quota completeness, group selection,
+        // Only Home HTTP is substituted. Group selection,
         // spawn resolution and materializer failure projection stay real.
         const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
@@ -700,10 +699,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
             projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         });
-        // The real unavailable quota runtime produces probe_unavailable; no
-        // internal coordinator or thrown domain error is stubbed.
-        const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials,
-            now: () => 1_000, randomBytes: length => new Uint8Array(length) });
         const registry = new ConnectedServiceRuntimeRegistry();
         const { bridge } = createBridge({
             acquireAgentPurposeContributions: async () => ({
@@ -719,7 +714,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             }, async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
                 token: credentials.token, nowMs: () => 1_000,
                 applyGeneration: selection.applyGeneration,
-                probeQuotaSnapshotsForGroup: request => quotas.probeGroupQuotaSnapshots({ ...request, serviceId }),
             })),
         });
         const runId = `quota-refusal-${randomUUID()}`;
@@ -729,10 +723,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
                 } },
             });
-            expect(result).toMatchObject({ ok: false, errorCode: incomplete
-                ? 'connected_service_auth_group_quota_probe_incomplete' : 'no_eligible_member',
-                ...(!incomplete ? { failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } } : {}),
-            });
+            expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member',
+                failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } });
             expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
             expect(ConnectedServiceRunRejectedStartResultSchema.parse(result)).toEqual(result);
             expect(registry.getRunTargetByRunKey(runId)).toBeNull();

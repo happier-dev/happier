@@ -2618,6 +2618,12 @@ probed at the next evaluation at or after reset, even while its age is fresh.
 An observation captured at or after reset remains authoritative, including zero
 remaining quota; no reconnect or repeating probe is required. An incomplete
 advisory probe does not manufacture confirmed exhaustion.
+At launch, an automatically switched pool keeps an eligible current account
+whose usage is unreadable. If the current account is known to be spent, the
+pool can move to an eligible member with available or unreadable usage. When
+every other member is spent, signed out, or disabled, the launch reports the
+limit and the known reset time. Manual pools and pools with automatic switching
+off keep the selected account's existing limit handling.
 Candidate credential preflight uses that candidate's own freshness and health.
 An authentication failure on the previous active member triggers rotation without
 forcing a healthy replacement to refresh its credential.

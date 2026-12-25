@@ -77,7 +77,6 @@ type ConnectedServiceAuthGroupMemberRuntimeState =
   ConnectedServiceAuthGroupSwitchState['memberStatesByProfileId'] extends ReadonlyMap<string, infer T>
     ? T
     : never;
-import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from './accountGroups/quotas/preTurnQuotaProbe';
 import { isConnectedServiceAuthGroupQuotaSnapshotExhausted } from './accountGroups/quotas/quotaUsability';
 import {
   persistConnectedServiceCredentialHealthForMaterializationFailure,
@@ -542,7 +541,6 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   prepareCandidateForSwitch?: PrepareSpawnGroupCandidate;
-  userInitiated?: boolean;
   observeOnly?: true;
 }>): Promise<ConnectedServiceSpawnQualifiedGroupState> {
   const state = buildSpawnSwitchState({
@@ -582,9 +580,6 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       overriddenRetryAtMs: userSelectedActiveProfile.overriddenRetryAtMs,
     });
   }
-  const userChoice: 'user_request' | 'manual_selection' | null = params.userInitiated === true
-    ? 'user_request'
-    : userSelectedActiveProfile ? 'manual_selection' : null;
   const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
   const memberStateOverridesByProfileId: ConnectedServiceAuthGroupMemberRuntimeStateOverride[] = [];
   for (const member of state.members) {
@@ -655,21 +650,15 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
       ...(params.modelId ? { providerLimitId: params.modelId } : {}),
       ...(memberStateOverridesByProfileId.length > 0 ? { memberStateOverridesByProfileId } : {}),
     });
-    if (switched.status === 'quota_proof_unavailable' && userChoice) {
-      // A user-initiated launch or the user's own pool selection proceeds on the current member;
-      // automatic launches keep requiring proof below.
-      logger.info('[ConnectedServices] Launching on the current pool member without quota proof by user choice', {
+    if (switched.status === 'quota_proof_unavailable') {
+      // Unknown usage doesn't prove an account empty. Every launch goes on with the current member;
+      // a limit it then meets goes through the ordinary limit handling.
+      logger.info('[ConnectedServices] Launching on the current pool member without a usage reading', {
         serviceId: params.serviceId,
         groupId: params.groupId,
         profileId: currentActiveProfileId || null,
-        userChoice,
       });
       return state;
-    }
-    if (switched.status === 'quota_proof_unavailable') {
-      throw new ConnectedServiceAuthGroupQuotaProbeIncompleteError({ status: 'incomplete',
-        requestedProfileCount: state.members.length, completedProfileCount: 0, reason: 'probe_unavailable',
-        ...(switched.retryAtMs === undefined ? {} : { retryAtMs: switched.retryAtMs }) });
     }
     const selectedState = await resolveGroupAfterSpawnSwitchResult({
       group: state,
@@ -723,7 +712,6 @@ async function resolveCredentialBindings(params: Readonly<{
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
   credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
-  userInitiated?: boolean;
   observeOnly?: true;
 }>): Promise<Readonly<{
   credentialBindings: ReadonlyArray<{
@@ -902,7 +890,6 @@ async function resolveCredentialBindings(params: Readonly<{
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
       predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
-      ...(params.userInitiated === true ? { userInitiated: true } : {}),
       ...(credentialRefreshService ? { prepareCandidateForSwitch: (async (candidate) => {
         candidate.signal?.throwIfAborted();
         const profile = listedAccounts.accounts.find(profile => profile.ref.accountId === candidate.profileId)
@@ -1443,11 +1430,6 @@ type SpawnAuthInput = Readonly<{
   sessionId?: string;
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
-  /**
-   * The launch was requested by the user (a `user_request` execution authorization). When no
-   * quota proof is available it proceeds on the current pool member instead of failing.
-   */
-  userInitiated?: boolean;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv?: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
@@ -1489,7 +1471,7 @@ type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'credentials' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
   'resolveQualifiedPurposeBindingSnapshot'
-> & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission; userInitiated?: boolean }>;
+> & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission }>;
 
 export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
 
@@ -1533,7 +1515,6 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
     predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
-    ...(params.userInitiated === true ? { userInitiated: true } : {}),
     credentialRefreshService: params.credentialRefreshService,
   });
 

@@ -63,6 +63,7 @@ import {
 } from '@happier-dev/protocol';
 import { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
+import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
@@ -590,10 +591,12 @@ async function createScenario() {
   const authAdapter = await getConnectedServiceRuntimeAuthAdapter('codex');
   if (!authAdapter) throw new Error('Admitted Codex classifier unavailable');
   let quotaProbeUnavailable = false;
+  const accountUsageStore = createProviderAccountUsageStore();
   // A real unconfigured quota runtime reports incomplete evidence, not exhaustion.
   const quotas = new ConnectedServiceQuotasCoordinator({
     api,
     credentials,
+    accountUsageStore,
     now: () => nowMs,
     randomBytes: (length) => new Uint8Array(length),
   });
@@ -748,6 +751,7 @@ async function createScenario() {
           baseDir,
           credentials,
           api,
+          ...(quotaProbeUnavailable ? { accountUsageStore } : {}),
           nowMs: () => nowMs,
           processEnv: {
             NODE_ENV: 'test',
@@ -772,6 +776,7 @@ async function createScenario() {
             applyGeneration: selection.applyGeneration,
             ...(quotaProbeUnavailable
               ? {
+                  accountUsageStore,
                   probeQuotaSnapshotsForGroup: (input) =>
                     quotas.probeGroupQuotaSnapshots({
                       ...input,
@@ -1026,16 +1031,6 @@ async function createScenario() {
     parentApplications: () => parentApplications,
     requireUnavailableQuotaProbe() {
       quotaProbeUnavailable = true;
-      currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
-        ...currentGroup,
-        members: currentGroup.members.map((member) => ({
-          ...member,
-          state: {
-            ...member.state,
-            quotaExhaustedUntilMs: nowMs + 60_000,
-          },
-        })),
-      });
     },
     blockActiveModel() {
       currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
@@ -1615,7 +1610,7 @@ describe('composed finite Run model recovery', () => {
     },
   );
 
-  it('preserves retryable incomplete quota proof through daemon HTTP to the outer Ensure Action', async () => {
+  it('resumes a Run on the current account when no usage can be read', async () => {
     await withDetachedCodexOwner(
       async ({ owner, action, firstInput, processes }) => {
         const started = await startDetachedCodex(owner);
@@ -1628,11 +1623,10 @@ describe('composed finite Run model recovery', () => {
             { runId: started.runId, resume: true },
             { surface: 'rpc', authority: 'present_user', requesterWorkAttributionV1: requesterAttribution },
           ),
-        ).toMatchObject({
-          ok: false,
-          errorCode: 'connected_service_auth_group_quota_probe_incomplete',
-        });
-        expect(processes).toHaveLength(1);
+        ).toMatchObject({ ok: true });
+        expect(processes).toHaveLength(2);
+        expect(processes[1].rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+          .toMatchObject({ chatgptAccountId: 'test-account-first' });
         expect(scenario.commits).toEqual([]);
       },
     );

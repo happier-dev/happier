@@ -20,7 +20,6 @@ import type { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedSer
 import { ConnectedServiceSpawnModelUnavailableError, ConnectedServiceSpawnNoEligibleMemberError, ConnectedServiceSpawnResumeUnreachableError } from '../resolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceMaterializationBlockedError } from '../materialize/materializeConnectedServicesForSpawn';
 import type { ConnectedServicesMaterialization } from '../materialization/materializer';
-import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from '../accountGroups/quotas/preTurnQuotaProbe';
 import {
     buildConnectedServiceCredentialSpawnErrorResult,
     boundConnectedServiceMaterializationDiagnosticValue,
@@ -1189,10 +1188,9 @@ export function createExecutionRunConnectedServicesBridge(
                         agentId,
                         error: safeResolutionFailure,
                     });
-                    return error instanceof ConnectedServiceAuthGroupQuotaProbeIncompleteError || error instanceof ConnectedServiceSpawnNoEligibleMemberError
+                    return error instanceof ConnectedServiceSpawnNoEligibleMemberError
                         ? { ok: false, errorCode: error.code, errorMessage: safeResolutionFailure,
-                            ...(error instanceof ConnectedServiceSpawnNoEligibleMemberError && error.failureCause
-                                ? { failureCause: error.failureCause } : {}) }
+                            ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
                         : { ...blocked(safeResolutionFailure), ...(uxDiagnostic ? { uxDiagnostic } : {}),
                             ...(failureCause ? { failureCause } : {}) };
                 }

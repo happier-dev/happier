@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,10 +9,11 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
+import { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { buildConnectedServiceQuotaPreflightIncompleteSpawnErrorResult, prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
+import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -183,13 +184,104 @@ describe('connected-service quota spawn preflight', () => {
             expect(forbiddenMutation).not.toHaveBeenCalled();
         } finally { await control.dispose(); await runtime.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
-    it('returns a stable spawn validation failure for incomplete hard quota evidence', () => {
-        expect(buildConnectedServiceQuotaPreflightIncompleteSpawnErrorResult()).toEqual({
-            type: 'error',
-            errorCode: 'SPAWN_VALIDATION_FAILED',
-            errorMessage: 'connected_service_quota_preflight_incomplete',
-            errorDetail: { kind: 'launch_error', code: 'connected_service_quota_preflight_incomplete',
-                message: 'connected_service_quota_preflight_incomplete' },
+    it.each((['Session a person starts', 'automatic Session', 'Run', 'terminal'] as const).flatMap(start =>
+        (['unreadable', 'empty'] as const).map(usage => ({ start, usage }))))('starts on the current account unless its usage is known to be spent ($start, usage $usage)', async ({ start, usage }) => {
+        await withRealForegroundAdmissionFixture({}, async fixture => {
+            const now = Date.now();
+            const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+            const serviceId = 'happier.agent.codex/openai-codex';
+            const accountIds = ['primary', 'backup'];
+            const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'pool' },
+                incarnation: 'pool-row', displayName: 'Pool', policy: { autoSwitch: true, preTurnProbeMode: 'when_stale' },
+                activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+                members: accountIds.map((connectedAccountId, priority) => ({ v: 1, connectedAccountId, priority, enabled: true,
+                    state: {}, createdAt: 1, updatedAt: 1 })) });
+            const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: accountIds.map(accountId => ({
+                ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                configurationReady: true, configurationRevision: null, scopes: [],
+            })) });
+            const store = createProviderAccountUsageStore();
+            if (usage === 'empty') for (const accountId of accountIds) {
+                const recordKey = { providerId: 'openai', accountSubjectId: accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
+                store.recordSnapshot({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+                    providerId: 'openai', accountSubject: { kind: 'providerSubject', id: accountId },
+                    observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                    meters: [{ meterId: 'allowance', label: 'Allowance', used: 100, limit: 100, unit: 'unknown', remainingPct: 0,
+                        utilizationPct: 100, resetsAt: now + 60_000, status: 'ok', modelId: null, limitScope: 'account', details: {} }] },
+                { sources: [{ serviceId, profileId: accountId, bindingKind: 'group_member', groupId: 'pool', groupGeneration: 7 }] });
+            }
+            // Only the Home is substituted. Opening an account's sign-in shows which account the launch goes on with.
+            const signInsOpened: string[] = [];
+            const { owner } = createForegroundPurposeOwnerFixture({ service, consumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                resolveTarget: async target => target.kind === 'group' ? { displayName: 'Pool',
+                    account: { service, accountId: group.activeConnectedAccountId! },
+                    group: { groupId: 'pool', generation: group.generation } }
+                    : target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null,
+                materializeAccount: async ({ account }) => {
+                    signInsOpened.push(account.accountId);
+                    throw new Error('fixture-home-stops-here');
+                } });
+            const readCredential = async (): Promise<never> => { throw new Error('unexpected-credential-http'); };
+            const api = { getAccountEncryptionMode: async () => 'plain', getConnectedServiceCredentialPlain: readCredential } as unknown as ApiClient;
+            const unexpectedWrite = async (): Promise<never> => { throw new Error('unexpected-pool-http-write'); };
+            const qualifiedApi = { readGroup: async () => group, listAccounts: async () => accounts,
+                setActiveAccount: unexpectedWrite, updateRuntimeState: unexpectedWrite };
+            const credentials = { token: 'synthetic-launch-account', encryption: null };
+            // Without a usage runtime the real reader can't obtain a reading.
+            const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials, accountUsageStore: store,
+                now: () => now, randomBytes: length => new Uint8Array(length) });
+            onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+            const createCoordinator: ConnectedServiceLaunchAuthGroupCoordinatorFactory = async selection =>
+                createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: credentials.token,
+                    api: qualifiedApi, nowMs: () => now, accountUsageStore: store, applyGeneration: selection.applyGeneration,
+                    probeQuotaSnapshotsForGroup: request => quotas.probeGroupQuotaSnapshots({ ...request, serviceId }) });
+            const connectedServices = { v: 2 as const, bindingsByServiceId: {
+                [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'pool' } } };
+            const baseDir = join(fixture.directory, 'materialized');
+            const launchFacts = { credentials, api, qualifiedConnectedAccountApi: qualifiedApi, accountUsageStore: store,
+                connectedAccountsOwner: owner, activeServerDir: fixture.home, baseDir, nowMs: () => now };
+            let refusal: unknown;
+            if (start === 'Run') {
+                await resolveConnectedServiceAuthForLaunch({ ...launchFacts, agentId: 'codex', connectedServicesBindingsRaw: connectedServices,
+                    materializationKey: 'detached', resolveQualifiedPurposeBindingSnapshot: bindings =>
+                        resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'codex', bindings,
+                            contributions: fixture.runtime.registry.contributes }),
+                    activateQualifiedPurposeBindings: snapshot => owner.activatePurposeBindings({
+                        subject: { kind: 'execution_run', runId: 'pool-run', runnerPid: process.pid, agentId: 'codex', isCurrent: () => true },
+                        purposes: snapshot.purposes, bindings: snapshot.bindings }),
+                }, createCoordinator).catch((error: unknown) => { refusal = error; });
+            } else if (start === 'terminal') {
+                await fixture.prepare({ connectedServices }, {
+                    activatePurposeBindings: owner.activatePurposeBindings,
+                    activateSessionPurposeBindings: owner.activateSessionPurposeBindings,
+                    resolveConnectedServiceAuthForSpawn: async input => {
+                        try { return await resolveConnectedServiceAuthForLaunch({ ...input, ...launchFacts }, createCoordinator); }
+                        catch (error) { refusal = error; throw error; }
+                    },
+                    resolveDaemonSpawnHooks: async agentId => await (await fixture.runtime.registry.acquireAgentCatalogEntry?.(agentId))?.getDaemonSpawnHooks?.() ?? null,
+                });
+            } else {
+                const prepared = await prepareDaemonConnectedServices({ options: { directory: fixture.directory, connectedServices,
+                    ...(start === 'automatic Session' ? {} : { executionAuthorization: { provenance: 'user_request' as const, requestId: 'pool-start' } }),
+                    connectedServiceMaterializationIdentityV1: { v: 1, id: 'pool-session-material', createdAt: now } },
+                    normalizedExistingSessionId: 'pool-session', requestedSessionId: 'pool-session', effectiveResume: '',
+                    catalogAgentId: 'codex', credentials, api, activeServerDir: fixture.home,
+                    connectedServicesMaterializationBaseDir: baseDir, connectedServiceRefreshCoordinator: null,
+                    processEnv: {}, pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
+                    providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
+                    connectedAccountsOwner: owner, activatePurposeBindings: owner.activatePurposeBindings,
+                }).catch((error: unknown) => { refusal = error; return null; });
+                if (prepared && !prepared.ok) refusal = prepared.result;
+            }
+            if (usage === 'empty') {
+                expect(signInsOpened).toEqual([]);
+                expect(refusal).toMatchObject(start === 'Run' || start === 'terminal'
+                    ? { code: 'no_eligible_member', retryAtMs: now + 60_000 }
+                    : { type: 'error', errorDetail: { code: 'usage_limit' } });
+            } else {
+                expect([...new Set(signInsOpened)], refusal instanceof Error ? refusal.message : JSON.stringify(refusal)).toEqual(['primary']);
+            }
         });
     });
 });

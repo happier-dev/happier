@@ -13,7 +13,6 @@ import { sanitizeConnectedServiceRuntimeFailureClassification } from '../runtime
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from '../runtimeAuthRefreshAuthorization';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
-import { CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE } from '../accountGroups/quotas/preTurnQuotaProbe';
 import { CONNECTED_SERVICE_GROUP_MUTATION_CURRENTNESS_FAILURE_CODES,
     CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '../accountGroups/generation/groupMutationCurrentnessFailure';
 
@@ -185,7 +184,6 @@ export const ConnectedServiceRunCurrentnessErrorCodeSchema = z.enum([
 export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictObject({
     ok: z.literal(false),
     errorCode: z.union([
-        z.literal(CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE),
         z.enum([CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable,
             CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked,
             CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,

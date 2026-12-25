@@ -643,9 +643,10 @@ function isProfileEligibleForObservedGeneration(input: Readonly<{
     selected: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>;
     policy: ConnectedServiceAuthGroupPolicyV2;
     providerLimitId?: string | null;
+    quotaProbeIsAdvisory?: boolean;
 }>): boolean {
     return input.selected.selected?.profileId === input.profileId
-        && hasConnectedServiceAuthGroupCandidateEvidenceForSwitchReason({
+        && (input.quotaProbeIsAdvisory || hasConnectedServiceAuthGroupCandidateEvidenceForSwitchReason({
             modelId: input.modelId,
             reason: input.reason,
             policy: input.policy,
@@ -653,7 +654,7 @@ function isProfileEligibleForObservedGeneration(input: Readonly<{
             profileId: input.profileId,
             nowMs: input.nowMs,
             memberStatesByProfileId: input.memberStatesByProfileId,
-        });
+        }));
 }
 
 function isProfileAdoptableForObservedDivergence(input: Readonly<{
@@ -859,6 +860,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         allowCurrentProfileRetry?: boolean;
         unavailableProfileIds?: ReadonlySet<string>;
         requireFreshQuotaEvidence?: boolean;
+        quotaProbeIsAdvisory?: boolean;
         providerLimitId?: string | null;
     }>): Promise<ReturnType<typeof selectConnectedServiceAuthGroupCandidate>> {
         const memberStatesByProfileId = new Map(
@@ -881,6 +883,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 memberStatesByProfileId,
                 unavailableProfileIds,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+                quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                 ...(input.providerLimitId === undefined
                     ? {}
                     : { providerLimitId: input.providerLimitId }),
@@ -930,6 +933,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         activeProfileId: string | null;
         allowCurrentProfileRetry?: boolean;
         requireFreshQuotaEvidence?: boolean;
+        quotaProbeIsAdvisory?: boolean;
         overrides?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
     }>): Promise<Readonly<{
         loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
@@ -940,6 +944,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         let loaded = input.loaded;
         let selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: input.activeProfileId,
             requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+            quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
             signal: input.request.signal,
             reason: input.request.reason, allowCurrentProfileRetry: input.allowCurrentProfileRetry,
             providerLimitId: input.request.providerLimitId });
@@ -951,6 +956,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             selected = await this.selectPreparedCandidate({
                 modelId: input.request.modelId,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+                quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                 signal: input.request.signal,
                 state: loaded,
                 activeProfileId: input.activeProfileId,
@@ -962,6 +968,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const unavailableProfileIds = new Set(selected.excluded.filter((entry) => entry.reason === 'credential_unavailable').map((entry) => entry.profileId));
         const selectionInput = () => ({ modelId: input.request.modelId, providerLimitId: input.request.providerLimitId,
             requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+            quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
             requiredModelIds: loaded.requiredModelIds, reason: input.request.reason, nowMs: this.deps.nowMs(),
             activeProfileId: loaded.activeProfileId, policy: loaded.policy, members: loaded.members,
             lastSwitchReason: loaded.lastSwitchReason, lastSwitchAt: loaded.lastSwitchAt,
@@ -975,6 +982,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             if (policyResult) return;
             selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+                quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                 signal: input.request.signal,
                 reason: input.request.reason, allowCurrentProfileRetry: true, unavailableProfileIds,
                 providerLimitId: input.request.providerLimitId });
@@ -988,6 +996,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             if (chosen?.profileId === loaded.activeProfileId && !quotaRecovery) {
                 selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
                     requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+                    quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                     signal: input.request.signal,
                     reason: input.request.reason, unavailableProfileIds,
                     providerLimitId: input.request.providerLimitId });
@@ -1367,6 +1376,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
     private async resolveStateAfterGenerationConflict(input: Readonly<{
         modelId?: string | null;
         requireFreshQuotaEvidence?: boolean;
+        quotaProbeIsAdvisory?: boolean;
         error: unknown;
         serviceId: TServiceIdentity;
         groupId: string;
@@ -1401,6 +1411,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const observedGenerationSelection = selectConnectedServiceAuthGroupCandidate({
             modelId: input.modelId, reason: input.reason, requiredModelIds: observed.requiredModelIds,
             requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
+            quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
             nowMs: this.deps.nowMs(),
             activeProfileId: failedProfileId,
             policy: observed.policy,
@@ -1420,6 +1431,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             memberStatesByProfileId: observed.memberStatesByProfileId,
             selected: observedGenerationSelection,
             providerLimitId: input.providerLimitId,
+            quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
         })) {
             return {
                 kind: 'retry',
@@ -1706,6 +1718,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         memberStateOverridesByProfileId?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
     }>, trigger: 'classified_failure' | 'pre_turn'): Promise<ConnectedServiceAuthGroupSwitchResult> {
         input.signal?.throwIfAborted();
+        const quotaProbeIsAdvisory = trigger === 'pre_turn' && input.allowCurrentProfileRetry === true
+            && (input.reason === 'soft_threshold' || input.reason === 'usage_limit');
         const startedAtMs = this.deps.nowMs();
         let preloaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity> | undefined;
         if (trigger === 'pre_turn') {
@@ -1785,6 +1799,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 && loaded.activeProfileId !== normalizeProfileId(input.observedProfileId)) {
                 const selected = selectConnectedServiceAuthGroupCandidate({
                     modelId: input.modelId, reason: input.reason, requiredModelIds: loaded.requiredModelIds,
+                    quotaProbeIsAdvisory,
                     quotaProbeDeferredUntilMsByProfileId: loaded.quotaProbeDeferredUntilMsByProfileId,
                     nowMs: this.deps.nowMs(),
                     activeProfileId: preloaded.activeProfileId, policy: loaded.policy,
@@ -1886,6 +1901,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 const observedGenerationSelection = selectConnectedServiceAuthGroupCandidate({
                     modelId: input.modelId, reason: input.reason, requiredModelIds: loaded.requiredModelIds,
                     requireFreshQuotaEvidence: probeResult?.status === 'incomplete',
+                    quotaProbeIsAdvisory,
                     quotaProbeDeferredUntilMsByProfileId: loaded.quotaProbeDeferredUntilMsByProfileId,
                     nowMs: this.deps.nowMs(),
                     activeProfileId: selectionActiveProfileId,
@@ -1909,6 +1925,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         nowMs: this.deps.nowMs(),
                         memberStatesByProfileId: loaded.memberStatesByProfileId,
                         selected: observedGenerationSelection, providerLimitId: input.providerLimitId,
+                        quotaProbeIsAdvisory,
                     }))
                 ) {
                     const completion = {
@@ -1977,6 +1994,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             const recovery = await this.selectWithQuotaRecovery({
                 trigger, request: input, loaded, overrides: input.memberStateOverridesByProfileId, activeProfileId: selectionActiveProfileId,
                 requireFreshQuotaEvidence: probeResult?.status === 'incomplete',
+                quotaProbeIsAdvisory,
                 allowCurrentProfileRetry: trigger === 'pre_turn'
                     ? canRetryCurrentProfileForObservedProfile({ ...input, activeProfileId: loaded.activeProfileId })
                     : input.allowCurrentProfileRetry,
@@ -1988,8 +2006,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 lease.completeResult(recovery.policyResult, loaded);
                 return recovery.policyResult;
             }
-            // After a partial probe, the selector admits only freshly proven candidates.
-            const probeWait = resolveConnectedServiceAuthGroupQuotaProbeWait({
+            const probeWait = quotaProbeIsAdvisory ? null : resolveConnectedServiceAuthGroupQuotaProbeWait({
                 probeResult: probeResult?.status === 'incomplete' && selected.selected ? undefined
                     : probeResult?.status === 'complete' ? { ...probeResult, deferredProfiles: probeResult.deferredProfiles?.filter(member =>
                     selected.excluded.some(excluded => excluded.profileId === member.profileId && excluded.reason === 'quota_probe_deferred')) } : probeResult,
@@ -2171,6 +2188,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     const resolvedConflict = await this.resolveStateAfterGenerationConflict({
                         modelId: input.modelId,
                         requireFreshQuotaEvidence: probeResult?.status === 'incomplete',
+                        quotaProbeIsAdvisory,
                         error,
                         serviceId: input.serviceId,
                         groupId: input.groupId,
@@ -2202,6 +2220,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         const retrySelected = await this.selectPreparedCandidate({
                             modelId: input.modelId,
                             requireFreshQuotaEvidence: probeResult?.status === 'incomplete',
+                            quotaProbeIsAdvisory,
                             signal: input.signal,
                             state: commitLoaded,
                             activeProfileId: commitSelectionActiveProfileId,

@@ -43,7 +43,6 @@ import {
   ConnectedServiceAuthGroupSwitchCoordinator,
   InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
 } from './accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
-import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from './accountGroups/quotas/preTurnQuotaProbe';
 import { buildConnectedServiceAuthGroupSwitchState } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import {
   persistMaterializationFailureCredentialHealthForSpawn,
@@ -2588,42 +2587,40 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     expect(scenario.switchBeforeTurn).not.toHaveBeenCalled();
   });
 
-  it('PORT-PS-AB waits at spawn when a soft-threshold quota probe is genuinely incomplete', async () => {
+  it.each([
+    { activeRemainingPercent: 0 },
+    { activeRemainingPercent: 5, activeRemainingPercentAtSelection: 0 },
+  ])('opens the backup on consecutive starts when the current account is spent and backup usage is unreadable ($activeRemainingPercent before selection)', async quota => {
     const scenario = await createSpawnPreTurnSwitchScenario({
-      switchError: new ConnectedServiceAuthGroupQuotaProbeIncompleteError({
-        status: 'incomplete',
-        requestedProfileCount: 2,
-        completedProfileCount: 1,
-        reason: 'deadline_exceeded',
-      }),
+      ...quota, backupRemainingPercent: null, useRealSwitchCoordinator: true,
     });
 
-    await expect(scenario.run()).rejects.toMatchObject({ code: 'connected_service_auth_group_quota_probe_incomplete' });
-    expect(scenario.switchBeforeTurn).toHaveBeenCalledWith({
-      sessionId: 'session-single-spawn-switch',
-      serviceId: 'happier.agent.codex/openai-codex',
-      groupId: 'codex-main',
-      reason: 'soft_threshold',
-      allowCurrentProfileRetry: true,
-      observedProfileId: 'primary',
-    });
-    expect(scenario.readQualifiedConnectedAccountGroupV4).toHaveBeenCalledTimes(1);
-    expect(scenario.getConnectedServiceAuthGroup).not.toHaveBeenCalled();
-    expect(scenario.getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
+    for (let start = 0; start < 2; start++) {
+      scenario.getConnectedServiceCredentialPlain.mockClear();
+      const materialized = await scenario.run();
+      try {
+        expect(scenario.getConnectedServiceCredentialPlain.mock.calls.map(([request]) => request.profileId))
+          .toEqual(['backup']);
+        expect(readConnectedServiceChildSelectionsFromEnv(materialized!.env)?.get('happier.agent.codex/openai-codex'))
+          .toMatchObject({ kind: 'group', activeProfileId: 'backup', generation: 6 });
+      } finally {
+        await materialized?.materializationPurposeLease?.dispose();
+        await materialized?.cleanupOnExit?.();
+      }
+    }
   });
 
-  it.each([null, 0])('PORT-PS-AB distinguishes incomplete probe waits from proven exhaustion at spawn (%s)', async backupRemainingPercent => {
+  it('refuses a launch only when every member is known to be exhausted', async () => {
     const scenario = await createSpawnPreTurnSwitchScenario({
-      activeRemainingPercent: 0, backupRemainingPercent, useRealSwitchCoordinator: true,
+      activeRemainingPercent: 0, backupRemainingPercent: 0, useRealSwitchCoordinator: true,
     });
-    await expect(scenario.run()).rejects.toMatchObject({ code: backupRemainingPercent === null
-      ? 'connected_service_auth_group_quota_probe_incomplete' : 'no_eligible_member' });
+    await expect(scenario.run()).rejects.toMatchObject({ code: 'no_eligible_member' });
     expect(scenario.getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
   });
 
   it.each([
     { initialQuota: 'missing' as const, remainingPercent: 0, allowed: false },
-    { initialQuota: 'missing' as const, remainingPercent: null, allowed: false },
+    { initialQuota: 'missing' as const, remainingPercent: null, allowed: true },
     { initialQuota: 'stale' as const, remainingPercent: 60, allowed: true },
   ])('uses refreshed provider evidence for spawn admission ($initialQuota → $remainingPercent)', async ({ initialQuota, remainingPercent, allowed }) => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
@@ -2655,8 +2652,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         ] });
     }
     if (!allowed) {
-      await expect(result).rejects.toMatchObject({ code: remainingPercent === null
-        ? 'connected_service_auth_group_quota_probe_incomplete' : 'no_eligible_member' });
+      await expect(result).rejects.toMatchObject({ code: 'no_eligible_member' });
     } else {
       const materialized = await result;
       expect(materialized).not.toBeNull();

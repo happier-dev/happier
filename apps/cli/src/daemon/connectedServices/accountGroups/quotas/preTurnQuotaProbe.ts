@@ -20,17 +20,6 @@ export type ConnectedServiceAuthGroupQuotaProbeResult = Readonly<{
     }
 >;
 
-export const CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE = 'connected_service_auth_group_quota_probe_incomplete';
-
-export class ConnectedServiceAuthGroupQuotaProbeIncompleteError extends Error {
-  readonly code = CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE;
-
-  constructor(readonly result: Extract<ConnectedServiceAuthGroupQuotaProbeResult, { status: 'incomplete' }>) {
-    super('Connected-service group quota evidence is incomplete');
-    this.name = 'ConnectedServiceAuthGroupQuotaProbeIncompleteError';
-  }
-}
-
 /** One wait decision for classified, pre-turn, observation and spawn callers. */
 export function resolveConnectedServiceAuthGroupQuotaProbeWait(input: Readonly<{
   probeResult?: ConnectedServiceAuthGroupQuotaProbeResult;

@@ -48,7 +48,6 @@ import {
     ConnectedServiceSpawnResumeUnreachableError,
     resolveConnectedServiceAuthForSpawn,
 } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
-import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from '../connectedServices/accountGroups/quotas/preTurnQuotaProbe';
 import {
     resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
     type AgentSpawnPurposeContributions,
@@ -109,10 +108,6 @@ function buildMaterializationIdentityMissingSpawnErrorResult(input: Readonly<{
             diagnostics: { reason: input.reason },
         }),
     });
-}
-
-export function buildConnectedServiceQuotaPreflightIncompleteSpawnErrorResult(): Extract<SpawnSessionResult, { type: 'error' }> {
-    return projectSpawnValidationFailure('connected_service_quota_preflight_incomplete');
 }
 
 export type PreparedDaemonConnectedServices = Readonly<{
@@ -322,7 +317,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
                     : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
-                userInitiated: options.executionAuthorization?.provenance === 'user_request',
                 resolveQualifiedPurposeBindingSnapshot: (bindings) =>
                     resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                         agentId: input.catalogAgentId!,
@@ -389,18 +383,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                             message: `Selected Connected Account is not authorized for this Agent (${error.reason})`,
                         },
                     },
-                };
-            }
-            if (error instanceof ConnectedServiceAuthGroupQuotaProbeIncompleteError) {
-                logger.warn('[DAEMON RUN] Connected-services quota preflight incomplete; failing closed before spawn', {
-                    agentId: input.catalogAgentId,
-                    reason: error.result.reason,
-                    requestedProfileCount: error.result.requestedProfileCount,
-                    completedProfileCount: error.result.completedProfileCount,
-                });
-                return {
-                    ok: false,
-                    result: buildConnectedServiceQuotaPreflightIncompleteSpawnErrorResult(),
                 };
             }
             if (error instanceof ConnectedServiceSpawnResumeUnreachableError) {

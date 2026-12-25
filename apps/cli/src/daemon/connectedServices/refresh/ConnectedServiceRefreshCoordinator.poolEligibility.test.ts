@@ -263,8 +263,8 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
                 agentId: 'codex', bindings, contributions: harness.registry.contributes,
               }),
             }, async () => coordinator)).rejects.toMatchObject(probeIsUnavailable ? {
-              code: 'connected_service_auth_group_quota_probe_incomplete',
-              result: { status: 'incomplete', reason: 'probe_unavailable' },
+              // The launch stays on the current account, whose own sign-in is what stops it.
+              kind: 'profile_action_required', action: 'reconnect_connected_service_profile', profileId: activeId,
             } : {
               code: 'no_eligible_member', excluded: expect.arrayContaining([exclusion]),
               message: expect.stringContaining(`${exclusion.profileId}:${exclusion.reason}`),
