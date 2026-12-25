@@ -621,6 +621,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const [notifyOpen, setNotifyOpen] = React.useState(false);
     const operationPending = props.pendingControl !== null && props.pendingControl !== undefined;
     const maxWidthStyle = useLayoutMaxWidthStyle();
+    const outlineColumnStyle = React.useMemo(() => [styles.outlineColumn, maxWidthStyle], [maxWidthStyle]);
     /**
      * Wide layouts keep the selected detail in a neighbouring inspector beside
      * the outline; compact ones present it through the canonical modal (UX
@@ -2303,7 +2304,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // states (DESIGN-15 R12). An unread held step must never say "Not started".
     const outline = props.view === 'steps' && props.definition !== null && props.invocationsLoaded ? (
         <ScrollView testID={`${testIDPrefix}-steps`} style={styles.scroll}
-            contentContainerStyle={[styles.root, props.contentContainerStyle]}>
+            contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
             {header}
             <View style={phone ? pageSectionStyle : [pageSectionStyle, styles.documentInset]}><WorkflowRunSteps runId={props.run.id} machineId={props.run.machineId} serverId={props.serverId}
                 reviewerStatuses={reviewerStatuses}
@@ -2326,7 +2327,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {footer}
         </ScrollView>
     ) : headerOnly || (props.view === 'flow' && props.mapUnavailable) ? (
-        <ScrollView testID={testIDPrefix} style={styles.scroll} contentContainerStyle={[styles.root, props.contentContainerStyle]}>
+        <ScrollView testID={testIDPrefix} style={styles.scroll} contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
             {header}
             {headerOnly ? null : <View style={pageSectionStyle}>
                 <SurfaceStateCard testID={`${testIDPrefix}-flow-unavailable`} kind="unavailable" size="line"
@@ -2350,7 +2351,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             compact={phone}
             ListHeaderComponent={header}
             ListFooterComponent={footer}
-            contentContainerStyle={props.contentContainerStyle}
+            contentContainerStyle={[outlineColumnStyle, props.contentContainerStyle]}
             {...(props.onLoadMoreInvocations === undefined
                 ? {}
                 : { onLoadMore: props.onLoadMoreInvocations })}
@@ -2366,7 +2367,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ref={flowScrollRef}
             testID={testIDPrefix}
             style={styles.scroll}
-            contentContainerStyle={[styles.root, props.contentContainerStyle]}
+            contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}
             onScroll={captureFlowScroll}
             scrollEventThrottle={32}
         >
@@ -2422,7 +2423,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
         ? structureProgressById?.get(dockStep.id) : undefined;
     const dockWait = dockStep && dockProgress?.wait ? projectWorkflowWaitV1({ index: dockStep, progress: dockProgress }) : null;
-    const main = <View style={[styles.outline, maxWidthStyle]}>{outline}
+    const main = <View style={styles.outline}>{outline}
         {phoneDock ? <WorkflowRunNeedsYouDock testIDPrefix={`${testIDPrefix}-needs-you-dock`}
             count={activeAttentionIndexRows.length + (visiblePermissionHold === null ? 0 : 1)}
             steps={[...(visiblePermissionHold === null ? [] : [visiblePermissionHold.label]),

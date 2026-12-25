@@ -65,11 +65,15 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         alignSelf: 'center',
         width: '100%',
     },
-    // The page frame's column rule (`PageFrame`, the editor body): capped by the layout width and
-    // centred in a wide pane, so a Run sits where the library and editor do (DESIGN-15 R3).
     outline: {
         flex: 1,
         minWidth: 0,
+        width: '100%',
+    },
+    // The page frame's column rule (`PageFrame`, the editor body): capped by the layout width and
+    // centred in a wide pane, so a Run sits where the library and editor do (DESIGN-15 R3).
+    // It sits inside the scroll area, so the whole page scrolls and the bar stays at the page's edge.
+    outlineColumn: {
         width: '100%',
         alignSelf: 'center',
     },
