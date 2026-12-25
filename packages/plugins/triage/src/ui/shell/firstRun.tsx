@@ -5,6 +5,8 @@ import {
   Card,
   Column,
   Columns,
+  ContentInset,
+  HAPPIER_COLLECTION_LIST_METRICS,
   Icon,
   Item,
   ItemGroup,
@@ -58,18 +60,21 @@ export function TriageFirstRun(props: Readonly<{
           onConnect={props.onConnect}
         />
       </Stack>
-      <ItemGroup title={text('plugins.triage.surface.firstRun.next.title', 'What happens next')} surface="none">
-        {/* The lab's three steps side by side; each cell is a `Column`, or the grid has no cells to lay out. */}
-        <Columns columns={3} minColumnWidth={180} gap="medium" rowGap="medium">
-          {FIRST_RUN_STEPS_V1.map((step, index) => (
-            <Column key={step.id}>
-              <Step marker={{ kind: 'number', value: index + 1 }} title={text(step.titleKey, step.title)}>
-                <Text variant="micro" tone="secondary" value={text(step.bodyKey, step.body)} />
-              </Step>
-            </Column>
-          ))}
-        </Columns>
-      </ItemGroup>
+      {/* The steps are words, not rows: they start on their heading's line. */}
+      <ContentInset>
+        <ItemGroup title={text('plugins.triage.surface.firstRun.next.title', 'What happens next')} surface="none">
+          {/* The lab's three steps side by side; each cell is a `Column`, or the grid has no cells to lay out. */}
+          <Columns columns={3} minColumnWidth={180} gap="medium" rowGap="medium">
+            {FIRST_RUN_STEPS_V1.map((step, index) => (
+              <Column key={step.id}>
+                <Step marker={{ kind: 'number', value: index + 1 }} title={text(step.titleKey, step.title)}>
+                  <Text variant="micro" tone="secondary" value={text(step.bodyKey, step.body)} />
+                </Step>
+              </Column>
+            ))}
+          </Columns>
+        </ItemGroup>
+      </ContentInset>
     </Stack>
   );
 }
@@ -155,7 +160,14 @@ function TriageConnectTiles(props: Readonly<{
       {props.offers.map((offer) => (
         <Item
           key={`${offer.destination.pluginId}/${offer.destination.localId}`}
-          icon={<BrandMark pluginId={offer.destination.pluginId} size="small" externallyLabelled />}
+          rowRole="catalogRow"
+          icon={(
+            <BrandMark
+              pluginId={offer.destination.pluginId}
+              pixelSize={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx}
+              externallyLabelled
+            />
+          )}
           title={offer.displayName}
           // The kinds are the source's own names, each a label in its own case: a facts line, never a sentence that
           // would capitalize mid-way ("Pull requests · Issues · Dependabot alerts").
