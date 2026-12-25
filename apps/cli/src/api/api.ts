@@ -1818,10 +1818,7 @@ export class ApiClient {
     const needsCurrentRePairPin = incumbentRow && opts.rePairInstallation && (recipientCurrentness?.signedXWingRecipient?.binding.v === 2
       || recipientCurrentness?.rotatedContentKeyFingerprint !== undefined);
     const homeId = recipientCurrentness?.signedXWingRecipient && (!incumbentRow || needsCurrentRePairPin)
-      ? readVerifiedServerHttpRuntimeHomeIdentityId(registrationServerId, registrationServerUrl)
-        ?? (registrationServerUrl === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
-          ? await resolveServerProfileHomeIdentityId(registrationServerId) : null)
-        ?? await readAuthenticatedHomeServerIdentityId({ serverUrl: registrationServerUrl, token: registrationCredentials.token })
+      ? await this.readRegistrationHomeId(registrationServerId, registrationServerUrl, registrationCredentials.token)
       : undefined;
     const encryptionContext = !incumbentRow && recipientCurrentness
       ? await resolveMachineEncryptionContext(registrationCredentials, { currentness: recipientCurrentness, homeId })
@@ -2073,6 +2070,13 @@ export class ApiClient {
     }
   }
 
+  /** The Home's identity. A profile saved for a Home that tells no address of its own names none, so the Home itself is asked then. */
+  private async readRegistrationHomeId(serverId: string, serverUrl: string, token: string): Promise<string | null> {
+    return readVerifiedServerHttpRuntimeHomeIdentityId(serverId, serverUrl)
+      ?? (serverUrl === normalizeServerHttpBaseUrl(configuration.apiServerUrl) ? await resolveServerProfileHomeIdentityId(serverId) : null)
+      ?? await readAuthenticatedHomeServerIdentityId({ serverUrl, token });
+  }
+
   private async prepareOwnMachineInstallationKeySelfBinding(input: Readonly<{
     machineId: string;
     registrationIdentity: MachineRegistrationIdentity;
@@ -2090,7 +2094,7 @@ export class ApiClient {
     const contentRoot = resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot;
     const accountId = readAccountIdFromToken(credential.token);
     if (!accountId || !contentRoot || !matchesServer()) return undefined;
-    const homeId = await resolveServerProfileHomeIdentityId(input.serverId);
+    const homeId = await this.readRegistrationHomeId(input.serverId, input.serverUrl, credential.token);
     if (!homeId || !matchesServer()) return undefined;
     const profile = await fetchAccountProfile({ token: credential.token, projection: 'self' }).catch(() => {
       logger.warnLocalFile('[API] Machine installation key binding could not be published: Account profile unavailable', {

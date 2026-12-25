@@ -73,6 +73,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   let afterMachine = () => {};
   let features: { status: number; body: unknown } = { status: 404, body: {} };
   app.get('/v1/features', async (_request, reply) => reply.code(features.status).send(features.body));
+  app.get('/v1/features/authenticated', async (_request, reply) => reply.code(features.status).send(features.body));
   const metadata = { host: 'private-host', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
   const row = { id: 'machine', storageMode: initialMode,
     metadata: initialMode === 'plain' ? encodePlainMachineStoredContent(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
@@ -150,14 +151,14 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     answerAcknowledgement(answer: typeof answerAcknowledgement) { answerAcknowledgement = answer; },
     answerSessionBirth(answer: typeof answerSessionBirth) { answerSessionBirth = answer; },
     /** Saves the fixture Home as the active profile, so an unscoped transition knows its Home identity. */
-    async useHomeProfile() {
+    async useHomeProfile(tellsItsAddress = true) {
       const home = await createTempDir('happier-machine-sealing-home-');
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
       onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(home); });
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
       reloadConfiguration();
       const profile = await addServerProfile({ name: 'sealing home', serverUrl: serverBaseUrl, webappUrl: serverBaseUrl, use: true });
-      await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+      if (tellsItsAddress) await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
         v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverBaseUrl }],
       } });
       reloadConfiguration();
@@ -203,9 +204,13 @@ it('publishes the registered installation key in the first encrypted Machine row
     installationPublicKey: (f.registration() as { installationPublicKey: string }).installationPublicKey });
 });
 
-it('binds the current recipient published by own Machine registration', async () => {
+it.each([
+  { home: 'whose address this computer saved', tellsItsAddress: true },
+  { home: 'that tells no address of its own', tellsItsAddress: false },
+])('binds the current recipient published by own Machine registration at a Home $home', async ({ tellsItsAddress }) => {
   const f = await fixture();
-  await f.useHomeProfile();
+  await f.useHomeProfile(tellsItsAddress);
+  f.answerFeatures(200);
   f.markUnregistered();
   await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata, publishInstallationKeySelfBinding: true }));
 
