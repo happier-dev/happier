@@ -45,6 +45,8 @@ const DEFINE_PLUGIN_STUB_SOURCE = [
   '  const actions = Object.entries(specification.actions ?? {}).map(([id, action]) => {',
   '    const { run, ...declaration } = action;',
   '    return {',
+  '      // The defaults the real definePlugin fills in for an Action.',
+  "      scopes: ['global'], execution: { target: 'daemon' }, dangerLevel: 'safe', placementBindings: ['commandPalette'],",
   '      ...declaration,',
   '      id,',
   '      ...(action.inputSchema === undefined ? {} : { inputSchema: action.inputSchema.jsonSchema }),',

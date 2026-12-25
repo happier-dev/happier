@@ -1,4 +1,5 @@
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -21,9 +22,13 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema,
+  ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema,
+  PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 
 /** Real CLI parser, Action admission and plugin owners beneath Account HTTP/daemon boundaries. */
 export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir?: string }> = {}) {
@@ -56,17 +61,30 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
       throw new Error('Plugin CLI requested another Account');
     }
   });
+  const homeIdentityId = 'srv_plugin_command_home';
+  // This Home manages no resources, so removing a plugin has nothing to review.
+  app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request => {
+    PluginAvailabilityIntentReadActionInputV1Schema.parse(request.body);
+    return PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 0, hostingCapability: { enabled: false },
+      intent: null, release: null, uiArtifacts: [], packageAssets: [], managedResources: [], managedResourcesReviewed: true });
+  });
   app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
     mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
   }));
   app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: rawSettings } }));
-  app.get('/v1/machines', async () => ['machine-1', 'machine-2'].map(id => ExternalActionMachineBootstrapV1Schema.parse({
+  const machines = ['machine-1', 'machine-2'].map(id => ExternalActionMachineBootstrapV1Schema.parse({
     id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
     installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
     access: { custodian: { accountId: 'plugin-command-account', displayName: 'Fixture Account' },
       role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-  })));
+  }));
+  const installationPublicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64');
+  app.get('/v1/machines', async () => machines);
+  app.get<{ Params: { id: string } }>('/v1/machines/:id', async ({ params }, reply) => {
+    const machine = machines.find(({ id }) => id === params.id);
+    return machine ? { machine: { ...machine, installationPublicKey } } : reply.code(404).send({ error: 'not_found' });
+  });
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
     rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
       content: sealPromptLibraryContentV1({ mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
@@ -75,10 +93,22 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
           : emptyPromptLibraryRecordV1(key) }),
     })),
   }));
+  // Home admits the exact request for its own Account before anything is delivered.
+  app.post<{ Params: { actionId: PluginDevLoopActionIdV1 } }>('/v1/actions/:actionId/execution-authorization', async ({ params, body }) => {
+    const { machineId, envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+    if (envelope.v !== 1) throw new Error('Expected Plain Machine admission');
+    return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'plugin-command-admission', binding: {
+      accountId: 'plugin-command-account', custodianAccountId: 'plugin-command-account',
+      authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeIdentityId,
+      machineId, installationId: `${machineId}-installation`, accountEncryptionMode: 'plain', actionId: params.actionId,
+      requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+    } });
+  });
   // HTTP is the genuine Home→Machine dispatch boundary. The selected receiver
   // runs the real Action/source owner below it, rather than a canned install.
   app.post<{ Params: { actionId: PluginDevLoopActionIdV1 } }>('/v1/actions/:actionId', async request => {
-    const envelope = ExternalActionRequestEnvelopeSchema.parse(request.body);
+    const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);
+    const envelope = admitted.success ? admitted.data.envelope : ExternalActionRequestEnvelopeSchema.parse(request.body);
     delivered.push(envelope);
     if (envelope.v !== 1 || envelope.target?.kind !== 'machine') throw new Error('Expected Plain Machine delivery');
     const currentMachineId = envelope.target.machineId;
@@ -102,11 +132,13 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
   const restore = installAxiosFastifyAdapter({ app, origin });
   const executePluginAction = async (actionId: PluginDevLoopActionIdV1, input: unknown,
     context: ActionExecutorContext = {}, machineId?: string) => await runWithServerHttpBaseUrl(origin,
-    () => createCliActionExecutorFromCredentials({ credentials, serverId: 'plugin-command-home', serverApiUrl: origin,
+    () => createCliActionExecutorFromCredentials({ credentials, serverId: 'plugin-command-home', serverIdentityId: homeIdentityId, serverApiUrl: origin,
       ...(machineId ? { machineId } : {}),
     }).execute(actionId, input, { surface: 'cli', authority: 'present_user', ...context }));
   return {
     delivered,
+    managedResourcePreflight: { credentials, serverUrl: origin, homeId: homeIdentityId,
+      controller: { machineId: 'machine-1', installationId: 'machine-1-installation' } },
     executePluginAction,
     async executeInstall(input: unknown, context: ActionExecutorContext = {}, machineId?: string) {
       return await executePluginAction('plugins.install', input, context, machineId);
@@ -118,7 +150,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
       await runWithServerHttpBaseUrl(origin, () => runCompiledActionCliCommand({ command, argv, deps: {
         readCredentialsFn: async () => credentials,
         createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
-          credentials, serverId: 'plugin-command-home', serverApiUrl: origin,
+          credentials, serverId: 'plugin-command-home', serverIdentityId: homeIdentityId, serverApiUrl: origin,
         }),
       } }));
     },

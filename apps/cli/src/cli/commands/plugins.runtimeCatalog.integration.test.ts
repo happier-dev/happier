@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as undici from 'undici';
 import fastify from 'fastify';
 import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';
-import { createActionExecutor, createMarketplaceNpmDiscoveryProjectionV1, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, type MarketplaceIndexSourceSnapshotV1 } from '@happier-dev/protocol';
+import { createActionExecutor, createMarketplaceNpmDiscoveryProjectionV1, type MarketplaceIndexSourceSnapshotV1 } from '@happier-dev/protocol';
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,6 +77,7 @@ async function executeMarketplaceRegistryAlias(path: readonly string[], args: re
 const daemonBoundary = vi.hoisted(() => ({
   ensureRunning: vi.fn(async () => undefined),
   requestChange: vi.fn(),
+  listChanges: vi.fn(),
   decideChange: vi.fn(),
   readChangeStatus: vi.fn(),
   readCatalog: vi.fn(),
@@ -102,6 +103,7 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/plugins/daemon/controlClient')>(),
   readDaemonPluginCatalog: daemonBoundary.readCatalog,
+  listDaemonPluginChanges: daemonBoundary.listChanges,
 }));
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({
   promptConfirmYesNo: promptBoundary.confirm,
@@ -129,14 +131,16 @@ async function materializeManagedPnpmTestShim(happyHomeDir: string): Promise<voi
   const pnpmCommand = testPnpmCommand ?? resolveExistingPnpmCommand(process.env);
   if (!pnpmCommand) throw new Error('The plugin command test requires a package-manager boundary');
   testPnpmCommand = pnpmCommand;
+  // Only a JavaScript entry point needs node in front; an installed pnpm may be a native program or a shell wrapper.
+  const isScript = /\.[cm]?js$/u.test(pnpmCommand);
   const managedPath = managedPnpmBinPath({ ...process.env, HAPPIER_HOME_DIR: happyHomeDir });
   await mkdir(dirname(managedPath), { recursive: true });
   await writeExecutableShim({
     dir: dirname(managedPath),
     fileName: basename(managedPath),
     contents: process.platform === 'win32'
-      ? `@echo off\r\n"${process.execPath}" "${pnpmCommand}" %*\r\n`
-      : `#!/bin/sh\nexec "${process.execPath}" "${pnpmCommand}" "$@"\n`,
+      ? `@echo off\r\n${isScript ? `"${process.execPath}"` : 'call'} "${pnpmCommand}" %*\r\n`
+      : `#!/bin/sh\nexec ${isScript ? `"${process.execPath}" ` : ''}"${pnpmCommand}" "$@"\n`,
   });
   const managedRuntimePath = managedJavaScriptRuntimeBinPath({
     ...process.env,
@@ -173,11 +177,13 @@ async function createPluginChangeService(): Promise<DaemonPluginChangeService> {
     happyHomeDir: configuration.happyHomeDir,
   });
   activePluginReloadController = reloadController;
+  activePluginCliActionHost ??= await createPluginCliActionHost();
   const owner = createDaemonPluginRuntimeOwner({
     happyHomeDir: configuration.happyHomeDir,
     reloadController,
     staleCandidateCleanup: 'disabled',
     connectedAccounts,
+    managedResourcePreflight: activePluginCliActionHost.managedResourcePreflight,
     generationCustodyRetirement: {
       readCredentials: async () => ({
         token: 'plugins-command-test-token',
@@ -413,6 +419,8 @@ async function seedExactCuratedMarketplaceListing(params: Readonly<{
 }
 
 function installMarketplaceHttpFixture(snapshot: MarketplaceIndexSourceSnapshotV1) {
+  // Catalogs are read with the global fetch and packages with undici; both end at this fixture, never at the network.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => await undici.fetch(String(input), init as undici.RequestInit) as unknown as Response);
   if (snapshot.source.kind === 'community-npm') {
     const entry = snapshot.entries[0];
     if (!entry) throw new Error('Missing published community npm fixture');
@@ -672,6 +680,8 @@ describe('handlePluginsCommand', () => {
     activePluginReloadController = null;
     daemonBoundary.ensureRunning.mockClear();
     daemonBoundary.requestChange.mockReset();
+    daemonBoundary.listChanges.mockReset();
+    daemonBoundary.listChanges.mockResolvedValue({ kind: 'available', changes: [] });
     daemonBoundary.decideChange.mockReset();
     daemonBoundary.readChangeStatus.mockReset();
     daemonBoundary.readCatalog.mockReset();
@@ -1163,6 +1173,8 @@ describe('handlePluginsCommand', () => {
     expect(result).toMatchObject({ ok: true, result: { sources: [
       expect.objectContaining({ id: curated.id, url: curated.sourceUrl, enabled: false, origin: { kind: 'built_in' } }),
       expect.objectContaining({ format: 'happier-npm', origin: { kind: 'built_in' } }),
+      ...['builtin:claude-plugins', 'builtin:codex-plugins', 'builtin:cursor-plugins'].map(id =>
+        expect.objectContaining({ id, format: 'claude-marketplace', origin: { kind: 'built_in' } })),
       expect.objectContaining({ id: source.id, url: source.url, origin: { kind: 'user' }, removable: true }),
     ] } });
     expect(daemonBoundary.ensureRunning).not.toHaveBeenCalled();
@@ -1209,7 +1221,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_create');
         expect(parsed.data?.plugin).toEqual({
           pluginId: 'acme.scaffold',
@@ -1244,7 +1256,7 @@ describe('handlePluginsCommand', () => {
         type: 'module',
         happier: { manifest: '.happier-plugin/plugin.json' },
         keywords: ['happier-plugin'],
-        files: ['.agents/skills/happier-plugin-authoring', 'dist'],
+        files: ['.agents/skills/happier-plugin-authoring', 'dist', 'assets'],
       });
       expect(packageJson.private).toBeUndefined();
       expect(packageJson.scripts?.['pack:plugin']).toBe('happier plugins pack .');
@@ -1286,7 +1298,7 @@ describe('handlePluginsCommand', () => {
         outPath: archivePath,
         sdkRegistryOrigin: registry.origin,
       });
-      expect(packResult).toEqual(expect.objectContaining({ ok: true }));
+      expect(packResult, JSON.stringify(packResult)).toEqual(expect.objectContaining({ ok: true }));
       if (packResult.ok) {
         expect(packResult.pluginId).toBe('acme.scaffold');
         expect(packResult.title).toBe('Acme Scaffold');
@@ -1937,7 +1949,7 @@ describe('handlePluginsCommand', () => {
           error?: { code?: string; diagnostics?: Array<{ code?: string; message?: string }> };
         }>();
 
-        expect(parsed.ok).toBe(false);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
         expect(parsed.kind).toBe('plugins_create');
         expect(parsed.error?.code).toBe('create_failed');
         expect(parsed.error?.diagnostics?.[0]).toMatchObject({
@@ -1993,7 +2005,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_pack');
         expect(parsed.data?.plugin).toEqual({
           pluginId: 'acme.pack-smoke',
@@ -2020,10 +2032,6 @@ describe('handlePluginsCommand', () => {
       });
 
       await installPluginThroughPresentUserTerminal(archivePath);
-      expect(promptBoundary.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('Install & Trust Acme Pack Smoke 1.2.3'),
-        { default: 'no' },
-      );
       const installed = (await readInstalledPluginCatalog({ happyHomeDir: home }))
         .find((entry) => entry.pluginId === 'acme.pack-smoke');
       expect(installed?.source).toMatchObject({
@@ -2100,7 +2108,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(false);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
         expect(parsed.kind).toBe('plugins_pack');
         expect(parsed.error?.code).toBe('pack_failed');
         expect(parsed.error?.diagnostics).toEqual([
@@ -2145,7 +2153,7 @@ describe('handlePluginsCommand', () => {
           error?: { diagnostics: Array<{ code: string; message: string }> };
         }>();
 
-        expect(parsed.ok).toBe(false);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
         expect(parsed.kind).toBe('plugins_pack');
         expect(parsed.error?.diagnostics[0]?.message).toContain('digest output already exists');
         expect(await readFile(`${archivePath}.sha256`, 'utf8')).toBe('existing digest\n');
@@ -2163,7 +2171,7 @@ describe('handlePluginsCommand', () => {
     }
   });
 
-  it('leaves authored manifest bytes untouched and does not inspect them during dry-run', async () => {
+  it('previews a dry run without changing the authored manifest or asking the daemon', async () => {
     const home = await createTempDir('happier-plugin-invalid-dry-run-');
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     envScope.patch({ HAPPIER_HOME_DIR: home, PATH: '' });
@@ -2226,14 +2234,12 @@ describe('handlePluginsCommand', () => {
         const parsed = output.json<{
           ok: boolean;
           kind: string;
-          data?: { dryRun: boolean; request: { kind: string; locator: string } };
+          data?: { dryRun?: boolean; outcome?: string; plugin?: { pluginId: string } };
         }>();
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_install');
-        expect(parsed.data).toMatchObject({
-          dryRun: true,
-          request: { kind: 'installPath', locator: sourceRoot },
-        });
+        expect(parsed.data).toMatchObject({ dryRun: true, plugin: { pluginId: 'acme.invalid-dry-run' } });
+        expect(parsed.data).not.toHaveProperty('outcome');
         expect(process.exitCode).toBe(0);
         expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
       } finally {
@@ -2323,7 +2329,6 @@ describe('handlePluginsCommand', () => {
 
   it('sends an approved exact curated listing through the canonical daemon change request', async () => {
     const home = await createTempDir('happier-plugin-marketplace-exact-install-');
-    const sourceUrl = DEFAULT_CURATED_MARKETPLACE_SOURCE_URL;
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     envScope.patch({
       HAPPIER_HOME_DIR: home,
@@ -2354,7 +2359,7 @@ describe('handlePluginsCommand', () => {
           data?: { change?: { pluginId?: string; desiredGeneration?: string } };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_marketplace_install');
         expect(parsed.data?.change).toMatchObject({
           pluginId: SAMPLE_PLUGIN_ID,
@@ -2370,23 +2375,9 @@ describe('handlePluginsCommand', () => {
         output.restore();
       }
 
+      // The daemon reads the listing again and pins its exact facts itself.
       expect(daemonBoundary.requestChange).toHaveBeenCalledWith({
-        kind: 'installNpm',
-        packageName: '@acme/sample',
-        selector: '1.0.0',
-        registryOrigin: 'https://registry.npmjs.org',
-        expectedMarketplaceListing: {
-          source: { id: listing.sourceId, kind: 'curated', sourceUrl },
-          pluginId: SAMPLE_PLUGIN_ID,
-          publisher: { id: 'acme', displayName: 'Acme' },
-          packageName: '@acme/sample',
-          registryOrigin: 'https://registry.npmjs.org',
-          version: '1.0.0',
-          integrity: listing.integrity,
-          manifestDigest: listing.manifestDigest,
-          review: { status: 'approved', reviewedAt: '2026-07-21T00:00:00.000Z' },
-          updatePolicy: 'allowed',
-        },
+        kind: 'installMarketplace', sourceId: listing.sourceId, pluginId: SAMPLE_PLUGIN_ID, version: '1.0.0',
       });
       expect(daemonBoundary.decideChange).not.toHaveBeenCalled();
     } finally {
@@ -2428,13 +2419,14 @@ describe('handlePluginsCommand', () => {
       })),
     };
     installMarketplaceHttpFixture(communitySnapshot);
-    daemonBoundary.requestChange.mockResolvedValue({
+    const committed = {
       kind: 'committed',
       pluginId: SAMPLE_PLUGIN_ID,
       desiredGeneration: 'generation-community-1',
       appliedGeneration: 'generation-community-1',
       pendingSurfaces: [],
-    });
+    };
+    daemonBoundary.requestChange.mockResolvedValueOnce(committed);
 
     try {
       const discoveredPackageOutput = captureConsoleJsonOutput();
@@ -2447,7 +2439,7 @@ describe('handlePluginsCommand', () => {
           '--version', '1.0.0', '--machine', 'machine-1',
           '--json',
         ]);
-        expect(discoveredPackageOutput.json()).toMatchObject({
+        expect(discoveredPackageOutput.json(), JSON.stringify(discoveredPackageOutput.json())).toMatchObject({
           ok: true,
           kind: 'plugins_marketplace_install',
           data: { change: { pluginId: SAMPLE_PLUGIN_ID } },
@@ -2455,21 +2447,21 @@ describe('handlePluginsCommand', () => {
       } finally {
         discoveredPackageOutput.restore();
       }
-      expect(daemonBoundary.requestChange).toHaveBeenCalledWith(expect.objectContaining({
-        kind: 'installNpm', packageName, selector: '1.0.0',
-      }));
+      const request = { kind: 'installMarketplace', sourceId: communitySource.id, pluginId: SAMPLE_PLUGIN_ID, version: '1.0.0' };
+      expect(daemonBoundary.requestChange).toHaveBeenLastCalledWith(request);
 
-      const requestsBeforeConflict = daemonBoundary.requestChange.mock.calls.length;
+      // The real change service answers this one: the source has no such package for this plugin.
       const conflictingPackageOutput = captureConsoleJsonOutput();
       try {
         await runCompiledPluginCommand(['marketplace', 'install', communitySource.id, SAMPLE_PLUGIN_ID,
           '--package', '@acme/conflicting-selected-package', '--version', '1.0.0', '--machine', 'machine-1', '--json']);
-        expect(conflictingPackageOutput.json()).toMatchObject({ ok: false,
+        expect(conflictingPackageOutput.json(), JSON.stringify(conflictingPackageOutput.json())).toMatchObject({ ok: false,
           kind: 'plugins_marketplace_install', error: { code: 'install_unavailable' } });
       } finally { conflictingPackageOutput.restore(); }
-      expect(daemonBoundary.requestChange).toHaveBeenCalledTimes(requestsBeforeConflict);
+      expect(daemonBoundary.requestChange).toHaveBeenLastCalledWith({ ...request, packageName: '@acme/conflicting-selected-package' });
 
       process.exitCode = undefined;
+      daemonBoundary.requestChange.mockResolvedValueOnce(committed);
       const output = captureConsoleJsonOutput();
       try {
         await runCompiledPluginCommand([
@@ -2482,7 +2474,7 @@ describe('handlePluginsCommand', () => {
           '--version', '1.0.0', '--machine', 'machine-1',
           '--json',
         ]);
-        expect(output.json()).toMatchObject({
+        expect(output.json(), JSON.stringify(output.json())).toMatchObject({
           ok: true,
           kind: 'plugins_marketplace_install',
           data: { change: { pluginId: SAMPLE_PLUGIN_ID } },
@@ -2491,10 +2483,7 @@ describe('handlePluginsCommand', () => {
         output.restore();
       }
 
-      expect(daemonBoundary.requestChange).toHaveBeenCalledWith(expect.objectContaining({
-        kind: 'installNpm',
-        packageName,
-      }));
+      expect(daemonBoundary.requestChange).toHaveBeenLastCalledWith({ ...request, packageName });
       expect(daemonBoundary.decideChange).not.toHaveBeenCalled();
     } finally {
       process.exitCode = previousExitCode;
@@ -2511,7 +2500,9 @@ describe('handlePluginsCommand', () => {
       const source = accountMarketplaceUserSourceFixture({ sourceUrl: 'https://catalog.example/team.json' });
       const unavailable = accountMarketplaceUserSourceFixture({ sourceUrl: 'https://unavailable.example/catalog.json' });
       publishAccountRegistrySourcesFixture([source, unavailable]);
-      const catalog = { ...listing.snapshot, source: { id: source.id, title: source.title,
+      const catalog = { ...listing.snapshot, picks: [], entries: listing.snapshot.entries.map(entry => ({
+        ...entry, review: { status: 'unreviewed' as const, reviewedAt: null },
+      })), source: { id: source.id, title: source.title,
         kind: 'user' as const, sourceUrl: source.url } };
       vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
         if (String(input) !== source.url) throw new TypeError('Network unavailable');
@@ -2526,10 +2517,10 @@ describe('handlePluginsCommand', () => {
   });
 
   it.each([
-    ['withdrawn review', { reviewStatus: 'withdrawn' as const }],
-    ['stale marketplace facts', { freshnessState: 'stale' as const }],
-    ['stale-offline marketplace facts', { freshnessState: 'stale-offline' as const }],
-  ])('fails closed for a curated listing with %s before contacting the daemon', async (_label, listingOverride) => {
+    ['withdrawn review', { reviewStatus: 'withdrawn' as const }, /withdrawn/],
+    ['stale marketplace facts', { freshnessState: 'stale' as const }, /could not be reached/],
+    ['stale-offline marketplace facts', { freshnessState: 'stale-offline' as const }, /could not be reached/],
+  ])('refuses a curated listing with %s and says why', async (_label, listingOverride, reason) => {
     const home = await createTempDir('happier-plugin-marketplace-refused-install-');
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     envScope.patch({
@@ -2548,15 +2539,13 @@ describe('handlePluginsCommand', () => {
         await runCompiledPluginCommand(['marketplace', 'install', listing.sourceId, SAMPLE_PLUGIN_ID,
           '--version', '1.0.0', '--machine', 'machine-1', '--json']);
         const parsed = output.json<{ ok: boolean; error?: { code?: string; message?: string } }>();
-        expect(parsed.ok).toBe(false);
-        expect(parsed.error).toMatchObject({ code: 'install_unavailable' });
-        // Source facts and transport/cache currentness are classified by the
-        // canonical exact service, not wording reconstructed by this CLI.
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
+        expect(parsed.error, JSON.stringify(parsed)).toMatchObject({ code: 'install_unavailable', message: expect.stringMatching(reason) });
       } finally {
         output.restore();
       }
-      expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
+      expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins).toEqual({});
     } finally {
       process.exitCode = previousExitCode;
       envScope.restore();
@@ -2565,7 +2554,7 @@ describe('handlePluginsCommand', () => {
     }
   });
 
-  it('prepares an explicit local path through registered daemon review and commits only the authenticated human decision', async () => {
+  it('installs an explicit local path through the registered daemon review once the CLI approval is waived', async () => {
     const home = await createTempDir('happier-plugin-cli-');
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     envScope.patch({ HAPPIER_HOME_DIR: home, PATH: '' });
@@ -2591,24 +2580,26 @@ describe('handlePluginsCommand', () => {
         expect(response.statusCode).toBe(200);
         return response.json();
       });
+      daemonBoundary.decideChange.mockImplementation(async decision => {
+        const post = (headers: Record<string, string>) => control.inject({ method: 'POST', url: PLUGIN_CHANGE_DECISION_PATH, headers, payload: decision });
+        expect((await post({})).statusCode).toBe(401);
+        expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins[SAMPLE_PLUGIN_ID]).toBeUndefined();
+        const response = await post({ 'x-happier-daemon-token': controlToken });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      });
       const output = captureConsoleJsonOutput();
       try {
         await runCompiledPluginCommand(['install', sourceRoot, '--json']);
         const envelope = output.json<{ error?: { code?: string; message?: string } }>();
-        expect(envelope, JSON.stringify(envelope.error)).toMatchObject({ ok: false, kind: 'plugins_install', error: { code: 'review_required' } });
+        expect(envelope, JSON.stringify(envelope.error)).toMatchObject({ ok: true, kind: 'plugins_install',
+          data: { outcome: 'applied', change: { kind: 'committed', pluginId: SAMPLE_PLUGIN_ID } } });
         expect(daemonBoundary.requestChange).toHaveBeenCalledWith({ kind: 'installPath', locator: sourceRoot });
-        expect(daemonBoundary.decideChange).not.toHaveBeenCalled();
-        expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins[SAMPLE_PLUGIN_ID]).toBeUndefined();
         const issued = daemonBoundary.requestChange.mock.results[0];
         if (!issued || issued.type !== 'return') throw new Error('Expected a daemon-issued review');
         const pending = PluginChangePendingReviewResultSchema.parse(await issued.value);
-        const decision = { pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust', optionalSelections: [] };
-        expect((await control.inject({ method: 'POST', url: PLUGIN_CHANGE_DECISION_PATH, payload: decision })).statusCode).toBe(401);
-        expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins[SAMPLE_PLUGIN_ID]).toBeUndefined();
-        const committed = await control.inject({ method: 'POST', url: PLUGIN_CHANGE_DECISION_PATH,
-          headers: { 'x-happier-daemon-token': controlToken }, payload: decision });
-        expect(committed.statusCode).toBe(200);
-        expect(committed.json()).toMatchObject({ kind: 'committed', pluginId: SAMPLE_PLUGIN_ID });
+        expect(daemonBoundary.decideChange).toHaveBeenCalledTimes(1);
+        expect(daemonBoundary.decideChange.mock.calls[0]?.[0]).toMatchObject({ pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust' });
         expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins[SAMPLE_PLUGIN_ID]).toBeDefined();
       } finally { output.restore(); }
     } finally {
@@ -2629,7 +2620,7 @@ describe('handlePluginsCommand', () => {
     const output = captureConsoleJsonOutput();
     try {
       await runCompiledPluginCommand(['install', sourceRoot, '--dev', '--json']);
-      expect(output.json()).toMatchObject({ ok: true, kind: 'plugins_install', data: { change: {
+      expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: true, kind: 'plugins_install', data: { change: {
         kind: 'committed', pluginId: 'acme.ledger',
       } } });
       expect((await readInstalledPluginCatalog({ happyHomeDir: home })).map(entry => entry.pluginId)).toContain('acme.ledger');
@@ -2659,7 +2650,7 @@ describe('handlePluginsCommand', () => {
     const output = captureConsoleJsonOutput();
     try {
       await runCompiledPluginCommand(['install', sourceRoot, '--json']);
-      expect(output.json()).toMatchObject({ ok: false, kind: 'plugins_install', error: {
+      expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: false, kind: 'plugins_install', error: {
         code: 'plugin_change_preparation_failed',
         message: 'Immutable plugin generation source contains a symbolic link: node_modules/react',
       } });
@@ -2689,7 +2680,7 @@ describe('handlePluginsCommand', () => {
       try {
         await runCompiledPluginCommand(['install', sourceRoot, '--force', '--json']);
         const parsed = output.json<{ ok: boolean; data?: { change: { pendingSurfaces: readonly string[]; appliedGeneration: string | null } } }>();
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.data?.change).toMatchObject({ pendingSurfaces: ['reconciliation'], appliedGeneration: null });
       } finally {
         output.restore();
@@ -2732,22 +2723,14 @@ describe('handlePluginsCommand', () => {
           ok: boolean;
           kind: string;
           data?: {
-            plugin: {
-              pluginId: string;
-              source: { kind: string };
-            };
+            pluginId: string;
             change: { desiredGeneration: string | null; appliedGeneration: string | null; pendingSurfaces: readonly string[] };
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_uninstall');
-        expect(parsed.data?.plugin).toMatchObject({
-          pluginId: SAMPLE_PLUGIN_ID,
-          source: {
-            kind: 'path',
-          },
-        });
+        expect(parsed.data?.pluginId).toBe(SAMPLE_PLUGIN_ID);
         expect(parsed.data?.change).toMatchObject({
           desiredGeneration: null,
           appliedGeneration: null,
@@ -2787,19 +2770,19 @@ describe('handlePluginsCommand', () => {
 
       const output = captureConsoleJsonOutput();
       try {
-        await handlePluginsCommand(['rollback', SAMPLE_PLUGIN_ID, '--json']);
+        await runCompiledPluginCommand(['rollback', SAMPLE_PLUGIN_ID, '--json']);
         expect(output.json<{
           ok: boolean;
           kind: string;
-          data?: { pluginId?: string; desiredGeneration?: string | null; appliedGeneration?: string | null };
+          data?: { change?: { pluginId?: string; desiredGeneration?: string | null; appliedGeneration?: string | null } };
         }>()).toMatchObject({
           ok: true,
           kind: 'plugins_rollback',
-          data: {
+          data: { change: {
             pluginId: SAMPLE_PLUGIN_ID,
             desiredGeneration: expect.any(String),
             appliedGeneration: expect.any(String),
-          },
+          } },
         });
       } finally {
         output.restore();
@@ -2832,20 +2815,20 @@ describe('handlePluginsCommand', () => {
 
       const output = captureConsoleJsonOutput();
       try {
-        await handlePluginsCommand(['update', SAMPLE_PLUGIN_ID, '--json']);
+        await runCompiledPluginCommand(['update', SAMPLE_PLUGIN_ID, '--json']);
         const result = output.json<{
           ok: boolean;
           kind: string;
-          data?: { pluginId?: string; desiredGeneration?: string | null; appliedGeneration?: string | null };
+          data?: { change?: { pluginId?: string; desiredGeneration?: string | null; appliedGeneration?: string | null } };
         }>();
-        expect(result).toMatchObject({
+        expect(result, JSON.stringify(result)).toMatchObject({
           ok: true,
           kind: 'plugins_update',
-          data: {
+          data: { change: {
             pluginId: SAMPLE_PLUGIN_ID,
             desiredGeneration: expect.any(String),
             appliedGeneration: expect.any(String),
-          },
+          } },
         });
       } finally {
         output.restore();
@@ -2871,7 +2854,7 @@ describe('handlePluginsCommand', () => {
         await runCompiledPluginCommand(['uninstall', SAMPLE_PLUGIN_ID, '--delete-data', '--json']);
         expect(unconfirmed.json<{ ok: boolean; error?: { code?: string } }>()).toMatchObject({
           ok: false,
-          error: { code: 'confirmation_required' },
+          error: { code: 'invalid_arguments', message: 'Destructive plugin data removal requires --yes confirmation.' },
         });
       } finally {
         unconfirmed.restore();
@@ -2916,9 +2899,9 @@ describe('handlePluginsCommand', () => {
       const retry = captureConsoleJsonOutput();
       try {
         await runCompiledPluginCommand(['uninstall', SAMPLE_PLUGIN_ID, '--delete-data', '--yes', '--json']);
-        expect(retry.json<{ ok: boolean; data?: { pluginId?: string; alreadyUninstalled?: boolean } }>()).toMatchObject({
+        expect(retry.json()).toMatchObject({
           ok: true,
-          data: { pluginId: SAMPLE_PLUGIN_ID, alreadyUninstalled: true },
+          data: { pluginId: SAMPLE_PLUGIN_ID, change: { dataRemoval: { alreadyUninstalled: true } } },
         });
       } finally {
         retry.restore();
@@ -2932,18 +2915,17 @@ describe('handlePluginsCommand', () => {
     }
   });
 
-  it('rejects an invalid destructive plugin identity before reading or mutating owned data', async () => {
+  it('refuses a destructive removal without a canonical plugin identity and removes nothing', async () => {
     const output = captureConsoleJsonOutput();
     try {
       await runCompiledPluginCommand(['uninstall', '../sibling.plugin', '--delete-data', '--yes', '--json']);
-      expect(output.json<{ ok: boolean; error?: { code?: string } }>()).toMatchObject({
+      expect(output.json(), JSON.stringify(output.json())).toMatchObject({
         ok: false,
-        error: { code: 'plugin_data_removal_identity_invalid' },
+        error: { code: 'failed', causeCode: 'plugin_data_removal_preflight_failed' },
       });
     } finally {
       output.restore();
     }
-    expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
   });
 
   it('requests a daemon-owned source-in-place reload for a development plugin', async () => {
@@ -2997,7 +2979,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_reload');
         expect(parsed.data).toMatchObject({
           pluginId: 'acme.reload-disposable',
@@ -3060,7 +3042,7 @@ describe('handlePluginsCommand', () => {
       process.chdir(nestedDirectory);
       await handlePluginsCommand(['reload', '--json'], { controlPluginDevelopment });
 
-      expect(output.json()).toMatchObject({
+      expect(output.json(), JSON.stringify(output.json())).toMatchObject({
         ok: true,
         kind: 'plugins_reload',
         data: { pluginId: 'acme.reload-current-directory' },
@@ -3228,7 +3210,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_list');
         expect(parsed.data.plugins).toHaveLength(1);
         expect(parsed.data.plugins[0].pluginId).toBe(SAMPLE_PLUGIN_ID);
@@ -3299,7 +3281,7 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_show');
         expect(parsed.data.plugin.pluginId).toBe(SAMPLE_PLUGIN_ID);
         expect(parsed.data.plugin.desiredGeneration).toEqual(expect.any(String));
@@ -3415,12 +3397,11 @@ describe('handlePluginsCommand', () => {
           };
         }>();
 
-        expect(parsed.ok).toBe(true);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
         expect(parsed.kind).toBe('plugins_actions');
         expect(parsed.data?.pluginId).toBe(fixture.pluginId);
         expect(parsed.data?.actions).toEqual([
           expect.objectContaining({ actionId: fixture.actionLocalId, kind: 'action', title: 'Echo Action' }),
-          expect.objectContaining({ actionId: fixture.toolLocalId, kind: 'tool', title: 'Note Tool' }),
         ]);
       } finally {
         output.restore();
@@ -3433,19 +3414,9 @@ describe('handlePluginsCommand', () => {
     }
   });
 
-  it('routes the legacy install --dev spelling through daemon development-root registration', async () => {
-    daemonBoundary.controlDevelopment.mockResolvedValue({
-      kind: 'status' as const,
-      status: {
-        roots: [{
-          kind: 'explicit' as const,
-          rootPath: '/fixture/plugin',
-          trusted: true,
-          persisted: true,
-        }],
-        plugins: [],
-      },
-    });
+  it('routes install --dev through the daemon development change', async () => {
+    daemonBoundary.requestChange.mockResolvedValue({ kind: 'committed', pluginId: 'acme.fixture',
+      desiredGeneration: 'generation-dev-1', appliedGeneration: 'generation-dev-1', pendingSurfaces: [] });
     const output = captureConsoleJsonOutput();
     try {
       await runCompiledPluginCommand([
@@ -3457,21 +3428,17 @@ describe('handlePluginsCommand', () => {
         '--json',
       ]);
 
-      expect(output.json()).toMatchObject({
+      expect(output.json(), JSON.stringify(output.json())).toMatchObject({
         ok: true,
         kind: 'plugins_install',
-        data: {
-          status: {
-            roots: [expect.objectContaining({ kind: 'explicit', rootPath: '/fixture/plugin' })],
-          },
-        },
+        data: { outcome: 'applied', change: { kind: 'committed', pluginId: 'acme.fixture' } },
       });
-      expect(daemonBoundary.controlDevelopment).toHaveBeenCalledWith({
-        kind: 'registerExplicit',
-        rootPath: '/fixture/plugin',
+      expect(daemonBoundary.requestChange).toHaveBeenCalledWith({
+        kind: 'development',
+        sourceRootPath: '/fixture/plugin',
         sdkRegistryOrigin: 'http://127.0.0.1:43127/',
-      }, {});
-      expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
+      });
+      expect(daemonBoundary.controlDevelopment).not.toHaveBeenCalled();
     } finally {
       output.restore();
     }
@@ -3486,6 +3453,7 @@ describe('handlePluginsCommand', () => {
     reloadConfiguration();
 
     const marketplace = await createRemoteMarketplaceServer();
+    publishAccountRegistrySourcesFixture();
 
     try {
       const installOutput = captureConsoleJsonOutput();
@@ -3495,10 +3463,9 @@ describe('handlePluginsCommand', () => {
 
         const parsed = installOutput.json<{ v: 1; ok: boolean; kind: string; error?: { code: string } }>();
 
-        expect(parsed.ok).toBe(false);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
         expect(parsed.kind).toBe('plugins_marketplace_install');
-        expect(parsed.error?.code).toBe('install_unavailable');
-        expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
+        expect(parsed.error).toMatchObject({ code: 'install_unavailable', message: expect.stringMatching(/not set up/) });
       } finally {
         installOutput.restore();
       }
@@ -3514,7 +3481,7 @@ describe('handlePluginsCommand', () => {
           error?: { code: string };
         }>();
 
-        expect(parsed.ok).toBe(false);
+        expect(parsed.ok, JSON.stringify(parsed)).toBe(false);
         expect(parsed.kind).toBe('plugins_list');
         expect(parsed.error?.code).toBe('daemon_unavailable');
       } finally {

@@ -54,8 +54,9 @@ it('routes installed-channel updates through Action approval and exact daemon cu
   const input = { machineId: 'machine-2', source: { kind: 'installed', pluginId: 'acme.lifecycle' } };
   try {
     daemon.request.mockResolvedValueOnce({ kind: 'failed', code: 'plugin_update_pinned', message: 'The installed channel is pinned.' });
-    expect(await host.executeInstall(input)).toMatchObject({ ok: true, result: { ok: false, outcome: 'failed',
-      change: { kind: 'failed', code: 'plugin_update_pinned' } } });
+    const refused = await host.executeInstall(input);
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'plugin_update_pinned',
+      error: 'The installed channel is pinned.' });
     expect(daemon.request.mock.calls[0]?.[0]).toEqual({ kind: 'update', pluginId: 'acme.lifecycle' });
     expect(daemon.decide).not.toHaveBeenCalled();
     const pending = { kind: 'reviewRequired' as const, reviewKind: 'installation' as const,
