@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 import {
@@ -5,11 +6,14 @@ import {
   mutateQualifiedConnectedAccountCredentialV4,
   QualifiedConnectedAccountCompatibilityError,
   QualifiedConnectedAccountCredentialConflictError,
+  readQualifiedConnectedAccountCredentialV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
+import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
 
 import type {
   QualifiedConnectedAccountEstablishedRuntimeOwner,
 } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { CONNECTED_SERVICE_OAUTH_REFRESH_TIMEOUT_MS } from './serviceRefreshers';
 import type { QualifiedConnectedAccountV4Support } from '../qualifiedConnectedAccountV4Support';
 import { refreshQualifiedConnectedAccountAtOwner } from '@happier-dev/cli-common/connectedAccounts';
 export { QualifiedConnectedAccountRefreshLeaseError, QualifiedConnectedAccountRefreshSettlementError } from '@happier-dev/cli-common/connectedAccounts';
@@ -19,7 +23,7 @@ type RefreshLeaseClient =
   typeof acquireQualifiedConnectedAccountRefreshLeaseV4;
 type CredentialMutationClient =
   typeof mutateQualifiedConnectedAccountCredentialV4;
-export async function refreshQualifiedConnectedAccount(input: Readonly<{
+type RefreshInput = Readonly<{
   account: QualifiedConnectedAccountRef;
   token: string;
   ownerId: string;
@@ -32,7 +36,25 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
   resolveV4Support: () => QualifiedConnectedAccountV4Support;
   acquireRefreshLease?: RefreshLeaseClient;
   mutateCredential?: CredentialMutationClient;
-}>): Promise<import('@happier-dev/cli-common/connectedAccounts').QualifiedConnectedAccountRefreshSettlement> {
+  readCredential?: typeof readQualifiedConnectedAccountCredentialV4;
+}>;
+type RefreshSettlement = import('@happier-dev/cli-common/connectedAccounts').QualifiedConnectedAccountRefreshSettlement;
+
+const renewalsInFlight = new Set<Promise<unknown>>();
+
+/** A renewal may already have used up the old token, so the service waits for its save before it stops. */
+export async function settleQualifiedConnectedAccountRenewals(): Promise<void> {
+  await Promise.allSettled(renewalsInFlight);
+}
+
+export async function refreshQualifiedConnectedAccount(input: RefreshInput): Promise<RefreshSettlement> {
+  const renewal = performRefresh(input);
+  if (input.reason === 'provider_context') return await renewal;
+  renewalsInFlight.add(renewal);
+  try { return await renewal; } finally { renewalsInFlight.delete(renewal); }
+}
+
+async function performRefresh(input: RefreshInput): Promise<RefreshSettlement> {
   input.signal?.throwIfAborted();
   const support = input.resolveV4Support();
   if (support !== 'advertised') {
@@ -51,6 +73,7 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
     replacement = { payload };
     return admittedSeal(payload);
   });
+  const acquireRefreshLease = input.acquireRefreshLease ?? acquireQualifiedConnectedAccountRefreshLeaseV4;
   return refreshQualifiedConnectedAccountAtOwner({
     account: input.account,
     ownerId: input.ownerId,
@@ -60,24 +83,57 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
     expectedCredential: input.expectedCredential,
     ...(input.signal ? { signal: input.signal } : {}),
     invokeRefreshWithReceipt: request => input.establishedRuntimeOwner.invokeWithReceipt({
-      ...request, ...(sealCredential ? { sealCredential } : {}) }),
-    acquireRefreshLease: ({ lease, signal }) => (input.acquireRefreshLease ?? acquireQualifiedConnectedAccountRefreshLeaseV4)({
+      ...request,
+      // No caller ends this exchange, so a dead connection must: it would keep the lease from every other computer.
+      ...(sealCredential ? { sealCredential, signal: AbortSignal.timeout(CONNECTED_SERVICE_OAUTH_REFRESH_TIMEOUT_MS) } : {}),
+    }),
+    acquireRefreshLease: ({ lease, signal }) => acquireRefreshLease({
       token: input.token, lease, ...(signal ? { signal } : {}),
     }),
     mutateCredential: async ({ mutation, signal }) => {
-      const save = (content: typeof mutation.content) => (input.mutateCredential ?? mutateQualifiedConnectedAccountCredentialV4)({
-        token: input.token, mutation: { ...mutation, content }, ...(signal ? { signal } : {}),
+      let content = mutation.content;
+      let sealedAgain = false;
+      let answerLost = false;
+      const save = async () => {
+        try {
+          return await (input.mutateCredential ?? mutateQualifiedConnectedAccountCredentialV4)({
+            token: input.token, mutation: { ...mutation, content }, ...(signal ? { signal } : {}),
+          });
+        } catch (error) {
+          answerLost ||= !(error instanceof QualifiedConnectedAccountCredentialConflictError);
+          throw error;
+        }
+      };
+      if (input.reason === 'provider_context') return await save();
+      // The provider already dropped the old token. Offer the Home this same renewed sign-in for as long as
+      // one lease; the credential revision lets a newer sign-in win. A definite refusal ends it at once.
+      return await retryHomeOperation({
+        deadlineMs: Date.now() + input.leaseMs, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS,
+      }, async () => {
+        try {
+          return await save();
+        } catch (error) {
+          if (!(error instanceof QualifiedConnectedAccountCredentialConflictError)) throw error;
+          if (error.code === 'account_scoped_write_policy_changed' && replacement && !sealedAgain) {
+            // The Account changed its write form after this seal was admitted: seal the same sign-in in the new one.
+            content = (await input.establishedRuntimeOwner.admitCredentialSeal(accountMode))(replacement.payload);
+            sealedAgain = true;
+            return await save();
+          }
+          if (error.reason === 'refresh_lease_lost') {
+            const lease = await acquireRefreshLease({ token: input.token, lease: { ref: mutation.ref, ownerId: mutation.refreshLeaseOwnerId,
+              expectedCredentialRevision: mutation.expectedCredentialRevision, ttlMs: input.leaseMs } });
+            if (lease.acquired && lease.ownerId === mutation.refreshLeaseOwnerId) return await save();
+          }
+          if (error.reason === 'credential_revision_mismatch' && answerLost) {
+            const current = await (input.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ token: input.token, ref: mutation.ref });
+            if (current?.revisionSemantics === 'revisioned' && isDeepStrictEqual(current.content, content)) {
+              return { success: true as const, credentialRevision: current.credentialRevision, configurationRevision: current.configurationRevision };
+            }
+          }
+          throw error;
+        }
       });
-      try {
-        return await save(mutation.content);
-      } catch (error) {
-        // The Account changed its write form after this seal was admitted. The Home stored nothing and the
-        // provider already dropped the old token, so seal the same sign-in in the new form and save it once more.
-        if (!replacement || !(error instanceof QualifiedConnectedAccountCredentialConflictError)
-          || error.code !== 'account_scoped_write_policy_changed') throw error;
-        const sealAgain = await input.establishedRuntimeOwner.admitCredentialSeal(accountMode);
-        return await save(sealAgain(replacement.payload));
-      }
     },
   });
 }

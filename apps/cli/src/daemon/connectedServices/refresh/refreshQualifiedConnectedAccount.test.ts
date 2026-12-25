@@ -17,13 +17,13 @@ import {
 
 import axios from '@/api/client/credentialAxios';
 import type { StoredCredentials } from '@/persistence';
-import type { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { QualifiedConnectedAccountCredentialConflictError, type mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { requireConnectedAccountCryptoMaterial, resolveConnectedAccountCryptoMaterial } from '../accountScopedCryptoMaterial';
-import { refreshQualifiedConnectedAccount } from './refreshQualifiedConnectedAccount';
+import { refreshQualifiedConnectedAccount, settleQualifiedConnectedAccountRenewals } from './refreshQualifiedConnectedAccount';
 import { revokeQualifiedConnectedAccount } from '../revokeQualifiedConnectedAccount';
 
 // Home admits an E2EE credential write against the Account's current encryption identity.
@@ -383,6 +383,131 @@ describe('refreshQualifiedConnectedAccount', () => {
       }),
       metadata: second!.metadata,
     })).toMatchObject({ v: 1, values: { accessToken: 'access-new', refreshToken: 'refresh-new' } });
+  });
+
+  // The provider's exchange used up the old token, so the renewed one must reach the Home.
+  describe('a renewed sign-in the Home could not take at once', () => {
+    const homeDown = () => Object.assign(new Error('Home unavailable'), { status: 503 });
+    const superseded = (reason: 'refresh_lease_lost' | 'credential_revision_mismatch') =>
+      new QualifiedConnectedAccountCredentialConflictError('connect_credential_mutation_superseded', undefined, reason);
+    const saved = { success: true as const, credentialRevision: nextCredentialRevision, configurationRevision: null };
+    const renew = async (leaseMs = 60_000, signal?: AbortSignal, exchange?: () => Promise<void>) => {
+      const harness = await createHarness();
+      vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+        await exchange?.();
+        init?.signal?.throwIfAborted();
+        return Response.json({ access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600 });
+      }));
+      const readCredential = vi.fn(async (): Promise<typeof harness.credentialSnapshot | null> => harness.credentialSnapshot);
+      return { harness, readCredential, start: () => refreshQualifiedConnectedAccount({
+        account, token: harness.credentials.token, ownerId: 'machine-1:runtime-1', leaseMs, operationId: 'save-again',
+        expectedCredential: harness.credentialSnapshot, resolveV4Support: () => 'advertised', establishedRuntimeOwner: harness.owner,
+        acquireRefreshLease: harness.acquireRefreshLease, mutateCredential: harness.mutateCredential, readCredential,
+        ...(signal ? { signal } : {}),
+      }) };
+    };
+    const savedTokens = (harness: Awaited<ReturnType<typeof createHarness>>) => harness.mutateCredential.mock.calls.map(([call]) => {
+      const { content, metadata } = QualifiedConnectedAccountCredentialMutationV4Schema.parse(call.mutation);
+      return parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: account, authenticationModeId: 'oauth', metadata,
+        plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', ...harness.contentMode, envelope: content }) });
+    });
+    const renewedToken = expect.objectContaining({ values: expect.objectContaining({ refreshToken: 'refresh-new' }) });
+
+    it('is saved when the Home answers again, without a second renewal', async () => {
+      const { harness, start } = await renew();
+      harness.mutateCredential.mockRejectedValueOnce(homeDown()).mockRejectedValueOnce(homeDown());
+      await expect(start()).resolves.toMatchObject({ status: 'refreshed', credentialRevision: nextCredentialRevision });
+      expect(savedTokens(harness)).toEqual([renewedToken, renewedToken, renewedToken]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('is saved under a new lock when the old one ran out meanwhile', async () => {
+      const { harness, start } = await renew();
+      harness.mutateCredential.mockRejectedValueOnce(homeDown()).mockRejectedValueOnce(superseded('refresh_lease_lost'));
+      await expect(start()).resolves.toMatchObject({ status: 'refreshed' });
+      expect(harness.acquireRefreshLease).toHaveBeenCalledTimes(2);
+      expect(savedTokens(harness)).toEqual([renewedToken, renewedToken, renewedToken]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('is saved when the lock could not be extended during the renewal', async () => {
+      const { harness, start } = await renew(2_000, undefined, async () => await new Promise(resolve => setTimeout(resolve, 1_200)));
+      const lease = await harness.acquireRefreshLease();
+      harness.acquireRefreshLease.mockReset().mockResolvedValueOnce(lease).mockRejectedValue(homeDown());
+      await expect(start()).resolves.toMatchObject({ status: 'refreshed' });
+      expect(harness.acquireRefreshLease).toHaveBeenCalledTimes(2);
+      expect(savedTokens(harness)).toEqual([renewedToken]);
+    });
+
+    it('is saved when the caller gives up during the renewal', async () => {
+      const caller = new AbortController();
+      const { harness, start } = await renew(undefined, caller.signal, async () => caller.abort());
+      await expect(start()).resolves.toMatchObject({ status: 'refreshed' });
+      expect(savedTokens(harness)).toEqual([renewedToken]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it.each(['ours', 'newer'] as const)('recognizes whose sign-in the Home holds after a lost answer (%s)', async holder => {
+      const { harness, readCredential, start } = await renew();
+      harness.mutateCredential.mockImplementationOnce(async ({ mutation }) => {
+        const { content } = QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutation);
+        readCredential.mockResolvedValue({ ...harness.credentialSnapshot, credentialRevision: nextCredentialRevision,
+          ...(holder === 'ours' ? { content } : {}) } as typeof harness.credentialSnapshot);
+        throw homeDown();
+      }).mockRejectedValue(superseded('credential_revision_mismatch'));
+      if (holder === 'ours') await expect(start()).resolves.toMatchObject({ status: 'refreshed', credentialRevision: nextCredentialRevision });
+      else await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', cause: { reason: 'credential_revision_mismatch' } });
+      expect(harness.mutateCredential).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('ends with an error once the time of the lock is over', async () => {
+      const { harness, start } = await renew(2_500);
+      harness.mutateCredential.mockRejectedValue(homeDown());
+      await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown', cause: { status: 503 } });
+      expect(harness.mutateCredential.mock.calls.length).toBeGreaterThan(1);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('lets go of the account when the provider connection is dead', async () => {
+      const limit = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+      const caller = new AbortController();
+      const { harness, start } = await renew(undefined, caller.signal);
+      const exchange = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }));
+      vi.stubGlobal('fetch', exchange);
+      const ended = vi.fn();
+      const renewal = start().then(ended, ended);
+      await vi.waitFor(() => expect(exchange).toHaveBeenCalledOnce());
+      caller.abort();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).not.toHaveBeenCalled();
+      limit.abort(new DOMException('The operation timed out', 'TimeoutError'));
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      await renewal;
+      timeout.mockRestore();
+      expect(harness.mutateCredential).not.toHaveBeenCalled();
+    });
+
+    it('is waited for when the service stops', async () => {
+      const { harness, start } = await renew();
+      let homeIsBack!: () => void;
+      harness.mutateCredential.mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { homeIsBack = resolve; });
+        return saved;
+      });
+      const renewal = start();
+      await vi.waitFor(() => expect(harness.mutateCredential).toHaveBeenCalledOnce());
+      const settled = vi.fn();
+      const stopping = settleQualifiedConnectedAccountRenewals().then(settled);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      homeIsBack();
+      await stopping;
+      await expect(renewal).resolves.toMatchObject({ status: 'refreshed' });
+    });
   });
 
   it('leaves the renewal lock to a healthy computer when another one holds superseded keys', async () => {

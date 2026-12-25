@@ -12,6 +12,7 @@ import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/pr
 import { startPublicProfileRefresh } from '../account/publicProfileRefresh';
 import { createNativePublicProfileRefreshFixture } from '../account/publicProfileRefresh.testkit';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
+import { refreshQualifiedConnectedAccount } from '../connectedServices/refresh/refreshQualifiedConnectedAccount';
 import { cleanupAndShutdown as cleanupNativeAccount } from './cleanupAndShutdown';
 import { disposeLanguageServerHost } from '@/lsp/languageServerHost';
 
@@ -65,6 +66,35 @@ describe('cleanupAndShutdown', () => {
             await account.dispose();
             exitSpy.mockRestore();
         }
+    });
+
+    it('lets a running sign-in renewal finish before it retires the Home transport', async () => {
+        await disposeLanguageServerHost();
+        const seal = createDeferred<never>();
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const account = { service, accountId: 'work' };
+        const renewal = refreshQualifiedConnectedAccount({
+            account, token: 'token', ownerId: 'machine', leaseMs: 60_000, operationId: 'renewal', resolveV4Support: () => 'advertised',
+            expectedCredential: { ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, content: { t: 'plain', v: {} }, metadata: { scopes: [] } },
+            establishedRuntimeOwner: { admitCredentialSeal: () => seal.promise, invokeWithReceipt: () => seal.promise },
+        }).catch(() => 'ended');
+        const stopDirectPeerServer = vi.fn(async () => {});
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const cleanup = cleanupNativeAccount({
+            source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
+            restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+            apiMachine: null, machineConnectionStateCleanup: null, automationWorker: null, roleActivations: null, trackedSessionCount: 0,
+            stopDirectPeerServer, stopTailscaleTransferServeLifecycle: async () => {}, stopControlServer: async () => {},
+            stopKeepAwake: async () => {}, daemonLockHandle: null, releaseDaemonLock: async () => {},
+        });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(stopDirectPeerServer).not.toHaveBeenCalled();
+        seal.reject(new Error('renewal ended'));
+        await expect(renewal).resolves.toBe('ended');
+        await cleanup;
+        expect(stopDirectPeerServer).toHaveBeenCalledOnce();
+        exitSpy.mockRestore();
     });
 
     it('retires a pending native language-server query before draining admitted work', async () => {

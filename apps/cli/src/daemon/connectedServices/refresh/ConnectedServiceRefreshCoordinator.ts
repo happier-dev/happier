@@ -2529,8 +2529,10 @@ export class ConnectedServiceRefreshCoordinator {
       return await this.refreshQualifiedAccount({ ...(signal ? { signal } : {}), ...input, expectedCredential: current });
     }
     const acquireRefreshLease = input.acquireRefreshLease;
+    const readCredential = this.params.qualifiedConnectedAccountRuntime?.readCredential;
     const completion = refreshQualifiedConnectedAccount({
       ...input,
+      ...(readCredential ? { readCredential } : {}),
       ...(acquireRefreshLease ? {
         acquireRefreshLease: async (request: Parameters<typeof acquireRefreshLease>[0]) => {
           const lease = await acquireRefreshLease(request);

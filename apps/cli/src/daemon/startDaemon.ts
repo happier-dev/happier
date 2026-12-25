@@ -190,6 +190,7 @@ import type { MachineRoleActivationRuntime } from './roles/machineRoleActivation
 import { createDaemonConnectivityCoordinator } from './connection/createDaemonConnectivityCoordinator';
 import { sanitizeConnectedServiceDiagnosticError } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import type { ConnectedServiceRefreshCoordinator } from './connectedServices/refresh/ConnectedServiceRefreshCoordinator';
+import { settleQualifiedConnectedAccountRenewals } from './connectedServices/refresh/refreshQualifiedConnectedAccount';
 import type { ConnectedServiceQuotasCoordinator } from './connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceRuntimeRegistry } from './connectedServices/runtimeRegistry/registry';
 import type { DaemonServerWorkScheduler } from './serverWork';
@@ -1446,6 +1447,7 @@ export async function startDaemon(
     // The successor holds the Machine connection now, so this process first gives up reconnecting to it.
     const retireRuntimeForSelfRestartHandover = async () => {
       await apiMachineForSessions?.retireServerConnection();
+      await settleQualifiedConnectedAccountRenewals();
       await disposePluginRuntimeRegistry({ retainProjectServices: true });
     };
     const beforeShutdown = createBeforeShutdownDrain({

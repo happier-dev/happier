@@ -182,6 +182,10 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     );
   }
 
+  // From here on the provider may use up a single-use token, so a caller that stops waiting ends neither
+  // the exchange nor the save. A lapsed lease doesn't either: the Home decides about it at the save.
+  const optionalContext = input.reason === 'provider_context';
+  const exchangeSignal = optionalContext ? input.signal : undefined;
   let leaseCurrent = true;
   let renewalInFlight: Promise<void> = Promise.resolve();
   const renewalEveryMs = Math.max(
@@ -190,9 +194,9 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
   );
   const renewalTimer = setInterval(() => {
     renewalInFlight = renewalInFlight.then(async () => {
-      input.signal?.throwIfAborted();
+      exchangeSignal?.throwIfAborted();
       const renewed = await acquireRefreshLease({
-          ...(input.signal ? { signal: input.signal } : {}),
+        ...(exchangeSignal ? { signal: exchangeSignal } : {}),
         lease: Object.freeze({
           ref: input.account,
           expectedCredentialRevision:
@@ -230,7 +234,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
           operationId,
           stagedCredentials: staged.store,
         }),
-        ...(input.signal ? { signal: input.signal } : {}),
+        ...(exchangeSignal ? { signal: exchangeSignal } : {}),
       });
   } finally {
     clearInterval(renewalTimer);
@@ -238,21 +242,19 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
   }
   const mutation = staged.readMutation();
   const hasCredentialMutation = Object.keys(mutation.set).length > 0 || mutation.delete.length > 0;
-  // A completed refresh can consume a single-use token; finish its replacement
-  // even if the caller no longer needs the result.
-  const settlementSignal = input.reason === 'provider_context' ? input.signal : undefined;
+  const tokenRenewed = !optionalContext && invocation.result.status === 'connected' && hasCredentialMutation;
   let persistenceOutcome: QualifiedConnectedAccountRefreshSettlementError['persistenceOutcome'] = 'not_attempted';
   try {
-    settlementSignal?.throwIfAborted();
+    exchangeSignal?.throwIfAborted();
     const configurationRevision =
       invocation.basis.credentialConfigurationRevision;
     if (
-      !leaseCurrent
+      (!leaseCurrent && !tokenRenewed)
       || invocation.basis.credentialRevision
         !== expectedCredential.credentialRevision
       || configurationRevision
         !== expectedCredential.configurationRevision
-      || (input.reason === 'provider_context' && !invocation.basis.isCurrent())
+      || (optionalContext && !invocation.basis.isCurrent())
     ) {
       throw new Error(
         'Qualified Connected Account refresh invocation no longer matches its exact lease and snapshot basis',
@@ -299,8 +301,8 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
             : {}),
         },
       });
-    settlementSignal?.throwIfAborted();
-    if ((input.reason === 'provider_context' && !invocation.basis.isCurrent()) || !leaseCurrent) {
+    exchangeSignal?.throwIfAborted();
+    if (optionalContext && (!invocation.basis.isCurrent() || !leaseCurrent)) {
       throw new Error(
         'Qualified Connected Account refresh generation or lease changed before credential settlement',
       );
@@ -308,7 +310,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     const mutateCredential = input.mutateCredential;
     persistenceOutcome = 'unknown';
     const settled = await mutateCredential({
-      ...(settlementSignal ? { signal: settlementSignal } : {}),
+      ...(exchangeSignal ? { signal: exchangeSignal } : {}),
       mutation: Object.freeze({
         ref: input.account,
         authenticationModeId: replacement.authenticationModeId,
@@ -324,8 +326,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     if (
       settled.credentialRevision === invocation.basis.credentialRevision
       || settled.configurationRevision !== configurationRevision
-      || (input.reason === 'provider_context' && !invocation.basis.isCurrent())
-      || !leaseCurrent
+      || (optionalContext && (!invocation.basis.isCurrent() || !leaseCurrent))
     ) {
       throw new Error(
         'Qualified Connected Account refresh mutation did not settle against the exact current invocation basis',
@@ -339,7 +340,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
       basis: invocation.basis,
     });
   } catch (error) {
-    if (input.reason !== 'provider_context' && invocation.result.status === 'connected' && hasCredentialMutation) {
+    if (tokenRenewed) {
       throw new QualifiedConnectedAccountRefreshSettlementError(persistenceOutcome, error);
     }
     throw error;

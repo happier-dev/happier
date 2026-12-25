@@ -13,6 +13,7 @@ import { getDaemonShutdownExitCode, getDaemonShutdownWatchdogTimeoutMs } from '.
 import { publishShutdownStateBestEffort } from './publishShutdownState';
 import type { DaemonShutdownSource } from './shutdown';
 import type { SingleFlightIntervalLoopHandle } from './singleFlightIntervalLoop';
+import { settleQualifiedConnectedAccountRenewals } from '../connectedServices/refresh/refreshQualifiedConnectedAccount';
 
 type DaemonLockHandle = NonNullable<Awaited<ReturnType<typeof acquireDaemonLock>>>;
 type ConnectedServiceRefreshLoopHandle = Readonly<{
@@ -104,8 +105,11 @@ export async function cleanupAndShutdown(params: CleanupAndShutdownParams): Prom
     }
 
     if (params.connectedServiceRefreshLoopHandle) {
-        params.connectedServiceRefreshLoopHandle.stop();
+        void params.connectedServiceRefreshLoopHandle.stop();
     }
+    // Not the loop's run: it also hands renewed sign-ins to Sessions, which can take minutes. A start or a
+    // request can renew as well; the replacement has to reach the Home before its transport goes.
+    await settleQualifiedConnectedAccountRenewals();
     if (params.connectedServiceQuotasLoopHandle) {
         await params.connectedServiceQuotasLoopHandle.stop();
     }
