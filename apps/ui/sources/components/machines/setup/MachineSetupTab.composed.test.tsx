@@ -1952,6 +1952,45 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.unmount();
   });
 
+  it('asks for the presets and recipes of the installed plugins on a machine with nothing set up, and lets go when it closes', async () => {
+    const home = await harness.addHome({
+      name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,
+    });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
+        result: MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, exclusions: [], support: [],
+          sources: [{ kind: 'direct', setup: {} }] }) } } };
+    } });
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    const syncBridge = await loadSyncSingletonForTests();
+    const { sync } = await import('@/sync/sync');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    storage.getState().activateProfileScope({ serverId, accountId: 'owner' });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const release = vi.fn();
+    const acquire = vi.spyOn(sync, 'acquirePluginAccountAvailability').mockImplementation(() => release);
+    try {
+      const { MachineSetupTab } = await import('./MachineSetupTab');
+      const screen = await renderScreen(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online
+        params={{ id: 'setup' }} setParams={vi.fn()} />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-recipes-none')).not.toBeNull());
+      const ofAllPlugins = acquire.mock.calls.filter(([, pluginId]) => pluginId === undefined);
+      expect(ofAllPlugins).toMatchObject([[{ scope: { serverId } }, undefined]]);
+      await screen.unmount();
+      expect(release).toHaveBeenCalledTimes(acquire.mock.calls.length);
+    } finally {
+      acquire.mockRestore();
+      syncBridge.dispose();
+    }
+  });
+
   it('holds the presets and recipes sections in place while the first check runs, with nothing drawn below them', async () => {
     const home = await harness.addHome({
       name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,

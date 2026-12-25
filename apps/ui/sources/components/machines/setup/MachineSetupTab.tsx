@@ -8,6 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { MachineInstallablesSection } from '@/components/machines/installables/MachineInstallablesSection';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useMachineToolsSummary } from '@/components/machines/installables/useMachineToolsSummary';
@@ -134,6 +135,8 @@ function MachineSetupRoot(
   const saveScope = useServerCredentialAccountScopeBinding(props.serverId).binding?.scope ?? null;
   const homeId = getServerProfileById(props.serverId)?.serverIdentityId ?? null;
   const editable = canManage && props.online !== false;
+  // The presets and recipes offered here come from the installed plugins, also while nothing is set up yet.
+  usePluginAccountAvailabilityDemand(saveScope, presented);
   const projection = useAppShellPluginUiDeclarationProjection();
   const localize = usePluginLocalizedTextResolver({ projection });
   const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
