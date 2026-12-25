@@ -3,6 +3,7 @@ import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/
 
 import type { CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 
 /** What kind of thing holds the reference, in the person's words. */
@@ -30,7 +31,9 @@ function savedSecretUsedByKindLabel(owner: AccountSettingsSavedSecretReference['
  */
 export function savedSecretUsedByCopy(reference: AccountSettingsSavedSecretReference): Readonly<{ title: string; subtitle: string }> {
     const kind = savedSecretUsedByKindLabel(reference.referrer?.kind ?? reference.owner);
-    const name = reference.referrer?.displayName;
+    // Settings hold a plugin's id only; the App knows the name of the ones it ships.
+    const name = reference.referrer?.displayName
+        ?? (reference.referrer?.kind === 'plugin' ? readBundledPluginName(reference.referrer.id) : null);
     return name ? { title: name, subtitle: kind } : { title: kind, subtitle: '' };
 }
 

@@ -2311,6 +2311,7 @@ function collectPluginSecretReferences(
       output.push(Object.freeze({
         owner: 'plugin',
         path: `${PLUGIN_SECRET_BINDINGS_SETTINGS_KEY}${pathSegment(key)}`,
+        referrer: { kind: 'plugin', id: binding.pluginId },
       }));
     }
   }

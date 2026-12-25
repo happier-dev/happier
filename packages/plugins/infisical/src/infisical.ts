@@ -151,7 +151,7 @@ export function listInfisicalSecrets(input: PluginSecretSourceListRequestV1, con
                 const segments = [...text(secret.secretPath).split('/').filter(Boolean), text(secret.secretKey)];
                 const item = segments.join('/');
                 return { account: input.account, reference: `${environment.vault.id}/${formatSegments(segments)}`, vault: environment.vault,
-                    item: { id: item, title: item }, field: { id: 'value', title: 'value', kind: 'secret' } };
+                    item: { id: item, title: item }, field: { id: 'value', title: item, kind: 'secret' } };
             }).filter(({ item }) => !input.itemId || item.id === input.itemId);
         }, { signal: infisical.signal })).flat();
         // Nothing readable at all is missing access, not an empty vault.

@@ -183,9 +183,11 @@ const IDLE: SavedSecretVaultPickerState = Object.freeze({
   fields: [],
 });
 
-/** One field's name, as a linked secret carries it: its item, then the field. */
+/** One field's name, as a linked secret carries it: its item, then the field unless the item is the secret itself. */
 export function savedSecretVaultFieldName(field: PluginSecretSourceFieldV1): string {
-  return `${field.item.title || field.item.id} / ${field.field.title || field.field.id}`;
+  const item = field.item.title || field.item.id;
+  const name = field.field.title || field.field.id;
+  return name === item ? item : `${item} / ${name}`;
 }
 
 function itemsIn(

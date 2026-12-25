@@ -11,6 +11,14 @@ describe('Saved Secret Used by presentation', () => {
             .toEqual({ title: 'Environment', subtitle: '' });
     });
 
+    it('names the plugin that reads the secret', () => {
+        const [reference] = listAccountSettingsSavedSecretReferences({
+            pluginSecretBindingsV1: { '["happier.secret-source.infisical","account","client-secret"]': { pluginId: 'happier.secret-source.infisical', custody: 'account',
+                localId: 'client-secret', savedSecretId: 'saved-1', createdForBinding: false } },
+        }, 'saved-1');
+        expect(savedSecretUsedByCopy(reference!)).toEqual({ title: 'Infisical', subtitle: 'Plugin' });
+    });
+
     it('presents the resource identity supplied by the reference owner', () => {
         const copy = savedSecretUsedByCopy({
             owner: 'provider',

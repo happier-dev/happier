@@ -1857,6 +1857,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
       references: [{
         owner: 'plugin',
         path: 'pluginSecretBindingsV1["[\\"acme.notifications\\",\\"account\\",\\"webhook-token\\"]"]',
+        referrer: { kind: 'plugin', id: 'acme.notifications' },
       }],
     }));
   });
