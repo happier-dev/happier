@@ -483,7 +483,7 @@ describe('native accounting capture custody', () => {
                         postJson: async ({ body }) => {
                             if (!reachable) throw Object.assign(new Error('Unavailable'), { response: { status: 503 } });
                             const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
-                            accepted.push(...events.map(event => event.externalKey!));
+                            accepted.push(...events.map(event => UsageEventIngestRequestSchema.parse(event).externalKey!));
                             return { ok: true, data: { acknowledgedCount: events.length } };
                         },
                     }).publishNativeBatch,

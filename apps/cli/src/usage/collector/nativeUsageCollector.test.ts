@@ -1569,7 +1569,7 @@ describe('consented native accounting collector', () => {
                 deleteHistory: async (_source, range) => {
                     deletionAsked.resolve();
                     if (deleted === 'nothing yet when the daemon dies') return new Promise(() => {});
-                    const gone = [...home].filter(([, at]) => !range || at >= range.startMs && at <= range.endMs);
+                    const gone = [...home].filter(([, at]) => at >= (range?.startMs ?? 0) && at <= (range?.endMs ?? Infinity));
                     for (const [key] of gone) home.delete(key);
                     return { success: true, deletedEventCount: gone.length };
                 },
