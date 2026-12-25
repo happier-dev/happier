@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, relative } from 'node:path';
 
 import { expect, vi, type Mock } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type {
@@ -883,7 +884,7 @@ export function createDetachedClaudeExec(
                     await handle.client.writeRecord(value);
                     await observeWrite?.(value);
                 },
-                subscribe(listener) { return { dispose: handle.client.subscribe(listener) }; }, dispose: () => handle.dispose() },
+                subscribe(listener) { return { dispose: handle.client.subscribe(record => listener(record as JsonValue)) }; }, dispose: () => handle.dispose() },
                 process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, async waitForExit() { return (await this.wait()).termination; },
                 wait,
                     onOutput: () => ({ dispose() {} }), dispose: () => handle.dispose() }, wait, dispose: () => handle.dispose(),
