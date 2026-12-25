@@ -1,6 +1,6 @@
 import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -18,6 +18,7 @@ import {
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectPrivateLabelForRecipientV1, type PrivateLabelBindingV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { NO_TEAM_GROUP_CAPABILITIES_V1, TeamGroupCreateInputV1Schema } from '@happier-dev/protocol/teams/group';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
@@ -26,15 +27,17 @@ import { TeamCredentialExternalApiKeyCreateInputV1Schema, teamCredentialExternal
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
-import { openCliPrivateLabel } from './privateLabels';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
+import { openCliPrivateLabelForAccount } from './privateLabels';
 
 const accountId = 'author-account';
 const teamId = 'owning-team';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
 const accountKey = new Uint8Array(32).fill(8);
-const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
+const homeId = 'srv_12345678901234567890123456789012';
+const publicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountKey)).publicKey;
 const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(publicKey);
-const encryption = { type: 'dataKey' as const, machineKey: accountKey, publicKey };
+const encryption = { type: 'legacy' as const, secret: accountKey };
 const id = '11111111-1111-4111-8111-111111111111';
 const label = 'Authored private name';
 const date = '2026-11-18T00:00:00Z';
@@ -44,7 +47,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
   let restore: () => void;
   let expectedOwner: { kind: 'team'; teamId: string } | { kind: 'account'; accountId: string };
   let routeError: unknown | undefined;
-  beforeEach(() => {
+  beforeEach(async () => {
     routeError = undefined;
     app = fastify();
     restore = installAxiosFastifyAdapter({ app, origin: 'https://account.test' });
@@ -52,29 +55,29 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
       routeError = error;
       return reply.code(500).send({ error: 'fixture_failed' });
     });
-    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+    const recipient = mode === 'e2ee' ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: accountKey }) : null;
+    app.get('/v1/account/encryption/currentness', async () => ({ ...createAccountEncryptionCurrentnessFixture({
       mode, contentKeyFingerprint: mode === 'e2ee'
         ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(contentPublicKeyFingerprint) : null,
-    }));
+    }), ...recipient }));
     const census = PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: mode,
       recipients: mode === 'plain' ? [] : [{
         account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
         readiness: { status: 'available', contentPublicKey: Buffer.from(publicKey).toString('base64'), contentPublicKeyFingerprint },
-        envelopeStatus: 'missing',
+        envelopeStatus: 'missing', ...recipient,
       }],
     });
-    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-      expect(String(url)).toBe(`https://account.test${PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}`);
-      expect(JSON.parse(String(init?.body))).toEqual({ owner: expectedOwner });
-      return Response.json(census);
+    app.post(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, async request => {
+      expect(request.body).toEqual({ owner: expectedOwner });
+      return census;
     });
   });
-  afterEach(async () => { vi.unstubAllGlobals(); restore(); await app.close(); });
+  afterEach(async () => { restore(); await app.close(); });
 
   const execute = async (actionId: ActionId, input: unknown) => {
     const executor = createActionExecutor(createAccountServerActionDeps({
       token, credentials: { token, encryption: mode === 'e2ee' ? encryption : null },
-      serverId: 'home', serverHttpBaseUrl: 'https://account.test',
+      serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://account.test',
     }));
     const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
       actionCaller: { kind: 'host' }, bypassApprovals: true, runtimeAccountId: accountId });
@@ -82,12 +85,12 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   };
 
-  const assertLabel = (stored: PrivateLabelStoredV1, binding: PrivateLabelBindingV1, value = label) => {
+  const assertLabel = async (stored: PrivateLabelStoredV1, binding: PrivateLabelBindingV1, value = label) => {
     expect(stored.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
     if (mode === 'e2ee') expect(JSON.stringify(stored)).not.toContain(value);
     const projected = projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId });
-    expect(openCliPrivateLabel({ label: projected, binding, readPolicy: { kind: 'team-resource' },
-      ...(mode === 'e2ee' ? { accountKey } : {}) })).toBe(value);
+    await expect(openCliPrivateLabelForAccount({ label: projected, binding, readPolicy: { kind: 'team-resource' },
+      encryption: mode === 'e2ee' ? encryption : null })).resolves.toBe(value);
     return projected;
   };
 
@@ -114,16 +117,16 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     const executor = createActionExecutor({
       ...createAccountServerActionDeps({
         token, credentials: { token, encryption: mode === 'e2ee' ? encryption : null },
-        serverId: 'home', serverHttpBaseUrl: 'https://account.test',
+        serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://account.test',
       }),
       approvalsCreate: async ({ request }) => {
         stored = ApprovalRequestV2Schema.parse(request);
         return { artifactId: 'saved-secret-review' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing approval Artifact');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -166,8 +169,8 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     app.post('/v1/teams/groups/create', async request => {
       const wire = TeamGroupCreateInputV1Schema.parse(request.body);
       expect(wire).toMatchObject({ groupId: id, requestKey: 'create-group' });
-      return { v: 1, id, teamId, name: { kind: 'available', label: assertLabel(wire.name, teamGroupLabelBinding(id, 'name')) },
-        description: { kind: 'available', label: assertLabel(wire.description!, teamGroupLabelBinding(id, 'description'), description) },
+      return { v: 1, id, teamId, name: { kind: 'available', label: await assertLabel(wire.name, teamGroupLabelBinding(id, 'name')) },
+        description: { kind: 'available', label: await assertLabel(wire.description!, teamGroupLabelBinding(id, 'description'), description) },
         archivedAt: null, memberCount: 0, management: { kind: 'native' }, capabilities: NO_TEAM_GROUP_CAPABILITIES_V1 };
     });
     await execute('teams.groups.create', { v: 1, groupId: id, teamId, name: label, description, requestKey: 'create-group' });
@@ -180,7 +183,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     expectedOwner = { kind: 'account', accountId };
     app.post(path, async request => {
       const wire = schema.parse(request.body);
-      const projected = assertLabel(wire.label!, { entity: 'account_api_token', field: 'label', id });
+      const projected = await assertLabel(wire.label!, { entity: 'account_api_token', field: 'label', id });
       const apiToken = { tokenId: id, label: projected, displayPrefix: 'hap_v1_11111111', createdAt: date,
         lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
         grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null };
@@ -193,7 +196,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, async (_request, reply) => reply.code(403).send({ error: 'api_token_required' }));
     const executor = createActionExecutor(createAccountServerActionDeps({
       token, credentials: { token, encryption: mode === 'e2ee' ? encryption : null },
-      serverId: 'home', serverHttpBaseUrl: 'https://account.test',
+      serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://account.test',
     }));
     const result = await executor.execute('account.apiTokens.approvalProfile.bind', { tokenId: id, profileId: READ_ONLY_APPROVAL_PROFILE_ID },
       { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, runtimeAccountId: accountId });
@@ -219,7 +222,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
     registerCredentialGet();
     app.post('/v1/teams/credential-resources/update', async request => {
       const wire = TeamCredentialResourceUpdateInputV1Schema.parse(request.body);
-      assertLabel((shape === 'patch' ? wire.displayName : wire.replacement?.displayName)!,
+      await assertLabel((shape === 'patch' ? wire.displayName : wire.replacement?.displayName)!,
         teamCredentialDisplayNamePrivateLabelBindingV1(id));
       return { resourceId: id, revision: 1 };
     });
@@ -234,7 +237,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
       const wire = TeamCredentialExternalApiKeyCreateInputV1Schema.parse(request.body);
       return { token: `hapek_v1_${id}_${'A'.repeat(43)}`,
         key: { keyId: id, resourceId: id, teamMembershipId: wire.teamMembershipId,
-          label: assertLabel(wire.label, teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(id)),
+          label: await assertLabel(wire.label, teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(id)),
           displayPrefix: 'hapek_v1_11111111', createdAt: date, lastUsedAt: null, expiresAt: null,
           authenticationStatus: 'satisfied', canAuthorize: false } };
     });

@@ -4,13 +4,16 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -30,7 +33,7 @@ describe('token deployment authoring through the native Account HTTP owner', () 
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       // The stored token label needs the Account mode; the Environment stays unread.
-      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       throw new Error('Initial choice cannot open private content');
     });
     vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: 200, data: { contentEncryptionMode: 'plain', recipients: [] } }));
@@ -48,12 +51,14 @@ describe('token deployment authoring through the native Account HTTP owner', () 
   it('retains E2EE token custody for admitted content when a redundant token-self read would fail', async () => {
     const accountId = 'account-owner';
     const tokenId = '11111111-1111-4111-8111-111111111111';
-    const machineKey = new Uint8Array(32).fill(9);
+    const accountSecret = new Uint8Array(32).fill(9);
+    const contentRoot = deriveAccountContentRootV2(accountSecret);
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(accountSecret);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: 'srv_home', accountId, accountSecret });
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
-    const grant = { ...API_TOKEN_FULL_GRANT_V1,
-      actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
-      targets: { sessions: [], machines: [], environments: ['staging'] } };
+    // Only an unlimited token opens the whole Account's content.
+    const grant = API_TOKEN_FULL_GRANT_V1;
     const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-execution', binding: {
       serverIdentityId: 'srv_home', accountId, principalId: accountId, credentialId: tokenId,
       grant, accountEncryptionMode: 'e2ee', machineId: 'machine-a', installationId: 'installation-a',
@@ -73,15 +78,16 @@ describe('token deployment authoring through the native Account HTTP owner', () 
         return { status: 503, data: { error: 'unavailable' } };
       }
       if (path === '/v1/auth/api-tokens/encryption-access') return { status: 200, data: { v: 1, accountId: wrappedAccountId, tokenId,
-        encryptionAccess: wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId: 'srv_home', accountId, tokenId, contentPublicKey },
-          wrappingSecret, contentPrivateKey: machineKey, randomBytes: length => new Uint8Array(length).fill(1) }) } };
+        encryptionAccess: await wrapApiTokenEncryptionAccessV2({ context: { serverIdentityId: 'srv_home', accountId, tokenId, contentPublicKey,
+          accountXWingPublicKey: recipient.signedXWingRecipient.binding.xWingDraft11Pk },
+          wrappingSecret, contentPrivateKey: machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(1) }) } };
       throw new Error('Unexpected requester HTTP read');
     });
     let stored: ReturnType<typeof readCarrierMutation> | undefined;
     let storedMode: 'e2ee' | 'plain' = 'e2ee';
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200,
-        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+      if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', signedXWingRecipient: recipient.signedXWingRecipient }) };
       if (stored && String(url).endsWith(`/v1/artifacts/${stored.id}`)) return { status: 200, data: {
         ...stored, ownerAccountId: accountId, access: 'owner', encryptionMode: storedMode,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -99,7 +105,8 @@ describe('token deployment authoring through the native Account HTTP owner', () 
       return { status: 200, data: { id: value.id, headerVersion: 1, bodyVersion: 1 } };
     });
     const retire = retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
-      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') }, { requestCiphertext: ACCOUNT_SCOPED_BLOB_V2_PREFIX,
+      contentRoot, resolveAccountId: () => accountId });
     // S8: Home's signed root supplies mode; acquired key custody still binds the Account.
     expect(await prepareApiTokenDeploymentAccountProjection(authorization)).toBeNull();
     wrappedAccountId = accountId;
@@ -143,7 +150,12 @@ describe('token deployment authoring through the native Account HTTP owner', () 
       mutations.push(request.data);
       return { status: 403, data: { error: 'present_user_required' } };
     });
-    vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('Automatic authoring must not open content'); });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      // The stored token label needs the Account mode; private content stays unread.
+      if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      throw new Error('Automatic authoring must not open content');
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: 200, data: { contentEncryptionMode: 'plain', recipients: [] } }));
     const deps = createAccountServerActionDeps({ token, credentials: { token, encryption: null }, serverId: 'home',
       serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://token.test', isCredentialCurrent: async () => true });
     const grant = { ...API_TOKEN_FULL_GRANT_V1,

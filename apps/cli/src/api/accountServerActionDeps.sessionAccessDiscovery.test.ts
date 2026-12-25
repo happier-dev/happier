@@ -20,7 +20,7 @@ describe('Session access discovery HTTP adapter', () => {
 
   it.each([
     { payload: { error: 'credential_scope_denied' }, denied: true },
-    { payload: { error: 'credential_scope_denied', details: {} }, denied: false },
+    { payload: { error: 'credential_scope_denied', unknown: true }, denied: false },
   ])('preserves only strict scope refusals through the real Action executor ($denied)', async ({ payload, denied }) => {
     app.post('/v2/sessions/access-candidates/inspect', async (_request, reply) => reply.code(403).send(payload));
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
@@ -28,7 +28,7 @@ describe('Session access discovery HTTP adapter', () => {
     }) });
     await expect(executor.execute('session.access.candidates.inspect', { v: 1, sessionId: 'same', subjects: [] },
       { surface: 'agent', authority: 'account_automation', serverId: 'home' }))
-      .resolves.toMatchObject({ ok: false, errorCode: denied ? 'credential_scope_denied' : 'not_authenticated' });
+      .resolves.toMatchObject({ ok: false, errorCode: denied ? 'credential_scope_denied' : 'action_failed' });
   });
 
   it('executes sharing discovery through the real Account executor and declared HTTP transport', async () => {

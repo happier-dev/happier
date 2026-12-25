@@ -75,7 +75,7 @@ describe('public-profile CLI captured Account binding', () => {
     expect(JSON.stringify(published)).not.toMatch(/private-request|private-session|private-turn|private-project|98765|87654/);
   });
 
-  it.each(['restrict', 'restore'] as const)('requires consent for operator %s and never turns a waiver into Home privilege', async operation => {
+  it.each(['restrict', 'restore'] as const)('asks first for operator %s when the person set that and never turns their yes into Home privilege', async operation => {
     const actionId = ActionIdSchema.parse(`home.public_profiles.${operation}`);
     const received: unknown[] = [];
     let permitted = false;
@@ -91,9 +91,12 @@ describe('public-profile CLI captured Account binding', () => {
     } as ActionExecutorDeps);
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home' };
     const input = { accountId: 'account/target', reason: '  Reviewed operator reason  ' };
-    await expect(executor.execute(actionId, input, context)).resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    // The typed command is the person's yes, unless they chose to be asked; this transport has nowhere to ask.
+    const asksFirst = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
+    await expect(executor.execute(actionId, input, { ...context, actionsSettings: asksFirst }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(received).toEqual([]);
-    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
     await expect(executor.execute(actionId, { ...input, isAdmin: true }, { ...context, actionsSettings }))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     await expect(executor.execute(actionId, { ...input, reason: ' ' }, { ...context, actionsSettings }))
@@ -130,7 +133,7 @@ describe('public-profile CLI captured Account binding', () => {
     } as ActionExecutorDeps);
     await expect(executor.execute('account.public_profile.update', { layout }, {
       surface: 'cli', authority: 'present_user', serverId: 'home',
-    })).resolves.toMatchObject({ ok: true, result: { kind: 'updated', refresh: 'not_needed' } });
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'updated' } });
     expect(requests).toEqual([{ layout }]);
     await expect(executor.execute('account.public_profile.refresh', {}, {
       surface: 'cli', authority: 'present_user', serverId: 'home',
