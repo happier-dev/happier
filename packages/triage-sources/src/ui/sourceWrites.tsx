@@ -196,7 +196,7 @@ export function TriageSourceWrites({
    * place; the source's own actions panel keeps a group without it.
    */
   headerWrite?: string;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const completePostMutation = useTriagePostMutationCompletion();
