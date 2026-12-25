@@ -10,6 +10,7 @@ import {
     requireCurrentManagedMachineRowInTx,
     type StoredManagedMachine,
 } from '@/app/machines/managed/managedRows';
+import { isManagedMachineObservedAsleep } from '@/app/machines/managed/managedMachineProjection';
 import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCredentialNativeSelectionInTx, readSessionTeamCredentialNativeDeliveryRow,
     readSessionTeamCredentialNativeDeliveryInTx, readSessionTeamCredentialNativeSelectionsForManagedMachineInTx,
     readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx,
@@ -1071,8 +1072,7 @@ async function validateSessionTeamCredentialNativeCensusesInTx(
             && row.custodianAccountId === currentTarget.machine.custodianAccountId
             && !(item.entry.request.operation === 'release' && row === item.target));
         // A computer that is off uses no key, so none is kept at its provider; its next start is a change that reads this again.
-        const power = item.rowFree ? currentTarget.machine.observation?.power : undefined;
-        if (candidates.length === 0 || power === 'stopped' || power === 'suspended') {
+        if (candidates.length === 0 || item.rowFree && isManagedMachineObservedAsleep(currentTarget.machine)) {
             results[item.index] = { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings };
             continue;
         }

@@ -18,6 +18,22 @@ export function readAutomationScheduleKind(stored: string | null): AutomationSch
     throw new Error(`Automation trigger row has the retired schedule kind ${stored}`);
 }
 
+function requiredScheduleField<T>(value: T | null | undefined, field: string): T {
+    if (value === null || value === undefined) throw new Error(`Automation schedule trigger row has no ${field}`);
+    return value;
+}
+
+/** The stored schedule as people's devices read it; the trigger's arm check stores these fields for each kind. */
+export function projectStoredAutomationSchedule(trigger: Readonly<{ scheduleKind: string | null; scheduledAt?: Date | null;
+    scheduleExpr: string | null; everyMs: number | null; timezone: string | null }>) {
+    const kind = requiredScheduleField(readAutomationScheduleKind(trigger.scheduleKind), "scheduleKind");
+    switch (kind) {
+        case "once": return { kind, scheduledAt: requiredScheduleField(trigger.scheduledAt, "scheduledAt").getTime() };
+        case "cron": return { kind, scheduleExpr: requiredScheduleField(trigger.scheduleExpr, "scheduleExpr"), everyMs: null, timezone: trigger.timezone };
+        case "interval": return { kind, scheduleExpr: null, everyMs: requiredScheduleField(trigger.everyMs, "everyMs"), timezone: trigger.timezone };
+    }
+}
+
 export const runnableAutomationScheduleWhere = {
     kind: "schedule",
     enabled: true,

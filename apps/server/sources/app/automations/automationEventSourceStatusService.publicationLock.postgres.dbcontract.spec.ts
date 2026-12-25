@@ -161,18 +161,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             const catalogRead = tx.automationEventCatalogState.findUnique.bind(tx.automationEventCatalogState);
             restores.push(() => { tx.machine.findUnique = machineRead;
                 tx.automationTrigger.findFirst = triggerRead; tx.automationEventCatalogState.findUnique = catalogRead; });
-            tx.machine.findUnique = (async (...args: Parameters<typeof machineRead>) => {
+            Reflect.set(tx.machine, 'findUnique', async (...args: Parameters<typeof machineRead>) => {
                 if (accountLocked) lockedRevisionReads++;
                 return machineRead(...args);
-            }) as typeof tx.machine.findUnique;
+            });
             tx.automationTrigger.findFirst = (async (...args: Parameters<typeof triggerRead>) => {
                 if (accountLocked) lockedTargetReads++;
                 return triggerRead(...args);
             }) as typeof tx.automationTrigger.findFirst;
-            tx.automationEventCatalogState.findUnique = (async (...args: Parameters<typeof catalogRead>) => {
+            Reflect.set(tx.automationEventCatalogState, 'findUnique', async (...args: Parameters<typeof catalogRead>) => {
                 if (accountLocked) lockedTargetReads++;
                 return catalogRead(...args);
-            }) as typeof tx.automationEventCatalogState.findUnique;
+            });
             const isPublicationLock = (text: string) => text.includes('FROM "Account"') && text.includes("FOR NO KEY UPDATE");
             const unsafe = tx.$queryRawUnsafe.bind(tx);
             tx.$queryRawUnsafe = (async (sql: string, ...values: unknown[]) => {

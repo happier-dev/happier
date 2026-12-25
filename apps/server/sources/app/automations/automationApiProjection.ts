@@ -30,6 +30,7 @@ import type {
     AutomationTriggerItem,
 } from "./automationTypes";
 import { projectAutomationOccurrenceState } from "./automationTypes";
+import { projectStoredAutomationSchedule } from "./automationSchedulingService";
 import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { decodeAutomationActionTriggerConfiguration } from "./automationActionTriggerConfiguration";
@@ -89,13 +90,7 @@ function triggerProjection(
     if (trigger.kind === "schedule") {
         return {
             ...common, kind: "schedule" as const,
-            schedule: trigger.scheduleKind === "once" ? {
-                kind: "once" as const,
-                scheduledAt: required(trigger.scheduledAt, "scheduledAt").getTime(),
-            } : {
-                kind: required(trigger.scheduleKind, "scheduleKind"),
-                scheduleExpr: trigger.scheduleExpr, everyMs: trigger.everyMs, timezone: trigger.timezone,
-            },
+            schedule: projectStoredAutomationSchedule(trigger),
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
             ...(includeDefinition ? {

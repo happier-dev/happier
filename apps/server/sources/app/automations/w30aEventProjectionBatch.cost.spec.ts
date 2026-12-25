@@ -184,10 +184,13 @@ describe("W30-A Server Automation Event Status & Payload Schema Projection Dedup
 
         const declResponse = await readAutomationTriggerEventDeclarations("acc-1", {
             triggerEventDeclarations: Array.from({ length: 50 }, () => ({
+                kind: "pluginEvent" as const,
                 eventRef: { pluginId: "happier.channel-slack", localId: "message.received" },
                 observationTransport: {
                     kind: "durablePush" as const,
                     webhookEndpointId: "ep-shared-1",
+                    endpointMaterializationRef: { machineId: "mach-1", materializationId: "mat-1", pluginId: "happier.channel-slack" },
+                    webhookRoutingSourceInstanceId: "source-1",
                 },
             })),
         });

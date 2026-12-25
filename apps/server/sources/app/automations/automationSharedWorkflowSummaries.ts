@@ -22,7 +22,7 @@ import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } 
 import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, readAutomationActionWorkflowRevisionsInTx, projectAutomationActionIndexRows,
     type AutomationActionIndexDefinition } from './automationActionIndex';
 import { emitAutomationUpsert, publishAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
-import { isRunnableAutomationSchedule, readAutomationScheduleKind } from './automationSchedulingService';
+import { isRunnableAutomationSchedule, projectStoredAutomationSchedule } from './automationSchedulingService';
 import type { AutomationListItem, AutomationTriggerItem } from './automationTypes';
 import { readAssignedAutomationSourceTargets } from './automationEventStoredDefinitionService';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -229,20 +229,13 @@ function projectWorkflowSummaryTrigger(trigger: WorkflowSummaryTriggerRow): Work
         return { ...base, ...decodeAutomationActionTriggerConfiguration(trigger) };
     }
     if (trigger.kind === 'schedule') {
-        const scheduleKind = requiredSummaryField(readAutomationScheduleKind(trigger.scheduleKind), 'scheduleKind');
+        const schedule = projectStoredAutomationSchedule(trigger);
         return {
             ...base,
             kind: 'schedule',
-            schedule: scheduleKind === 'once'
-                ? { kind: 'once', scheduledAt: requiredSummaryField(trigger.scheduledAt, 'scheduledAt').getTime() }
-                : {
-                    kind: scheduleKind,
-                    scheduleExpr: trigger.scheduleExpr,
-                    everyMs: trigger.everyMs,
-                    timezone: trigger.timezone,
-                },
+            schedule,
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
-            ...(scheduleKind === 'once' && trigger.remainingOccurrences !== null
+            ...(schedule.kind === 'once' && trigger.remainingOccurrences !== null
                 ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
         };
     }
