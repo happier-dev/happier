@@ -42,10 +42,10 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedAction } from "@/app/session/pending/pendingMessageService";
+import { enqueuePendingMessageByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
-import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, PendingResetStartReleaseRequestV1Schema, TimedPendingResetStartsReadRequestV1Schema, type PendingResetStartReleaseResponseV1, type TimedPendingResetStartsReadResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { executeExternalSessionHistoricalImportCommand } from "@/app/session/externalSessionHistoricalImportCommand";
@@ -654,6 +654,21 @@ export function machineUpdateHandler(
         }
     }
 
+    socket.on(SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, async (
+        request: unknown, callback?: (response: TimedPendingResetStartsReadResponseV1) => void,
+    ) => {
+        const parsed = TimedPendingResetStartsReadRequestV1Schema.safeParse(request);
+        if (!parsed.success) { callback?.({ v: 1, ok: false, reason: 'invalid_request' }); return; }
+        const machineId = readAuthenticatedMachineId(socket);
+        const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+        if (!machineId || !installationId || !socket.connected) { callback?.({ v: 1, ok: false, reason: 'authority_unavailable' }); return; }
+        try {
+            const { sessionId } = parsed.data;
+            callback?.({ v: 1, ok: true, starts: await listTimedPendingResetStarts({ custodianAccountId: userId, machineId, installationId,
+                ...(sessionId ? { sessionId } : {}) }) });
+        } catch { callback?.({ v: 1, ok: false, reason: 'internal_error' }); }
+    });
+
     socket.on(SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, async (
         request: unknown, callback?: (response: PendingResetStartReleaseResponseV1) => void,
     ) => {
@@ -665,11 +680,8 @@ export function machineUpdateHandler(
             if (!machineId || !installationId || !socket.connected) {
                 callback?.({ v: 1, ok: false, reason: 'authority_unavailable' }); return;
             }
-            const result = await updatePendingRequestedAction({ actorUserId: userId,
-                authentication: readSessionAccessAuthenticationFromSocket(socket), sessionId: parsed.data.sessionId,
-                localId: parsed.data.localId, requestedAction: { v: 1, kind: 'enqueue' },
-                expectedRequestedAction: { v: 1, kind: 'reset_start', reset: parsed.data.reset },
-                resumeWhenAvailable: true, automaticResetReleaseTarget: { machineId, installationId } });
+            const result = await releasePendingResetStart({ custodianAccountId: userId, machineId, installationId,
+                authentication: readSessionAccessAuthenticationFromSocket(socket), request: parsed.data });
             if (!result.ok) {
                 callback?.({ v: 1, ok: false, reason: result.error === 'action-conflict' ? 'action_conflict'
                     : result.error === 'not-found' ? 'pending_not_found'

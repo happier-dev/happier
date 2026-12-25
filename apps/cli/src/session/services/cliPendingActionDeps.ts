@@ -30,7 +30,7 @@ async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
 }
 
-// The Home gives one answer for an outdated computer and for one that can't read this Account's usage.
+// The Home gives one answer for an outdated computer and for a hold that names no time.
 const RESET_START_COMPUTER_CANNOT_SEND = "This Session's computer can't hold this message until the reset. Updating Happier on that computer or choosing the reset in the app may help.";
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionTerminalComposerClear' | 'sessionPendingInputInterruptAndRun' | 'sessionPendingRequeue' | 'sessionPendingActionSet' | 'sessionPendingWithdraw' | 'sessionPendingMarkHandled' | 'sessionPendingDismiss' | 'sessionPendingSendAsNew' | 'sessionPendingResetStartSet' | 'sessionPendingResetStartCancel'>;
@@ -176,8 +176,8 @@ export function createCliPendingActionDeps(
           if (admission.status === 'unavailable') throw Object.assign(new Error('reset_start_unavailable'), {
             code: 'reset_start_unavailable', reason: admission.reason,
           });
-          // Another person's computer can't open an encrypted Account's readings, so it gets the time.
-          const namesTime = authority.mode === 'e2ee' && !authorization
+          // Another person's computer goes by the time; the person's own ignores it. A plain Account's Home knows the time anyway.
+          const namesTime = authority.mode === 'plain' || !authorization
             && await isSessionOnAnotherPersonsMachine({ credentials, sessionId, ...(context.signal ? { signal: context.signal } : {}) });
           return updatePendingQueueV2RequestedAction({ token: credentials.token, sessionId, localId,
             requestedAction: { v: 1, kind: 'reset_start', reset: { ...reset, ...(namesTime ? { resetAtMs: admission.resetAtMs } : {}) } }, ...(initialInput ? { initialInput } : {}),

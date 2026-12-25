@@ -48,7 +48,7 @@ import {
 } from "@/app/session/access/sessionAccess";
 import { asksWithLimitedAccess, readEmbedVisitorSender, type EmbedVisitorSender, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
-import type { PendingResetStartBindingV1, PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingResetStartBindingV1, PendingResetStartReleaseRequestV1, PendingResetStartsReadInputV1, PendingResetStartsReadResultV1, TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
@@ -208,7 +208,7 @@ async function readCurrentPendingResetStartTargetInTx(tx: Tx, sessionId: string,
     const session = await tx.session.findUnique({ where: { id: sessionId }, select: { id: true, accountId: true, archivedAt: true } });
     const target = readPendingResetStartAdmission(sessionId, session, pending, actorAccountId)?.admittedTarget ?? null;
     const [current] = await readCurrentPendingResetStartTargetsInTx(tx, [target]);
-    return current && (!newReset || await canPendingResetEndOnMachine({ ...current, reset: newReset }, tx)) ? current : null;
+    return current && (!newReset || canPendingResetEndOnMachine({ ...current, reset: newReset })) ? current : null;
 }
 
 /** Point mutations and snapshot lists consume the same exact reset-target decision. */
@@ -235,6 +235,47 @@ async function readCurrentPendingResetStartTargetsInTx(tx: Tx, targets: readonly
         const custodianAccountId = resetCustodians.get(target.machineId);
         return custodianAccountId === undefined ? null : { ...target, custodianAccountId };
     });
+}
+
+/** The holds another person has on exactly this installation, while they may use it and the Session belongs there. */
+async function readTimedPendingResetStarts(input: Readonly<{ custodianAccountId: string; machineId: string; installationId: string; sessionId?: string }>):
+    Promise<readonly Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 & Readonly<{ resetAtMs: number }> }>[]> {
+    return inReadSnapshot(async tx => {
+        const rows = await tx.sessionPendingMessage.findMany({
+            where: { ...queuedPrimaryPendingWhere, requestedAction: pendingResetStartActionWhere(),
+                session: { ...(input.sessionId ? { id: input.sessionId } : {}), accountId: { not: input.custodianAccountId }, archivedAt: null,
+                    accessKeys: { some: { machineId: input.machineId } } } },
+            select: { sessionId: true, localId: true, requestedAction: true, inputAdmissionReceipt: true, messageRole: true, authorAccountId: true,
+                session: { select: { id: true, accountId: true, archivedAt: true } } },
+            orderBy: [{ sessionId: 'asc' }, { position: 'asc' }] });
+        const holds = rows.flatMap(row => {
+            const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
+            const target = readPendingResetStartAdmission(row.sessionId, row.session, row)?.admittedTarget;
+            if (!action.success || action.data.kind !== 'reset_start' || action.data.reset.resetAtMs === undefined
+                || target?.machineId !== input.machineId || target.installationId !== input.installationId) return [];
+            return [{ target, sessionId: row.sessionId, localId: row.localId, reset: { ...action.data.reset, resetAtMs: action.data.reset.resetAtMs } }];
+        });
+        const current = await readCurrentPendingResetStartTargetsInTx(tx, holds.map(hold => hold.target));
+        return holds.flatMap(({ target: _target, ...hold }, index) => current[index]?.custodianAccountId === input.custodianAccountId ? [hold] : []);
+    }, { transactionClass: 'pending-reset-starts-read' });
+}
+
+export async function listTimedPendingResetStarts(input: Parameters<typeof readTimedPendingResetStarts>[0]): Promise<TimedPendingResetStartV1[]> {
+    return (await readTimedPendingResetStarts(input)).map(({ sessionId, localId, reset }) => ({ sessionId, localId, resetAtMs: reset.resetAtMs }));
+}
+
+/** The installed computer releases the exact hold it was told about: its own person's by binding, another person's by its time. */
+export async function releasePendingResetStart(input: Readonly<{ custodianAccountId: string; authentication: SessionAccessAuthentication;
+    machineId: string; installationId: string; request: PendingResetStartReleaseRequestV1 }>): Promise<UpdatePendingRequestedActionResult> {
+    const { custodianAccountId, machineId, installationId, request } = input;
+    const { sessionId, localId } = request;
+    const reset = 'reset' in request ? request.reset
+        : (await readTimedPendingResetStarts({ custodianAccountId, machineId, installationId, sessionId }))
+            .find(hold => hold.localId === localId && hold.reset.resetAtMs === request.resetAtMs)?.reset;
+    if (!reset) return { ok: false, error: 'action-conflict' };
+    return updatePendingRequestedAction({ actorUserId: custodianAccountId, authentication: input.authentication, sessionId, localId,
+        requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: { v: 1, kind: 'reset_start', reset },
+        resumeWhenAvailable: true, automaticResetReleaseTarget: { machineId, installationId } });
 }
 
 /** Session reconnect needs only IDs whose own Pending queue contains an unreleased reset. */
@@ -3590,13 +3631,12 @@ export async function updatePendingRequestedAction(params: Readonly<{
         || !expectedActionResult?.success || expectedActionResult.data.kind !== "reset_start")) {
         return { ok: false, error: "invalid-params" };
     }
-    const resolveAccess = () => resolveSessionAccessForOperation(db, {
+    const accessDecision = params.automaticResetReleaseTarget ? undefined : await resolveSessionAccessForOperation(db, {
         accountId: actorUserId,
         sessionId,
         authentication: params.authentication,
         capability: "submitAgentInput",
     });
-    const accessDecision = params.automaticResetReleaseTarget ? undefined : await resolveAccess();
     if (accessDecision) {
         if (accessDecision.status !== "allowed") return { ok: false, error: projectPendingSessionAccessError(accessDecision.status) };
         if (!accessDecision.access.capabilities.submitAgentInput) return { ok: false, error: "forbidden" };
@@ -3680,24 +3720,15 @@ export async function updatePendingRequestedAction(params: Readonly<{
             && readSessionInputAuthority(readPlainMessageMeta(existing.content as SessionStoredMessageContent), 'stored') !== null
             && StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1).success;
 
-        // Automatic release still uses Account access only to decide activation;
-        // its exact installed-Machine authority is checked below. Keep failures
-        // in the existing catch while resolving before publication locks.
-        const activationAccess = accessDecision ?? await resolveAccess();
         return await inTx(async (tx) => pendingPublicationResult<UpdatePendingRequestedActionResult>(async () => {
             const controllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
                 tx, readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt)?.admittedTarget?.machineId,
             );
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], controllerAccountIds);
             const requested = requestedActionResult.data;
-            const shouldArmActivation = activationAccess.status === "allowed" && targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
-                requestedAction: requested,
-                resumeWhenAvailable: params.resumeWhenAvailable,
-            });
             // A visitor, or a token with its own models or permission modes, has the owner's access, and a computer that releases a reset asks for nobody.
             const askedWithLimitedAccess = asksWithLimitedAccess(params.authentication);
-            const askedByOwner = activationAccess.status === "allowed" && activationAccess.access.level === "owner"
-                && !askedWithLimitedAccess && !params.automaticResetReleaseTarget;
+            const askedByOwner = accessDecision?.access.level === "owner" && !askedWithLimitedAccess;
             const resetTarget = requested.kind === "reset_start" || params.automaticResetReleaseTarget
                 ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
                     params.automaticResetReleaseTarget ? undefined : actorUserId,
@@ -3721,18 +3752,25 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     if (!custodian) return { ok: false, error: "reset-start-unsupported" } as const;
                 }
             }
+            // A released reset starts the Session for its owner, who set the hold, whoever's computer releases it.
+            const activationAccess = accessDecision?.access
+                ?? (resetTarget && { accountId: resetTarget.accountId, sessionId, level: "owner" as const });
+            const shouldArmActivation = targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
+                requestedAction: requested,
+                resumeWhenAvailable: params.resumeWhenAvailable,
+            });
             if (!canReplaceBlocked && existing.providerAction === null && isDeepStrictEqual(currentAction, requestedActionResult.data)) {
                 const retained = await tx.sessionPendingMessage.count({ where: frozenWhere });
                 if (retained !== 1) {
                     return { ok: false, error: "action-conflict" } as const;
                 }
                 const session = await reconcileSessionPendingQueueStateInTx(tx, sessionId);
-                const activationTarget = shouldArmActivation
+                const activationTarget = shouldArmActivation && activationAccess
                     ? await armPendingActivationAuthorizationInTx({
                         tx,
                         sessionId,
                         requestId: localId,
-                        currentAccess: activationAccess.access,
+                        currentAccess: activationAccess,
                         askedByOwner, askedWithLimitedAccess,
                         ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                     })
@@ -3785,12 +3823,12 @@ export async function updatePendingRequestedAction(params: Readonly<{
             if (updatedCount !== 1) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            const activationTarget = shouldArmActivation
+            const activationTarget = shouldArmActivation && activationAccess
                 ? await armPendingActivationAuthorizationInTx({
                     tx,
                     sessionId,
                     requestId: localId,
-                    currentAccess: activationAccess.access,
+                    currentAccess: activationAccess,
                     askedByOwner, askedWithLimitedAccess,
                     ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                 })

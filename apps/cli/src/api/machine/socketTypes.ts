@@ -23,7 +23,7 @@ import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, SessionPendin
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import type { MachineUpdateStateRequest, MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
-import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, type PendingResetStartReleaseRequestV1, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, type TimedPendingResetStartsReadRequestV1, type TimedPendingResetStartsReadResponseV1, type PendingResetStartReleaseRequestV1, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingActivationRequestedEphemeralV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, type SessionMessageReplyMachineMutationV1,
   type SessionMessageReplyMutationResultV1, type SessionMessageReplyPendingHintV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -55,6 +55,7 @@ export interface DaemonToServerEvents {
     cb: (answer: DiscussionAgentApprovedReplayResponseV1) => void) => void;
   [SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1]: (data: SessionMessageReplyMachineMutationV1,
     cb: (answer: SessionMessageReplyMutationResultV1) => void) => void;
+  [SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1]: (data: TimedPendingResetStartsReadRequestV1, cb: (answer: TimedPendingResetStartsReadResponseV1) => void) => void;
   [SESSION_PENDING_RESET_START_RELEASE_EVENT_V1]: (data: PendingResetStartReleaseRequestV1, cb: (answer: PendingResetStartReleaseResponseV1) => void) => void;
   [TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1]: (
     data: TeamCredentialExternalProviderOperationRetireV1,

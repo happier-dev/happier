@@ -776,29 +776,34 @@ stale, changed, or unavailable facts leave the same input held with an explicit 
 Existing Pending updates, reconnect, and settled quota-loop ticks wake this owner;
 the hold has no arbitrary expiry or separate durable queue.
 
-One hold carries its reset time in the open. An encrypted Account's Session on another
-person's computer runs where nobody can open that Account's readings, so the App or
-command line that opened them for the press adds `resetAtMs` to the binding. It is sent
-only for an encrypted Account whose Session's Machine has another custodian, and the
-Home learns that one time; meters and all other readings stay encrypted. The computer
-goes by the time only for a requester who is not its own Account: it opens no reading,
-asks the Home whether the hold still stands, and releases it once the time has passed.
-Its own Account's holds always go by their readings, also when the field is present.
+A held message in a Session on another person's computer goes by its reset time alone.
+The App or command line that opened the readings for the press adds `resetAtMs` to the
+binding. For an encrypted Account this is the one time its Home learns, and it is sent
+only when the Session's Machine has another custodian; meters and all other readings stay
+encrypted. A plain Account's Home can read the time anyway.
+The computer uses no sign-in of the requester for this and opens none of their readings.
+At a reconnect and at the existing Pending wake it asks the Home over its installed
+socket (`session-pending-timed-reset-starts-read-v1`) for the holds in other people's
+Sessions. The Home names Session id, message id and time, only for holds whose admitted
+target is this Machine and installation and whose person still has access. The release
+names the same three facts and changes the row only while exactly that hold stands.
+The computer's own Account's holds always go by their readings, also when the field is present.
 Known limits: a limit reset early is not noticed, so the message still goes at the
 planned time. When the provider moved the reset later, the message goes once at the
 planned time and ends in the ordinary usage-limit handling. An older Home refuses the
 unknown field, and the person sees that the message can't be held.
 
-The Home refuses a new hold that could never end: an encrypted Account's Session on
-another person's computer without `resetAtMs`. An Action signed for an API token or an
-agent leaves the time out, so it gets this refusal at once. A Restricted computer, also
+The Home refuses a new hold that could never end: a Session on another person's computer
+without `resetAtMs`. An Action signed for an API token or an agent of an encrypted
+Account leaves the time out, so it gets this refusal at once. A Restricted computer, also
 the person's own, can't read waiting messages or usage. It offers no reset start, and the
 Home refuses the hold there too.
 
 Release uses the installed Machine socket and the ordinary requested-action CAS.
 The server rechecks the retained admission target, current installation and reset
 operation support before replacing the exact witnessed hold with ordinary enqueue
-and authorizing existing activation. User cancellation uses semantic withdrawal;
+and authorizing activation for the hold's owner, so an ended Session starts on
+another person's computer as it does on their own. User cancellation uses semantic withdrawal;
 once delivery custody is consumed it reports the existing delivered/unknown outcome,
 not successful cancellation. Unsupported Machines cannot admit the reset action.
 The incumbent Home Pending Input revision 4 identifies support for this arm and
@@ -812,11 +817,10 @@ same admission checks used by set/release. Clients open B to project readiness; 
 server does not decrypt quota facts. Predecessor UI readers treat an unknown non-null
 requested action as an unsupported blocked row rather than defaulting it to enqueue.
 Current delegation is not a promise that a daemon is online or that its private
-requester custody is readable. Foreign hosted Sessions use the already admitted
-requester runtime context and currentness checks; missing or retired contexts cannot
-borrow the custodian's B credentials. Only the captured Machine recovery owner can
-release, after its actual B opens succeed or, for an encrypted requester on another
-person's computer, after the hold's own reset time. Ordinary shared Session input remains
+requester custody is readable. Only the captured Machine recovery owner can release:
+after its actual B opens succeed for its own Account, or after the hold's own reset time
+for another person. It never reads another person's quota with the custodian's B
+credentials. Ordinary shared Session input remains
 supported, but shared edit permission alone cannot author an owner-Account reset.
 
 ## Claude background activity and delivery readiness (development)

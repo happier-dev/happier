@@ -326,6 +326,11 @@ export class UsageLimitRecoveryScheduler {
     await this.pendingReset.reconcile(sessionId, signal, hasPendingResetStartDemand);
   }
 
+  /** Holds of other people on this computer, read at once after a reconnect. */
+  async reconcileTimedPendingResetStarts(signal?: AbortSignal): Promise<void> {
+    await this.pendingReset.reconcileTimed(undefined, signal);
+  }
+
   async reconcilePendingResetStartsForTrackedSessions(signal?: AbortSignal): Promise<void> {
     await this.pendingReset.reconcileTracked(signal);
   }

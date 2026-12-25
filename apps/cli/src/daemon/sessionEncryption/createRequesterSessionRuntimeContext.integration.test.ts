@@ -35,7 +35,6 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import type { TrackedSession } from '../types';
-import { createPendingResetStartRecoveryPorts } from '../connectedServices/usageLimitRecovery/createPendingResetStartRecoveryPorts';
 import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import * as controlServer from '../controlServer';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -2485,7 +2484,7 @@ it.each(['generation', 'usage', 'reconnect', 'run_custody'] as const)('keeps req
 });
 
 
-it.each(['retired', 'pending_release', 'concurrent_resume'] as const)('keeps requester runtime %s under its canonical authority', async surface => {
+it.each(['retired', 'concurrent_resume'] as const)('keeps requester runtime %s under its canonical authority', async surface => {
   const directory = await mkdtemp(join(tmpdir(), 'requester-runtime-'));
   let onProjectionRead: (() => void) | undefined;
   // HTTP admission/profile/settings is the boundary; all Account owners and runtime composition are real.
@@ -2561,29 +2560,6 @@ it.each(['retired', 'pending_release', 'concurrent_resume'] as const)('keeps req
       await expect(assertRequesterSessionAccountContextCurrent({ expected: captured,
         resolveCurrent: async () => resumed, readTrackedContext: () => resumed })).rejects.toThrow('requester_session_not_current');
       expect(await resumed.isCurrent()).toBe(true);
-      return;
-    }
-    if (surface === 'pending_release') {
-      const captured = runtime;
-      const emitted: string[] = [];
-      const ports = createPendingResetStartRecoveryPorts({ credentials: { token: accountToken('alice'), encryption: null }, machineId: 'machine',
-        isCurrent: () => true, resolveRequesterSessionRuntimeContext: async () => captured,
-        releaseRequesterSessionRuntimeContext: context => context.dispose(),
-        // Installed Machine transport is the boundary; the scoped requester adapter remains real.
-        release: async demand => { emitted.push(demand.localId); }, onError: error => { throw error; } });
-      await ports.withSession('bob-session', async session => {
-        // The finite wake is admitted. Its Machine effect must not reacquire
-        // Home authority; the release owner still checks the exact Pending CAS.
-        const profileReads = get.mock.calls.filter(([url]) => String(url).endsWith('/profile')).length;
-        await session.release({ localId: 'pending', reset: {
-          source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' },
-          recordId: buildProviderAccountUsageRecordId({ providerId: 'test', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account' }),
-          meterId: 'window', witness: { id: 'history', observedAtMs: 500 },
-        } });
-        expect(get.mock.calls.filter(([url]) => String(url).endsWith('/profile'))).toHaveLength(profileReads);
-      });
-      expect(emitted).toEqual(['pending']);
-      expect(await captured.isCurrent()).toBe(false);
       return;
     }
     const profileReads = get.mock.calls.filter(([url]) => String(url).endsWith('/profile')).length;

@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { UsageLimitRecoveryScheduler } from './UsageLimitRecoveryScheduler';
 
+vi.mock('node:timers', async load => ({
+  ...await load<typeof import('node:timers')>(),
+  setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
+  clearTimeout: (timer: Parameters<typeof clearTimeout>[0]) => globalThis.clearTimeout(timer),
+}));
+
+const noTimedHolds = { readTimed: async () => [], releaseTimed: async () => { throw new Error('Nothing is held here'); } };
+
 function snapshot(at: number, resetsAt: number): ProviderAccountUsageSnapshotV1 {
   const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account' } as const;
   return {
@@ -24,7 +32,7 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     let passes = 0;
     const scheduler = new UsageLimitRecoveryScheduler({
       nowMs: () => 0,
-      pendingResetStarts: { withSession: async (_sessionId, run) => {
+      pendingResetStarts: { ...noTimedHolds, withSession: async (_sessionId, run) => {
         passes++;
         enterSession?.();
         await released;
@@ -52,7 +60,7 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     const reads: string[] = [];
     const scheduler = new UsageLimitRecoveryScheduler({
       nowMs: () => 0,
-      pendingResetStarts: { withSession: async sessionId => { reads.push(sessionId); } },
+      pendingResetStarts: { ...noTimedHolds, withSession: async sessionId => { reads.push(sessionId); } },
     });
     try {
       await scheduler.reconcilePendingResetStarts('ordinary-send', undefined, false);
@@ -75,7 +83,7 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     const resumed: string[] = [];
     const scheduler = new UsageLimitRecoveryScheduler({
       nowMs: () => Date.now(), resume: async () => { resumed.push('resume'); },
-      pendingResetStarts: { withSession: async (_sessionId, run) => run({
+      pendingResetStarts: { ...noTimedHolds, withSession: async (_sessionId, run) => run({
         read: async () => rows,
         readAuthority: async () => true,
         readWitness: async () => previous,
@@ -110,7 +118,7 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     let releaseAuthority: (() => void) | undefined;
     const authorityEntered = new Promise<void>(resolve => { enterAuthority = resolve; });
     const released: string[] = [];
-    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { withSession: async (_sessionId, run) => run({
+    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { ...noTimedHolds, withSession: async (_sessionId, run) => run({
       read: async () => [{ localId: 'pending', reset }], readAuthority: async () => true,
       readWitness: async () => previous,
       readCurrent: async () => {
@@ -133,14 +141,14 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
 
   it.each(['withdrawn', 'stale', 'changed_window', 'expired_next_window', 'changed_entitlement', 'changed_denominator', 'unavailable_meter', 'wrong_witness', 'authority_lost', 'retired'] as const)('withholds release for %s demand', async reason => {
     vi.useFakeTimers(); vi.setSystemTime(500);
-    const previous = snapshot(500, 1_000);
+    const previous = { ...snapshot(500, 1_000), planLabel: 'first' };
     const reset = { source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' } as const,
       recordId: previous.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
     let rows = [{ localId: 'pending', reset }];
     let current = previous;
     let authorityCurrent = true;
     const released: string[] = [];
-    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { withSession: async (_sessionId, run) => run({
+    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { ...noTimedHolds, withSession: async (_sessionId, run) => run({
       read: async () => rows, readWitness: async () => reason === 'wrong_witness' ? { ...previous, fetchedAtMs: 501 } : previous, readCurrent: async () => current,
       readAuthority: async () => authorityCurrent,
       release: async ({ localId }) => { released.push(localId); },
@@ -157,5 +165,61 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(released).toEqual([]);
     scheduler.dispose();
+  });
+
+  it('still waits for its own person\'s hold when the Home can\'t name other people\'s, but not after a cancellation', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(500);
+    let current = snapshot(500, 1_000);
+    const reset = { source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' } as const,
+      recordId: current.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
+    const witness = current;
+    const errors: unknown[] = []; const released: string[] = []; const opened: string[] = [];
+    const failure = new Error('unknown event');
+    let cancelled: AbortController | undefined;
+    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: { ...noTimedHolds,
+      readTimed: async () => { cancelled?.abort(); throw failure; }, onError: error => { errors.push(error); },
+      withSession: async (sessionId, run) => { opened.push(sessionId); await run({ read: async () => [{ localId: 'own', reset }], readAuthority: async () => true,
+        readWitness: async () => witness, readCurrent: async () => current, release: async ({ localId }) => { released.push(localId); } }); } } });
+    try {
+      cancelled = new AbortController();
+      await expect(scheduler.reconcilePendingResetStarts('session', cancelled.signal, true)).rejects.toMatchObject({ name: 'AbortError' });
+      expect({ opened, errors }).toEqual({ opened: [], errors: [] });
+      cancelled = undefined;
+      await scheduler.reconcilePendingResetStarts('session', undefined, true);
+      expect(errors).toEqual([failure]);
+      current = snapshot(1_000, 2_000);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(released).toEqual(['own']);
+    } finally { scheduler.dispose(); }
+  });
+
+  it('goes by the time alone for messages other people hold here, and asks the Home again before it repeats a failed release', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(500);
+    let held = [{ sessionId: 'guest', localId: 'cancelled', resetAtMs: 1_000 }, { sessionId: 'guest', localId: 'kept', resetAtMs: 1_000 },
+      { sessionId: 'other-guest', localId: 'later', resetAtMs: 9_000 }];
+    const asked: unknown[] = []; const released: string[] = []; const errors: unknown[] = [];
+    let online = false;
+    const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => Date.now(), pendingResetStarts: {
+      withSession: async sessionId => { throw new Error(`opened ${sessionId}`); },
+      readTimed: async sessionId => { asked.push(sessionId); return held.filter(hold => !sessionId || hold.sessionId === sessionId); },
+      releaseTimed: async ({ localId }) => { if (!online) throw new Error('offline'); released.push(localId); },
+      onError: error => { errors.push(error); } } });
+    try {
+      await scheduler.reconcileTimedPendingResetStarts();
+      await scheduler.reconcilePendingResetStarts('guest', undefined, true);
+      expect(asked).toEqual([undefined, 'guest']);
+      await vi.advanceTimersByTimeAsync(499);
+      await scheduler.reconcilePendingResetStartsForTrackedSessions();
+      expect({ errors, asked: asked.length }).toEqual({ errors: [], asked: 2 });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(errors).toHaveLength(2);
+      held = held.slice(1); online = true;
+      await scheduler.reconcilePendingResetStartsForTrackedSessions();
+      expect(released).toEqual(['kept']);
+      await scheduler.reconcilePendingResetStartsForTrackedSessions();
+      expect(asked).toHaveLength(3);
+    } finally { scheduler.dispose(); }
+    held = []; await vi.advanceTimersByTimeAsync(20_000);
+    expect(released).toEqual(['kept']);
   });
 });

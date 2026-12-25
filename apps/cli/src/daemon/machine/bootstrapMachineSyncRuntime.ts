@@ -1056,9 +1056,8 @@ export async function bootstrapMachineSyncRuntime(
       credentials: storedCredentials,
       machineId: params.machineId,
       isCurrent: () => pendingResetStartReady && !usageLimitRecoveryDisposed && !params.isShuttingDown(),
-      resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
-      releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
-      release: demand => connectedApiMachine.releasePendingResetStart(demand),
+      readTimed: sessionId => connectedApiMachine.readTimedPendingResetStarts(sessionId),
+      release: request => connectedApiMachine.releasePendingResetStart(request),
       onError: error => logger.warn('[DAEMON RUN] Pending reset start remains held', error),
     }) : null;
   const inactiveUsageLimitRecoveryScheduler = inactiveUsageLimitRecoveryCheckOwner.createScheduler({
@@ -2107,13 +2106,13 @@ export async function bootstrapMachineSyncRuntime(
       const recoverPendingResetStarts = async () => {
         if (!pendingResetStartPorts || !pendingResetStartReady || followLifetime.signal.aborted || params.isShuttingDown()) return;
         const signal = followLifetime.signal;
-        await runWithServerHttpBaseUrl(followHome.serverUrl, async () => {
+        await Promise.all([inactiveUsageLimitRecoveryScheduler.reconcileTimedPendingResetStarts(signal), runWithServerHttpBaseUrl(followHome.serverUrl, async () => {
           const sessionIds = await readOwnedPendingResetStartReceivers({ token: credentials.token, signal });
           for (const id of sessionIds) {
             signal.throwIfAborted();
             await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(id, signal);
           }
-        });
+        })]);
       };
       recoverPendingResetStartsAfterConnect = async () => {
         try { await recoverPendingResetStarts(); }
@@ -2372,8 +2371,6 @@ export async function bootstrapMachineSyncRuntime(
               connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
                 .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error)),
               (async () => {
-                await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(binding.sessionId)
-                  .catch(error => logger.warn('[DAEMON RUN] Requester Pending reset demand remains held', error));
                 await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
                   .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
                 // A Session with a kept start is reopened from it below, and only there.

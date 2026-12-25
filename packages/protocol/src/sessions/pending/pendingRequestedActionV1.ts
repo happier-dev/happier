@@ -16,13 +16,13 @@ export const PendingRequestedActionKindV1Schema = lazyZodSchema(() => z.enum([
   'reset_start',
 ]));
 
-/** Only server-visible identity binds the hold; protected quota dates stay in B, except the one time a computer without the Account's key goes by. */
+/** Only server-visible identity binds the hold; protected quota dates stay in B, except the one time another person's computer goes by. */
 export const PendingResetStartBindingV1Schema = lazyZodSchema(() => z.strictObject({
   source: QualifiedConnectedServiceUsageSourceV4Schema,
   recordId: ProviderAccountUsageRecordIdSchema,
   meterId: z.string().check(z.minLength(1)),
   witness: ProviderAccountUsageHistoryWitnessV1Schema,
-  /** Set only by an encrypted Account for a Session on another person's computer, which can't open the readings. */
+  /** Set only for a Session on another person's computer, which goes by this time and opens no reading. */
   resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type PendingResetStartBindingV1 = z.infer<typeof PendingResetStartBindingV1Schema>;
@@ -68,9 +68,29 @@ export type PendingResetStartSetResultV1 = z.infer<typeof PendingResetStartSetRe
 export type PendingResetStartCancelResultV1 = z.infer<typeof PendingResetStartCancelResultV1Schema>;
 
 export const SESSION_PENDING_RESET_START_RELEASE_EVENT_V1 = 'session-pending-reset-start-release-v1' as const;
-export const PendingResetStartReleaseRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
-  v: z.literal(1), reset: PendingResetStartBindingV1Schema,
-})));
+const PendingResetStartRowV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: PendingResetStartCancelInputV1Schema.shape.sessionId, localId: PendingResetStartCancelInputV1Schema.shape.localId,
+}));
+/** All a computer learns about a message held in another person's Session there. */
+export const TimedPendingResetStartV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PendingResetStartRowV1Schema.shape, resetAtMs: z.number().check(z.int(), z.nonnegative()),
+}));
+export type TimedPendingResetStartV1 = z.infer<typeof TimedPendingResetStartV1Schema>;
+/** The computer names the binding of its own person's hold, and only the time of another person's. */
+export const PendingResetStartReleaseRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ v: z.literal(1), ...PendingResetStartRowV1Schema.shape, reset: PendingResetStartBindingV1Schema }),
+  z.strictObject({ v: z.literal(1), ...TimedPendingResetStartV1Schema.shape }),
+]));
+export const SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1 = 'session-pending-timed-reset-starts-read-v1' as const;
+export const TimedPendingResetStartsReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), sessionId: z.optional(PendingResetStartRowV1Schema.shape.sessionId),
+}));
+export const TimedPendingResetStartsReadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ v: z.literal(1), ok: z.literal(true), starts: z.array(TimedPendingResetStartV1Schema) }),
+  z.strictObject({ v: z.literal(1), ok: z.literal(false), reason: z.enum(['invalid_request', 'authority_unavailable', 'internal_error']) }),
+]));
+export type TimedPendingResetStartsReadRequestV1 = z.infer<typeof TimedPendingResetStartsReadRequestV1Schema>;
+export type TimedPendingResetStartsReadResponseV1 = z.infer<typeof TimedPendingResetStartsReadResponseV1Schema>;
 export const PendingResetStartReleaseResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ v: z.literal(1), ok: z.literal(true), didUpdate: z.boolean() }),
   z.strictObject({ v: z.literal(1), ok: z.literal(false), reason: z.enum(['invalid_request', 'authority_unavailable', 'action_conflict', 'pending_not_found', 'internal_error']) }),

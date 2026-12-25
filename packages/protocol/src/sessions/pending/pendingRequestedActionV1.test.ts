@@ -53,7 +53,7 @@ describe('PendingRequestedActionV1', () => {
       recordId: 'paug_v1_abcdefgh', meterId: 'weekly', witness: { id: 'accepted-history-entry', observedAtMs: 1000 } };
     const requestedAction = { v: 1, kind: 'reset_start', reset };
     expect(PendingRequestedActionV1Schema.parse(requestedAction)).toEqual(requestedAction);
-    // Named for a computer that can't open the Account's readings.
+    // Named for another person's computer, which opens no reading.
     const timed = { ...requestedAction, reset: { ...reset, resetAtMs: 2000 } };
     expect(normalizePendingRequestedActionV1(timed, 'stored')).toEqual(timed);
     expect(PendingRequestedActionV1Schema.safeParse({ ...requestedAction, reset: { ...reset, resetAtMs: '2000' } }).success).toBe(false);

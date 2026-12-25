@@ -52,7 +52,7 @@ import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
     DiscussionAgentApprovedReplayResponseV1Schema, type DiscussionAgentPostPublicationV1,
     type DiscussionAgentPostResponseV1, type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
-import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, type PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, TimedPendingResetStartsReadRequestV1Schema, TimedPendingResetStartsReadResponseV1Schema, type PendingResetStartBindingV1, type TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
 import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
 import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
@@ -6059,7 +6059,18 @@ export class ApiMachineClient {
         return await this.withOperationProtocolCapabilitiesPublication(socket, publish => publish(capabilities));
     }
 
-    async releasePendingResetStart(request: Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 }>): Promise<void> {
+    /** The Home names what other people hold on this installation; this computer never asks with their sign-in. */
+    async readTimedPendingResetStarts(sessionId?: string): Promise<TimedPendingResetStartV1[]> {
+        if (!this.socket) throw new Error('Machine socket is not connected');
+        const payload = TimedPendingResetStartsReadRequestV1Schema.parse({ v: 1, ...(sessionId ? { sessionId } : {}) });
+        const response = TimedPendingResetStartsReadResponseV1Schema.parse(await emitSocketWithAck({
+            socket: this.socket, event: SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, payload,
+        }));
+        if (!response.ok) throw Object.assign(new Error(response.reason), { code: response.reason });
+        return response.starts;
+    }
+
+    async releasePendingResetStart(request: Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 }> | TimedPendingResetStartV1): Promise<void> {
         if (!this.socket) throw new Error('Machine socket is not connected');
         const payload = PendingResetStartReleaseRequestV1Schema.parse({ v: 1, ...request });
         const response = PendingResetStartReleaseResponseV1Schema.parse(await emitSocketWithAck({

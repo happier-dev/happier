@@ -7239,7 +7239,7 @@ class Sync {
         );
     };
 
-    /** Refuses a reset that no longer holds; the hold it returns names the time for a computer that can't open the readings. */
+    /** Refuses a reset that no longer holds; the hold it returns names the time for another person's computer. */
     private async admitPendingResetStart(sessionId: string, reset: PendingResetStartBindingV1, scope: ServerAccountScope,
         wireMode: PendingInputServerWireMode, isCurrent: () => boolean | Promise<boolean>, signal?: AbortSignal): Promise<PendingResetStartBindingV1> {
         if (wireMode !== 'pending_input_v4' && wireMode !== 'pending_input_v5') throw Object.assign(new Error('Reset start requires a current Home'), { code: 'reset_start_unsupported' });
@@ -7265,7 +7265,7 @@ class Sync {
                 nowMs: Date.now(), authorityCurrent: await isCurrent() });
             if (admission.status !== 'available') throw Object.assign(new Error('Reset start is unavailable'),
                 { code: 'reset_start_unavailable', reason: admission.reason });
-            const machineId = storage.mode === 'e2ee' ? readMachineControlTargetForSession({ sessionId, ...scope })?.machineId : undefined;
+            const machineId = readMachineControlTargetForSession({ sessionId, ...scope })?.machineId;
             const { isUiAccountActionForeignMachine } = await import('@/sync/ops/actions/accountActionDeps');
             return machineId && isUiAccountActionForeignMachine(scope, machineId) ? { ...reset, resetAtMs: admission.resetAtMs } : reset;
         } finally { account.dispose(); }

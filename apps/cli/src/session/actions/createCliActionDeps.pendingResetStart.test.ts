@@ -95,7 +95,9 @@ describe('CLI reset start admission', () => {
     'admits the witnessed future window through one pending mutation (initial %s, reset-clock change %i ms, sent by %s)', async (initial, driftMs, authority) => {
     const resetAtMs = 1_800_000_120_000;
     const observedAtMs = resetAtMs - 20_000;
-    const { source, snapshot, reset, requestedAction, record, deps } = fixture(4, { observedAtMs, resetAtMs });
+    const { source, snapshot, reset, record, deps } = fixture(4, { observedAtMs, resetAtMs });
+    // A plain Account's Home reads the usage itself, so the time tells it nothing new.
+    const requestedAction = { v: 1 as const, kind: 'reset_start' as const, reset: { ...reset, resetAtMs } };
     const current = { ...snapshot, observedAtMs: observedAtMs + 500, fetchedAtMs: observedAtMs + 500,
       meters: snapshot.meters.map(meter => ({ ...meter, resetsAt: resetAtMs + driftMs })) };
     vi.spyOn(Date, 'now').mockReturnValue(current.observedAtMs);
@@ -152,8 +154,9 @@ describe('CLI reset start admission', () => {
   it.each([
     { name: 'an encrypted Account on another person’s computer', custodian: 'friend', mode: 'e2ee', sendsTime: true },
     { name: 'an encrypted Account on its own computer', custodian: 'person', mode: 'e2ee', sendsTime: false },
-    { name: 'a plain Account on another person’s computer', custodian: 'friend', mode: 'plain', sendsTime: false },
-  ] as const)('tells the Home the reset time only for $name', async ({ custodian, mode, sendsTime }) => {
+    { name: 'a plain Account on another person’s computer', custodian: 'friend', mode: 'plain', sendsTime: true },
+    { name: 'a plain Account on its own computer', custodian: 'person', mode: 'plain', sendsTime: true },
+  ] as const)('keeps the reset time from the Home only for an encrypted Account on its own computer: $name', async ({ custodian, mode, sendsTime }) => {
     const { source, snapshot, reset, record, features } = fixture();
     vi.spyOn(Date, 'now').mockReturnValue(500);
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.fixture`;

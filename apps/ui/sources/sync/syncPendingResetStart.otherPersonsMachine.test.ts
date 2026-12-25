@@ -36,8 +36,9 @@ describe('Send at reset from the App', () => {
     it.each([
         { name: "an encrypted Account on another person's computer", mode: 'e2ee', custodian: 'friend', sendsTime: true },
         { name: 'an encrypted Account on its own computer', mode: 'e2ee', custodian: accountId, sendsTime: false },
-        { name: "a plain Account on another person's computer", mode: 'plain', custodian: 'friend', sendsTime: false },
-    ] as const)('tells the Home the reset time only for $name', async ({ mode, custodian, sendsTime }) => {
+        { name: "a plain Account on another person's computer", mode: 'plain', custodian: 'friend', sendsTime: true },
+        { name: 'a plain Account on its own computer', mode: 'plain', custodian: accountId, sendsTime: false },
+    ] as const)('tells the Home the reset time only for another person: $name', async ({ mode, custodian, sendsTime }) => {
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         const credentials = mode === 'plain' ? { token } : { token, secret: encodeBase64(secret, 'base64url') };
         const record = { content: mode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealProviderAccountUsageSnapshot({

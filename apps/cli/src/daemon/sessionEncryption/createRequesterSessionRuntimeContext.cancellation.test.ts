@@ -4,9 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema, buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountServiceListV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -19,10 +18,9 @@ import { createRequesterSessionControlRuntimeFixture } from '../testkit/requeste
 import type { TrackedSession } from '../types';
 import { createRequesterSessionRuntimeContext } from './createRequesterSessionRuntimeContext';
 import { admitRequesterSessionBootstrap } from './requesterSessionCredentials';
-import { createPendingResetStartRecoveryPorts } from '../connectedServices/usageLimitRecovery/createPendingResetStartRecoveryPorts';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the admitted requester lifetime through %s Home I/O', async loop => {
+it.each(['refresh', 'quota'] as const)('retains the admitted requester lifetime through %s Home I/O', async loop => {
   const directory = await mkdtemp(join(tmpdir(), 'requester-loop-cancellation-'));
   const channel = await createRequesterCurrentnessSocketHarness();
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
@@ -33,33 +31,10 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
   let cancelledReads = 0;
   let inventoryReads = 0;
   let holdLoopInventory = loop !== 'quota';
-  let resetReadStarted = false;
-  let repeatedAuthorityReads = 0;
-  // The authority is read once, and only after a held message was found.
-  let firstAuthorityReads = loop === 'reset' ? 1 : 0;
-  const resetRead = loop === 'reset' || loop === 'reset_release';
-  const source = { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' as const };
-  const recordKey = { providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account', quotaScope: 'account' } as const;
-  const snapshot: ProviderAccountUsageSnapshotV1 = { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
-    providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'subject' }, observedAtMs: 500, fetchedAtMs: 500,
-    staleAfterMs: 1_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [] };
-  const reset = { source, recordId: snapshot.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
-  const record = { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 500, staleAfterMs: 1_000, status: 'ok' }, sources: [source] };
   // Home HTTP and server feature HTTP are the only substituted boundaries.
   // Requester admission, publication, purpose inventory and both loops are real.
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
     const path = new URL(url).pathname;
-    if (resetRead && path.endsWith('/pending')) {
-      // Loss of the notification channel does not cancel an admitted finite read.
-      if (loop === 'reset') { await channel.disconnect(); resetReadStarted = true; }
-      return { status: 200, data: { pending: [{ localId: 'pending', status: 'queued',
-        requestedAction: PendingRequestedActionV1Schema.parse({ v: 1, kind: 'reset_start', reset }) }] } };
-    }
-    if (resetRead && path.endsWith('/history')) return { status: 200, data: {
-      entries: [{ id: 'history', observedAtMs: 500, record }], nextCursor: null } };
-    if (resetRead && path.endsWith('/sources/resolve')) return { status: 200, data: {
-      source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 500, staleAfterMs: 1_000 } };
-    if (resetRead && path.endsWith('/record')) return { status: 200, data: record };
     if (path === '/v4/connect/qualified/accounts') {
       // Startup and live quota automation share the requester's inventory owner.
       if (holdLoopInventory && Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'x-happier-request-purpose')?.[1] === 'connected-accounts:requester-coordinator') {
@@ -82,11 +57,8 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
         : { service: parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, query.get('service')), accounts: [] } };
     }
     if (path.endsWith('/profile')) return { status: 200, data: { id: 'bob' } };
-    if (path.endsWith('/currentness')) {
-      if (resetReadStarted && firstAuthorityReads-- <= 0) { repeatedAuthorityReads++; throw new Error('Unexpected finite-wake authority re-read'); }
-      return { status: 200, data: {
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    }
+    if (path.endsWith('/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v2/changes') return { status: 200, data: {
       changes: [], nextCursor: Number(readCapturedField(config?.params, 'after') ?? 0),
@@ -100,10 +72,6 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
   const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(
     FeaturesResponseSchema.parse({ features: { connectedServices: { enabled: true, quotas: { enabled: true } } }, capabilities: {} }),
   ), { status: 200, headers: { 'content-type': 'application/json' } }));
-  const post = resetRead ? vi.spyOn(axios, 'post').mockImplementation(async url => {
-    if (!String(url).endsWith('/v2/pending/reset-starts/read')) throw new Error('Unexpected reset HTTP mutation');
-    return { status: 200, data: { entries: [] } };
-  }) : undefined;
   resetServerFeaturesClientForTests();
   let requester: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
   let host: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | null = null;
@@ -147,29 +115,6 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
     // Both loops wait until the requester's own Session uses an account.
     registry.registerTarget({ pid: 123, sessionId: 'bob-session', connectedServicesBindingsRaw: { v: 1,
       bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } } });
-    if (resetRead) {
-      const caller = new AbortController();
-      const released: string[] = [];
-      const recovery = createPendingResetStartRecoveryPorts({ credentials: { token: 'alice', encryption: null }, machineId: 'machine',
-        isCurrent: () => !caller.signal.aborted, resolveRequesterSessionRuntimeContext: async () => requester,
-        releaseRequesterSessionRuntimeContext: async () => {},
-        // Installed Machine socket transport is the boundary; requester admission and reads stay real.
-        release: async demand => {
-          released.push(demand.localId);
-          await channel.disconnect(); resetReadStarted = true;
-        }, onError: error => { throw error; } });
-      await recovery.withSession('bob-session', async session => {
-        expect(await session.read()).toEqual([{ localId: 'pending', reset }]);
-        expect(await session.readWitness(reset)).toEqual(snapshot);
-        expect(await session.readCurrent(reset)).toEqual(snapshot);
-        if (loop === 'reset_release') await session.release({ localId: 'pending', reset });
-      }, caller.signal);
-      expect(caller.signal.aborted).toBe(false);
-      expect(repeatedAuthorityReads).toBe(0);
-      if (loop === 'reset') expect(firstAuthorityReads).toBe(0);
-      expect(released).toEqual(loop === 'reset_release' ? ['pending'] : []);
-      return;
-    }
     await vi.waitFor(() => expect(activeReads).toBe(1));
     expect(inventoryReads).toBe(1);
     let retired = false;
@@ -188,7 +133,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
     finally {
       try { await host?.dispose(); await plugins?.dispose(); }
       finally {
-        get.mockRestore(); features.mockRestore(); post?.mockRestore(); resetServerFeaturesClientForTests();
+        get.mockRestore(); features.mockRestore(); resetServerFeaturesClientForTests();
         await channel.close(); await rm(directory, { recursive: true, force: true });
       }
     }
