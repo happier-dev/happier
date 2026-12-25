@@ -186,7 +186,8 @@ describe('Workspace foreground Session acquisition', () => {
                 const account = await captureLazyActionAccountContext(home.id);
                 disposeAccount = account.dispose;
                 backgroundReads.push(refreshSavedSecretCatalog(account.accountLifetime.scope).catch(() => undefined));
-                backgroundReads.push(account.workflowArtifacts.list({}).catch(() => undefined));
+                // A list the person asked for owns its read: the opening Session never holds it.
+                await expect(account.workflowArtifacts.list({})).resolves.toMatchObject({ items: [] });
                 background = await renderHook(() => useWorkflowRunWindow('attention'));
                 const approval = ApprovalRequestSchema.parse({
                     v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -237,7 +238,7 @@ describe('Workspace foreground Session acquisition', () => {
             expect(observed).not.toContain('/v1/account/project-rows/list');
             if (mode === 'plain') {
                 expect(observed).not.toContain('/v1/account/saved-secrets/resources/materials');
-                expect(observed).not.toContain('/v1/artifacts');
+                expect(observed.filter(path => path === '/v1/artifacts')).toHaveLength(1);
                 expect(observed).not.toContain('/v3/automations/runs/workflow-storage');
             }
             await act(async () => { exact.resolve(); });
@@ -257,7 +258,6 @@ describe('Workspace foreground Session acquisition', () => {
             await visibleListRead;
             if (mode === 'plain') {
                 await vi.waitFor(() => expect(observed).toContain('/v1/account/saved-secrets/resources/materials'));
-                await vi.waitFor(() => expect(observed).toContain('/v1/artifacts'));
                 await vi.waitFor(() => expect(observed).toContain('/v3/automations/runs/workflow-storage'));
                 await Promise.all(backgroundReads);
             }
