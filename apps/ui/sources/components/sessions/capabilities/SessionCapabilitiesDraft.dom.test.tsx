@@ -19,8 +19,9 @@ vi.mock('react-native', async () => {
   return { ...rnw, useWindowDimensions: () => viewport.dimensions };
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/components/ui/forms/MultiTextInput', async () => import('@/components/ui/forms/MultiTextInput.web'));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport }));
-const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
@@ -34,6 +35,7 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { storage } = await import('@/sync/domains/state/storage');
+const { t } = await import('@/text');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { sync } = await import('@/sync/sync');
 const { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -65,13 +67,14 @@ it.each([390, 1440])('opens capabilities through the real /new route and recover
   await homes.reset();
   const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://draft-capabilities.test', accountId: 'owner' });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+  homes.answer(serverId, '/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
   const credentials = await TokenStorage.getCredentialsForServerUrl('https://draft-capabilities.test', { serverId });
   if (!credentials) throw new Error('Expected the Home boundary to save credentials');
   await restoreConnectionToActiveServer(credentials);
   const scope = { serverId, accountId: 'owner' };
   storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: 'owner' });
   storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
-  storage.getState().applyMachines([createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() })], true, { sourceServerId: serverId });
+  storage.getState().applyMachines([createAnsweredMachineFixture({ id: 'machine', active: true, activeAt: Date.now() })], true, { sourceServerId: serverId });
   await clearBrowserRecords();
   await prepareSessionDraftPersistenceStorage();
   sync.reconfigureSessionDraftRepositoryForAccountMode(credentials, 'plain');
@@ -110,13 +113,31 @@ it.each([390, 1440])('opens capabilities through the real /new route and recover
       <AuthProvider initialCredentials={credentials}><NewSessionRoute /></AuthProvider>
     </Drawer.Content></Drawer.Portal></Drawer.Root>
   </CaptureRenderFailure>;
+  let opener: HTMLElement | null = null;
+  const openCapabilities = async () => {
+    await act(async () => { opener!.focus(); opener!.click(); });
+    let row: HTMLElement | null = null;
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      const menu = document.querySelector('[data-testid="agent-input-action-menu-overlay"]');
+      row = [...menu?.querySelectorAll<HTMLElement>('[role="button"], button, [role="menuitem"]') ?? []]
+        .find(item => item.textContent?.includes(t('settingsAgents.capabilities'))) ?? null;
+      expect(row).not.toBeNull();
+    });
+    await act(async () => { row!.click(); });
+  };
   try {
     await act(async () => root.render(renderRoute()));
     expect(errors).toEqual([]);
-    expect(document.querySelector('[data-testid="new-session-composer-input"]')).not.toBeNull();
-    const opener = document.querySelector<HTMLElement>('[data-testid="session-capabilities-chip"]');
-    expect(opener).not.toBeNull();
-    await act(async () => { opener!.focus(); opener!.click(); });
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(errors).toEqual([]);
+      expect(document.querySelector('[data-testid="new-session-composer-input"]')).not.toBeNull();
+      // A draft with no attached skills keeps this row in the composer's own menu.
+      opener = document.querySelector<HTMLElement>('[data-testid="agent-input-action-menu-button"]');
+      expect(opener).not.toBeNull();
+    }, { timeout: 15_000 });
+    await openCapabilities();
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(errors).toEqual([]);
@@ -150,7 +171,7 @@ it.each([390, 1440])('opens capabilities through the real /new route and recover
       expect(document.querySelector('[data-testid="session-capabilities"]')).toBeNull();
     });
     expect(document.querySelector('[data-testid="new-session-composer-input"]')).toBe(composer);
-    await act(async () => { opener!.focus(); opener!.click(); });
+    await openCapabilities();
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(document.querySelector('[data-testid="session-capabilities"]')?.textContent).toContain('Linear');
