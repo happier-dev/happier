@@ -32,10 +32,12 @@ import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/acco
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { hasManagedWakeAuthority } from '@/app/machines/managed/managedWakeBinding';
 
-it('preserves owner-enabled input wake for Use-only public Send without granting other finite work power', () => {
+it('starts a computer for the message, terminal or Run of somebody with Use only while its owner lets it, never for another command', () => {
     expect(hasManagedWakeAuthority('use', true, 'finite-command', 'session.message.send')).toBe(true);
     expect(hasManagedWakeAuthority('use', false, 'finite-command', 'session.message.send')).toBe(false);
-    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'execution.run.start')).toBe(false);
+    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'execution.run.start')).toBe(true);
+    expect(hasManagedWakeAuthority('use', false, 'finite-command', 'execution.run.start')).toBe(false);
+    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'projects.script.run')).toBe(false);
 });
 
 it.each([

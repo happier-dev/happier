@@ -7,6 +7,7 @@ import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/re
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -176,6 +177,12 @@ export function isHomeUnreachableFailureCode(code: unknown): boolean {
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
     return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
         || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
+}
+
+/** A sleeping Machine that this command can't start: the Home has no way to, or its owner turned that off. */
+export function isMachineStartRequiredFailureCause(cause: unknown): boolean {
+    const reason = asRecord(cause)?.nativeErrorReason;
+    return reason === 'no_controller' || reason === ('managed_power_required' satisfies PendingActivationHoldReasonV1);
 }
 
 /** A refused read needs its prerequisite resolved, rather than another identical attempt. */
@@ -400,8 +407,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {
         return t('session.runtimeFailure.inputRejected');
     }
-    // The Home can't start this computer for a message; one of the person's devices can.
-    if (cause && !('kind' in cause) && cause.nativeErrorReason === 'no_controller') return t('managedWake.startBeforeSend');
+    if (isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'

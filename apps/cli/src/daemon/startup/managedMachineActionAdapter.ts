@@ -23,7 +23,9 @@ import { ManagedPolicyPurposeV1Schema, type ManagedPolicyPurposeV1 } from '@happ
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { logger } from '@/ui/logger';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
@@ -244,7 +246,17 @@ async function serializeNativeCredentialWrite<T>(homeId: string, managedId: stri
     finally { if (nativeCredentialWrites.get(key) === settled) nativeCredentialWrites.delete(key); }
 }
 
+/**
+ * Another person's terminal or Run that came without their sign-in. This computer then asks Home under its own Account, and
+ * Home decides from the verified request: start by itself, or ask this computer's owner first.
+ */
+function startsWithoutRequesterSignIn(actionOrigin: ExternalActionExecutionAuthorizationV1): boolean {
+    return actionOrigin.managedFiniteWake?.requesterAccountContext === undefined
+        && isManagedWakeOwnPressActionId(actionOrigin.binding.actionId);
+}
+
 export function createDaemonManagedMachineActionAdapter(params: ManagedMachineActionAdapterParams) {
+    const ownAccountId = () => readAccountIdFromToken(params.credentials.token);
     // Both target opens use fresh bound drivers. The adapter carries only
     // verified placement facts across that boundary.
     const holderPlacements: TargetHolderPlacements = new Map();
@@ -659,7 +671,8 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 || target.homeId !== binding.serverIdentityId || target.enrolledMachineId !== binding.machineId
                 || target.controller?.machineId !== params.machineId
                 || target.controller.installationId !== params.installationIdentity?.installationId) return refused;
-            const scope = { accountId: binding.accountId, machineId: params.machineId };
+            const scope = { accountId: startsWithoutRequesterSignIn(actionOrigin) ? ownAccountId() ?? binding.accountId : binding.accountId,
+                machineId: params.machineId };
             const operation = params.findActionOperationByRequestIdentity(scope, 'machines.managed.power.set', binding.requestId);
             if (!operation || request.operationId && operation.operationId !== request.operationId
                 || operation.domainRef?.kind !== 'managedMachine' || operation.domainRef.id !== target.managedId) return refused;
@@ -671,7 +684,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             if (!params.observeActionExecution || !params.executeManagedPolicyAction) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
             request.signal?.throwIfAborted();
             if (request.purpose.kind === 'accepted-input-start' && request.purpose.target.origin.kind === 'finite-command'
-                && (!request.actionOrigin || request.actionOrigin.binding.accountId !== readAccountIdFromToken(params.credentials.token))) {
+                && (!request.actionOrigin || request.actionOrigin.binding.accountId !== ownAccountId() && !startsWithoutRequesterSignIn(request.actionOrigin))) {
                 const prepared = request.actionOrigin && params.prepareRequesterAccountContext
                     ? await params.prepareRequesterAccountContext({ authorization: request.actionOrigin,
                         purpose: { kind: 'managed_finite_wake', target: request.purpose.target },
@@ -691,9 +704,15 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             const requestId = finiteRequestId ?? request.retentionRequestId ?? randomUUID();
             const schedulerSignal = finiteRequestId === undefined ? request.signal : undefined;
             let completion: Promise<ActionExecuteResult> | undefined;
-            const observed = await params.observeActionExecution({ actionId, input: { managedId: request.machine.id, purpose: request.purpose },
+            // Who asked: a person never waits for the answer to somebody else's question, nor to their Agent's or their token's.
+            const origin = finiteTarget && request.actionOrigin?.binding;
+            const requester = origin ? [origin.accountId, 'credentialId' in origin ? origin.credentialId : null,
+                origin.sessionActionOrigin?.caller.sessionId ?? null] : null;
+            const observed = await params.observeActionExecution({ actionId,
+                input: { managedId: request.machine.id, purpose: request.purpose, ...(requester ? { requester } : {}) },
                 ...(finiteTarget ? { joinEarlierActive: (input: unknown) => {
-                    if (!input || typeof input !== 'object' || Reflect.get(input, 'managedId') !== request.machine.id) return false;
+                    if (!input || typeof input !== 'object' || Reflect.get(input, 'managedId') !== request.machine.id
+                        || !isDeepStrictEqual(Reflect.get(input, 'requester') ?? null, requester)) return false;
                     const purpose = ManagedPolicyPurposeV1Schema.safeParse(Reflect.get(input, 'purpose'));
                     if (!purpose.success || purpose.data.kind !== 'accepted-input-start'
                         || purpose.data.target.origin.kind !== 'finite-command') return false;

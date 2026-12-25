@@ -164,6 +164,19 @@ describe('the composer failure presenter', () => {
         });
     });
 
+    it.each(['thrown', 'settled'] as const)('says a %s Send needs the sleeping Machine started, with the way to its page', delivery => {
+        const openMachine = vi.fn();
+        const errorCode = 'target_unavailable';
+        const failureCause = { phase: 'machines.managed.wake', errorClass: 'Error', errorCode, nativeErrorReason: 'managed_power_required', httpStatus: null } as const;
+        const session = { sessionMachineMissing: false, openMachine };
+        if (delivery === 'thrown') alertComposerError(new HappyError(errorCode, false, { code: errorCode, failureCause }), undefined, session);
+        else alertComposerActionResultFailure({ type: 'send_failed', errorCode, failureCause }, session);
+        const [title, message, buttons] = vi.mocked(Modal.alert).mock.calls.at(0) ?? [];
+        expect([title, message]).toEqual([t('managedPower.asleep'), t('managedWake.startBeforeSend')]);
+        buttons?.find(button => button.text === t('runs.openMachine'))?.onPress?.();
+        expect(openMachine).toHaveBeenCalledTimes(1);
+    });
+
     it('names the withdrawal only when the refused Send\'s computer has left the person\'s list', () => {
         const refused = { type: 'send_failed', errorCode: 'access_denied' };
         alertComposerActionResultFailure(refused, { sessionMachineMissing: true });

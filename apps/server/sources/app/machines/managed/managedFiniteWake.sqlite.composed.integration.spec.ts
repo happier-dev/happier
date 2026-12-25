@@ -1669,6 +1669,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
         if (ownerSendOptedOut) {
             const custody = await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: root }));
             expect.soft(custody?.target).toBeUndefined();
+            // The computer sleeps on; the sender learns that it needs a Start.
+            expect.soft(result).toMatchObject({ kind: 'unavailable', reason: 'managed_power_required' });
         }
         expect.soft(forwardRpc).toHaveBeenCalledTimes(allowed ? 1 : 0);
         expect(result.kind).toBe(allowed ? 'ready' : 'unavailable');
@@ -1860,6 +1862,116 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect(await prepareRunOf(test.colleague)).toBeNull();
         await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
         expect(await prepareRunOf(test.member)).toBeNull();
+    });
+
+    it.each([
+        { command: 'a terminal their full token opens', actionId: 'machines.terminal.open', token: 'full', outcome: 'starts' },
+        { command: 'a Run their full token starts', actionId: 'execution.run.start', token: 'full', outcome: 'starts' },
+        { command: 'a Run they start', actionId: 'execution.run.start', outcome: 'starts' },
+        { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', outcome: 'asks' },
+        { command: 'a Run their limited token starts', actionId: 'execution.run.start', token: 'limited', outcome: 'asks' },
+        { command: 'a terminal a colleague\'s full token opens', actionId: 'machines.terminal.open', token: 'full', by: 'colleague', outcome: 'asks' },
+        { command: 'another command of their full token', actionId: 'projects.script.run', token: 'full', outcome: 'stays off' },
+        { command: 'a full token with waking off', actionId: 'machines.terminal.open', token: 'full', wakeOnAcceptedMessage: false, outcome: 'stays off' },
+        { command: 'the full token of somebody who left the Team', actionId: 'machines.terminal.open', token: 'full', left: true, outcome: 'stays off' },
+    ] as const)('decides for the computer made for a member about $command ($outcome)', async ({ actionId, outcome, ...given }) => {
+        const test = await setupMemberComputer();
+        if ('wakeOnAcceptedMessage' in given) await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false } });
+        if ('left' in given) await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
+        const presser = 'by' in given ? test.colleague : test.member;
+        if ('by' in given) await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id,
+            principal: { kind: 'account', accountId: presser.id }, level: 'admin' }));
+        const grant = 'token' in given && given.token === 'limited'
+            ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [test.guest.id] } } : API_TOKEN_FULL_GRANT_V1;
+        const credential = 'token' in given ? { principalId: presser.id, grant, credentialId: (await auth.createApiToken({ accountId: presser.id,
+            tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(presser.id, 'Nightly script'), grant })).tokenId }
+            : { authentication: { kind: 'account' as const, tokenEpoch: presser.tokenEpoch } };
+        const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id, ...credential, serverIdentityId: homeId,
+            machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
+            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
+            target: { kind: 'machine', machineId: test.guest.id } });
+        let asked: 'starts' | 'asks' | undefined;
+        const prepared = await prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal, actionOrigin,
+            forwardRpc: async (request: { callParams: unknown }) => {
+                const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
+                const policy = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin: wake.actionOrigin, input: { homeId,
+                    managedId: test.row.id, controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
+                    requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: wake.target } } });
+                asked = 'acceptedWork' in policy ? 'starts' : 'asks';
+                return { ok: true as const, result: { ok: true, result: { kind: 'accepted', managedId: test.row.id, intentRevision: 1,
+                    operation: { operationId: 'native-policy' } } } };
+            } });
+        expect(asked ?? 'stays off').toBe(outcome);
+        expect(prepared.kind).toBe(outcome === 'stays off' ? 'unavailable' : 'ready');
+    });
+
+    it.each([
+        { command: 'a terminal', actionId: 'machines.terminal.open', input: { terminalKey: 'member-shell' } },
+        { command: 'a Run', actionId: 'execution.run.start', input: { sessionId: null, intent: 'delegate',
+            backendTarget: { kind: 'backend', backendId: 'claude' }, cwd: '/workspace', instructions: 'Say hello.', permissionMode: 'default',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+    ] as const)('starts the sleeping computer made for a member for $command they open in the App, without handing on their sign-in', async ({ actionId, input }) => {
+        const test = await setupMemberComputer();
+        const { member } = test;
+        await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0) } });
+        const calls: string[] = [];
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
+            if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
+                const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
+                expect(wake.actionOrigin.managedFiniteWake?.requesterAccountContext).toBeUndefined();
+                const policy = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin: wake.actionOrigin, input: { homeId,
+                    managedId: test.row.id, controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
+                    requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: wake.target } } });
+                calls.push('acceptedWork' in policy ? 'start' : 'ask');
+                return { ok: true, result: { ok: true, result: { kind: 'accepted', managedId: test.row.id, intentRevision: 1,
+                    operation: { operationId: 'native-policy' } } } };
+            }
+            calls.push('command');
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId: test.requestId, execution: { ok: true, result: { status: 'accepted' } } })) };
+        } });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app); registerExternalActionRoutes(app, { dispatch });
+        await app.ready();
+        try {
+            const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(member.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
+            const request = { v: 1 as const, machineId: test.guest.id, envelope: { v: 1 as const, requestId: test.requestId,
+                target: { kind: 'machine' as const, machineId: test.guest.id },
+                input: actionId === 'machines.terminal.open' ? { ...input, serverId: homeId, machineId: test.guest.id } : input } };
+            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, payload: request, headers });
+            expect(minted.statusCode, minted.body).toBe(200);
+            expect(minted.json()).not.toHaveProperty('managedFiniteWake');
+            const delivered = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                payload: { ...request, executionAuthorization: minted.json() }, headers });
+            expect(delivered.statusCode, delivered.body).toBe(200);
+            expect(calls).toEqual(['start', 'command']);
+        } finally { await app.close(); }
+    });
+
+    it.each([
+        { who: 'a colleague', level: 'view', custody: false },
+        { who: 'somebody who manages it', level: 'admin', custody: true },
+    ] as const)('leaves the question about a terminal of $who to the right person (their sign-in goes to the controller: $custody)', async ({ level, custody }) => {
+        const test = await setupMemberComputer();
+        // The managing computer would take this person's sign-in, and with it they could answer the question about the start themselves.
+        await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'full' } });
+        for (const [actorAccountId, machineId, granted] of [[test.member.id, test.guest.id, 'admin'], [test.account.id, test.controller.id, level]] as const) {
+            await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId, machineId, level: granted,
+                principal: { kind: 'account', accountId: test.colleague.id } }));
+        }
+        for (const actionId of ['machines.terminal.open', 'execution.run.start'] as const) {
+            const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: test.colleague.id,
+                authentication: { kind: 'account', tokenEpoch: test.colleague.tokenEpoch }, serverIdentityId: homeId,
+                machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
+                machineRuntimeDemand: 'required', target: { kind: 'machine', machineId: test.guest.id } });
+            const issued = await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin }));
+            expect(issued?.requesterAccountRefusal).toBeUndefined();
+            expect(issued !== null).toBe(custody);
+            // The managing computer's own check of a sign-in it was handed gives the same answer.
+            expect(await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin, target: test.target })) !== null).toBe(custody);
+        }
     });
 
     it('never starts the computer made for one member by itself for a colleague', async () => {

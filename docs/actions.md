@@ -11104,6 +11104,18 @@ with their own full API token: creating that token was their yes. A limited
 token, an Agent or another person that asks for one doesn't. Programs a person
 runs on their computer with their own sign-in count as that person.
 
+On a computer that a Team Preset made for a member, a terminal or a Run that this
+member presses, or starts with their full token, counts the same way. A
+colleague's, and that of the member's limited token or Agent, asks the person who
+manages the computer; only that person answers. So their sign-in never goes to
+the managing computer: it asks Home under its own Account, and Home decides from
+the verified request (`startsWithoutRequesterSignIn`). An open question holds up
+nobody else's start.
+
+This question exists only where another computer manages the machine. For one the
+Home runs itself (`startHomeRunMachine`), `wakeOnAcceptedMessage` is the yes: whoever
+may use the computer starts it, also with a limited token or through an Agent.
+
 Without `acceptedWork`, the person's saved Allow for that Action on the CLI
 surface answers it when the owner caused the work (`causedByCustodian`), for
 example with a waiting command of theirs. The saved Allow also covers the

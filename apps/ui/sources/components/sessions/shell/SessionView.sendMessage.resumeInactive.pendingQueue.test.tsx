@@ -2229,6 +2229,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps the draft for a sleeping Machine that messages don\'t start, and leads to its page', async () => {
+        setMachineOnline(true);
+        updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
+        homeSendResult = () => ({ ...unavailableHomeSendRefusal, failureCause: { phase: 'machines.managed.wake', errorClass: 'Error',
+            errorCode: 'target_unavailable', nativeErrorReason: 'managed_power_required', httpStatus: null } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const alert = modalMockState.current!.spies.alert;
+        try {
+            await changeText(screen, 'Are you awake');
+            await send(screen);
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.slice(0, 2)).toEqual(['managedPower.asleep', 'managedWake.startBeforeSend']));
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('Are you awake');
+            expect(pendingWrites()).toEqual([]);
+            alert.mock.calls.at(-1)?.[2]?.find((button: { text: string }) => button.text === 'runs.openMachine')?.onPress?.();
+            expect(JSON.stringify(routerPushSpy.mock.calls.at(-1))).toContain('machines');
+        } finally { await screen.unmount(); }
+    });
+
     it('enqueues signed-in locally attached input when the send action explicitly requests the server pending queue', async () => {
         setMachineOnline(true);
         const { useMachineAgent } = await import('@/agents/machineAgents/useMachineAgents');

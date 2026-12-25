@@ -4,9 +4,8 @@ import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/m
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { isManagedStartV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -39,21 +38,16 @@ export function isManagedWakeMessageActionId(actionId: string | undefined): bool
     return actionId !== undefined && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || isSessionSpawnNewActionIdV1(actionId));
 }
 
-/** The commands that start a computer when the person presses them themselves: a terminal or a Run. */
-export function isManagedWakeOwnPressActionId(actionId: string): boolean {
-    return isMachineTerminalOpenOrRestartActionIdV1(actionId) || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-        || isAgentStartActionV1(actionId);
-}
-
 /** Ordinary Sends honor the wake preference; explicit power authority remains role-based. */
 export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null, wakeOnAcceptedMessage: boolean,
     origin: ManagedWakeTargetV1['origin']['kind'], finiteActionId?: string): boolean {
     if (origin === 'finite-command' && finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         return wakeOnAcceptedMessage;
     }
-    // Whoever may use the computer has it start for every kind of accepted work, except a command that isn't a message.
-    return controllerRole === 'manage' || wakeOnAcceptedMessage
-        && (origin !== 'finite-command' || isManagedWakeMessageActionId(finiteActionId));
+    // Whoever may use the computer has it start for every kind of accepted work. Of single commands, only for a message,
+    // a terminal or a Run.
+    return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin !== 'finite-command'
+        || finiteActionId !== undefined && (isManagedWakeMessageActionId(finiteActionId) || isManagedWakeOwnPressActionId(finiteActionId)));
 }
 
 /**

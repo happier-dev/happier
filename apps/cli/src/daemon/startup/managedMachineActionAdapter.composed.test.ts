@@ -32,6 +32,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -1768,12 +1769,21 @@ describe('daemon managed Machine Action factory', () => {
             await runtime?.stop();
         }
     });
-    it('refuses a foreign finite requester without controller-scoped C42 custody before using custodian policy or native IO', async () => {
+    it.each([
+        { command: 'a command that starts no computer by itself', actionId: 'projects.script.run', home: 'none', outcome: 'refused' },
+        { command: 'a terminal the Home accepts', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started' },
+        { command: 'a Run the Home accepts', actionId: 'execution.run.start', home: 'accepts', outcome: 'started' },
+        { command: 'a terminal the Home leaves to the owner', actionId: 'machines.terminal.open', home: 'asks', outcome: 'asked' },
+        { command: 'a terminal while the question about a colleague is open', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started', behind: 'a colleague' },
+        { command: 'a terminal while the question about their limited token is open', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started', behind: 'a limited token' },
+    ] as const)('decides without the sign-in of another person about $command ($outcome)', async ({ actionId, home, outcome, ...given }) => {
         const custodian = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
         const signing = nacl.sign.keyPair();
         const effects: string[] = [];
-        const native = nativeFixture({ privateNative: true, supportedIntents: ['start'], onNativeRole: role => { effects.push(role); } });
+        const native = nativeFixture({ privateNative: true, supportedIntents: ['start'], onNativeRole: role => { effects.push(role); },
+            nativeRoleResults: { get inspect() { return { observedAt: Date.now(), availability: 'present',
+                power: effects.includes('power') ? 'running' : 'stopped', storage: 'retained' }; } } });
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'alice',
             controller: { machineId: 'controller', installationId: 'installation' }, enrolledMachineId: 'guest',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -1782,14 +1792,23 @@ describe('daemon managed Machine Action factory', () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
         const actionOrigin = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-bob-finite-origin', binding: {
             accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-            machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', actionId: 'projects.script.run',
+            machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', actionId,
+            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' }),
             requestId: 'original-finite', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'guest' },
         } });
         const target = { homeId: machine.homeId, managedId: machine.id, enrolledMachineId: 'guest', expectedIntentRevision: machine.intentRevision,
             controller: machine.controller, origin: { kind: 'finite-command' as const, actionRequestId: 'original-finite' }, reason: 'admitted-work' as const };
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'alice' });
+        const paths: string[] = [];
+        let homeAccepts: boolean = home === 'accepts';
         const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            paths.push(new URL(String(url)).pathname.split('/').at(-1)!);
             if (String(url).endsWith('/admit-policy')) return { status: 200, data: { machine: { ...machine, desired: 'start', intentRevision: 2 }, requestId: 'wake', replayed: false } };
+            if (String(url).endsWith('/submit-intent')) return { status: 200, data: { machine: { ...machine, desired: 'start', intentRevision: 2 }, submitted: true } };
+            if (String(url).endsWith('/report-intent')) return { status: 200, data: { machine: { ...machine, desired: 'start', intentRevision: 2,
+                observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' } } } };
+            if (String(url).endsWith('/prepare-policy')) return { status: 200, data: { requestId: 'wake', replayed: false, machine: { ...machine, desired: 'start' },
+                ...(homeAccepts ? { acceptedWork: true } : {}) } };
             return { status: 200, data: { machine } };
         });
         const policy = createDaemonManagedMachineActionAdapter({ credentials: custodian, machineId: 'controller', serverBaseUrl: serverUrl,
@@ -1798,14 +1817,39 @@ describe('daemon managed Machine Action factory', () => {
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl, resolveCurrentMachineId: () => 'controller' }),
             acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
             observeActionExecution: request => operations.observeExecution(request),
-            executeManagedPolicyAction: (current, context, runApproved, purpose) => executeManagedMachinePolicyAction({ machine: current, purpose, context,
+            findActionOperationByRequestIdentity: (...args) => operations.store.findByRequestIdentity(...args),
+            waitForActionOperationCompletion: (...args) => operations.runner.waitForCompletion(...args),
+            executeManagedPolicyAction: (current, context, runApproved, purpose, _origin, _reviewed, cause) => 'behind' in given && !cause?.acceptedWork ? new Promise(() => {}) : executeManagedMachinePolicyAction({ machine: current, purpose, context,
+                acceptedWork: cause?.acceptedWork, readOwnActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
                 serverId: configuration.activeServerId, runApproved, createExecutor: overrides => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...overrides }) }),
         });
         const rpc = new RpcHandlerManager({ scopePrefix: 'controller', encryptionMode: 'plain', logger: () => {} });
-        registerManagedFiniteWake(rpc, { readCurrent: async () => machine, executePolicy: policy.executePolicy });
-        expect(await rpc.handleRequest({ method: `controller:${MANAGED_FINITE_WAKE_RPC_METHOD}`, params: { target, actionOrigin },
-            authorization: ACTION_API_SERVER_ORIGIN })).toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
-        expect(effects).toEqual([]); expect(post).not.toHaveBeenCalled();
+        registerManagedFiniteWake(rpc, { readCurrent: async () => machine, executePolicy: policy.executePolicy, observePolicy: policy.observePolicy });
+        const call = (observation?: object) => rpc.handleRequest({ method: `controller:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
+            params: { target, actionOrigin, ...(observation ? { observation } : {}) }, authorization: ACTION_API_SERVER_ORIGIN });
+        if ('behind' in given) {
+            homeAccepts = false;
+            const { authentication: _signIn, ...rest } = actionOrigin.binding;
+            const binding = { ...rest, requestId: 'earlier', ...(given.behind === 'a colleague' ? { accountId: 'carol', authentication: { kind: 'account', tokenEpoch: 1 } }
+                : { principalId: 'bob', credentialId: 'limited-token', grant: API_TOKEN_FULL_GRANT_V1 }) };
+            const asked = await rpc.handleRequest({ method: `controller:${MANAGED_FINITE_WAKE_RPC_METHOD}`, authorization: ACTION_API_SERVER_ORIGIN,
+                params: { target: { ...target, origin: { ...target.origin, actionRequestId: 'earlier' } }, actionOrigin: { ...actionOrigin, binding } } });
+            expect(asked).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            await vi.waitFor(() => expect(paths).toContain('prepare-policy'));
+            homeAccepts = true;
+        }
+        const answered = await call();
+        if (outcome === 'refused') {
+            expect(answered).toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
+            expect(effects).toEqual([]); expect(post).not.toHaveBeenCalled();
+            return;
+        }
+        expect(answered).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const ended = await call({});
+        // The Home decides: what it doesn't accept as a start waits for the owner and touches no computer.
+        expect(paths.includes('admit-policy'), JSON.stringify({ ended, paths })).toBe(outcome === 'started');
+        expect(effects.includes('power'), JSON.stringify({ ended, paths, effects })).toBe(outcome === 'started');
+        expect(ended).not.toMatchObject({ errorCode: 'admission_unavailable' });
     });
     it('moves the admitted controller without rewriting legacy FIN scope bindings', async () => {
         const custodianCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,

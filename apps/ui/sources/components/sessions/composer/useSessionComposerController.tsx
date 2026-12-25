@@ -100,6 +100,7 @@ import {
     alertComposerRunnerRestartFailure,
     alertComposerRuntimeStatusUnavailable,
     alertComposerTurnStopFailure,
+    type ComposerSessionMachine,
 } from "./alertComposerFailure";
 import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
 import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
@@ -689,7 +690,7 @@ export function useSessionComposerController({
     // Set by the status line's Home fact below.
     const reportHomeUnansweredRef = React.useRef<(unanswered: boolean) => boolean>(() => false);
     const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation,
-        machine?: Readonly<{ sessionMachineMissing: boolean }>) => {
+        machine?: ComposerSessionMachine) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
@@ -7665,12 +7666,16 @@ export function useSessionComposerController({
                         answer: ReturnType<typeof buildSessionPermissionChoiceActionAnswer>;
                     }> | undefined;
                     let redirectDelivered = false;
+                    const readRefusedSessionMachine = (): ComposerSessionMachine => ({
+                        sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }),
+                        ...(sessionMachineRecord && !isEmbedWindowContext() ? { openMachine: () => router.push(admitInternalRouteHref(
+                            machineCollectionHref({ serverId: outboundAccountLifetime.scope.serverId, machineId: sessionMachineRecord.id }))) } : {}),
+                    });
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
                         if (!redirectTargets) {
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
                             if (isComposerHomeUnreachable(result) && reportHomeUnanswered(true)) return;
-                            alertComposerActionResultFailure(result, {
-                                sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }) });
+                            alertComposerActionResultFailure(result, readRefusedSessionMachine());
                             return;
                         }
                         const errorCode = result.errorCode ?? result.type;
@@ -9089,8 +9094,7 @@ export function useSessionComposerController({
                                         restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                     }
                                     if (redirectTargets) throw e;
-                                    presentSessionActionOutcome(e, outboundAccountLifetime, undefined, {
-                                        sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }) });
+                                    presentSessionActionOutcome(e, outboundAccountLifetime, undefined, readRefusedSessionMachine());
                                     const code = readRpcErrorCode(e);
                                     if (code) submissionResult = { ok: false, errorCode: code, error: code };
                                     return { status: 'rejected' };
