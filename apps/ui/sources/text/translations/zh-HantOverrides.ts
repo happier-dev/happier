@@ -11366,7 +11366,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               cloudflareUnsupported: '此平台不支援 Quick Tunnel。',
               cloudflareConflict: '請解決所選電腦上的 cloudflared 安裝衝突。',
               tailscaleNotRunning: '請在所選電腦上啟動 Tailscale 後再試一次。',
-              tailscaleSlotOccupied: '此 Tailscale 節點的根位址已被占用。請選擇其他電腦或提供者。',
+              tailscaleSlotOccupied: '此 Tailscale 節點上可供 Happier 使用的 HTTPS 連接埠均已被占用。請選擇其他電腦或提供者。',
               tailscaleApproval: '請核准此節點使用 Tailscale Serve 後再試一次。',
               originUnreachable: '提供者無法連線到此開發伺服器。',
               pending: '正在準備位址…',

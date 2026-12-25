@@ -13570,7 +13570,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         cloudflareUnsupported: 'Quick Tunnel недоступен на этой платформе.',
         cloudflareConflict: 'Устраните конфликт установки cloudflared на выбранном компьютере.',
         tailscaleNotRunning: 'Запустите Tailscale на выбранном компьютере и повторите попытку.',
-        tailscaleSlotOccupied: 'Корневой адрес этого узла Tailscale уже занят. Выберите другой компьютер или провайдера.',
+        tailscaleSlotOccupied: 'Все порты HTTPS, доступные Happier на этом узле Tailscale, заняты. Выберите другой компьютер или провайдера.',
         tailscaleApproval: 'Разрешите Tailscale Serve для этого узла и повторите попытку.',
         originUnreachable: 'Провайдер не смог подключиться к этому серверу разработки.',
         pending: 'Подготовка адреса…',

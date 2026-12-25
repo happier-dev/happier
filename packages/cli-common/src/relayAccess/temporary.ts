@@ -52,18 +52,20 @@ export type TemporaryRelayAccessOpenResult = Readonly<{ kind: 'ready'; handle: T
     | TemporaryRelayAccessUnavailable;
 
 type ConnectorProgress = Readonly<{ kind: 'ready'; url: string }> | TemporaryRelayAccessUnavailable;
-type Connector = Readonly<{
+export type TemporaryRelayAccessConnector = Readonly<{
     command: string;
     args: readonly string[];
     env: NodeJS.ProcessEnv;
     stdout?: (line: string) => ConnectorProgress | undefined;
     stderr?: (line: string) => ConnectorProgress | undefined;
+    /** Where to serve instead when the provider finds this place taken; null when none is left. */
+    elsewhere?: () => Promise<TemporaryRelayAccessConnector | null>;
 }>;
 
 export type PrepareTemporaryRelayAccess = (params: Readonly<{
     ctx: TemporaryRelayAccessContext;
     origin: URL | null;
-}> & RelayAccessProviderStatusOptions) => Promise<Readonly<{ kind: 'available'; connector: Connector | null }> | TemporaryRelayAccessUnavailable>;
+}> & RelayAccessProviderStatusOptions) => Promise<Readonly<{ kind: 'available'; connector: TemporaryRelayAccessConnector | null }> | TemporaryRelayAccessUnavailable>;
 
 type Options = Readonly<{ provider: AccessProviderRefV1; ctx: TemporaryRelayAccessContext }> & RelayAccessProviderStatusOptions;
 
@@ -132,7 +134,7 @@ function readLines(read: (line: string) => void, active: () => boolean) {
     };
 }
 
-function launch(connector: Connector, offer: TemporaryRelayAccessOffer, origin: URL, lifetime: AbortSignal, startup: AbortSignal,
+function launch(connector: TemporaryRelayAccessConnector, offer: TemporaryRelayAccessOffer, origin: URL, lifetime: AbortSignal, startup: AbortSignal,
     refused: () => TemporaryRelayAccessUnavailable): Promise<TemporaryRelayAccessOpenResult> {
     const processController = new AbortController();
     let stopReason: TemporaryRelayAccessStopResult['reason'] = 'connector_exited';
@@ -150,7 +152,7 @@ function launch(connector: Connector, offer: TemporaryRelayAccessOffer, origin: 
 
     let completeStartup!: (result: ConnectorProgress) => void;
     const first = new Promise<ConnectorProgress>(resolve => { completeStartup = resolve; });
-    const readProgress = (parser: Connector['stdout']) => parser && readLines(line => {
+    const readProgress = (parser: TemporaryRelayAccessConnector['stdout']) => parser && readLines(line => {
         const progress = parser(line);
         if (!progress) return;
         starting = false;
@@ -216,7 +218,14 @@ export async function openTemporaryRelayAccess(params: Options & Readonly<{ orig
         if (startup.aborted) return refused();
         if (selection.kind === 'unavailable') return selection;
         if (!selection.connector) return { kind: 'unavailable', reason: 'connector_start_failed' };
-        return await launch(selection.connector, selection.offer, origin, params.origin.signal, startup, refused);
+        for (let connector = selection.connector; ;) {
+            const result = await launch(connector, selection.offer, origin, params.origin.signal, startup, refused);
+            if (result.kind === 'ready' || result.reason !== 'tailscale_root_slot_conflict') return result;
+            const next = await connector.elsewhere?.();
+            if (startup.aborted) return refused();
+            if (!next) return result;
+            connector = next;
+        }
     } finally {
         clearTimeout(timer);
     }

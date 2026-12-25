@@ -13359,7 +13359,7 @@ export const zhHans: TranslationStructure = {
         cloudflareUnsupported: '此平台不支持 Quick Tunnel。',
         cloudflareConflict: '请解决所选计算机上的 cloudflared 安装冲突。',
         tailscaleNotRunning: '请在所选计算机上启动 Tailscale 后重试。',
-        tailscaleSlotOccupied: '此 Tailscale 节点的根地址已被占用。请选择其他计算机或提供方。',
+        tailscaleSlotOccupied: '此 Tailscale 节点上可供 Happier 使用的 HTTPS 端口均已被占用。请选择其他计算机或提供方。',
         tailscaleApproval: '请批准此节点使用 Tailscale Serve 后重试。',
         originUnreachable: '提供方无法连接此开发服务器。',
         pending: '正在准备地址…',

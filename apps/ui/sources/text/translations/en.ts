@@ -14707,7 +14707,7 @@ const enLocalServices = {
       cloudflareUnsupported: 'Quick Tunnels are unavailable on this platform.',
       cloudflareConflict: 'Resolve the cloudflared installation conflict on the selected machine.',
       tailscaleNotRunning: 'Start Tailscale on the selected machine and try again.',
-      tailscaleSlotOccupied: 'The root address on this Tailscale node is already in use. Choose another machine or provider.',
+      tailscaleSlotOccupied: 'Every HTTPS port Happier can use on this Tailscale node is taken. Choose another machine or provider.',
       tailscaleApproval: 'Approve Tailscale Serve for this node and try again.',
       originUnreachable: 'The provider could not reach this Dev server.',
       pending: 'Preparing address…',

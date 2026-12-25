@@ -14,7 +14,51 @@ import { createActionExecutor, createDeploymentApprovalScopeResolverV1, Deployme
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
+import * as installationStore from '@/daemon/identity/store';
+import { createDeploymentProviderDomainSettlementForHost } from '../contributedDomainActionsForHost';
+
 const unexpected = async (): Promise<never> => { throw new Error('Provider Domain retirement must not reach this port'); };
+
+it('saves the private address of an app with the HTTPS port Tailscale serves it on', async () => {
+    const reference = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const machine = { machineId: 'machine', installationId: 'installed' };
+    const provider = { kind: 'builtin' as const, id: 'tailscaleServe' as const };
+    const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain', environmentId: 'environment', targetLinkId: 'link',
+        state: 'pending', revision: 1, ...reference, createdAtMs: 1, updatedAtMs: 1, createdByAccountId: 'owner', provider: true, placements: [],
+        providerPlacement: { serverId: 'home', accountId: 'owner', environmentId: 'environment', targetLinkId: 'link', domainId: 'domain',
+            controller: machine, workload: machine, actionOperationId: 'operation', requestId: 'request' } });
+    const content = { hostname: null, target: { service: 'web', containerPort: 3000 },
+        ingress: { provider, config: { machineId: machine.machineId }, credentialRefs: [] } };
+    const artifact = { artifactId: reference.contentArtifactId, header: { kind: 'deployment-domain.v1', title: 'App' },
+        revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(content) };
+    const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+        installationId: machine.installationId, publicKey: Buffer.alloc(32).toString('base64url'),
+        privateKey: Buffer.alloc(64, 7).toString('base64url'), createdAt: 1 });
+    const transition = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
+        data: { ok: true, environmentId: 'environment', revision: 1, domain: { ...domain, state: 'active', revision: 2 } } });
+    let saved: Record<string, unknown> | undefined;
+    const settleProviderDomain = createDeploymentProviderDomainSettlementForHost({ machineId: machine.machineId,
+        serverHttpBaseUrl: 'https://home.test', headers: async () => ({}), artifacts: { readForUpdate: async () => ({ artifact,
+            prepareJsonUpdate: async (update: { body: string }) => {
+                saved = JSON.parse(update.body);
+                return { ok: true, mutation: { body: 'sealed', expectedBodyVersion: 1, expectedHeaderVersion: 1 },
+                    assertCurrent: async () => {}, afterCommit: async () => {} };
+            } }) as never } });
+    try {
+        const actions = createOwnServerDomainActions({ serverId: 'home', machineId: machine.machineId,
+            serverHttpBaseUrl: 'https://home.test', credentials: { token: 'fixture', encryption: null },
+            storage: async () => ({ ok: true, environmentId: 'environment', revision: 1, domain }),
+            open: async () => artifact, readEnvironment: unexpected, readReceipt: unexpected, readInstallation: unexpected,
+            createContent: unexpected, persistPreparedContent: unexpected, headers: async () => ({}), settleProviderDomain,
+            dispatch: async () => ({ kind: 'ready', route: { provider, url: 'https://home.tailnet.ts.net:24430',
+                audience: 'tailnet', testOnly: false } }),
+        });
+        expect(await actions('deployments.domains.verify', { serverId: 'home', environmentId: 'environment', domainId: 'domain',
+            expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' }, {})).toMatchObject({ ok: true, domain: { state: 'active' } });
+        expect(DeploymentDomainContentV1Schema.parse(saved)).toMatchObject({ hostname: 'home.tailnet.ts.net:24430',
+            providerObservation: { state: 'active' }, temporaryProviderObservation: { audience: 'tailnet' } });
+    } finally { transition.mockRestore(); installation.mockRestore(); }
+});
 
 it('returns native DNS operands from attached Verify outside the Home transition and header', async () => {
     const content = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };

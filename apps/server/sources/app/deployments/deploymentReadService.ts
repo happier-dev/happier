@@ -1,5 +1,5 @@
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
-import { readDeploymentDomainArtifactV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { readDeploymentDomainArtifactV1, readDeploymentDomainAddressV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -290,8 +290,8 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                     continue;
                 }
                 const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
-                const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
-                const origin = hostname ? `https://${hostname}` : null;
+                const host = opened.ok && opened.content ? readDeploymentDomainAddressV1(opened.content) : null;
+                const origin = host ? `https://${host}` : null;
                 rememberPlainDomainOrigin(cacheKey, origin);
                 if (origin) addOrigins(domain.environmentId, [origin]);
             }

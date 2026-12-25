@@ -23,7 +23,7 @@ import {
 import { DeploymentDomainReviewChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema,
     DeploymentDomainTemporaryChildResultV1Schema, type DeploymentDomainReviewChildRpcV1,
     type DeploymentDomainTemporaryChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
-import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { readDeploymentDomainAddressV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { resolveDomainIngress, selectDomainCaddyPlacements, readDomainIngressMembersForHost, selectDomainMembershipMachines } from './domainRouteSelection';
@@ -563,6 +563,8 @@ export function createOwnServerDomainActions(host: Readonly<{
     settleProviderDomain?: ReturnType<typeof createDeploymentProviderDomainSettlementForHost>;
     retireProviderDomain?(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
         context: ActionExecutorContext }>): Promise<Awaited<ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>>>;
+    /** An address that went away while its Environment stays. A removed Environment settles all of its own at once. */
+    settleRemovedDomain?(domain: DeploymentDomainHeaderV1, signal: AbortSignal | undefined): Promise<void>;
     headers(context: ActionExecutorContext, actionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {
@@ -607,7 +609,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         }
         if (!accessProviderRefsEqualV1(result.route.provider, provider) || result.route.audience !== audience
             || result.route.testOnly !== testOnly) return failure('target_mismatch');
-        const hostname = readDeploymentDomainHostnameV1(new URL(result.route.url).hostname);
+        const hostname = readDeploymentDomainAddressV1({ ...content, hostname: new URL(result.route.url).host });
         if (!hostname) return failure('invalid_action_transport_output');
         return host.settleProviderDomain({ ...settlement, temporary: { audience, testOnly },
             observation: { v: 1, state: 'active', hostname, dns: [] } });
@@ -1072,6 +1074,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 if ('ok' in result && result.ok) {
                     if ('nativeCleanupWarnings' in result) warnings?.push(...result.nativeCleanupWarnings ?? []);
+                    if (!input.removeEnvironment) await host.settleRemovedDomain?.(domain, context.signal);
                     continue;
                 }
                 // An approval hold is not a settled removal; it has no public error of its own.

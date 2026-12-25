@@ -146,14 +146,22 @@ export function readDeploymentDomainHostnameV1(value: unknown): string | null {
     } catch { return null; }
 }
 
+/** A Domain's address as a URL's host. Only a temporary provider can assign an HTTPS port; every other name carries none. */
+export function readDeploymentDomainAddressV1(content: TemporaryWorkloadContent & { hostname: string | null }): string | null {
+    const assigned = /^([^:]+):([1-9]\d{0,4})$/u.exec(content.hostname ?? '');
+    if (!assigned || readDeploymentDomainTemporaryMachineIdV1(content) === undefined) return readDeploymentDomainHostnameV1(content.hostname);
+    const hostname = readDeploymentDomainHostnameV1(assigned[1]);
+    return hostname && Number(assigned[2]) <= 65_535 ? `${hostname}:${assigned[2]}` : null;
+}
+
 /** The configured ingress address remains the address even when that route redirects. */
 export function readDeploymentDomainServingUrlV1(content: unknown): string | null {
     const parsed = DeploymentDomainContentV1Schema.safeParse(content);
     if (!parsed.success) return null;
     try {
-        const hostname = readDeploymentDomainHostnameV1(parsed.data.hostname);
-        if (!hostname) return null;
-        const address = new URL(`https://${hostname}`);
+        const host = readDeploymentDomainAddressV1(parsed.data);
+        if (!host) return null;
+        const address = new URL(`https://${host}`);
         address.pathname = parsed.data.target.path ?? '/';
         return address.href;
     } catch { return null; }

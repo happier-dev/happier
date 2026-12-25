@@ -128,10 +128,10 @@ export function classifyTailscaleServeRootSlot(
 }
 
 /** Foreground Serve prints the mount on the URL line, ahead of its proxy row. */
-export function readTailscaleForegroundServeRootUrl(urlLine: string, proxyLine: string, origin: string): string | null {
+export function readTailscaleForegroundServeRootUrl(urlLine: string, proxyLine: string, origin: string, httpsPort: number): string | null {
   if (!/^\|--\s+proxy\s+/u.test(proxyLine.trim())) return null;
   const url = normalizeHttpsUrl(urlLine);
-  if (!url || new URL(url).pathname !== '/' || !httpsUrlMatchesPort(url, undefined)) return null;
+  if (!url || new URL(url).pathname !== '/' || !httpsUrlMatchesPort(url, httpsPort)) return null;
   const target = tryParseProxyTargetFromLine(proxyLine);
   return target && proxyTargetMatchesInternalServerUrl(target, origin) ? url : null;
 }

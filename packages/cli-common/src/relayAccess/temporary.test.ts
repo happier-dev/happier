@@ -111,30 +111,77 @@ it('refuses invalid and unreachable origins before a provider can expose them', 
     expect(resolveCloudflared).not.toHaveBeenCalled();
 });
 
-it('refuses an occupied Serve root while leaving the Home mount in place', async () => {
-    const origin = await localOrigin();
-    const runCommand = vi.fn(async (request: relayAccess.RelayAccessCommandRequest) => ({
-        ...request, exitCode: 0, stderr: '', stdout: request.args.includes('--json')
-            ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'home.tailnet.ts.net.' } })
-            : 'https://home.tailnet.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:4125\n',
+const running = JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'home.tailnet.ts.net.' } });
+/** Reads answer from here; only the foreground child below ever serves. */
+function tailscaleReads(status: string) {
+    return vi.fn(async (request: relayAccess.RelayAccessCommandRequest) => ({
+        ...request, exitCode: 0, stderr: '', stdout: request.args.includes('--json') ? running : status,
     }));
-    const result = await relayAccess.openTemporaryRelayAccess?.({
-        provider: serve, origin, ctx: { env: {}, runCommand, resolveCommandOnPath: () => '/tailscale' },
-    });
-    expect(result).toMatchObject({ kind: 'unavailable', reason: 'tailscale_root_slot_conflict' });
-    expect(runCommand.mock.calls.map(([request]) => request.args)).toEqual([['serve', 'status']]);
+}
+/** Prints what `tailscale serve --https=<port>` prints, after `refuse` had its say about the port. */
+const foregroundServe = (originUrl: string, refuse = '') => executable(`
+    [ "$1" = serve ] || exit 3
+    case "$2" in --https=*) port="\${2#--https=}"; upstream="$3"; suffix=":$port" ;; *) port=443; upstream="$2"; suffix='' ;; esac
+    [ "$upstream" = "${originUrl}/" ] || exit 4
+    ${refuse}
+    printf '%s\n' 'Available within your tailnet:' '' "https://home.tailnet.ts.net$suffix/" '|-- proxy ${originUrl}' '' 'Press Ctrl+C to exit.'
+    exec sleep 30
+`);
+const highPorts = Array.from({ length: 20 }, (_, index) => 24_430 + index);
+async function openServe(origin: Awaited<ReturnType<typeof localOrigin>>, command: string, status: string) {
+    const runCommand = tailscaleReads(status);
+    const result = await relayAccess.openTemporaryRelayAccess({ provider: serve, origin,
+        ctx: { env: process.env, runCommand, resolveCommandOnPath: () => command } });
+    if (result.kind === 'ready') cleanup.push(() => result.handle.stop());
+    // Nothing but reads outside the foreground child, so no existing entry can change.
+    for (const [request] of runCommand.mock.calls) expect([['serve', 'status'], ['status', '--json']]).toContainEqual(request.args);
+    return result;
+}
+const servedPort = (result: relayAccess.TemporaryRelayAccessOpenResult) => {
+    if (result.kind !== 'ready') throw new Error(`Expected an address, got ${result.reason}`);
+    expect(result.handle.route.url).toMatch(/^https:\/\/home\.tailnet\.ts\.net:\d+$/u);
+    return Number(new URL(result.handle.route.url).port);
+};
+
+it.skipIf(process.platform === 'win32').each([
+    'https://home.tailnet.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:4125\n',
+    'https://home.tailnet.ts.net (Funnel on)\n|-- /sibling proxy http://127.0.0.1:4125\n',
+])('gives an app its own HTTPS port when 443 of the tailnet name is taken: %j', async status => {
+    const origin = await localOrigin();
+    // A port the serve status names and a port a program listens on both stay with their owner.
+    const listener = createServer();
+    await new Promise<void>(resolve => { listener.once('error', () => resolve()); listener.listen(highPorts[1], '127.0.0.1', resolve); });
+    cleanup.push(() => { listener.close(); });
+    const taken = `${status}\nhttps://home.tailnet.ts.net:${highPorts[0]} (tailnet only)\n|-- / proxy http://127.0.0.1:4126\n`;
+    const port = servedPort(await openServe(origin, await foregroundServe(origin.url), taken));
+    expect(highPorts.slice(2)).toContain(port);
+    await expect(relayAccess.inspectTemporaryRelayAccess({ provider: serve, originUrl: origin.url,
+        ctx: { env: {}, runCommand: tailscaleReads(taken), resolveCommandOnPath: () => '/tailscale' },
+    })).resolves.toMatchObject({ kind: 'available', offer: { audience: 'tailnet' } });
 });
 
-it.each(['Funnel on', 'tailnet only'])('refuses a foreground listener when a %s sibling path occupies it', async exposure => {
+// `tailscale serve status` leaves out foreground entries, so only the refusal names a port another app took.
+it.skipIf(process.platform === 'win32').each([
+    'updating config: listener already exists for port $port',
+    'sending serve config: foreground listener already exists for port $port',
+    'error: foreground already exists under this port',
+    'error: background configuration already exists, use `tailscale serve --https=$port off` to remove the existing configuration',
+    'sending serve config: want to serve "https", but port $port is already serving "tcp"',
+    'error: want to serve "https" but port is already serving "tcp" for "443"',
+])('moves to the next port when Tailscale says: %s', async refusal => {
     const origin = await localOrigin();
-    const runCommand = vi.fn(async (request: relayAccess.RelayAccessCommandRequest) => ({
-        ...request, exitCode: 0, stderr: '', stdout:
-            `https://home.tailnet.ts.net (${exposure})\n|-- /sibling proxy http://127.0.0.1:4125\n`,
-    }));
-    await expect(relayAccess.inspectTemporaryRelayAccess({ provider: serve, originUrl: origin.url,
-        ctx: { env: {}, runCommand, resolveCommandOnPath: () => '/tailscale' },
-    })).resolves.toMatchObject({ kind: 'unavailable', reason: 'tailscale_root_slot_conflict' });
-    expect(runCommand.mock.calls.map(([request]) => request.args)).toEqual([['serve', 'status']]);
+    const refused = refusal.replaceAll('"', '\\"').replaceAll('`', '\\`');
+    const command = await foregroundServe(origin.url, `[ "$port" != 443 ] || { printf '%s\\n' "${refused}" >&2; exit 1; }`);
+    expect(highPorts).toContain(servedPort(await openServe(origin, command, '')));
+});
+
+it.skipIf(process.platform === 'win32')('refuses only when no port of the tailnet name is left, and leaves the Home mount in place', async () => {
+    const origin = await localOrigin();
+    const row = (port: number) => `https://home.tailnet.ts.net${port === 443 ? '' : `:${port}`} (tailnet only)\n|-- / proxy http://127.0.0.1:4125\n`;
+    const conflict = { kind: 'unavailable', reason: 'tailscale_root_slot_conflict' };
+    await expect(openServe(origin, await foregroundServe(origin.url), [443, ...highPorts].map(row).join('\n'))).resolves.toMatchObject(conflict);
+    const everyPortTaken = await foregroundServe(origin.url, 'echo "listener already exists for port $port" >&2; exit 1');
+    await expect(openServe(origin, everyPortTaken, '')).resolves.toMatchObject(conflict);
 });
 
 it.skipIf(process.platform === 'win32')('uses the foreground Serve child for a vacant tailnet route and closes it on origin exit', async () => {

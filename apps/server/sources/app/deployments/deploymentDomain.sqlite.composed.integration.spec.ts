@@ -36,6 +36,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import * as vercelDomainPlugin from '../../../../../packages/plugins/deploy-vercel/src/index';
 import { DeploymentChildRoutingV1Schema } from '@happier-dev/protocol';
 import { readDeploymentChildAdmissionInTx } from './deploymentChildAuthorization';
+import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
@@ -445,6 +446,26 @@ describe('public Domain storage and native custody', () => {
             expect(await read({ ...binding, accountId: f.foreign.id })).toBeNull();
             expect(await read()).toMatchObject({ routing: { ...member, kind: 'domainTemporary' },
                 destinationCodecAdmission: { actorAccountId: f.owner.id, ...member } });
+        });
+    });
+
+    it('accepts counted visits from the private address of an app with its own HTTPS port', async () => {
+        const f = await fixture('plain');
+        const origin = 'https://home.tailnet.ts.net:24430';
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const domainId = crypto.randomUUID();
+            const added = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environment.id}/domains`,
+                headers: { 'x-test-user-id': f.owner.id }, payload: { serverId, domainId, environmentId: f.environment.id, expectedRevision: 1,
+                    targetLinkId: f.target.id, expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(),
+                    actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(), provider: true, placements: [],
+                    temporaryOrigin: { machineId: f.machine.id, installationId: f.machine.installationId! },
+                    ...await f.content('deployment-domain.v1', undefined, { hostname: new URL(origin).host,
+                        target: { service: 'web', containerPort: 80 }, ingress: { provider: { kind: 'builtin', id: 'tailscaleServe' },
+                            config: { machineId: f.machine.id }, credentialRefs: [] } }) } });
+            expect(added.json()).toMatchObject({ ok: true, domain: { state: 'pending' } });
+            await db.deploymentDomain.update({ where: { id: domainId }, data: { state: 'active' } });
+            const { origins } = await inTx(tx => readDeploymentDomainAnalyticsOrigins(tx, [f.environment.id]));
+            expect([...origins.get(f.environment.id) ?? []]).toEqual([origin]);
         });
     });
 

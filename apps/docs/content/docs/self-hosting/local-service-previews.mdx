@@ -489,8 +489,9 @@ eligible Machine, for viewers on its tailnet only. It is served from that Machin
 the Home: the Home admits it once, and then anyone on the tailnet can open it. The share dialog
 asks no audience for it. Tailnet can still be offered when sharing through the Home is
 unavailable, provided the operator enables temporary previews and the Machine can serve
-its tailnet HTTPS root. If the root is occupied, the dialog shows the conflict and the
-existing route keeps serving.
+HTTPS on its tailnet name. When port 443 of that name is taken, the link uses a free port
+between 24430 and 24449. Existing routes keep serving, and the dialog shows a conflict only
+when all of these ports are taken.
 
 ## Stored-content public links in 0.3 development
 

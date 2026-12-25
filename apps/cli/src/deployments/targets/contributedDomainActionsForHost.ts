@@ -11,7 +11,7 @@ import type { DeploymentDomainProviderResultV1,
 import { DeploymentTargetDomainResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { readDeploymentDomainAddressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type { HostReviewedChildInvocationV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -41,7 +41,7 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
         const observation = 'observation' in input ? input.observation : undefined;
         const temporary = 'temporary' in input ? input.temporary : undefined;
         const hostname = content.hostname ?? ('assignedHostname' in input ? input.assignedHostname : undefined)
-            ?? readDeploymentDomainHostnameV1(observation?.hostname);
+            ?? readDeploymentDomainAddressV1({ ...content, hostname: observation?.hostname ?? null });
         if (observation && (!hostname || hostname !== observation.hostname || (content.hostname === null && observation.state === 'removed')))
             return refuse(content.hostname === null ? 'outcome_unknown' : 'target_mismatch');
         const identity = readInstallationIdentityIfExistsSync();

@@ -14019,7 +14019,7 @@ localTailscale: {
         cloudflareUnsupported: 'このプラットフォームでは Quick Tunnel を利用できません。',
         cloudflareConflict: '選択したマシンで cloudflared のインストールの競合を解決してください。',
         tailscaleNotRunning: '選択したマシンで Tailscale を起動してから再試行してください。',
-        tailscaleSlotOccupied: 'この Tailscale ノードのルートアドレスは使用中です。別のマシンかプロバイダーを選んでください。',
+        tailscaleSlotOccupied: 'この Tailscale ノードで Happier が使える HTTPS ポートはすべて使用中です。別のマシンかプロバイダーを選んでください。',
         tailscaleApproval: 'このノードの Tailscale Serve を承認してから再試行してください。',
         originUnreachable: 'プロバイダーがこの開発サーバーに接続できませんでした。',
         pending: 'アドレスを準備しています…',

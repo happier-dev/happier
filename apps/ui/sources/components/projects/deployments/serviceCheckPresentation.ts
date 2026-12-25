@@ -11,8 +11,8 @@ import {
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readHomeMonitorHealthCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { readDeploymentDomainHostnameV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { readDeploymentDomainAddressV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import {
@@ -266,7 +266,7 @@ export function projectServiceCheckDefinition(
   const domain = binding.kind !== 'healthCheck' && source?.subject.kind === 'environment'
     ? options.domains?.find(item => item.domain.id === binding.domainId && item.domain.targetLinkId === binding.targetLinkId
       && item.domain.environmentId === environmentId) : undefined;
-  const hostname = domain ? readDeploymentDomainHostnameV1(domain.content.hostname) : null;
+  const hostname = domain ? readDeploymentDomainAddressV1(domain.content) : null;
   const target = domain && hostname ? readHealthCheckHttpTargetV1({ hostname, healthCheck: domain.content.healthCheck })
     : http?.success ? readHealthCheckHttpTargetV1(http.data) : null;
   const address = domain ? target?.url ?? null : http?.success ? http.data.endpoint : tcp?.success ? `${tcp.data.host}:${tcp.data.port}` : null;
@@ -561,6 +561,7 @@ export function serviceCheckMonitorSummary(
 export function serviceCheckCauseText(cause: RetainedCheck['result']['cause'] | null | undefined): string | null {
   if (!cause) return null;
   const k = 'projects.deployments.services' as const;
+  if (cause.reason === HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1) return t(`${k}.causeAddressRemoved`);
   const answered = cause.httpStatus !== undefined && cause.expectStatus !== undefined && cause.httpStatus !== cause.expectStatus
     ? t(`${k}.causeAnswered`, { status: String(cause.httpStatus), expected: String(cause.expectStatus) })
     : null;
@@ -572,6 +573,12 @@ export function serviceCheckCauseText(cause: RetainedCheck['result']['cause'] | 
     !cause.remedy && !answered && !missingKeyword ? cause.reason : null,
     t(cause.vantage === 'outside' ? `${k}.causeFromOutside` : `${k}.causeFromSameMachine`),
   ].filter((part): part is string => Boolean(part)).join(' · ');
+}
+
+/** What an Unknown result says about itself: its address is gone, or where it could only be checked from. */
+export function serviceCheckDisclosure(result: Pick<RetainedCheck['result'], 'status' | 'cause'> | null | undefined): string | null {
+  if (result?.status !== 'unknown') return null;
+  return result.cause?.reason === HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 ? serviceCheckCauseText(result.cause) : result.cause?.disclosure ?? null;
 }
 
 /** A measured value in the words of its flow: latency as time, an error share as a percentage, anything else as is. */
@@ -901,7 +908,7 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
     failingSince: recent?.failingSince ?? null,
     causeText: keyFlow ? keyFlowCause
       : shown && serviceCheckStatusTone(shown.result.status) !== null ? serviceCheckCauseText(shown.result.cause) : null,
-    observationDisclosure: shown?.result.status === 'unknown' ? shown.result.cause?.disclosure ?? null : null,
+    observationDisclosure: serviceCheckDisclosure(shown?.result),
     observerMachineId,
   };
 }

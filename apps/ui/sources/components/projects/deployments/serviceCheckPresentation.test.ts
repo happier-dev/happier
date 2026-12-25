@@ -188,6 +188,17 @@ describe('A Check’s settings come from its saved source (the edit seed), as sa
       targetLabel: 'shop.example/ready', periodMs: 300_000 }]);
   });
 
+  it('names a private address with the port that tells two apps of one computer apart', () => {
+    const saved = { sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: [
+      check('private', {}, { kind: { pluginId: 'happier.machine.services', localId: 'http' }, binding: { kind: 'domain', domainId: 'shop-domain',
+        targetLinkId: 'runtime', condition: 'domain_probe_failed' } }),
+    ] }, displayLabel: 'Saved health checks' };
+    expect(readServiceCheckDefinitions(saved, { domains: [{ domain: { id: 'shop-domain', environmentId: 'shop', targetLinkId: 'runtime' },
+      content: { hostname: 'home.tailnet.ts.net:24430', target: { service: 'web', containerPort: 3000 },
+        ingress: { provider: { kind: 'builtin', id: 'tailscaleServe' }, config: { machineId: 'machine' }, credentialRefs: [] } } }] }))
+      .toMatchObject([{ titleTarget: { kind: 'host', label: 'home.tailnet.ts.net:24430' } }]);
+  });
+
   it('a TCP check has an address but no HTTP expectation; a webhook-delivered source has no observing Machine', () => {
     const settings = readServiceCheckSettings(seed(source([
       check('tcp', { host: 'db.internal', port: 5432 }, { kind: { pluginId: 'happier.machine.services', localId: 'tcp' } }),
