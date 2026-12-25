@@ -329,9 +329,16 @@ export async function* readDueAccountBillingIds(
     }
 }
 
-/** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
+function billingPeriodsOf(candidates: ReadonlyArray<Pick<DerivedPlanFacts, "planId" | "source" | "interval" | "nextInterval">>): string {
+    return JSON.stringify(candidates.map(({ planId, source, interval, nextInterval }) => [planId, source, interval ?? null, nextInterval ?? null]));
+}
+
+/**
+ * Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check.
+ * Returns whether how a plan bills (by month or year, now or from the next bill) changed: no Account column holds it.
+ */
 export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
-    queue?: QueueProviderFacts, subscriber?: Readonly<{ terms: readonly SubscriberTerm[]; paid: PaidSubscriptionFacts; now: Date }>): Promise<void> {
+    queue?: QueueProviderFacts, subscriber?: Readonly<{ terms: readonly SubscriberTerm[]; paid: PaidSubscriptionFacts; now: Date }>): Promise<boolean> {
     const key = keyFor(accountId);
     const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}),
         ...(subscriber && { subscriberOccupancyVerified: true }), candidates: candidates.map(candidate => ({
@@ -344,12 +351,12 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         nextInterval: candidate.nextInterval,
     })) });
     if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);
-    // The verified provider read carries fresh Queue timestamps. Local floor repairs can be unchanged.
-    if (!queue?.polar && !queue?.revenueCat) {
-        const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-        if (previous?.value === value) return;
-    }
+    // A verified read carries fresh Queue timestamps, so without a plan there is nothing to compare. Local floor repairs can be unchanged.
+    const previous = candidates.length > 0 || (!queue?.polar && !queue?.revenueCat)
+        ? await tx.simpleCache.findUnique({ where: { key }, select: { value: true } }) : null;
+    if (previous?.value === value) return false;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+    return billingPeriodsOf(parseProviderPlanSnapshot(previous?.value)?.candidates ?? []) !== billingPeriodsOf(candidates);
 }
 
 type ProviderQueueFactsProjection = Readonly<{

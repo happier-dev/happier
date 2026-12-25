@@ -39,6 +39,9 @@ export class PolarRequestError extends Error {
     }
 }
 
+/** Polar gave no clear answer to a change, so it may have been made and charged. */
+export class PolarChangeUnconfirmedError extends PolarRequestError {}
+
 const MetadataSchema = z.nullish(z.record(z.string(), z.unknown()));
 const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarCatalogProductSchema = z.object({

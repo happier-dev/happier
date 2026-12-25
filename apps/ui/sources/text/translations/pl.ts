@@ -1768,6 +1768,7 @@ export const pl: TranslationStructure = {
         planFull: "Beta pełna",
         planFullRefusal: "Ten plan jest pełny dla nowych subskrypcji. Twój obecny plan i rozliczenia pozostają bez zmian.",
         paymentFailed: "Płatność nie powiodła się, więc Twój plan się nie zmienił. Sprawdź kartę w „Zarządzaj płatnościami”.",
+        planChangeUnconfirmed: "Nie udało się jeszcze potwierdzić zmiany. Jeśli się powiodła, pojawi się tutaj za minutę. Sprawdź to przed ponowną próbą.",
         titlePlans: "Plany",
         titleSupport: 'Wesprzyj Happier',
         rowSubtitlePlans: 'Twój plan, dodatki i pakiet wspierającego',

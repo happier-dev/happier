@@ -483,7 +483,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
+                const billingPeriodChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);
@@ -549,10 +549,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
-                if (!plan.changed && (voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                if (!plan.changed && (billingPeriodChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
                     await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }
-                changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
+                changed ||= plan.changed || billingPeriodChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
             return { changed, recovery, checkoutReceipt, verifiedPolarSubscriptions };
         }, { isolationLevel: "Serializable" });

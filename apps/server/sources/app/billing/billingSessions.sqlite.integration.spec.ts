@@ -439,8 +439,9 @@ describe("authenticated billing sessions", () => {
             });
             const first = await changePlan();
             if (interruptRead) {
-                expect(first.statusCode, first.body).toBe(503);
-                expect(first.json()).toEqual({ error: "provider_unavailable" });
+                // Polar made the change; a failed read afterwards must not send the person to buy again.
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.json()).toEqual({ status: "changed" });
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
                 failOrderRead = false;
             }

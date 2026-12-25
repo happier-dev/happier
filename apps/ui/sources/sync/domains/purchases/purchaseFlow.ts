@@ -42,7 +42,7 @@ import type { StorePriceChanged } from './types';
  * The native store uses the same reference as its Home's hosted checkout.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed' | 'plan_change_unconfirmed';
 type PurchaseOpenResult =
     | CheckoutOpenResult
     | StorePriceChanged

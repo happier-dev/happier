@@ -12,6 +12,7 @@ import {
     type LookedAfterByMachine,
 } from '@happier-dev/plugin-ui/components';
 
+import { formatPlanCheckoutActionError } from '@/components/plans/planSurfaceCopy';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -133,6 +134,7 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
     if (outcome.code === 'plan_config_unavailable' || outcome.code === 'always_on_unavailable' || outcome.code === 'provider_unavailable') {
         return t('alwaysOnLookAfter.refusedUnavailable', { home });
     }
+    if (outcome.code === 'payment_failed' || outcome.code === 'plan_change_unconfirmed') return formatPlanCheckoutActionError(outcome.code);
     return t('common.requestFailed');
 }
 

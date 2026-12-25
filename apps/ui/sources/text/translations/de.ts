@@ -1525,6 +1525,7 @@ export const de: TranslationStructure = {
         planFull: "Beta voll",
         planFullRefusal: "Dieser Plan ist für neue Abonnements voll. Dein aktueller Plan und deine Abrechnung bleiben unverändert.",
         paymentFailed: "Die Zahlung hat nicht geklappt, dein Plan ist deshalb unverändert. Prüfe deine Karte unter „Abrechnung verwalten“.",
+        planChangeUnconfirmed: "Wir konnten deine Änderung noch nicht bestätigen. Wenn sie geklappt hat, erscheint sie hier in einer Minute. Sieh nach, bevor du es erneut versuchst.",
         titlePlans: "Pläne",
         titleSupport: 'Happier unterstützen',
         rowSubtitlePlans: 'Dein Tarif, Extras und das Unterstützer-Paket',

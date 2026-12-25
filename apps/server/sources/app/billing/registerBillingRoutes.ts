@@ -161,11 +161,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
         try {
             await reconcile(accountId, request);
-            return true;
         } catch (error) {
-            if (!isProviderError(error)) throw error;
-            log({ module: "billing", level: "warn" }, "Plan change provider verification unavailable");
-            return false;
+            // Polar already holds the change, so whatever stopped this read is not the person's failed change.
+            log({ module: "billing", level: isProviderError(error) ? "warn" : "error" }, "Plan change verification deferred",
+                error instanceof Error ? error.name : "Error");
         }
     });
     if (polar) registerTeamBillingRoutes(app, {

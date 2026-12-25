@@ -263,6 +263,7 @@ describe('Beta full plans (U3)', () => {
         expect(ladder.map((column) => [column.id, column.full])).toEqual([['plus', true], ['pro', false]]);
         expect(formatPlanCheckoutActionError('plan_capacity_reached')).toBe(t('planSurface.planFullRefusal'));
         expect(formatPlanCheckoutActionError('payment_failed')).toBe(t('planSurface.paymentFailed'));
+        expect(formatPlanCheckoutActionError('plan_change_unconfirmed')).toBe(t('planSurface.planChangeUnconfirmed'));
         expect(t('planSurface.planFullRefusal')).not.toBe(formatPlanCheckoutActionError('checkout_open_failed'));
     });
 });

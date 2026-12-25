@@ -1721,6 +1721,7 @@ export const ca: TranslationStructure = {
         planFull: "Beta plena",
         planFullRefusal: "Aquest pla està ple per a subscripcions noves. El teu pla actual i la facturació es mantenen igual.",
         paymentFailed: "El pagament no s’ha completat, així que el teu pla no ha canviat. Revisa la targeta a «Gestiona la facturació».",
+        planChangeUnconfirmed: "Encara no hem pogut confirmar el canvi. Si s’ha fet, apareixerà aquí d’aquí a un minut. Comprova-ho abans de tornar-ho a provar.",
         titlePlans: "Plans",
         titleSupport: 'Dona suport a Happier',
         rowSubtitlePlans: 'El teu pla, els complements i el paquet de Col·laborador',

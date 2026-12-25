@@ -225,6 +225,21 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.actionRequests()).toEqual([]);
   });
 
+  it.each([
+    [402, 'payment_failed', 'planSurface.paymentFailed'],
+    [503, 'plan_change_unconfirmed', 'planSurface.planChangeUnconfirmed'],
+  ] as const)('says a %s plan switch (%s) as its own cause', async (status, error, line) => {
+    Platform.OS = 'web';
+    const view = await mount('free');
+    homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+    homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { status, body: { error } });
+    vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.notice()).toBe(t(line)));
+  });
+
   it('Pro with room: the Home says what it uses with this Machine and its press enrolls it', async () => {
     const view = await mount('proWithRoom');
     homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: true, canControlPower: false } });

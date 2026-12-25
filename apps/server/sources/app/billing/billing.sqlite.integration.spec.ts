@@ -188,7 +188,7 @@ describe("Polar billing end to end on a real database", () => {
         });
         let checkoutStatus = "open";
         const changes: Record<string, unknown>[] = [];
-        let cardDeclines = false;
+        let failedChange: 402 | 504 | null = null;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
             if (pathname === "/v1/checkouts/" && init?.method === "POST") {
@@ -201,7 +201,7 @@ describe("Polar billing end to end on a real database", () => {
             if (pathname === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
                 const change = JSON.parse(String(init.body));
                 changes.push(change);
-                if (change.product_id && (sub.cancel_at_period_end || cardDeclines)) return new Response("{}", { status: cardDeclines ? 402 : 403 });
+                if (change.product_id && (sub.cancel_at_period_end || failedChange)) return new Response("{}", { status: failedChange ?? 403 });
                 if (typeof change.cancel_at_period_end === "boolean") sub.cancel_at_period_end = change.cancel_at_period_end;
                 else if (change.proration_behavior === "next_period") sub.pending_update = { product_id: change.product_id };
                 else if (change.pending_update === null) sub.pending_update = null;
@@ -266,7 +266,13 @@ describe("Polar billing end to end on a real database", () => {
             expect((await estimate("month")).json()).toMatchObject({
                 estimate: { amountMinor: 0, currency: "usd", startsAt: new Date(annualEnd).toISOString() },
             });
+            // Only the period of the next bill changes, and the App still hears of it, once.
+            const changeSeq = async () => (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
+            const seqBeforeMonthly = await changeSeq();
             expect((await switchTo("month")).statusCode).toBe(200);
+            expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
+            await post("/v1/billing/refresh", {});
+            expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
             expect(changes.at(-1)).toEqual({ product_id: monthlyId, proration_behavior: "next_period" });
             expect((await read()).plan).toMatchObject({ ...annual, nextInterval: "month" });
             // Asking for the waiting change again, after its answer was lost, keeps the plan going.
@@ -288,15 +294,23 @@ describe("Polar billing end to end on a real database", () => {
             expect((await estimate("year")).json()).toMatchObject({ estimate: { amountMinor: 6517, currency: "usd" } });
             // A declined card changes nothing: the ending plan still ends.
             sub.cancel_at_period_end = true;
-            cardDeclines = true;
+            failedChange = 402;
             const declined = await switchTo("year");
             expect(declined.statusCode, declined.body).toBe(402);
             expect(declined.json()).toEqual({ error: "payment_failed" });
             expect(sub.cancel_at_period_end).toBe(true);
+            // Polar gave no clear answer: the change may have been made and charged, so it is neither refused nor unavailable.
+            failedChange = 504;
+            const unconfirmed = await switchTo("year");
+            expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
+            expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
+            sub.cancel_at_period_end = true;
             // Choosing a plan while the current one is ending keeps it going, and the difference is charged now.
-            cardDeclines = false;
+            failedChange = null;
             changes.length = 0;
+            const seqBeforeYearly = await changeSeq();
             expect((await switchTo("year")).statusCode).toBe(200);
+            expect(await changeSeq()).toBe(seqBeforeYearly + 1);
             expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
             // Choosing the plan already held keeps it going too, as after a change whose answer was lost.

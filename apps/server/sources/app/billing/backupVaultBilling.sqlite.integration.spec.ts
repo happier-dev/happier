@@ -144,8 +144,16 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         const checkoutId = randomUUID();
         let providerCheckout: Record<string, unknown> = {};
         const subscriptions: Array<Record<string, unknown>> = [];
+        let failOrderRead = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
+            const changed = init?.method === "PATCH" ? subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`) : undefined;
+            if (changed) {
+                const change = JSON.parse(String(init?.body));
+                if (change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                return Response.json({});
+            }
+            if (url.pathname === "/v1/orders/" && failOrderRead) return new Response("{}", { status: 503 });
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
                 return Response.json({ url: CHECKOUT_URL });
             }
@@ -342,6 +350,25 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             });
             env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
             expect((await deliverWebhook()).statusCode).toBe(200);
+
+            // Changing the size shows at once, without waiting for Polar's webhook. A smaller size starts with the next bill.
+            const changeSize = async (tier: string) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v1/billing/plan-switch", headers, payload: { offerId: `backup_vault:${tier}` },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ status: "changed" });
+                return (await readVault())?.tierId;
+            };
+            expect(await changeSize("vault_500gb")).toBe("vault_500gb");
+            expect(await changeSize("vault_100gb")).toBe("vault_500gb");
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            // Polar made the change; a failed read afterwards is settled later and never reported as a failed purchase.
+            failOrderRead = true;
+            expect(await changeSize("vault_500gb")).toBe("vault_100gb");
+            failOrderRead = false;
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
 
             // 4. Upgrading to 500 GB (even while 100 GB is still live) picks the highest tier (500 GB)
             const vault500 = {

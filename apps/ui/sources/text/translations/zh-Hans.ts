@@ -1755,6 +1755,7 @@ export const zhHans: TranslationStructure = {
         planFull: "测试版已满",
         planFullRefusal: "此套餐的新订阅名额已满。你当前的套餐和账单保持不变。",
         paymentFailed: "付款未成功，因此你的套餐没有变更。请在“管理账单”中检查你的银行卡。",
+        planChangeUnconfirmed: "我们还无法确认你的更改。如果已成功，一分钟内会显示在这里。请先查看，再重试。",
         titlePlans: "方案",
         titleSupport: '支持 Happier',
         rowSubtitlePlans: '你的套餐、附加项和支持者礼包',

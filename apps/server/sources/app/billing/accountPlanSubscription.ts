@@ -5,7 +5,7 @@ import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { log } from '@/utils/logging/log';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
-import { PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription } from './polarClient';
+import { PolarChangeUnconfirmedError, PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription } from './polarClient';
 import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts, readRemainingPolarPeriodShare } from './polarProductFacts';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
@@ -129,6 +129,7 @@ export async function changeKeptPolarSubscription<T>(
             log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
                 'A refused plan change left an ending subscription set to renew');
         });
+        if (error instanceof PolarRequestError && !refused) throw new PolarChangeUnconfirmedError(error.message, error.status);
         throw error;
     }
 }
