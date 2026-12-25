@@ -12,7 +12,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAu
   ExternalActionRequestEnvelopeSchema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   createDeploymentCandidatePublicationV1, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -211,9 +211,14 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   const target = { kind: 'machine' as const, machineId };
   const encryptionBinding = { serverIdentityId: address.serverId, accountId, actionId,
     requestId: 'reviewed-cancel', target, authentication: { kind: 'account' as const, tokenEpoch: 7 } };
+  // Like the App: another person's Machine opens an encrypted request only with that request's own key.
+  const recipientTransport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: accountId !== 'custodian',
+    accountEncryptionMode: mode }, nacl.randomBytes);
+  const requestTransport = recipientTransport
+    ?? { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
   const envelope = ExternalActionRequestEnvelopeSchema.parse(mode === 'plain'
     ? { v: 1, requestId: encryptionBinding.requestId, target, input: input.actionInput ?? address }
-    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, input: input.actionInput ?? address, material, randomBytes: nacl.randomBytes }));
+    : sealExternalActionRequestV2({ ...requestTransport, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, input: input.actionInput ?? address, randomBytes: nacl.randomBytes }));
   const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
   const deploymentNativeAdmission = actionId === 'deployments.deploy' && input.deploymentCandidateSource
     ? projectDeploymentNativeAdmissionV1(actionId, input.actionInput) : undefined;
@@ -226,13 +231,21 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
         actionId, requestId: encryptionBinding.requestId, requestEnvelopeDigest, environmentId: deploymentNativeAdmission.environmentId,
         source: input.deploymentCandidateSource }),
     } : {}) } });
-  const sealCancellationAuthorization = (operationId: string) => {
-    const params = { operationId };
-    return sealExternalActionRequesterAccountContextV1({ authorization: root,
-      purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params },
-      credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-      randomBytes: nacl.randomBytes });
+  const sealRequester = (authorization: typeof root,
+    purpose: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['purpose']) => {
+    const sender = { credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials),
+      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes };
+    if (purpose.kind !== 'external_action' && !recipientTransport) {
+      return sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose });
+    }
+    const sent = sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose: { kind: 'external_action' },
+      ...(recipientTransport ? { transportMaterial: recipientTransport.material } : {}) });
+    // A Machine RPC reseals the requester for its method and keeps the request key it arrived with.
+    return purpose.kind === 'external_action' ? sent
+      : sealExternalActionRequesterAccountContextV1({ ...sender, authorization: sent, purpose });
   };
+  const sealCancellationAuthorization = (operationId: string) => sealRequester(root,
+    { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params: { operationId } });
   const cancel = (operationId: string) => {
     const params = { operationId };
     const cancelBinding = { ...encryptionBinding, actionId: 'action.operations.cancel' as const };
@@ -240,16 +253,13 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const cancelEnvelope = actionId === 'action.operations.cancel' ? envelope
       : ExternalActionRequestEnvelopeSchema.parse(mode === 'plain'
         ? { v: 1, requestId: cancelBinding.requestId, target, input: cancelInput }
-        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: cancelBinding, input: cancelInput, material, randomBytes: nacl.randomBytes }));
+        : sealExternalActionRequestV2({ ...requestTransport, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: cancelBinding, input: cancelInput, randomBytes: nacl.randomBytes }));
     const cancelRoot = actionId === 'action.operations.cancel' ? root : ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1, token: 'home-pending-cancel-root', binding: { ...cancelBinding,
         custodianAccountId: 'custodian', machineId, installationId: installation.installationId,
         accountEncryptionMode: mode, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(cancelEnvelope) } });
     const authorization = actionId === 'action.operations.cancel' ? sealCancellationAuthorization(operationId)
-      : sealExternalActionRequesterAccountContextV1({ authorization: cancelRoot,
-        purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params },
-        credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-        randomBytes: nacl.randomBytes });
+      : sealRequester(cancelRoot, { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params });
     return rpc.handleRequest({ method: `${machineId}:${ACTION_OPERATION_RPC_METHODS_V1.cancel}`, params,
       callerAuthority: 'present_user', callerInputAuthorization: authorization, originalActionEnvelope: cancelEnvelope,
       machineAdmission: { actorAccountId: accountId, custodianAccountId: 'custodian', machineId,
@@ -258,9 +268,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   return { rpc, root, envelope, cancel, credentials, material, installation, diagnostics, socketServer: channel.server,
     prepareRoot: () => prepareRequester({ authorization: actionId === 'action.operations.cancel'
       ? sealCancellationAuthorization(address.operationId)
-      : sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-          credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-          randomBytes: nacl.randomBytes }),
+      : sealRequester(root, { kind: 'external_action' }),
       purpose: actionId === 'action.operations.cancel'
         ? { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params: { operationId: address.operationId } }
         : { kind: 'external_action' },
