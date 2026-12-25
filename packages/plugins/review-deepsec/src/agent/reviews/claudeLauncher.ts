@@ -15,6 +15,12 @@ export const DEEPSEC_CLAUDE_ROUTE_ENV_KEYS = Object.freeze([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
 ] as const);
 
+/** The clouds Claude can use in place of an address. A selected route names its own address, so that start uses none of them. */
+const CLAUDE_CLOUD_ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_GATEWAY',
+] as const;
+
 /** Source of the launcher file; `executable` is the absolute Claude binary DeepSec bundles. */
 export function buildDeepSecClaudeLauncherSource(input: Readonly<{ executable: string }>): string {
   return `import { spawn } from 'node:child_process';
@@ -23,6 +29,8 @@ import { fileURLToPath } from 'node:url';
 const executable = ${JSON.stringify(input.executable)};
 const routeKeys = ${JSON.stringify(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS)};
 const route = Object.fromEntries(routeKeys.map(key => [key, process.env[key] ?? '']));
+const selected = routeKeys.some(key => route[key]);
+if (selected) for (const key of ${JSON.stringify(CLAUDE_CLOUD_ENV_KEYS)}) route[key] = '';
 const rest = [];
 let settings = {};
 const args = process.argv.slice(2);
@@ -39,7 +47,7 @@ for (let index = 0; index < args.length; index++) {
   settings = { ...settings, ...parsed, env: { ...settings.env, ...parsed.env } };
 }
 // A selected route comes with its own key, so it needs no key helper.
-settings = { ...settings, env: { ...settings.env, ...route }, ...(routeKeys.some(key => route[key]) ? { apiKeyHelper: '' } : {}) };
+settings = { ...settings, env: { ...settings.env, ...route }, ...(selected ? { apiKeyHelper: '' } : {}) };
 const merged = fileURLToPath(import.meta.url) + '.' + process.pid + '.settings.json';
 writeFileSync(merged, JSON.stringify(settings), { mode: 0o600 });
 const child = spawn(executable, [...rest, '--setting-sources', 'user', '--settings', merged], { stdio: 'inherit' });

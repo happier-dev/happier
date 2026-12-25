@@ -51,9 +51,9 @@ console.log(JSON.stringify({ args, count: args.filter(arg => arg === '--settings
   });
 
   it.each([
-    ["starts a selected route with its own key only", { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_API_KEY: 'admitted-dummy-key' }, ''],
-    ["keeps the user's key command without a selected route", {}, undefined],
-  ])('%s', async (_name, route, helper) => {
+    ["starts a selected route with its own key only", { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18701', ANTHROPIC_API_KEY: 'admitted-dummy-key' }, '', ''],
+    ["keeps the user's key command and cloud without a selected route", {}, undefined, undefined],
+  ])('%s', async (_name, route, helper, cloud) => {
     const root = await temp();
     const claude = join(root, 'claude.mjs');
     await writeFile(claude, `import { readFileSync } from 'node:fs';
@@ -63,7 +63,10 @@ console.log(readFileSync(process.argv.at(-1), 'utf8'));
     await writeFile(launcher, buildDeepSecClaudeLauncherSource({ executable: process.execPath }));
     const { stdout } = await promisify(execFile)(process.execPath, [launcher, claude], { env: { ...process.env,
       ...Object.fromEntries(DEEPSEC_CLAUDE_ROUTE_ENV_KEYS.map(key => [key, ''])), ...route } });
-    expect(JSON.parse(stdout).apiKeyHelper).toBe(helper);
+    const settings = JSON.parse(stdout);
+    expect(settings.apiKeyHelper).toBe(helper);
+    expect(['BEDROCK', 'VERTEX', 'FOUNDRY', 'MANTLE', 'ANTHROPIC_AWS', 'ANTHROPIC_GOOGLE_CLOUD', 'GATEWAY']
+      .map(name => settings.env[`CLAUDE_CODE_USE_${name}`])).toEqual(Array(7).fill(cloud));
   });
 
   it.each([
