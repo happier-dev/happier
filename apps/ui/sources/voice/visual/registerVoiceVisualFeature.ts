@@ -132,7 +132,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         startShared(): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
     }>;
     /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
-    readSharedContext(): string;
+    readSharedContext(mode?: 'text_only'): string;
     readAccountScope: VoiceVisualFeatureHost['readAccountScope'];
     recordComputerPoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1): boolean;
     subscribeSharedContext(listener: () => void): () => void;
@@ -620,7 +620,8 @@ export async function registerVoiceVisualFeature(
         publishComputerRecording,
         readComputerRecording: () => computerRecording,
         stopComputerRecording,
-        readSharedContext() {
+        readSharedContext(mode) {
+            const textOnly = mode === 'text_only';
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
@@ -629,13 +630,15 @@ export async function registerVoiceVisualFeature(
                 return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload. Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}; the person reviews the draft before it is sent. That review ends when the tab is shared anew: to ask again, make the same call. Say a field is filled only after its call succeeded.${asks} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
-            const observe = 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
+            const observe = textOnly
+                ? 'Read accessibility text through action_execute with computer.query.'
+                : 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
-                ? ' Use computer.input through action_execute for requested input against the current capture.'
-                : ' You can only look at it. When asked to click or type there, say that the person can share it again with See and use.';
-            const draw = ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
+                ? ` Use computer.input through action_execute for requested input${textOnly ? '' : ' against the current capture'}.`
+                : ` You can only ${textOnly ? 'read it' : 'look at it'}. When asked to click or type there, say that the person can share it again with See and use.`;
+            const draw = textOnly ? '' : ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
             const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
-            const send = ' Only when the person asks to send the marked picture or the recording, send a message to the existing Session they name, with heldItem. Words about the picture do not send it, and no new Session is needed. Every other message goes without heldItem.';
+            const send = ` Only when the person asks to send ${textOnly ? '' : 'the marked picture or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
             return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
         },
         readAccountScope: attempt.readAccountScope,

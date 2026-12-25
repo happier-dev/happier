@@ -17,9 +17,11 @@ import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { clearStaleDaemonRunState } from '@/voice/agent/voiceAgentRunState';
 import { streamVoiceAgentTurn } from '@/voice/agent/streamVoiceAgentTurn';
 import { buildVoiceAgentTurnPayload } from '@/voice/agent/buildVoiceAgentTurnPayload';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
 
 export function createVoiceTurnStreaming(args: Readonly<{
@@ -76,9 +78,13 @@ export function createVoiceTurnStreaming(args: Readonly<{
         let lastHandle: VoiceAgentHandle | null = null;
         let preparedPayloadText: string | null = null;
         let preparedAttemptContext: readonly string[] = [];
-        const preparePayloadText = (): string => {
+        const preparePayloadText = async (handle: VoiceAgentHandle): Promise<string> => {
             if (preparedPayloadText !== null) return preparedPayloadText;
 
+            const feature = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
+                ? await getRegisteredVoiceVisualFeature(getGlobalVoiceVisualAttemptId(handle.accountLifetime.scope))
+                : null;
+            const sharedContext = feature?.available ? feature.readSharedContext('text_only') : '';
             preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
             const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
             const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
@@ -97,6 +103,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 ...preparedAttemptContext,
                 ...(automaticUiContext ? [automaticUiContext] : []),
                 ...(boundTargetContext ? [boundTargetContext] : []),
+                ...(sharedContext ? [sharedContext] : []),
             ];
             const nextPayloadText = userText;
             if (deferredTargetSessionContext) {
@@ -138,7 +145,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 throw createVoiceTextTurnRejectedBeforeEffectError(error, 'provider_unavailable_before_acceptance');
             });
             lastHandle = handle;
-            const nextUserText = preparePayloadText();
+            const nextUserText = await preparePayloadText(handle);
             const submittedUserLocalId = options?.userTranscript?.localId;
             const transcriptBaseline = submittedUserLocalId
                 ? captureAssistantTextMessageBaseline(handle.rpcSessionId)

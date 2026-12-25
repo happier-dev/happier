@@ -1577,6 +1577,90 @@ describe('local voice engine agent behavior', () => {
         expect(JSON.stringify(startTurnRpc.mock.calls.at(-1))).toContain('The request has ended.');
     });
 
+    it('tells the local Voice agent what is shared on each turn until Stop sharing', async () => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { getRegisteredVoiceVisualFeature, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const storage = await getStorage();
+        const scope = storage.getState().profileScope;
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        const voice = storage.getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', handsFree: { ...local.handsFree, enabled: false },
+                stt: { ...local.stt, provider: 'device' },
+                tts: { ...local.tts, autoSpeakReplies: false },
+                streaming: { ...local.streaming, enabled: true },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(
+            lifecycle.getSnapshot(), null, { accountScope: scope, conversationScope: null }));
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const mounted = new AbortController();
+        try {
+            await lifecycle.toggle(null);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', sessionId: control, canCommitInput: true });
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the installed visual feature');
+            const view = { key: 'tab', title: 'Draft', url: null, browserSessionId: 'browser', viewId: 'draft', navigationGeneration: 1 };
+            const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+            const picker = feature.mountVoiceBrowserPicker({
+                accountLifetime,
+                machineId: 'machine', processingDestination: 'Local conversation',
+                listViews: () => [view], readView: () => view,
+            }, mounted.signal);
+            expect(picker?.disclose({ key: view.key, access: 'see' })?.share()).toBe(true);
+
+            const speak = async (text: string) => {
+                if (!lifecycle.getSnapshot().canCommitInput) await adapter.toggle({ sessionId: control });
+                const before = startTurnRpc.mock.calls.length;
+                emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: text, confidence: 0.9 }] });
+                await lifecycle.commitInput(control);
+                expect(startTurnRpc).toHaveBeenCalledTimes(before + 1);
+                const { message } = startTurnRpc.mock.calls[before]![0].payload as { message: string };
+                expect(message).toContain(text);
+                return message;
+            };
+            const nothing = 'Nothing is shared with Voice now';
+            const first = await speak('What does this page say?');
+            expect(first).toContain(feature.readSharedContext());
+            expect(first).not.toContain(nothing);
+            expect(await speak('What else is on this page?')).toContain('A Browser tab is shared');
+            feature.stopSharing();
+            const ended = await speak('Is this page still shared?');
+            expect(ended).not.toContain('A Browser tab is shared');
+            expect(ended).toContain(nothing);
+            for (const [source, target] of [
+                ['window', { kind: 'window', displayId: 'screen', pid: 4, windowId: 2 }],
+                ['display', { kind: 'display', displayId: 'screen' }],
+            ] as const) {
+                await feature.reviewComputerShare({
+                    source: { machineId: 'machine', target, provider: 'cua' }, access: 'see', processingDestination: 'Local conversation',
+                }, { sourceId: source, signal: mounted.signal, accountLifetime }).share();
+                const message = await speak(`What does this ${source} say?`);
+                expect(message).toContain(`A Computer ${source} is shared`);
+                expect(message).toContain('computer.query');
+                expect(message).not.toMatch(/screenshot|picture|computer\.capture/i);
+                feature.stopSharing();
+            }
+        } finally {
+            mounted.abort();
+            await lifecycle.stop(control);
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+        }
+    });
+
     it.each([{ stops: false }, { stops: true }])('goes on after an approved request only while the person has not stopped the work: $stops', async ({ stops }) => {
         const [{ createLocalConversationVoiceAdapter }, { registerVoiceAdapters, resetVoiceAdapterRegistryForTests },
             { getRegisteredVoiceVisualFeature, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot }] = await Promise.all([
