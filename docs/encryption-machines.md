@@ -1021,8 +1021,8 @@ needs sealed to its own installation X-Wing key, and opens nothing else.
 - **Machine data key.** `Machine.installationDataEncryptionKey` holds the Machine data
   key beside the Account seal in `dataEncryptionKey`. The custodian Account reads it
   with `GET /v1/machines/:id/installation-data-key` and writes it with `PUT` on that route.
-  A registered Restricted bearer can read its own Machine's detail (`GET /v1/machines/:id`)
-  and installation-sealed key. Home matches the route Machine ID to the verified
+  A registered Restricted bearer can read its own Machine's detail (`GET /v1/machines/:id`),
+  installation-sealed key and maintenance choices (`POST /v1/machines/maintenance/get`). Home matches the route Machine ID to the verified
   registration. Other Machine IDs and Account-wide lists are outside this authority.
 - **Admission.** Both writers accept only an OTHER envelope for a Machine that
   `readMachineInstallationRecipientInTx` (the Machine arm of the recipient owner) admits:

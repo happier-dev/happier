@@ -14,6 +14,7 @@ import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAut
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { MACHINE_MAINTENANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
@@ -823,6 +824,10 @@ export function isRestrictedAuthTokenDeniedForRoute(
                     || readRecord(request.params)?.id !== scope.machineId;
             }
             const body = readRecord(request.body);
+            // It carries out the maintenance choices its custodian made for it, so it reads its own.
+            if (request.method === "POST" && request.routeOptions?.url === getActionSpec(MACHINE_MAINTENANCE_GET_ACTION_ID_V1).serverTransport?.path) {
+                return !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId) || body?.machineId !== scope.machineId;
+            }
             return request.routeOptions?.config?.allowRestrictedMachineRegistration !== true
                 || request.method !== "POST" || !body || body.id !== scope.machineId || body.installationId !== scope.installationId;
         }
