@@ -3991,7 +3991,6 @@ export const it: TranslationStructure = {
         previewOn: ({ forge }: { forge: string }) => `Anteprima del riepilogo su ${forge}`,
         inlineCommentsOne: '1 commento in linea',
         inlineCommentsMany: ({ count }: { count: string }) => `${count} commenti in linea`,
-        confirmNote: ({ forge }: { forge: string }) => `Confermi prima che venga pubblicato qualcosa su ${forge}.`,
         publishReview: 'Pubblica revisione',
         publishOne: 'Pubblica 1 commento',
         publishMany: ({ count }: { count: string }) => `Pubblica ${count} commenti`,

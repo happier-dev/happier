@@ -2202,7 +2202,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         previewOn: ({ forge }: { forge: string }) => `${forge} 上的摘要預覽`,
         inlineCommentsOne: '1 則行內留言',
         inlineCommentsMany: ({ count }: { count: string }) => `${count} 則行內留言`,
-        confirmNote: ({ forge }: { forge: string }) => `向 ${forge} 發布任何內容前，你都會先確認。`,
         publishReview: '發布審查',
         publishOne: '發布 1 則留言',
         publishMany: ({ count }: { count: string }) => `發布 ${count} 則留言`,

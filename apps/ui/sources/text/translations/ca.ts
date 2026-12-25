@@ -4000,7 +4000,6 @@ export const ca: TranslationStructure = {
                 previewOn: ({ forge }: { forge: string }) => `Previsualització del resum a ${forge}`,
                 inlineCommentsOne: '1 comentari en línia',
                 inlineCommentsMany: ({ count }: { count: string }) => `${count} comentaris en línia`,
-                confirmNote: ({ forge }: { forge: string }) => `Confirmes abans que es publiqui res a ${forge}.`,
                 publishReview: 'Publica la revisió',
                 publishOne: 'Publica 1 comentari',
                 publishMany: ({ count }: { count: string }) => `Publica ${count} comentaris`,

@@ -4012,7 +4012,6 @@ export const pl: TranslationStructure = {
         previewOn: ({ forge }: { forge: string }) => `Podgląd podsumowania w ${forge}`,
         inlineCommentsOne: '1 komentarz w kodzie',
         inlineCommentsMany: ({ count }: { count: string }) => `Komentarze w kodzie: ${count}`,
-        confirmNote: ({ forge }: { forge: string }) => `Potwierdzisz, zanim cokolwiek trafi do ${forge}.`,
         publishReview: 'Opublikuj przegląd',
         publishOne: 'Opublikuj 1 komentarz',
         publishMany: ({ count }: { count: string }) => `Opublikuj komentarze (${count})`,

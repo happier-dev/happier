@@ -1268,7 +1268,8 @@ describe('the mounted GitHub write controls', () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, markdown);
       box!.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await expect(detail.getByText('You confirm before anything is posted to GitHub.')).resolves.toBeDefined();
+    // Nothing stands in the way, so no reason stands beside the controls.
+    await expect.poll(() => document.querySelector('[data-testid$="-publish-note"]')).toBeNull();
     await act(async () => { await actionHost(detail).press('Publish 1 comment'); });
     const submitted = recorded.filter((entry) => typeof entry.action === 'object').at(-1);
     expect(submitted?.action).toMatchObject({ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview });

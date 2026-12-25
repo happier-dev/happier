@@ -342,7 +342,8 @@ describe('mounted change-request header and Overview', () => {
         await expect(view.findByRole('button', { name: `Publish to ${forge}…` })).resolves.toBeDefined();
         await act(async () => { await view.press(await view.getByRole('button', { name: `Publish to ${forge}…` })); });
         await act(async () => { await view.press(await view.findByRole('radio', { name: 'Approve' })); });
-        await expect.poll(() => document.body.textContent).toContain(`You confirm before anything is posted to ${forge}.`);
+        // Nothing stands in the way, so no reason stands beside the controls.
+        await expect.poll(() => document.querySelector('[data-testid$="-publish-note"]')).toBeNull();
         await act(async () => { await publishing.press('Publish review'); });
         await expect.poll(() => document.body.textContent).toContain('Review published');
         await expect(view.getByText('Approved.')).resolves.toBeDefined();

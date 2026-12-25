@@ -3840,7 +3840,6 @@ export const de: TranslationStructure = {
               previewOn: ({ forge }: { forge: string }) => `Vorschau der Zusammenfassung auf ${forge}`,
               inlineCommentsOne: '1 Inline-Kommentar',
               inlineCommentsMany: ({ count }: { count: string }) => `${count} Inline-Kommentare`,
-              confirmNote: ({ forge }: { forge: string }) => `Du bestätigst, bevor etwas auf ${forge} veröffentlicht wird.`,
               publishReview: 'Review veröffentlichen',
               publishOne: '1 Kommentar veröffentlichen',
               publishMany: ({ count }: { count: string }) => `${count} Kommentare veröffentlichen`,

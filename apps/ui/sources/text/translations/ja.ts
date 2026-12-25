@@ -4152,7 +4152,6 @@ export const ja: TranslationStructure = {
         previewOn: ({ forge }: { forge: string }) => `${forge} での概要のプレビュー`,
         inlineCommentsOne: 'インラインコメント 1 件',
         inlineCommentsMany: ({ count }: { count: string }) => `インラインコメント ${count} 件`,
-        confirmNote: ({ forge }: { forge: string }) => `${forge} に投稿される前に確認が表示されます。`,
         publishReview: 'レビューを公開',
         publishOne: 'コメント 1 件を公開',
         publishMany: ({ count }: { count: string }) => `コメント ${count} 件を公開`,

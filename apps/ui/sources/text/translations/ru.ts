@@ -4015,7 +4015,6 @@ export const ru: TranslationStructure = {
         previewOn: ({ forge }: { forge: string }) => `Предпросмотр итога в ${forge}`,
         inlineCommentsOne: '1 комментарий в коде',
         inlineCommentsMany: ({ count }: { count: string }) => `Комментариев в коде: ${count}`,
-        confirmNote: ({ forge }: { forge: string }) => `Вы подтвердите, прежде чем что-либо появится в ${forge}.`,
         publishReview: 'Опубликовать ревью',
         publishOne: 'Опубликовать 1 комментарий',
         publishMany: ({ count }: { count: string }) => `Опубликовать комментарии (${count})`,

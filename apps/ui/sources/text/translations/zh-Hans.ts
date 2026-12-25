@@ -3974,7 +3974,6 @@ export const zhHans: TranslationStructure = {
         previewOn: ({ forge }: { forge: string }) => `${forge} 上的摘要预览`,
         inlineCommentsOne: '1 条行内评论',
         inlineCommentsMany: ({ count }: { count: string }) => `${count} 条行内评论`,
-        confirmNote: ({ forge }: { forge: string }) => `向 ${forge} 发布任何内容前，你都会先确认。`,
         publishReview: '发布评审',
         publishOne: '发布 1 条评论',
         publishMany: ({ count }: { count: string }) => `发布 ${count} 条评论`,

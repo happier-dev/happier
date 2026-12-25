@@ -299,16 +299,14 @@ export function ReviewPublicationSheet(
       <PublicationBar testID={props.testID === undefined ? undefined : `${props.testID}-bar`}>
         <Stack gap="small">
           {props.result}
-          {/* The reason (or the confirmation to come) stands beside the controls it is about, above them on a phone. */}
-          <Row gap="small" align="center" justify="space-between" wrap>
-            <Text
+          {/* A reason stands beside the controls it is about, above them on a phone; the lead already says when it posts. */}
+          <Row gap="small" align="center" justify={props.blocked === null ? 'flex-end' : 'space-between'} wrap>
+            {props.blocked === null ? null : <Text
               variant="meta"
               tone="secondary"
               testID={props.testID === undefined ? undefined : `${props.testID}-publish-note`}
-              value={props.blocked === null
-                ? text('happier.plugin-ui.reviewPublication.confirmNote', 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
-                : reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
-            />
+              value={reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
+            />}
             <Row gap="small" justify="flex-end" wrap>
               <Button variant="plain" title={text('happier.plugin-ui.common.cancel', 'Cancel')} onPress={props.onCancel} />
               {props.actions}

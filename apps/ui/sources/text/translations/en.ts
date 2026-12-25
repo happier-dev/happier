@@ -3455,7 +3455,6 @@ const enUi = {
       previewOn: ({ forge }: { forge: string }) => `Preview of the summary on ${forge}`,
       inlineCommentsOne: '1 inline comment',
       inlineCommentsMany: ({ count }: { count: string }) => `${count} inline comments`,
-      confirmNote: ({ forge }: { forge: string }) => `You confirm before anything is posted to ${forge}.`,
       publishReview: 'Publish review',
       publishOne: 'Publish 1 comment',
       publishMany: ({ count }: { count: string }) => `Publish ${count} comments`,
