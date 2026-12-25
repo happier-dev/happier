@@ -1822,9 +1822,7 @@ describe('editor workflow composer', () => {
         const run = screen.findByTestId('workflow-editor-run-now');
         expect(run?.props.accessibilityHint).toBeUndefined();
         await screen.pressByTestIdAsync('workflow-editor-run-now');
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(runStart.mock.calls.map(([, acceptedProject]) => acceptedProject)).toEqual([expect.objectContaining(chosenProject)]);
+        await vi.waitFor(() => expect(runStart.mock.calls.map(([, acceptedProject]) => acceptedProject)).toEqual([expect.objectContaining(chosenProject)]));
     });
 
     it('runs the reviewed saved draft with its granted Team without saving or substituting saved contents', async () => {
@@ -3019,7 +3017,7 @@ describe('editor workflow composer', () => {
         expect(automationWrites()).toHaveLength(0);
     });
 
-    it.each(['new', 'saved'] as const)('reviews an unsaved %s draft without a departure guard, then admits its inline source', async (kind) => {
+    it.each(['new', 'saved'] as const)('runs an unsaved %s draft on one press, without a departure guard, from its inline source', async (kind) => {
         expect(captureActiveServerAccountScopeLifetime()?.isCurrent()).toBe(true);
         const seedId = storeWorkflowReviewedRunSeed(buildWorkflowReviewedRunSeed({
             run: createWorkflowRunSummaryFixture(), definition: createWorkflowDefinitionFixture({ inputs: [], blocks: [{
@@ -3070,16 +3068,11 @@ describe('editor workflow composer', () => {
         await act(async () => {
             invokeTestInstanceHandler(screen.root.findByProps({ testID: 'split-canvas-leaf-interaction-surface-group:1' }), 'onStartShouldSetResponderCapture');
         });
-        await screen.pressByTestIdAsync('workflow-editor-run-now');
-        expect(alert).not.toHaveBeenCalled();
-        expect(startRequests()).toHaveLength(0);
-        expect(screen.findByTestId('workflow-run-inputs-preview')).not.toBeNull();
-        expect(screen.findByTestId('workflow-start-where-chip')).not.toBeNull();
-        expect(screen.findByTestId('workflow-run-inputs-unsaved')).not.toBeNull();
         runStart.mockImplementation(async (request) => {
             return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, origin: { kind: 'direct' } }) };
         });
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
         expect(startRequests()[0]).toMatchObject({
             metadata: { title: 'Unsaved name' }, source: { kind: 'inline', definition: { blocks: [{ kind: 'wait', id: 'review' }] } },
         });
@@ -3091,8 +3084,6 @@ describe('editor workflow composer', () => {
         expect(workspace?.state.tabs[editorTabId].preview).toBe(false);
         await act(async () => { workspace?.activateTab('group:1', editorTabId); });
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('Unsaved name');
-        await screen.pressByTestIdAsync('workflow-editor-run-now');
-        expect(screen.findByTestId('workflow-run-inputs-unsaved')).not.toBeNull();
         await act(async () => { workspace?.navigationForTab(editorTabId).push('/workflows'); });
         expect(alert).toHaveBeenCalledTimes(1);
         expect(workspace?.state.groups['group:1'].activeTabId).toBe(editorTabId);

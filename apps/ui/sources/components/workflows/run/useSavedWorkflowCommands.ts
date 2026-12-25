@@ -6,6 +6,7 @@ import { Modal } from '@/modal';
 import { resolveWorkflowProblemPresentation, formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { useWorkflowRunNowController } from './useWorkflowRunNowController';
+import { openWorkflowToRun } from './workflowRunPress';
 import { useWorkflowRunComposerModal } from './useWorkflowRunComposerModal';
 import { useWorkflowComposerStart } from './useWorkflowComposerStart';
 import { buildSavedWorkflowCommands, prepareSavedWorkflowInputs } from './savedWorkflowCommands';
@@ -46,7 +47,7 @@ export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readon
             // Home's existing editor owns placement selection when there is no invoking Session.
             const prepared = prepareSavedWorkflowInputs(saved.definition.inputs, originSession);
             if (!prepared.complete && !originSession) {
-                router.push({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } } as never);
+                openWorkflowToRun(router, definitionId);
                 return;
             }
             if (!prepared.complete) {

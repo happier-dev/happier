@@ -194,7 +194,8 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const shownTarget = retained?.project ?? ownRunTarget;
     const shownPool = retained || chooseSession ? null : runPool;
     const shownMachineName = useServerScopedMachine(serverIdForMachines, shownTarget?.machineId ?? null, selectCatalogMachineName);
-    const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
+    // This page can't change where it runs: only the sheet can, so it always waits for Start.
+    const runComposer = useWorkflowRunComposerModal({ open, waitForStart: true, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
         preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,

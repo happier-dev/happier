@@ -964,6 +964,28 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(pushSpy()).not.toHaveBeenCalled();
     });
 
+    it('starts a Workflow without inputs on the press that opened it, never from its address alone', async () => {
+        const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
+        const { openWorkflowToRun } = await import('../run/workflowRunPress');
+        // A start first asks the Home whether this computer may take it.
+        const starts = () => home.requests.filter(request => request.path.startsWith('/v1/machines/machine-1/access'));
+        await createWorkflowDefinition({ definitionId: SECOND_DEFINITION_ID, definition: { ...savedDefinition().definition, inputs: [] },
+            metadata: { title: 'Second release check' } });
+        const source = { kind: 'saved', definitionId: SECOND_DEFINITION_ID, intent: 'run' } as const;
+
+        const linked = await renderScreen(<WorkflowEditorHostScreen source={source} />, { wrapper: EditorPaneWrapper });
+        await waitForHomeGovernance(() => expect(linked.findHostByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        expect(starts()).toEqual([]);
+        await linked.unmount();
+
+        openWorkflowToRun({ push: () => {} }, SECOND_DEFINITION_ID);
+        const pressed = await renderScreen(<WorkflowEditorHostScreen source={source} />, { wrapper: EditorPaneWrapper });
+        await waitForHomeGovernance(() => expect(starts()).toHaveLength(1));
+        // Refused, it stays open and says why.
+        await waitForHomeGovernance(() => expect(pressed.findHostByTestId('workflow-run-inputs-reason')).not.toBeNull());
+        await pressed.unmount();
+    });
+
     it('opens When it runs for a Schedule intent without creating an Automation', async () => {
         const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
         const source = { kind: 'saved', definitionId: DEFINITION_ID, intent: 'schedule' } as const;

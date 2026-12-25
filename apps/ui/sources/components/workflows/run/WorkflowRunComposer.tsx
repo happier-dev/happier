@@ -101,6 +101,7 @@ import {
   walkWorkflowBlocks,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -205,6 +206,7 @@ const styles = StyleSheet.create((theme) => ({
 const REVIEW_ROWS_ON_COLUMN_EDGE: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0, framed: false };
 
 const EMPTY_RAW_TEXT: Readonly<Record<string, string>> = {};
+const NO_POOL_SCOPES: Parameters<typeof useMachinePoolProjections>[0] = [];
 const EMPTY_VALUES: Readonly<Record<string, JsonValue>> = {};
 const EMPTY_AUTOCOMPLETE_KINDS: React.ComponentProps<
   typeof AgentInput
@@ -259,6 +261,8 @@ export type WorkflowRunComposerProps = Readonly<{
   retainedRequest?: WorkflowRunNowRetainedRequest | null;
   /** The opening launcher requests focus once its caller input and Start are ready. */
   autoFocusComposer?: boolean;
+  /** Opened by a press on Run now: that press is the yes, so it starts by itself when there is nothing to fill in or choose. */
+  startWhenNothingToChoose?: boolean;
   /** A host with its own gutter (the Start pane and phone sheet) sets the column's side inset; defaults to the conversation's. */
   contentPaddingHorizontal?: number;
   /** A host whose section sizes the card (Docked) passes `null`, as it does to its own composer. */
@@ -713,6 +717,26 @@ export function WorkflowRunComposer(
     visibleTeamId,
   ]);
   useKeyboardShortcutHandlers({ 'workflow.run': submit });
+  // Only this sheet can choose a Machine Pool, so whoever has one gets that choice.
+  const offersPools = props.startWhenNothingToChoose === true && props.startPlacement?.onChangePool !== undefined;
+  const poolScopes = React.useMemo(() => offersPools && props.serverId ? [{ serverId: props.serverId, machines: scopedPlacementMachines ?? [] }]
+    : NO_POOL_SCOPES, [offersPools, props.serverId, scopedPlacementMachines]);
+  const pools = useMachinePoolProjections(poolScopes)[0];
+  const settling = visibility.status === 'loading' || (!acceptedRepeat && roleDraft.status === 'loading')
+    || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
+  const nothingToChoose = !disabled && retained === null && props.startProblem == null
+    && personFields.length === 0 && visibility.teams.length === 0 && (pools === undefined || (pools.ready && pools.pools.length === 0))
+    // The computer and folder are known.
+    && (props.startPlacement?.pool != null || (!!props.machineId && !!props.directory?.trim()))
+    // What the sheet has to say first: a notice, a further choice, or whose computer this is.
+    && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null;
+  const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true);
+  React.useEffect(() => {
+    if (openingPressSettled.current || settling) return;
+    // Decided once: a sheet that turned out to need the person never starts by itself later.
+    openingPressSettled.current = true;
+    if (nothingToChoose) submit();
+  }, [nothingToChoose, settling, submit]);
   const summary = React.useMemo(() => {
     if (!props.definition)
       return (

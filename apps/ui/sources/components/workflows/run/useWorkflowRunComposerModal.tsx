@@ -64,6 +64,8 @@ export function useWorkflowRunComposerModal(params: Readonly<{
      */
     placementRef?: React.RefObject<View | null>;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** Opened without a press on Run now (a link, a test run), or by a page that can't say where it runs: the sheet waits for Start. */
+    waitForStart?: boolean;
 }>): React.ReactElement | null {
     const keyboardContext = useKeyboardShortcutContextSnapshot();
     const accountLifetime = useWorkflowAccountLifetime(params.accountLifetime);
@@ -82,7 +84,8 @@ export function useWorkflowRunComposerModal(params: Readonly<{
         onCancel?.();
     }, [onCancel]);
     const modalProps = React.useMemo(() => params.props === null ? null
-        : { ...params.props, onRun: runForCurrentIntent, keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, runForCurrentIntent]);
+        : { ...params.props, onRun: runForCurrentIntent, startWhenNothingToChoose: params.waitForStart !== true,
+            keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, params.waitForStart, runForCurrentIntent]);
     useWorkflowCardModal({
         open: params.open,
         component: WorkflowRunComposerModal,

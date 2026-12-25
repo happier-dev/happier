@@ -166,6 +166,26 @@ describe('useWorkflowRunComposerModal', () => {
         expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState.busy).toBe(true);
     });
 
+    it('starts on the press that opened it when there is nothing to fill in or choose', async () => {
+        const onRun = vi.fn();
+        const known = { machineId: 'machine-1', directory: '/repo', onRun };
+        const topic = { name: 'topic', valueType: 'string', required: false } as const;
+        const opened = async (params: Partial<PresenterParams>, props: Partial<WorkflowRunComposerModalProps> = {}) => {
+            onRun.mockClear();
+            const mounted = await present({ open: true, props: sheetProps({ ...known, ...props }), ...params });
+            // A later draw is not a second press.
+            await mounted.update({ open: true, props: sheetProps({ ...known, ...props }), ...params });
+            await mounted.unmountPresenter();
+            return onRun.mock.calls.length;
+        };
+        expect(await opened({})).toBe(1);
+        expect(await opened({ waitForStart: true })).toBe(0);
+        expect(await opened({}, { inputs: [topic] })).toBe(0);
+        expect(await opened({}, { directory: null })).toBe(0);
+        expect(await opened({}, { machineId: null })).toBe(0);
+        expect(await opened({}, { notice: 'This repeats what it did' })).toBe(0);
+    });
+
     it('presents nothing until the caller has both intent and a read definition', async () => {
         const mounted = await present({ open: false, props: sheetProps() });
         expect(mounted.visible()).toHaveLength(0);

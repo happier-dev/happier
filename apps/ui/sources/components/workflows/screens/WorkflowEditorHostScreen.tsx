@@ -106,6 +106,7 @@ import {
     type WorkflowRunAsTargetKind,
 } from '../run/workflowRunAsTargets';
 import { useWorkflowDetachedRunSupport } from '../run/useWorkflowDetachedRunSupport';
+import { takeWorkflowRunPress } from '../run/workflowRunPress';
 import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
@@ -1343,6 +1344,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         else openRun();
     }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, saved?.definitionId, setProjectTarget, testDraft, testStep]);
 
+    const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
+    const runOpenedByLinkRef = React.useRef(false);
     const openDraftRunReview = React.useCallback((testingDraft: boolean) => {
         if (draftStore.get() === null || runNow.isPending(pendingRunId ?? '')) return;
         // Remember the field focused before the review takes focus; Start's navigation carries it.
@@ -1352,14 +1355,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setInputSheetOpen(true);
             return;
         }
-        // Every Run is reviewed in the composer, including a no-input recipe.
+        // The composer starts by itself when a press on Run now leaves nothing to fill in or choose.
         if (!authoredProjectTargetRef.current && projectTarget !== null && reviewInputSeed.directory !== undefined) {
             setProjectTarget(withWorkflowRunDirectory(projectTarget, reviewInputSeed.directory));
         }
         setTestDraft(testingDraft);
         setTestStep(null);
+        // Without edit access only the sheet can change where it runs.
+        setRunWaitsForStart(testingDraft || runOpenedByLinkRef.current || !canEditDefinition);
         setInputSheetOpen(true);
-    }, [draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, reviewInputSeed.directory, runNow, setProjectTarget]);
+    }, [canEditDefinition, draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, reviewInputSeed.directory, runNow, setProjectTarget]);
 
     const handleRunNow = React.useCallback(() => openDraftRunReview(false), [openDraftRunReview]);
     const handleTestRun = React.useCallback(() => openDraftRunReview(true), [openDraftRunReview]);
@@ -1374,6 +1379,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         setTestDraft(false);
         setTestStep(request);
+        setRunWaitsForStart(true);
         setInputSheetOpen(true);
     }, [draftStore, pendingRunId, runNow]);
 
@@ -1545,7 +1551,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         startProblem: runNow.refusal,
     }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, runPool, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
-    const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
+    const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,
         ...(reviewIsTestRun ? {} : { placementRef: runNowPlacementRef }) });
     const documentPresentation = React.useMemo(() => ({ editable: canEditDefinition }), [canEditDefinition]);
@@ -1902,10 +1908,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             || consumedEntryIntentKeyRef.current === savedEntryIntentKey
         ) return;
         if (recoveryPending || draftId === null || saved === null || definitionAccess === null || contentScopeKey !== accountScopeKey) return;
+        // Where it runs is settled only once its triggers are read: asking for a computer before that would be wrong.
+        if (savedEntryIntent === 'run' && (triggers.status === 'loading' || (seededContextualTargetRef.current && projectTarget === null))) return;
         const commands = editorCommandsRef.current;
         if (commands === null) return;
         consumedEntryIntentKeyRef.current = savedEntryIntentKey;
-        if (savedEntryIntent === 'run') commands.runNow();
+        if (savedEntryIntent === 'run') {
+            runOpenedByLinkRef.current = props.source.kind !== 'saved' || !takeWorkflowRunPress(props.source.definitionId);
+            commands.runNow();
+            runOpenedByLinkRef.current = false;
+        }
         else if (canManagePersonalTriggers) commands.schedule();
     }, [
         accountScopeKey,
@@ -1916,7 +1928,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         saved,
         savedEntryIntent,
         savedEntryIntentKey,
+        props.source,
+        projectTarget,
         recoveryPending,
+        triggers.status,
     ]);
 
     /**

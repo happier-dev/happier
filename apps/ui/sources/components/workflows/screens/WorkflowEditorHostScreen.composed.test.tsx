@@ -3581,8 +3581,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const run = async () => {
             const previousStarts = runStartSpy.mock.calls.length;
             await act(async () => readBodyProps()!.onRunNow!());
-            await pressRunStart(screen);
-            expect(runStartSpy).toHaveBeenCalledTimes(previousStarts + 1);
+            await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(previousStarts + 1));
             const target = runStartSpy.mock.lastCall?.[1].externalActionTarget;
             if (target?.kind !== 'machine' || !target.project) throw new Error('Expected the admitted Workflow project');
             expect(target.project).toMatchObject(project);
@@ -7209,11 +7208,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 directory: '/Users/me/project',
             }));
             await act(async () => requireDefined(readBodyProps()?.onRunNow, 'Expected a Run now handler')());
-            expect(runStartSpy).not.toHaveBeenCalled();
-            expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled,
-                screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityHint).toBe(false);
-            await pressRunStart(screen);
-            expect(runStartSpy).toHaveBeenCalledTimes(1);
+            await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(1));
 
             await screen.unmount();
 
@@ -7408,11 +7403,6 @@ describe('WorkflowEditorHostScreen composition', () => {
             'Expected an execution-target change handler',
         )('session'));
         await act(async () => requireDefined(readBodyProps()?.onRunNow, 'Expected a Run now handler')());
-
-        expect(runStartSpy).not.toHaveBeenCalled();
-        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled,
-            screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityHint).toBe(false);
-        await pressRunStart(screen);
         const startProblem = () => screen.findAllByType(WorkflowRunComposer)[0]?.props.startProblem;
         await waitForHomeGovernance(() => {
             expect(runStartSpy.mock.calls.length > 0 || startProblem() != null).toBe(true);
@@ -7460,17 +7450,12 @@ describe('WorkflowEditorHostScreen composition', () => {
             directory: '/Users/me/project',
         }));
         await act(async () => requireDefined(readBodyProps()?.onRunNow, 'Expected a Run now handler')());
-        expect(runStartSpy).not.toHaveBeenCalled();
-        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled,
-            screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityHint).toBe(false);
-        await pressRunStart(screen);
-        expect(runStartSpy).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(1));
         expect(runStartSpy.mock.calls[0]?.[0]).not.toHaveProperty('metadata');
 
         await act(async () => readBodyProps()?.onChange({ ...authored, name: '  Review  ' }));
         await act(async () => requireDefined(readBodyProps()?.onRunNow, 'Expected a Run now handler')());
-        await pressRunStart(screen);
-        expect(runStartSpy).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(2));
         expect(runStartSpy.mock.calls[1]?.[0]).toMatchObject({ metadata: { title: 'Review' } });
     });
 
@@ -7757,7 +7742,6 @@ it('takes an authored Group and Always step through Run admission into Debug', a
     await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
     expect(boundary.updates).toHaveLength(1);
     await act(async () => { readBodyProps()!.onRunNow!(); });
-    await pressRunStart(screen);
     await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
     const { runId } = runStartSpy.mock.calls[0]![0];
     const admitted = await runStartSpy.mock.results[0]!.value;

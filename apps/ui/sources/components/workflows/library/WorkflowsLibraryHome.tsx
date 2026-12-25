@@ -95,6 +95,7 @@ import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
+import { openWorkflowToRun } from '../run/workflowRunPress';
 
 /**
  * The Collection's rows: saved and Account Workflows (one Library, Q7), shared and plugin workflows.
@@ -812,7 +813,7 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
         openRun: (runId) => router.push(createWorkflowRunRoute(runId, scope?.serverId) as never),
         // A saved row holds an Artifact identity, not a reviewed machine or inputs: Run now opens the
         // exact revision in the editor, whose Run review admits the run.
-        run: (definitionId) => router.push({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } } as never),
+        run: (definitionId) => openWorkflowToRun(router, definitionId),
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
         copyToRepository: (definitionId, remove) => {
             const lifetime = accountLifetime;

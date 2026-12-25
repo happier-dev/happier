@@ -29,9 +29,11 @@ separate kind of work. Existing API and configuration names can still contain
 
 Open **Workflows** from the app's navigation. This is the one destination for
 definitions, their triggers, built-ins, and Runs. Choose **New workflow**, write
-its first prompt, select where it runs, and save explicitly. **Run now** opens
-the run composer to review the inputs and target before starting. **Run settings**
-in this destination controls capacity and retention.
+its first prompt, select where it runs, and save explicitly. **Run now** starts
+it at once when its computer and folder are known and there is nothing to fill in
+or choose. Otherwise it first opens the run composer, for example for inputs, a
+Team that can see the run, or a Machine Pool. **Run settings** in this
+destination controls capacity and retention.
 
 In unreleased 0.3 development, copying a Workflow from Store keeps its source
 version and any automation recipes with your saved copy. An Agent can use the
@@ -492,7 +494,9 @@ step still asks when you chose **Ask** for its Action or trigger, when another
 person saved the version, or when it stands in a Workflow file from a repository.
 Steps in a Workflow this one calls run without asking too, as long as you or your
 Agent saved every Workflow in the run. A deployment follows the choice on its trigger.
-A run an Agent starts on its own still asks for commands and webhooks.
+A run an Agent starts on its own still asks for commands and webhooks. If the Agent
+asked you before it started the run and you pressed **Approve**, the run counts as
+yours. A step that approves a pull request or asks for changes always asks.
 
 In current 0.3 development source, you can see and change this in four places:
 

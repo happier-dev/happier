@@ -72,6 +72,7 @@ import { BoardSaveFailureLine, describeBoardSaveFailure } from './BoardSaveFailu
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { PopoverScope } from '@/components/ui/popover';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { openWorkflowToRun } from '@/components/workflows/run/workflowRunPress';
 import { BoardTaskRefreshContext } from './model/useBoardTaskItems';
 
 /**
@@ -216,7 +217,8 @@ function useOpenBoardCard(): BoardCardOpener {
                 router.push(createWorkflowRunRoute(id, serverId) as never);
                 return;
             case 'workflow':
-                router.push({ pathname: '/workflows/[id]', params: { id, serverId, ...(target.intent ? { intent: target.intent } : {}) } } as never);
+                if (target.intent === 'run') openWorkflowToRun(router, id, { serverId });
+                else router.push({ pathname: '/workflows/[id]', params: { id, serverId } } as never);
                 return;
             case 'machine':
                 // Qualified: the machine's own Home, never the focused Home's same-id machine. Outside
