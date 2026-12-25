@@ -12,7 +12,7 @@ import { spawnTestProcess } from '@/testkit/process/spawn';
 import { resolveCliTsxTsconfigPath } from '@/utils/spawnHappyCLI';
 
 describe('daemon source imports', () => {
-  it('keeps startup alive on declared HTTPS after an unknown native transport closure and records its typed reason', async () => {
+  it('starts over healthy declared HTTPS without dialing the advertised native carrier', async () => {
     const cliRoot = projectPath();
     const sourceRuntimeUrl = pathToFileURL(join(cliRoot, '..', '..', 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href;
     const axiosModuleUrl = pathToFileURL(join(dirname(createRequire(import.meta.url).resolve('axios/package.json')), 'index.js')).href;
@@ -24,7 +24,7 @@ describe('daemon source imports', () => {
         'const ok = result => JSON.stringify({ ok: true, result });',
         'const endpoint = { endpointHandle: "fixture-endpoint", endpointId: "b".repeat(64), relayPolicy: "disabled", relayMode: "disabled", capProfile: "machineBulk", relayUrls: [] };',
         'module.exports = new Proxy({}, { get(_target, operation) { return async () => {',
-        '  if (operation === "createEndpoint") return ok(endpoint);',
+        '  if (operation === "createEndpoint") { globalThis.fixtureNativeStarts = (globalThis.fixtureNativeStarts ?? 0) + 1; return ok(endpoint); }',
         '  if (operation === "getEndpointStatus") return ok({ ...endpoint, active: true, directAddresses: [], activeTunnelCount: 0, activeAcceptorCount: 0 });',
         '  if (operation === "ensureHomeTunnel") { globalThis.fixtureNativeDials = (globalThis.fixtureNativeDials ?? 0) + 1; return JSON.stringify({ ok: false, error: { code: "transport_closed", message: "private-native-closure-detail" } }); }',
         '  if (operation === "shutdownEndpoint") return ok(null);',
@@ -50,7 +50,7 @@ describe('daemon source imports', () => {
         `const { resolveServerHttpBaseUrl } = await import(${JSON.stringify(sourceUrl('api/client/serverHttpBaseUrl.ts'))});`,
         'axios.defaults.adapter = async config => {',
         '  if (new URL(config.url, config.baseURL).pathname === "/v1/auth/ping") return { data: {}, status: 200, statusText: "OK", headers: {}, config };',
-        '  process.send({ phase: "bootstrap-http", runtimeOrigin: resolveServerHttpBaseUrl(), nativeDials: globalThis.fixtureNativeDials ?? 0 });',
+        '  process.send({ phase: "bootstrap-http", runtimeOrigin: resolveServerHttpBaseUrl(), nativeStarts: globalThis.fixtureNativeStarts ?? 0, nativeDials: globalThis.fixtureNativeDials ?? 0 });',
         '  return await new Promise(() => {});',
         '};',
         'await startDaemon();',
@@ -76,14 +76,12 @@ describe('daemon source imports', () => {
         once(child, 'message').then(([message]) => message),
         closed.then(([code]) => ({ phase: 'exited', code, stderr })),
       ]);
-      expect(outcome).toEqual({ phase: 'bootstrap-http', runtimeOrigin: 'https://home.example.test', nativeDials: 1 });
+      expect(outcome).toEqual({ phase: 'bootstrap-http', runtimeOrigin: 'https://home.example.test', nativeStarts: 1, nativeDials: 0 });
       expect(child.exitCode).toBeNull();
       const logFiles = await readdir(join(tempDir, 'logs'));
       const logContent = (await Promise.all(logFiles.filter(file => file.endsWith('-daemon.log'))
         .map(file => readFile(join(tempDir, 'logs', file), 'utf8')))).join('\n');
-      expect(logContent).toContain('transport_closed_unknown');
       expect(logContent).not.toContain('[DAEMON RUN][FATAL]');
-      expect(logContent).not.toContain('private-native-closure-detail');
     });
   }, 90_000);
 

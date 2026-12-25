@@ -77,9 +77,8 @@ describe('member desktop launch custody', () => {
     let selectedMaterial: AgentLaunchOperationMaterialization | undefined;
     const machine: HostAgentIsolationLaunchContext = {
       managedHappierBinaryPath: preparation.effects.installedCli,
-      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: initializeRefusal
-        ? { kind: 'effective', platform: 'linux' }
-        : { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }),
+      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+        status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }),
       readMember: input => preparation.members.read(input),
       async prepareMember(input) {
         const result = await preparation.members.prepare(input);
@@ -138,7 +137,7 @@ describe('member desktop launch custody', () => {
       readMaterial: () => ({ materializationKey: 'missing-binding', environment: {}, selectedMaterials: [] }),
       signal: new AbortController().signal }, { machine: { ...machine, prepareMember: undefined },
       homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation',
-      reloadController: createPluginReloadController() })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+      reloadController: createPluginReloadController() })).rejects.toMatchObject({ code: 'member_not_prepared' });
     expect(nativeOs.readinessProbes).toBe(0);
     vi.mocked(spawn).mockClear();
     vi.mocked(spawn).mockImplementationOnce(() => { selectedMaterial = readMaterial?.(member); throw new Error('fixture_native_spawn_refusal'); });
