@@ -475,7 +475,8 @@ describe('Guard requester view and parked watch', () => {
     await expect(waiting).resolves.toEqual({ changed: false });
     expect(h.listeners()).toBe(0);
     const reads = h.nativeReads();
-    await vi.advanceTimersByTimeAsync(15_000);
+    // The sampler reads real files while the clock is faked: let this read settle before the next is due.
+    await vi.advanceTimersByTimeAsync(15_000); await h.sampler.start();
     expect(h.nativeReads()).toBe(reads);
     // The last visible read keeps its summary stamp; reads after the watch left are minute-cadence.
     await vi.advanceTimersByTimeAsync(30_000); await h.sampler.start();
