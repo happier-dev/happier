@@ -13,7 +13,8 @@ import { runGitPushWithConnectedAccount } from './connectedAccountPush.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { buildGitPublishArgs, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
-import { evaluateGitPushConfiguration, finalizeGitRemoteMutation } from './remoteOperations.js';
+import { readFollowedReviewBranch } from '../reviewBranch.js';
+import { evaluateGitPushConfiguration, finalizeGitRemoteMutation, gitRemotePush } from './remoteOperations.js';
 
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
 import { readGitSnapshotForChecks } from './snapshotChecks.js';
@@ -100,6 +101,11 @@ export async function gitRemotePublish(input: {
             error: remote.error,
             outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, error: remote.error }),
         };
+    }
+
+    // A review folder's branch is on the service already, under the name it follows.
+    if (readFollowedReviewBranch(snapshot)?.remote === remote.remote) {
+        return gitRemotePush({ context: input.context, request: { remote: remote.remote }, signal: input.signal });
     }
 
     const configured = await evaluateGitPushConfiguration({ context: input.context, remote: remote.remote, hasExplicitRefspec: true });

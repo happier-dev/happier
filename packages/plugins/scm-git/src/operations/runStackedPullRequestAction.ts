@@ -20,6 +20,7 @@ import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome } from '@happie
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
+import { readFollowedReviewBranch, resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { gitBranchCreate } from './branchOperations.js';
 import { gitCommitCreate } from './commitOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
@@ -177,6 +178,13 @@ export function createGitRunStackedPullRequestAction(
                 && workflowPhases.some((phase) => phase === 'commit' || phase === 'push' || phase === 'pr')
                 ? await readSnapshot({ context })
                 : null;
+            // A review folder's commits belong to the branch it follows; a pull request into that branch has no source.
+            if (requestedBaseBranch && preflightSnapshot && readFollowedReviewBranch(preflightSnapshot)
+                && resolvePullRequestHeadBranch(preflightSnapshot, requestedHeadBranch) === requestedBaseBranch) {
+                const message = 'Create a feature branch before opening a pull request into the branch this review follows';
+                append({ kind: 'action_failed', message });
+                return errorResponse({ error: message, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, events });
+            }
             const canCreateRequestedFeatureBranch =
                 requestedBaseBranch
                 && requestedFeatureBranch

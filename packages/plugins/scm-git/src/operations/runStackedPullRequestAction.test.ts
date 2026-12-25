@@ -246,6 +246,17 @@ describe('run stacked pull request action', () => {
         });
     });
 
+    it.each([undefined, 'review/release'])('refuses a pull request from a review folder into the branch it follows before anything is pushed (head %s)', async (head) => {
+        const pushed = vi.fn(async () => ({ success: true, stdout: '', stderr: '' }));
+        const action = createGitRunStackedPullRequestAction({
+            readSnapshot: async () => createSnapshot({ head: 'review/release', upstream: 'origin/release' }),
+            publishActiveBranch: pushed, remotePush: pushed,
+        });
+        await expect(action.runStacked({ context, request: { action: 'pushAndOpenOrReuse', base: 'release', ...(head ? { head } : {}) } }))
+            .resolves.toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+        expect(pushed).not.toHaveBeenCalled();
+    });
+
     it('uses active-branch publish safety instead of raw push when upstream points at the base branch', async () => {
         const push = vi.fn(async (): Promise<ScmRemoteResponse> => ({ success: true, stdout: '', stderr: '' }));
         const publishActiveBranch = vi.fn(async () => ({ success: true }));

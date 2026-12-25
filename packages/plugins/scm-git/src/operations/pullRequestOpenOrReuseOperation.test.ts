@@ -864,6 +864,28 @@ describe('git pull request open-or-reuse operation', () => {
         expect(createPullRequestHook).not.toHaveBeenCalled();
     });
 
+    it.each([undefined, 'review/feature/scm-pr-6'])('finds the pull request of the branch a review folder follows, and never publishes a second branch (head %s)', async (head) => {
+        const listPullRequests = vi.fn(async (input: { head?: string }) => input.head === 'feature/scm-pr-6' ? [createPullRequest()] : []);
+        const createPullRequestMock = vi.fn(async () => createPullRequest());
+        const publishActiveBranch = vi.fn(async () => ({ success: true }));
+        const operation = createGitPullRequestOpenOrReuseOperation({
+            cache: createPrStatusCache(), publishActiveBranch,
+            registry: {
+                getPullRequests: () => ({ getPullRequestAuthProfileKey: () => 'auth-a', listPullRequests, createPullRequest: createPullRequestMock,
+                    getPullRequest: async () => createPullRequest() }) as unknown as HostingProviderPullRequestsCapability,
+                buildCompareUrl: () => ({ kind: 'unsupported' }),
+            },
+            readSnapshot: async () => createSnapshot({ branch: { head: 'review/feature/scm-pr-6', upstream: 'origin/feature/scm-pr-6', ahead: 0, behind: 0, detached: false } }),
+        });
+        await expect(operation.openOrReuse({ context, request: { base: 'main', ...(head ? { head } : {}) } }))
+            .resolves.toMatchObject({ success: true, reused: true, pullRequest: { number: 42 } });
+        // Its own followed branch is no source for a pull request into that branch.
+        await expect(operation.openOrReuse({ context, request: { base: 'feature/scm-pr-6', ...(head ? { head } : {}) } }))
+            .resolves.toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+        expect(createPullRequestMock).not.toHaveBeenCalled();
+        expect(publishActiveBranch).not.toHaveBeenCalled();
+    });
+
     it('publishes the active feature branch instead of pushing to an upstream base branch', async () => {
         const publishActiveBranch = vi.fn(async () => ({ success: true as const }));
         const pullRequest = createPullRequest();

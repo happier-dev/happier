@@ -9,6 +9,7 @@ import { runWithRealGitScmRuntime, runWithGitScmCommandRunner, createRealGitScmB
 import type { ScmBackendContext } from '../types.js';
 import { gitRemoteFetch, gitRemotePull, gitRemotePush } from './remoteOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
+import { getGitSnapshot } from '../repository.js';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
 const execFile = promisify(execFileCallback);
@@ -98,6 +99,56 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
             }, () => gitRemotePublish({ context, request: { remote: 'origin' } }));
             expect(unknown).toMatchObject({ success: false, outcome: { kind: 'outcome_unknown', reconciliation: { kind: 'remote_ref', remote: 'origin', branch: 'lost-publish' } } });
             expect(await git(writer, 'ls-remote', 'origin', 'refs/heads/lost-publish')).not.toBe('');
+        });
+    });
+    // A review of a branch the person has checked out works on review/<name>, which follows <name> on the service.
+    it.each([
+        ['Push', { kind: 'push', request: {} }],
+        ['Push to the followed branch, as the App asks', { kind: 'push', request: { remote: 'origin', branch: 'feature/auth' } }],
+        ['Push of the checked-out branch by name', { kind: 'push', request: { branch: 'review/feature/auth' } }],
+        ['Force push', { kind: 'lease', request: { remote: 'origin', branch: 'feature/auth' } }],
+        ['Publish', { kind: 'publish', request: { remote: 'origin' } }],
+    ] as const)('sends a review folder\'s commit to the branch it follows: %s', async (_name, { kind, request }) => {
+        await withRepository(async ({ cwd, context }) => {
+            await git(cwd, 'checkout', '-b', 'feature/auth');
+            await git(cwd, 'push', '-u', 'origin', 'feature/auth');
+            const folder = join(cwd, '..', 'review');
+            await git(cwd, 'worktree', 'add', '-b', 'review/feature/auth', folder, 'origin/feature/auth');
+            await git(folder, 'branch', '--set-upstream-to=origin/feature/auth');
+            // The person's own unpushed commit on the same branch must not travel with the review's.
+            await git(cwd, 'commit', '--allow-empty', '-m', 'mine, unfinished');
+            const mine = await git(cwd, 'rev-parse', 'HEAD');
+            const published = await git(folder, 'rev-parse', 'HEAD');
+            await writeFile(join(folder, 'a.txt'), 'fixed\n');
+            await git(folder, 'commit', '-am', 'fix');
+            const fix = await git(folder, 'rev-parse', 'HEAD');
+            const review: ScmBackendContext = { ...context, cwd: folder, detection: { ...context.detection, rootPath: folder } };
+            const ahead = async () => (await runWithRealGitScmRuntime(() => getGitSnapshot({ context: review }))).snapshot?.branch.ahead;
+            expect(await ahead()).toBe(1);
+
+            const response = await runWithRealGitScmRuntime(() => kind === 'publish' ? gitRemotePublish({ context: review, request })
+                : gitRemotePush({ context: review, request: kind === 'lease'
+                    ? { ...request, pushMode: 'force_with_lease', expectedRemoteOid: published } : request }));
+
+            expect(response).toMatchObject({ success: true, outcome: { kind: 'succeeded', effect: { remote: 'origin', branch: 'feature/auth' } } });
+            const remoteHeads = await git(cwd, 'ls-remote', '--heads', 'origin');
+            expect(remoteHeads.split('\n').map(line => line.split('\t'))).toContainEqual([fix, 'refs/heads/feature/auth']);
+            expect(remoteHeads).not.toContain('refs/heads/review/');
+            expect(await ahead()).toBe(0);
+            expect(await git(folder, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/feature/auth');
+            expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(mine);
+        });
+    });
+    it.each(['feature/login', 'review/login', 'review/main'])('never pushes %s to the main branch it follows', async (branch) => {
+        await withRepository(async ({ cwd, context }) => {
+            await git(cwd, 'remote', 'set-head', 'origin', 'main');
+            await git(cwd, 'checkout', '-b', branch, '--track', 'origin/main');
+            await git(cwd, 'commit', '--allow-empty', '-m', 'work');
+            const before = await git(cwd, 'ls-remote', 'origin', 'refs/heads/main');
+            await expect(runWithRealGitScmRuntime(() => gitRemotePush({ context, request: {} }))).resolves.toMatchObject({ success: false });
+            expect(await git(cwd, 'ls-remote', 'origin', 'refs/heads/main')).toBe(before);
+            await expect(runWithRealGitScmRuntime(() => gitRemotePublish({ context, request: { remote: 'origin' } }))).resolves.toMatchObject({ success: true });
+            expect(await git(cwd, 'ls-remote', 'origin', 'refs/heads/main')).toBe(before);
         });
     });
     it('refuses dirty automation by default with an explicit choice and no mutation', async () => {

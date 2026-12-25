@@ -15,6 +15,7 @@ import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProvi
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { defaultPrStatusCache, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
@@ -229,7 +230,7 @@ export function createGitPullRequestOpenOrReuseOperation(
                 return errorResponse('No supported SCM hosting provider detected for this repository', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
             }
             const resolvedProvider = provider;
-            const headBranch = request.head ?? snapshot.branch.head;
+            const headBranch = resolvePullRequestHeadBranch(snapshot, request.head);
             if (!headBranch || snapshot.branch.detached) {
                 return errorResponse('Cannot open a pull request without an active branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
             }
@@ -239,7 +240,8 @@ export function createGitPullRequestOpenOrReuseOperation(
                 return errorResponse('Cannot open a pull request without a base branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
             }
             const resolvedBaseBranch = baseBranch;
-            if (request.head?.trim() === resolvedBaseBranch) {
+            if (request.head?.trim() === resolvedBaseBranch
+                || (resolvedHeadBranch !== snapshot.branch.head && resolvedHeadBranch === resolvedBaseBranch)) {
                 return errorResponse(
                     'Create a feature branch before opening a pull request from the default branch',
                     SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,

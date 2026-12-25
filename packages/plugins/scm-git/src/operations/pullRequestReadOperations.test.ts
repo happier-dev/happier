@@ -25,6 +25,7 @@ import type { ScmBackendContext } from '../types.js';
 import { createPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitScmBackendRuntimeRegistration } from '../backend.js';
 import { createGitPullRequestReadOperations } from './pullRequestReadOperations.js';
+import { projectPullRequestStatus } from './pullRequestStatusProjection.js';
 import { createGithubRestAdapter } from '../../../scm-github/src/pullRequests/restAdapter.js';
 import { createGithubForgeHttpFixture } from '../../../../../apps/cli/src/testkit/scm/githubForgeHttp';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
@@ -383,6 +384,29 @@ describe('git pull request read operations', () => {
 
         expect(source).not.toContain('../hostingProviders/runtimeServices');
         expect(source).not.toContain('createScmHostingProviderRuntimeServices');
+    });
+
+    it('shows a review folder the pull request of the branch it follows', async () => {
+        const cache = createPrStatusCache({ now: () => 1000 });
+        const snapshot: ScmWorkingSnapshot = { ...createSnapshot(),
+            repo: { ...createSnapshot().repo, remotes: [{ name: 'origin', fetchUrl: 'https://github.com/happier-dev/happier.git' }] },
+            branch: { head: 'review/feature/pr-cache', upstream: 'origin/feature/pr-cache', ahead: 0, behind: 0, detached: false } };
+        const operations = createGitPullRequestReadOperations({
+            cache,
+            registry: createRegistry({
+                getPullRequestAuthProfileKey: () => 'profile-a',
+                listPullRequests: async ({ head }) => head === 'feature/pr-cache' ? [pullRequest] : [],
+            }),
+            readSnapshot: async () => snapshot,
+            now: () => 1000,
+        });
+
+        // The App asks for the checked-out branch.
+        await expect(operations.list({ context, request: { head: 'review/feature/pr-cache', state: 'open' } }))
+            .resolves.toMatchObject({ success: true, pullRequests: [{ number: pullRequest.number }] });
+        const projected = projectPullRequestStatus({ snapshot, cache, now: () => 1000,
+            registry: { detectRemote: () => ({ kind: 'resolved', providerId: provider.id, provider }), buildCompareUrl: () => ({ kind: 'unsupported' }) } as never });
+        expect(projected.pullRequestStatus).toMatchObject({ headBranch: 'review/feature/pr-cache', openPullRequest: { number: pullRequest.number } });
     });
 
     it('lists PRs through adapter-owned hooks and reuses the bounded cache for the same branch context', async () => {

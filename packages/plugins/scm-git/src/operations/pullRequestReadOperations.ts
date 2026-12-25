@@ -20,6 +20,7 @@ import { projectScmBackendFailure, type BackendRuntimeHandlers } from '@happier-
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -88,7 +89,7 @@ function resolveProvider(snapshot: ScmWorkingSnapshot, providerId?: string): Scm
 }
 
 function resolveHeadBranch(snapshot: ScmWorkingSnapshot, requestHead?: string): string | null {
-    return requestHead ?? snapshot.branch.head ?? null;
+    return resolvePullRequestHeadBranch(snapshot, requestHead);
 }
 
 function buildCacheKey(input: Readonly<{
@@ -320,7 +321,7 @@ export function createGitPullRequestReadOperations(
             const compareUrl = resolved.registry.buildCompareUrl({
                 provider: resolved.provider,
                 base: request.base,
-                head: request.head,
+                head: resolveHeadBranch(resolved.snapshot, request.head) ?? request.head,
             });
             if (compareUrl.kind !== 'resolved') {
                 return errorResponse('SCM hosting provider does not support pull request compose URLs', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);

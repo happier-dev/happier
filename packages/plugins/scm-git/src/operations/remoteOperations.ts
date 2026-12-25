@@ -7,6 +7,7 @@ import type { ScmBackendContext } from '../types.js';
 import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from '../runtime.js';
 import { buildGitPullArgs, buildGitPushArgs, mapGitErrorCode, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
+import { readFollowedReviewBranch, resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
 import { readGitOperationRepositoryState } from './branchOperationState.js';
 import { readGitSnapshotForChecks } from './snapshotChecks.js';
@@ -61,6 +62,14 @@ async function resolveTarget(context: ScmBackendContext, request: ScmRemoteReque
         if (pushRef.success && pushRef.stdout.trim().startsWith(prefix)) return { remote, branch: pushRef.stdout.trim().slice(prefix.length) };
     }
     return { remote, ...(remote === configuredRemote && configuredRef?.startsWith('refs/heads/') ? { branch: configuredRef.slice('refs/heads/'.length) } : {}) };
+}
+
+/** A push that names no other branch goes from a review folder to the branch it follows, which a plain `git push` refuses. */
+function resolveReviewBranchPush(request: ScmRemoteRequest, snapshot: ScmWorkingSnapshot) {
+    const followed = readFollowedReviewBranch(snapshot);
+    if (!followed || (request.remote && request.remote !== followed.remote)) return null;
+    const named = request.branch?.replace(/^refs\/heads\//, '');
+    return !named || named === followed.branch || named === snapshot.branch.head ? followed : null;
 }
 
 // Ordinary Git configuration remains authoritative except for unapproved rewriting.
@@ -182,18 +191,19 @@ export async function gitRemotePush(input: { context: ScmBackendContext; request
     const snapshotResponse = await readGitSnapshotForChecks(context);
     if (!snapshotResponse.success || !snapshotResponse.snapshot) return failure(snapshotResponse.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, snapshotResponse.error || 'Failed to evaluate repository state');
     const snapshot = snapshotResponse.snapshot;
-    const target = await resolveTarget(context, request, snapshot, 'push');
+    const review = request.pushMode === 'force_with_lease' ? null : resolveReviewBranchPush(request, snapshot);
+    const target = review ?? await resolveTarget(context, request, snapshot, 'push');
     const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: (!request.remote && !request.branch) || Boolean(target?.branch && snapshot.branch.upstream === `${target.remote}/${target.branch}`) });
     if (!guard.ok) return failure(guard.errorCode, guard.error);
     if (request.pushMode !== 'force_with_lease') {
         if (!target) return failure(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED, 'Cannot resolve configured push remote');
-        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(request.branch) });
+        const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(review || request.branch) });
         if (rejected) return rejected;
     }
     const command = await runGitPushWithConnectedAccount({ remote: target?.remote,
-        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(request), timeoutMs: 30_000,
+        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(review ? { remote: review.remote, branch: `HEAD:refs/heads/${review.branch}` } : request), timeoutMs: 30_000,
             env: buildScmNonInteractiveEnv(), signal: input.signal } });
     const response = await finalizeGitRemoteMutation({ context, kind: 'push', command, target, effect: target ? { kind: 'remote', ...target } : undefined });
-    invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context, headBranch: snapshot.branch.head });
+    invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context, headBranch: resolvePullRequestHeadBranch(snapshot) });
     return response;
 }

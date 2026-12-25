@@ -28,6 +28,7 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
 import { trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
+import { reviewBranchNameFor } from '../reviewBranch.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
     GIT_WORKTREE_NAME_ATTEMPT_LIMIT,
@@ -866,7 +867,7 @@ export async function prepareGitReviewWorkspace(
         repoRoot: input.repoRoot,
         branchName: sourceBranch,
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-    }) ? resolveWorktreeBranchName(`review/${sourceBranch}`) : sourceBranch;
+    }) ? resolveWorktreeBranchName(reviewBranchNameFor(sourceBranch)) : sourceBranch;
     const observedHeadSha = input.sourceTip.sourceHeadSha.toLowerCase();
 
     // Review preparation fetches and creates the branch before materialization.

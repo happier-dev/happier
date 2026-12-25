@@ -14,6 +14,7 @@ import { readGitWorktreeBranchConfigForOperation } from '../checkoutIdentity.js'
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitRemoteVerbose } from '../remoteListParser.js';
 import { runScmCommand } from '../runtime.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { DEFAULT_WORKTREE_STATUS_CONCURRENCY } from '../worktreeStatusEnricher.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -105,9 +106,10 @@ export function projectPullRequestStatus(input: Readonly<{
     const repositoryIdentificationFailures = provider === null && snapshot.repo.remotes.some(readRemoteUrl)
         ? registry?.diagnostics?.flatMap((diagnostic) => diagnostic.repositoryIdentificationFailure ?? []) : undefined;
     const headBranch = snapshot.branch.head;
+    const pullRequestHead = resolvePullRequestHeadBranch(snapshot);
     const baseBranch = resolvePullRequestBaseBranch(snapshot);
 
-    if (!provider || !headBranch) {
+    if (!provider || !headBranch || !pullRequestHead) {
         return {
             ...snapshot,
             hostingProvider: provider,
@@ -127,15 +129,15 @@ export function projectPullRequestStatus(input: Readonly<{
         workspaceKey: snapshot.projectKey,
         repoRootPath: snapshot.repo.rootPath ?? snapshot.projectKey,
         provider,
-        headBranch,
+        headBranch: pullRequestHead,
         state: 'open',
     }, scope);
     const compareUrl = baseBranch && registry
-        ? registry.buildCompareUrl({ provider, base: baseBranch, head: headBranch })
+        ? registry.buildCompareUrl({ provider, base: baseBranch, head: pullRequestHead })
         : { kind: 'unsupported' as const };
     const openPullRequest = cached?.kind === 'success'
-        ? cached.pullRequests.find((pr) => pr.headBranch === headBranch && (pr.state === 'open' || pr.state === 'draft'))
-            ?? cached.pullRequests.find((pr) => pr.headBranch === headBranch && pr.state === 'unknown') ?? null
+        ? cached.pullRequests.find((pr) => pr.headBranch === pullRequestHead && (pr.state === 'open' || pr.state === 'draft'))
+            ?? cached.pullRequests.find((pr) => pr.headBranch === pullRequestHead && pr.state === 'unknown') ?? null
         : null;
     const pullRequestStatus: ScmPullRequestStatusProjection = {
         provider,
