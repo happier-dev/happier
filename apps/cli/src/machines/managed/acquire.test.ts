@@ -2944,12 +2944,11 @@ describe('opaque managed preset admission', () => {
         expect(nativeEffectRoles, JSON.stringify({ code: (inspected as { code?: unknown } | undefined)?.code })).toContain('inspect');
     });
     it.each([
-        { controllerSource: 'explicit', ingress: 'account' },
-        { controllerSource: 'preset', ingress: 'account' },
-        { controllerSource: 'preset', ingress: 'api-token' },
-        { controllerSource: 'preset', ingress: 'workflow' },
-        { controllerSource: 'preset', ingress: 'agent-session' },
-    ] as const)('routes real requester dispatch through the admitted custodian broker ($controllerSource controller/$ingress)', async ({ controllerSource, ingress }) => {
+        { ingress: 'account' },
+        { ingress: 'api-token' },
+        { ingress: 'workflow' },
+        { ingress: 'agent-session' },
+    ] as const)('routes real requester dispatch through the admitted custodian broker ($ingress)', async ({ ingress }) => {
         const homeId = 'srv_team_e2ee_brokered_child';
         const requestId = 'team-e2ee-brokered-child-request';
         const provider = { pluginId: 'acme.compute', localId: 'vm' };
@@ -3001,8 +3000,8 @@ describe('opaque managed preset admission', () => {
         // independently for delegated requests; the ordinary owner entry stays separate.
         const invokeOnController = async (custodianAccountId = 'owner', currentMachineId = controller.machineId, requesterAccountId = 'team-member', homeCurrent = true,
             delegated = requesterAccountId !== 'owner') => {
-            const { controller: _explicitController, ...presetAcquisition } = carrier.acquisition;
-            const parentInput = controllerSource === 'explicit' ? carrier.acquisition : presetAcquisition;
+            // Every origin names the preset's managing computer; without one the Home makes the computer itself.
+            const parentInput = carrier.acquisition;
             const origin = ingress === 'workflow' ? { workflowActionOrigin: { runId: 'accepted-workflow', requestId } }
                 : ingress === 'agent-session' ? { sessionActionOrigin: { v: 1 as const,
                     caller: { kind: 'session' as const, sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
