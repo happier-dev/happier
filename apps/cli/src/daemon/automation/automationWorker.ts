@@ -138,7 +138,7 @@ export function startAutomationWorker(params: {
   const claimClient = createAutomationClaimClient({ token: params.token });
   const requesterWakes = new Map<string, { key: string; nextClaimAt: number; failedClaims?: number } & (
     { scope: RequesterScope; runId?: string; teamArmed?: never;
-      /** Home may have saved a last renewal whose answer was lost, so the first claim can still find the Run held. */
+      /** The first claim can still find the Run held: by a last renewal whose answer was lost, or by this computer's process that died. */
       mayStillBeHeld?: true } | { teamArmed: true; runId: string }
   )>();
 
@@ -1267,7 +1267,8 @@ export function startAutomationWorker(params: {
             serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,
             scopeId: scope.sessionId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: workerCancellation.signal,
             ...(params.requesterHomeServerIdentityId ? { homeServerIdentityId: params.requesterHomeServerIdentityId } : {}) });
-          requesterWakes.set(scope.sessionId, { key: scope.sessionId, scope: { kind: 'exact', id: scope.sessionId }, nextClaimAt: Date.now() });
+          requesterWakes.set(scope.sessionId, { key: scope.sessionId, scope: { kind: 'exact', id: scope.sessionId },
+            nextClaimAt: Date.now(), mayStillBeHeld: true });
         }));
       }
       if (changedRunIds && changedRunIds.length > 0) {

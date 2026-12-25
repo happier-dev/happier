@@ -2320,6 +2320,56 @@ describe('automationWorker', () => {
     } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
   }, 60_000);
 
+  it.each(['guest', 'own'] as const)('goes on with a running Run after this computer crashed and came back before the old lease ran out (%s)', async whose => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-crashed-lease-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const runId = '00000000-0000-4000-8000-000000000066';
+    const bearer = whose === 'guest' ? 'Bearer guest-token' : 'Bearer custodian-token';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    if (whose === 'guest') await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: runId,
+      attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    // The process that died renewed its lease a moment before.
+    heartbeatBoundary.leaseExpiresAt = Date.now() + 25_000;
+    let claims = 0;
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS,
+        directRunClaimDeadlines: whose === 'own' ? [{ runId, nextClaimAt: heartbeatBoundary.leaseExpiresAt }] : [] } }));
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      claims += 1;
+      if (options.headers.Authorization !== bearer || Date.now() < heartbeatBoundary.leaseExpiresAt) {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      heartbeatBoundary.leaseExpiresAt = Date.now() + 30_000;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt: heartbeatBoundary.leaseExpiresAt, attempt: 2, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    const attempts: number[] = [];
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home',
+      coordinateWorkflowRun: async claim => {
+        attempts.push(claim.attempt);
+        return await new Promise((_, reject) => claim.signal?.addEventListener('abort', () => reject(claim.signal?.reason), { once: true }));
+      } });
+    try {
+      for (let waited = 0; waited < 90_000 && attempts.length === 0; waited += 1_000) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        for (let turn = 0; turn < 5; turn += 1) { await pauseForHttp(10); await vi.advanceTimersByTimeAsync(0); }
+      }
+      expect(attempts).toEqual([2]);
+      expect(claims).toBeLessThanOrEqual(5);
+    } finally { worker.stop(); vi.useRealTimers(); }
+  }, 60_000);
+
   it('claims a guest Run that became due while every place was taken, once a place is free', async () => {
     mockPost.mockClear();
     const now = Date.now();
