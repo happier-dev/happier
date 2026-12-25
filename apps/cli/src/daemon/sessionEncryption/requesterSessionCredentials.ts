@@ -48,7 +48,7 @@ import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperatio
 import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { subscribeProtectedSessionLiveSettings, type ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { createWithheldRequesterAccountSettings, readRequesterActionChoices, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createWithheldRequesterAccountSettings, readRequesterActionChoices, rememberRequesterActionChoices, subscribeRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type { RequesterAccountActionAuthorizationInput } from './requesterAccountActionProjection';
@@ -700,10 +700,21 @@ async function prepareRequesterSessionBootstrapForAccount(
       };
     };
     const isWithheldCurrent = async (signal?: AbortSignal) => !signal?.aborted && await isCurrent(signal);
+    const followChoices = (listener: () => void) => {
+      const release = subscribeRequesterActionChoices(attribution.accountId, listener);
+      lifetime.signal.addEventListener('abort', release, { once: true });
+      return release;
+    };
     const settingsPublication: ReturnType<typeof createRequesterAccountSettingsPublication> = settingsWithheld
-      // A newer version is just as unreadable here, so only the Account and Home identity can change.
+      // A newer version is just as unreadable here, so only the Account and Home identity can change,
+      // and the Off and Ask choices the person's App sends.
       ? { ensureCurrent: isWithheldCurrent, refresh: async (_minSettingsVersion, signal) => await isWithheldCurrent(signal),
-        subscribe: () => () => undefined, subscribeConvergence: () => () => undefined, dispose: () => undefined }
+        subscribe: (listener, keys) => keys.settings?.includes('actionsSettingsV1') ? followChoices(listener) : () => undefined,
+        subscribeConvergence: listener => {
+          const publish = () => listener(readFollowedSettings().settingsVersion);
+          publish();
+          return followChoices(publish);
+        }, dispose: () => undefined }
       : createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
@@ -789,10 +800,9 @@ async function prepareRequesterSessionBootstrapForAccount(
       syncLaunchCatalogChanges: accountObservation.syncLaunchCatalogChanges,
         subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
       subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
-      ...(!settingsWithheld ? {
-        subscribeLiveSessionSettings: (listener: (settings: ProtectedSessionLiveSettings | null) => void) =>
-          subscribeProtectedSessionLiveSettings(settingsPublication, savedSecretOperationContext.readSnapshot, listener),
-      } : {}),
+      subscribeLiveSessionSettings: (listener: (settings: ProtectedSessionLiveSettings | null) => void) =>
+        subscribeProtectedSessionLiveSettings(settingsPublication, savedSecretOperationContext.readSnapshot, listener,
+          settingsWithheld || undefined),
       hasCurrentConnectedAccountChangesObserver: accountObservation.hasCurrentConnectedAccountChangesObserver,
       subscribeSessionFollowSources: accountObservation.subscribeSessionFollowSources,
       refreshAccountSettings: settingsPublication.refresh,
@@ -1602,6 +1612,22 @@ export async function retainRequesterActionChoices(input: Readonly<{ happyHomeDi
     logger.warn('[REQUESTER CUSTODY] Newer Action choices were not kept for a restart', {
       code: error && typeof error === 'object' && 'code' in error ? error.code : undefined });
   }
+}
+
+/**
+ * Takes the choices a sealed request brought. Only the person's own App or CLI renews them, never an Agent, a Workflow or
+ * a program. While none are known here, as after a restart, any of the person's requests brings them.
+ */
+export async function retainActionChoicesOfRequest(input: Readonly<{ happyHomeDir: string; serverId: string;
+  binding: ExternalActionExecutionAuthorizationV1['binding']; invocation: ExternalActionRequesterInvocationV1 | undefined }>): Promise<void> {
+  const { binding } = input;
+  const choices = input.invocation?.requesterPolicy?.actionChoices;
+  if (!choices || binding.accountId === binding.custodianAccountId) return;
+  const renews = 'authentication' in binding && binding.authentication.kind === 'account'
+    && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
+  if (!renews && readRequesterActionChoices(binding.accountId)) return;
+  await retainRequesterActionChoices({ happyHomeDir: input.happyHomeDir, choices, attribution: { serverId: input.serverId,
+    accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId } });
 }
 
 /** The guest's device chose the Run key and named its Account's key once, in the sealed start. Neither changes later. */

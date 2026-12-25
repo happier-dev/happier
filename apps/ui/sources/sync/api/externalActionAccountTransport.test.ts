@@ -1168,6 +1168,9 @@ describe('captured Account Action response decoding', () => {
                 expect(opened.startValues?.recap).toEqual({ maxSeedChars: 9000 });
             }
             expect(opened.startValues?.gitIdentity).toEqual(ownAccount ? ownGitName : undefined);
+            // Their Agent there follows their own Off and Ask choices from its first turn. Unread ones don't stop the start.
+            if (ownAccount) expect(opened.invocation).toMatchObject({ requesterPolicy: { actionChoices: { settingsVersion: 7, settings: { actions: {
+                'session.archive': { disabledSurfaces: ['agent'] }, 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } } });
             // Names only: the Session says that they weren't started there.
             expect(opened.startValues?.mcp).toEqual(caller === 'composer' ? { servers: [toolServer] } : undefined);
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
@@ -1279,7 +1282,8 @@ describe('captured Account Action response decoding', () => {
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
-                    payload: { scmGitIdentity: ownGitName } }) } } });
+                    payload: { scmGitIdentity: ownGitName, actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+                        'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } }) } } });
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });

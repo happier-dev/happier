@@ -2026,8 +2026,10 @@ async function prepareOriginalAccountAction(
       return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_policy');
     }
   };
-  if ((transportMaterial || encryptedForeignReview) && !input.invocation?.requesterPolicy) {
-    const invocation = await projectRequesterPolicy(input.invocation);
+  // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
+  const startBringsChoices = encryptedRestrictedSpawn && foreign;
+  if ((transportMaterial || encryptedForeignReview || startBringsChoices) && !input.invocation?.requesterPolicy) {
+    const invocation = await projectRequesterPolicy(input.invocation, transportMaterial !== undefined || startBringsChoices);
     if ('ok' in invocation) return invocation;
     input = { ...input, invocation };
   }

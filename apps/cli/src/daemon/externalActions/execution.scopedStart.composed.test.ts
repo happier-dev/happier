@@ -29,6 +29,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { updateSettings } from '@/persistence';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
@@ -213,7 +214,12 @@ it.each([
       dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
-  const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
+  const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const },
+    // A guest's start brings the choices their Agent follows. They were already asked about the start itself where they made it:
+    // a saved "Ask first" for starting Sessions never makes this computer ask again.
+    ...(starter === 'member' ? { requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: true,
+      actionChoices: { settingsVersion: 4, settings: normalizeActionsSettingsV1({ v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+        'session.spawn_new': { approvalRequiredSurfaces: ['ui', 'cli', 'agent'] } } }) } } } : {}) };
   // Without encryption the Role of a start goes along readable, beside the input Home signed.
   const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
     instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });

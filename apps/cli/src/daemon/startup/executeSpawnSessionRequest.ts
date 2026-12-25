@@ -212,7 +212,8 @@ import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import { projectSessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
-import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath, retainActionChoicesOfRequest, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { decodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
@@ -366,9 +367,13 @@ async function openScopedSessionSignIn(input: Readonly<{
     const attribution = { ...requester.attribution, serverId: configuration.activeServerId };
     const credentials = readScopedSessionStartSignIn(authorization);
     if (credentials) {
+        await retainActionChoicesOfRequest({ happyHomeDir: configuration.happyHomeDir, serverId: attribution.serverId,
+            binding: authorization.binding, invocation: readRestrictedSessionBirthCarrier(authorization)?.invocation });
+        const actionChoices = readRequesterActionChoices(attribution.accountId);
         const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution,
             credentials, homeServerIdentityId: requester.homeServerIdentityId,
             machineAdmission: { custodianAccountId: authorization.binding.custodianAccountId },
+            ...(actionChoices ? { actionChoices } : {}),
             ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}) });
         input.launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
     }

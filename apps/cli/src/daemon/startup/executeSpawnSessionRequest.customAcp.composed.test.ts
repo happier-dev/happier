@@ -194,7 +194,8 @@ import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/meta
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { type RequesterActionChoicesV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -5493,6 +5494,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     teamModel?: 'direct' | 'brokered'; recorded?: false; subscriptionEndsAtMs?: number;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
+    /** The Off and Ask choices the person's App sealed into the start. */
+    actionChoices?: RequesterActionChoicesV1;
+    resolveRequesterSessionRuntimeContext?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveRequesterSessionRuntimeContext'];
     modelSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['options']['modelSelection'];
     resolveManagedPurposeBindingIntentSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveManagedPurposeBindingIntentSelection'] }>) {
     const sessionId = 'cmemberpickedaccount00001';
@@ -5541,7 +5545,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
           // The installation signs the Session's socket and its detail read; nothing else.
           [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
             ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
-    retainRestrictedSessionBirthCarrier(authorization, { birth });
+    retainRestrictedSessionBirthCarrier(authorization, { birth, ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
+      caller: { kind: 'host' as const }, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId: binding.requestId, approvalRequired: false,
+        actionChoices: input.actionChoices } } } : {}) });
     // The member's device sealed their picked account to this installation for this Session, under the Session's own key.
     const sessionCipher = {
       seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)),
@@ -5716,6 +5722,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
         ...(input.modelSelection || input.teamModel ? { resolveProvidersFeatureEnabled: () => true } : {}),
         resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
+        ...(input.resolveRequesterSessionRuntimeContext ? { resolveRequesterSessionRuntimeContext: input.resolveRequesterSessionRuntimeContext } : {}),
         sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
@@ -5767,6 +5774,26 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
+  });
+
+  it("opens a new guest's first Session with the Off and Ask choices their start brought", async () => {
+    const { createWithheldRequesterAccountSettings, readRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+    const { requesterSessionCredentialPath } = await import('../sessionEncryption/requesterSessionCredentials');
+    // Nothing of this person is known here before their first start.
+    expect(readRequesterActionChoices('another-person')).toBeUndefined();
+    const seen: unknown[] = [];
+    await launchWithPickedAccount({ grant: 'served',
+      actionChoices: { settingsVersion: 4, settings: normalizeActionsSettingsV1({ v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] } } }) },
+      resolveRequesterSessionRuntimeContext: async (sessionId, attribution) => {
+        const kept = JSON.parse(await readFile(requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution }), 'utf8'));
+        const { settings } = createWithheldRequesterAccountSettings({ encryption: null,
+          token: `e30.${Buffer.from(JSON.stringify({ sub: attribution.accountId })).toString('base64url')}.fixture` }, 0);
+        const offered = (id: 'secrets.request' | 'session.archive') => isActionEnabledByActionsSettings(id, settings.actionsSettingsV1, { surface: 'agent' });
+        seen.push({ secrets: offered('secrets.request'), archive: offered('session.archive'), kept: kept.actionChoices?.settingsVersion });
+        return null;
+      } });
+    // What they left on works, what they switched off isn't there, and a restarted daemon still knows both.
+    expect(seen).toEqual([{ secrets: true, archive: false, kept: 4 }]);
   });
 
   it("starts with the account another person picked, not with their Preset's key for the same Agent", async () => {

@@ -97,7 +97,7 @@ import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_EXECUTION_AUT
 import { ActionIdSchema, DeploymentPrepareInputV1Schema, ExternalActionRequestEnvelopeSchema, type ActionExecuteResult, type ActionId } from '@happier-dev/protocol';
 import { createPairedTerminalSessionStartFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ExternalActionRequesterInvocationV1Schema, type InstallationXWingOpenerV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1, sealExternalActionRequesterAccountContextV1,
-  type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+  type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -1829,7 +1829,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
     requesterFingerprint: string;
-    observeBirth: (birth: RestrictedSessionBirthV1) => void;
+    observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined) => void;
     /** The Session starts with this Role. */
     roleId?: string;
     observeEnvelope: (machineEnvelope: string) => Promise<void>;
@@ -2381,7 +2381,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         // A built-in Role is none of their own.
         own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined);
       expect(JSON.stringify(opened)).not.toContain(token());
-      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth);
+      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -3391,6 +3391,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
   it.each([
     { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
+    { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'chosen Role', triggerSelection: [beforeAction], teamPick: undefined, roleId: 'reviewer' },
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
@@ -3421,6 +3422,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const recipient = { homeId: homeIdentityId, accountId: 'alice', machineId, installationId: 'alice-installation' };
     let dataKey: Uint8Array | undefined;
     let sealedStart: Readonly<{ sessionId: string; ownerMetadata: SessionOwnerMetadataV1 }> | undefined;
+    let sentChoices: unknown;
+    const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: { type: 'contentRoot', contentRoot },
+      payload: { actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+        'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } });
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const requestPaths: string[] = [];
@@ -3432,7 +3439,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       deliveryMode: 'direct', slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'model-inference' } },
     }] satisfies SessionTeamCredentialBindingIntentListV1;
     const ownPick = (binding: object) => ({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', ...binding } } });
-    const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+    const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true, requesterSettingsCiphertext,
       ...('ownPool' in row ? { restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async body => {
           const request = SessionSecretGrantRequestV1Schema.parse(body);
@@ -3453,7 +3460,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { ...startRole, installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
-        observeBirth: birth => {
+        observeBirth: (birth, invocation) => {
+          sentChoices = invocation?.requesterPolicy?.actionChoices;
           if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({
             t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
           });
@@ -3471,10 +3479,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         } },
     });
     const placement = { serverId: homeIdentityId, machineId };
+    const everythingOn = { settingsVersion: 99, settings: { v: 1, actions: {} } };
     const input = { creationKey: 'foreign-placed-session', executionTarget: placement,
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      ...('agentChoices' in row ? { requesterPolicy: { actionChoices: everythingOn }, invocation: { requesterPolicy: { actionChoices: everythingOn } } } : {}),
       ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }) } : {}), ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
         teamCredentialBindings } : {}) };
     const credentials: StoredCredentials = { token: token(),
@@ -3493,6 +3503,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       await vi.waitFor(() => expect(stderr.mock.calls.map(([value]) => String(value)))
         .toContainEqual(expect.stringContaining(requesterMachineNoticeEnglish.scopedStartWithSignIn)));
     }
+    if ('agentChoices' in row) {
+      // Only the person's saved Settings become the choices. A call that names its own never reaches the computer.
+      expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable', effectAttempted: false });
+      expect({ events, sentChoices }).toEqual({ events: ['home-authorized'], sentChoices: undefined });
+      return;
+    }
     if (refusedSignIn) {
       expect(result).toMatchObject({ ok: false, errorCode: refusedSignIn, effectAttempted: false });
       expect(events).toEqual(['home-authorized']);
@@ -3508,6 +3524,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    // This person's Agent there follows their own Off and Ask choices from its first turn.
+    expect(sentChoices).toMatchObject({ settings: { actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+      'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });
     // This person's devices read here which account to lend again: the one the Pool used.
     if ('ownPool' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ sessionId: sealedStart?.sessionId,
       connectedServices: { connectedServices: ownPick({ selection: 'profile', profileId: 'current' }) } });

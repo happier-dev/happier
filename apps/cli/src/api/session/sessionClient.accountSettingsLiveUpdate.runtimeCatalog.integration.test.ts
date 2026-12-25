@@ -13,6 +13,7 @@ import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydrateProm
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -789,6 +790,30 @@ describe('ApiSessionClient live account settings convergence', () => {
         }
         await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
         if (kind === 'protected') expect(protectedRpc).not.toHaveBeenCalled();
+    });
+
+    it("follows an encrypted guest's newer choices, and keeps the ones it has when their Account changes otherwise", async () => {
+        const row = 'session.message.send' as const;
+        const frame = (settingsVersion: number, choice: object) => ({ settingsVersion, readyIncludeMessageText: false, settingsWithheld: true as const,
+            sessionPendingQueueDeliveryTiming: 'after_foreground_ready' as const,
+            actionsSettingsV1: accountSettingsParse({ actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: { [row]: choice } } }).actionsSettingsV1 });
+        const ask = { approvalRequiredSurfaces: ['agent'] };
+        const off = { disabledSurfaces: ['agent'] };
+        const connected = deferred<void>();
+        let tell: Parameters<ObserveProtectedSessionLiveSettings>[0] = () => {};
+        const { client, userSocket } = createClient({ authenticatedAccountId: 'account-1', onSessionFollowInvalidated: () => connected.resolve(),
+            initialProtectedSessionSettings: frame(4, ask), readProtectedSessionSettings: async () => null,
+            observeProtectedSessionSettings: (listener: typeof tell) => { tell = listener; listener(frame(4, ask)); return () => {}; } });
+        await connected.promise;
+        const chosen = () => client.getProtectedSessionSettings()?.actionsSettingsV1?.actions[row];
+        expect(chosen()).toMatchObject(ask);
+        // The Home announces a newer version that this computer can't read. The Agent keeps the choices it has.
+        userSocket.trigger('update', update({ t: 'account-settings-changed', settingsVersion: 9 }, 'other-setting'));
+        expect(chosen()).toMatchObject(ask);
+        tell(frame(6, {}));
+        expect(chosen()?.approvalRequiredSurfaces ?? []).toEqual([]);
+        tell(frame(7, off));
+        expect(chosen()).toMatchObject(off);
     });
 
     it('only clears the Settings barrier for the latest successful live settings event', async () => {

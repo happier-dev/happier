@@ -2615,6 +2615,7 @@ export class ApiSessionClient extends EventEmitter {
         if (this.readProtectedSessionSettings) {
             if (isSettingsEnvelope && bodyRecord?.id !== this.protectedSettingsAccountId) return;
             if (this.protectedSettingsCarrier === 'observed') {
+                if (this.protectedSessionSettings?.settingsWithheld) return;
                 if (settingsVersion === null) this.protectedSessionSettings = null;
                 else this.accountSettingsHighestObservedVersion = Math.max(this.accountSettingsHighestObservedVersion, settingsVersion);
                 return;
@@ -2735,7 +2736,7 @@ export class ApiSessionClient extends EventEmitter {
             this.protectedSettingsRefusal = SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
             return;
         }
-        if (settings.settingsVersion < this.accountSettingsHighestObservedVersion) return;
+        if (!settings.settingsWithheld && settings.settingsVersion < this.accountSettingsHighestObservedVersion) return;
         this.protectedSettingsRefusal = undefined;
         const previousTiming = this.protectedSessionSettings?.sessionPendingQueueDeliveryTiming;
         this.protectedSessionSettings = settings;

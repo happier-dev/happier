@@ -1144,9 +1144,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         return null;
     };
-    if (recipientTransport || selectedProviderConnection || encryptedForeignReview) {
-        const refused = await attachRequesterPolicy();
-        if (refused) return refused;
+    // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
+    // Choices that can't be read don't stop the start.
+    const startBringsChoices = encryptedRestrictedSpawn && foreignGuest;
+    if (recipientTransport || selectedProviderConnection || encryptedForeignReview || startBringsChoices) {
+        const refused = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
+        if (refused && (!startBringsChoices || refused.errorCode !== 'requester_account_material_unavailable')) return refused;
     }
 
     if (selectedProviderConnection) {

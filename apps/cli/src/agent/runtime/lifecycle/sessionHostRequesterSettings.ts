@@ -20,6 +20,8 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
   coordinationAutonomousCheckIn: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.coordinationAutonomousCheckIn),
   /** Which Actions this person's Agent is offered. The daemon still decides every call. */
   actionsSettingsV1: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.actionsSettingsV1),
+  /** This computer can't read these Settings: they change when the person's App sends newer choices, not when the Account does. */
+  settingsWithheld: z.optional(z.literal(true)),
 }));
 
 export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
@@ -77,11 +79,13 @@ export function subscribeProtectedSessionLiveSettings(
   publication: Pick<ReturnType<typeof createRequesterAccountSettingsPublication>, 'subscribe' | 'subscribeConvergence'>,
   readSnapshot: () => ActiveAccountSettingsSnapshot | null,
   listener: (settings: ProtectedSessionLiveSettings | null) => void,
+  settingsWithheld?: true,
 ): () => void {
   let projection: ProtectedSessionLiveSettings | null = null;
   const readProjection = () => {
     const snapshot = readSnapshot();
-    projection = snapshot?.source === 'network' ? projectProtectedSessionLiveSettings(snapshot) : null;
+    projection = snapshot?.source === 'network' ? { ...projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld }),
+      ...(settingsWithheld ? { settingsWithheld } : {}) } : null;
   };
   readProjection();
   const releaseKeys = publication.subscribe(readProjection, {

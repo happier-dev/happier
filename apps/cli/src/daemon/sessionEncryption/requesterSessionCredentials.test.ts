@@ -2065,15 +2065,26 @@ describe('requester Session lifecycle custody', () => {
     try {
       expect(readSend(born?.admitted)).toBe('ask');
       expect(await born?.admitted.bindExistingSession('session')).not.toBeNull();
+      // The running Session's own process is told too, so its Agent's tools change with them.
+      const told: unknown[] = [];
+      const release = born?.admitted.subscribeLiveSessionSettings?.(settings => {
+        const row = settings?.actionsSettingsV1?.actions['session.message.send'];
+        told.push([settings?.settingsVersion, row?.disabledSurfaces?.includes('agent') ? 'off' : row?.approvalRequiredSurfaces?.includes('agent') ? 'ask' : 'free',
+          settings?.settingsWithheld]);
+      });
       await send(choices(6, 'off'));
       expect(readSend(born?.admitted)).toBe('off');
       // An answer that was under way does not bring older choices back.
       await send(choices(5, 'free'));
       expect(readSend(born?.admitted)).toBe('off');
+      await send(choices(7, 'free'));
+      release?.();
+      await send(choices(8, 'off'));
+      expect(told).toEqual([[4, 'ask', true], [6, 'off', true], [7, 'free', true]]);
     } finally { await born?.admitted.dispose(); }
     const path = requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId: 'session', attribution });
     const kept = JSON.parse(await readFile(path, 'utf8'));
-    expect(kept.actionChoices).toMatchObject({ settingsVersion: 6 });
+    expect(kept.actionChoices).toMatchObject({ settingsVersion: 8 });
     // A restarted daemon knows only what the Session's own record kept; here that is newer than this process knows.
     await writeFile(path, JSON.stringify({ ...kept, actionChoices: choices(9, 'ask') }));
     const reopened = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({

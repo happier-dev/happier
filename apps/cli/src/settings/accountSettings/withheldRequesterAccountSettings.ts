@@ -15,13 +15,25 @@ const AGENT_SURFACES = ['agent', 'mcp', 'plugin', 'voice'] as const;
 
 /** The newest saved Off and Ask choices each encrypted person's own App sent to this Machine. */
 const sentActionChoices = new Map<string, RequesterActionChoicesV1>();
+const choiceListeners = new Map<string, Set<() => void>>();
 
 /** Newest wins: an answer that was under way never puts older choices back. */
 export function rememberRequesterActionChoices(accountId: string, choices: RequesterActionChoicesV1): boolean {
   const known = sentActionChoices.get(accountId);
   if (known && known.settingsVersion >= choices.settingsVersion) return false;
   sentActionChoices.set(accountId, choices);
+  for (const listener of [...choiceListeners.get(accountId) ?? []]) listener();
   return true;
+}
+
+/** Tells a running Session of this person each time newer choices arrived. */
+export function subscribeRequesterActionChoices(accountId: string, listener: () => void): () => void {
+  const listeners = choiceListeners.get(accountId) ?? new Set();
+  choiceListeners.set(accountId, listeners.add(listener));
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && choiceListeners.get(accountId) === listeners) choiceListeners.delete(accountId);
+  };
 }
 
 export function readRequesterActionChoices(accountId: string): RequesterActionChoicesV1 | undefined {
