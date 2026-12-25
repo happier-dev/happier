@@ -65,7 +65,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -1226,7 +1226,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // A start that brings its person's Roles uses only those: this computer can't open their Account.
         const carrier = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization);
         // Another person's start without Roles never takes this computer's Account's in their place.
-        const brought: RequesterRolesV1 | undefined = carrier?.startValues?.roles
+        const brought: RequesterRolesV1 | undefined = (startAuthorization && readStartRoles(startAuthorization))
           ?? (restrictedSpawnAuthorization && restrictedSpawnAuthorization.binding.accountId !== restrictedSpawnAuthorization.binding.custodianAccountId
             ? { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } : undefined);
         // Without that person's sign-in it brings only the Role it starts with.

@@ -7,7 +7,7 @@ import { openInstalledControllerCodec } from '@/daemon/externalActions/openInsta
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
-import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1405,6 +1405,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
+  if (admittedAuthorization?.binding.restrictedTarget === true && envelope.data.v === 1 && envelope.data.startingRole)
+    retainPlainStartingRole(admittedAuthorization, envelope.data.startingRole);
   if (admittedAuthorization && workspaceSyncRows) retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows);
   if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
     dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,

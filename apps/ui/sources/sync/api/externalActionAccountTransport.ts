@@ -123,6 +123,7 @@ import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
+import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -981,6 +982,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
+    let startingRole: RequesterRolesV1 | undefined;
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const agentId = spawnInput.agentTarget ? resolveBundledAgentIdFromContributionIdentity(spawnInput.agentTarget.identity) : null;
@@ -1026,6 +1028,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         startProject = prepared.startProject;
+        // That Machine can't open this Account. An encrypted start seals its Roles further below.
+        if (!encryptedRestrictedSpawn && spawnInput.roleId) startingRole = await readUiRequesterRoles(account, params.signal, spawnInput.roleId);
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const published = { observeSessionCommit: true as const,
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
@@ -1173,7 +1177,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
             throw error;
         }
-    } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands });
+    } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
+        ...(startingRole ? { startingRole } : {}) });
     const envelope = { ...sealed, ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
         ...(telemetryRead && sealed.v === 2 ? { telemetryCollectorCodec: true as const } : {}) };
     let request: unknown = envelope;

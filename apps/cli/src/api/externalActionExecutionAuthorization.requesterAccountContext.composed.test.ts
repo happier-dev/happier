@@ -3132,7 +3132,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
     const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
       input: { creationKey: 'foreign-placed-session', executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
-        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default', roleId: 'reviewer',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         // A caller that asked for the accepted receipt (the app's composer does) joins it itself.
         ...(classification === 'observed' ? { observeSessionCommit: true } : {}) },
@@ -3158,6 +3158,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ observeSessionCommit: true });
+    // The start brings the Role it names, readable. This Home has no changes to read, and the start says so.
+    expect(delivered.envelope.v === 1 && delivered.envelope.startingRole).toEqual(
+      { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [] }, leftOut: [] });
     expect(delivered.executionAuthorization?.requesterAccountContext).toBeUndefined();
     expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
   });

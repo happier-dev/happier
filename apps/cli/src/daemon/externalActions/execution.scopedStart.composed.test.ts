@@ -16,6 +16,7 @@ import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/a
 import { executeRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { sealManagedControllerActionCodecV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -28,7 +29,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { updateSettings } from '@/persistence';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
@@ -90,11 +91,13 @@ it.each([
   const byApiToken = surface === 'api';
   const byTerminal = byApiToken || 'terminal' in row;
   const received: unknown[] = [];
+  const broughtRoles: unknown[] = [];
   const launches: unknown[] = [];
   const launch: SessionLifecycleActionHandler = async (request, context) => {
     launches.push(request);
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
     received.push(authorization ? readRestrictedSessionBirthCarrier(authorization) ?? 'no sealed part' : 'no admitted start');
+    broughtRoles.push(authorization && readStartRoles(authorization));
     if (byApiToken) return { type: 'success', sessionId: 'member-session', sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     return { type: 'error', errorCode: launchBoundary, errorMessage: launchBoundary };
   };
@@ -211,7 +214,10 @@ it.each([
     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) };
   const invocation = { surface: surface === 'api' ? 'ui' as const : surface, authority: 'present_user' as const, caller: { kind: 'host' as const } };
-  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target,
+  // Without encryption the Role of a start goes along readable, beside the input Home signed.
+  const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
+    instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startingRole,
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
@@ -279,6 +285,7 @@ it.each([
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: undefined }], ownerRuleReads: [] });
+  expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) expect(JSON.stringify(outcome)).toContain(launchBoundary);
   else {
     // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.

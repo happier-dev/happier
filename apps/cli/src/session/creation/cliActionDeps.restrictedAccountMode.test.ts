@@ -12,7 +12,7 @@ import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -218,12 +218,14 @@ describe("another person's Restricted start on this Machine", () => {
     }
   });
 
-  // A plain Account's Restricted start brings no Roles; on a Full computer the start acts with that person's own sign-in.
+  // A plain Account's Restricted start brings the Role it starts with, readable. An older App brings none. On a Full computer the start acts with that person's own sign-in.
   it.each([
-    { label: 'Restricted access refuses their own Role', restricted: true, startsAs: 'own-role', started: false },
+    { label: 'Restricted access starts the own Role it brings', restricted: true, startsAs: 'own-role', started: true, brings: true },
+    { label: 'Restricted access refuses their own Role when it stayed behind', restricted: true, startsAs: 'own-role', started: false },
     { label: 'Restricted access starts a built-in Role', restricted: true, startsAs: 'reviewer', started: true },
     { label: 'Full access starts their own Role', restricted: false, startsAs: 'own-role', started: true },
-  ])("a plain Account on another person's computer: $label, never with a Role of its owner", async ({ restricted, startsAs, started }) => {
+  ])("a plain Account on another person's computer: $label, never with a Role of its owner", async ({ restricted, startsAs, started, ...row }) => {
+    const brings = 'brings' in row;
     const signIn = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const token = signIn(restricted ? 'machine-owner' : 'guest');
     const listReads: unknown[] = [];
@@ -267,7 +269,10 @@ describe("another person's Restricted start on this Machine", () => {
       requestId: 'plain-role-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       ...(restricted ? { restrictedTarget: true } : {}),
     } });
-    const creationKey = `plain-role-${restricted}-${startsAs}`;
+    if (brings) retainPlainStartingRole(authorization, projectRequesterRolesV1({ roleIds: startsAs, overrides: { status: 'ready', overrides: {} },
+      inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: startsAs, shared: false, viewOnly: false, migratedFromV0_2: false,
+        role: { ...BUILT_IN_ROLES_V1.builder, name: 'Of the guest' } }] } }));
+    const creationKey = `plain-role-${restricted}-${startsAs}-${brings}`;
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
@@ -288,7 +293,7 @@ describe("another person's Restricted start on this Machine", () => {
     } else {
       expect(spawn, settled instanceof Error ? settled.stack : JSON.stringify(settled)).toHaveBeenCalledTimes(1);
       expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: startsAs,
-        sessionRoles: { [startsAs]: { name: restricted ? BUILT_IN_ROLES_V1.reviewer.name : 'Of the guest' } } } });
+        sessionRoles: { [startsAs]: { name: startsAs === 'reviewer' ? BUILT_IN_ROLES_V1.reviewer.name : 'Of the guest' } } } });
     }
   });
 });

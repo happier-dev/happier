@@ -56,7 +56,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { copyAdmittedStart, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -760,8 +760,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
           || !sameStrictJsonValue(projected.binding, originalAuthorization.binding)) return null;
         authorization = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: retainedRequester.isCurrent });
       }
-      const openedStart = readRestrictedSessionBirthCarrier(originalAuthorization);
-      if (openedStart) retainRestrictedSessionBirthCarrier(authorization, openedStart);
+      copyAdmittedStart(originalAuthorization, authorization);
       const workspaceSyncRows = readRequesterWorkspaceSyncRows(originalAuthorization);
       if (workspaceSyncRows) retainRequesterWorkspaceSyncRows(authorization, workspaceSyncRows);
       if (ordinaryAccountHostBinding || managedControllerUiBinding) authority = 'present_user';

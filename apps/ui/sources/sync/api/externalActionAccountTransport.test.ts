@@ -652,14 +652,14 @@ async function execute() {
 }
 
 const changedReviewer = { roleId: 'reviewer', instructionsOverride: [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text: 'My review rules' }] };
-/** This person's Home holds their Role changes, sealed to their Account. */
-async function answerChangedReviewer(secret: Uint8Array) {
+/** This person's Home holds their Role changes, sealed to their Account; readable without a secret. */
+async function answerChangedReviewer(secret?: Uint8Array) {
     const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
     const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
     homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
-        content: sealPromptLibraryContentV1({ mode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+        content: sealPromptLibraryContentV1({ mode: secret ? 'e2ee' : 'plain', material: secret ? { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } : null,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), record: key === 'role-overrides'
                 ? { key, value: { v: 1, overrides: { reviewer: changedReviewer } } } : emptyPromptLibraryRecordV1(key) }) })) } });
 }
@@ -1350,13 +1350,13 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `POST /v1/access-keys/${sessionId}/${target.machineId}`, { body: { success: true } });
         const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `POST ${grantPath}`, { body: { ok: true, grants: [] } });
-        const run = (requestId: string, connectedServices?: typeof ownCodex.selection) => executeOriginalAccountMachineAction({
+        const run = (requestId: string, connectedServices?: typeof ownCodex.selection, roleId?: string) => executeOriginalAccountMachineAction({
             account: guest, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId: target.machineId,
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId: target.machineId },
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                ...(connectedServices ? { connectedServices } : {}),
+                ...(connectedServices ? { connectedServices } : {}), ...(roleId ? { roleId } : {}),
             })),
         });
         const subject = { v: 1 as const, kind: 'session' as const, sessionId, ...target,
@@ -1384,6 +1384,13 @@ describe('captured Account Action response decoding', () => {
         await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: null });
         expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(3);
         expect(await lastGrants()).toEqual(lent);
+
+        // That computer can't open this Account, so the start brings the Role it names and no other.
+        await answerChangedReviewer();
+        await expect(run('own-role-picked', ownCodex.selection, 'reviewer')).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        const roles = homes.requestsFor(actionPath).map(({ input }) => ExternalActionExecutionAuthorizationRequestV1Schema.parse(input).envelope)
+            .map(envelope => envelope.v === 1 ? envelope.startingRole : 'sealed');
+        expect(roles).toEqual([undefined, undefined, { changes: { status: 'ready', overrides: { reviewer: changedReviewer } }, own: { status: 'ready', entries: [] }, leftOut: [] }]);
 
         // Their own Project in that folder comes along with the secrets it names, and only in the sealed grant.
         const projectSubject = { ...subject, credential: { kind: 'startProject' as const } };

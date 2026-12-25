@@ -138,6 +138,7 @@ import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.j
 import { PendingResetStartSetInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import { DaemonPluginMountedInvocationV1Schema, DaemonPluginStructuredMessageActionMountedBindingSchema } from '../plugins/actions/daemonInvocationV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
+import { StartingRoleV1Schema } from '../prompts/roles/requesterRolesV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { ManagedMachineActionIdV1Schema } from '../machines/managed/actionsV1.js';
 import { AutomationManualIdempotencyKeyV1Schema } from '../automations/automationOccurrenceV1.js';
@@ -969,6 +970,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     resourceContinuation: z.ZodMiniOptional<typeof MachineServiceLogsResourceContinuationV1Schema>;
     machineServiceLogsGeneration: z.ZodMiniOptional<typeof MachineServiceLogsGenerationV1Schema>;
     registryThemeContent: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    startingRole: z.ZodMiniOptional<typeof StartingRoleV1Schema>;
     selectedActionInputDigest: z.ZodMiniOptional<z.ZodMiniString<string>>;
     pluginInvocation: z.ZodMiniOptional<typeof DaemonPluginMountedInvocationV1Schema>;
     managedAdmission: z.ZodMiniOptional<typeof ExternalActionManagedAdmissionV1Schema>;
@@ -987,6 +989,8 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   machineServiceLogsGeneration: z.optional(MachineServiceLogsGenerationV1Schema),
   /** Private requester read operand; ordinary registry Action input remains metadata-only. */
   registryThemeContent: z.optional(z.literal(true)),
+  /** The Role a Session starts with on a computer that can't open its person's Account. An encrypted start seals it in its start values. */
+  startingRole: z.optional(StartingRoleV1Schema),
   /** Commitment only. The selected input opens from the installation-sealed requester context. */
   selectedActionInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),

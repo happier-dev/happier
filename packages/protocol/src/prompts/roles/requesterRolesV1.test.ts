@@ -1,3 +1,4 @@
+import { ExternalActionRequestEnvelopeV1Schema } from '../../actions/externalActionApi.js';
 import { describe, expect, it } from 'vitest';
 
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
@@ -84,5 +85,13 @@ describe("a guest's Roles for one start on another person's computer", () => {
     const guided = projectRequesterRolesV1({ ...person, roleIds: 'guided' });
     expect(guided).toEqual({ changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] },
       leftOut: [{ roleId: 'guided', name: 'Guided', reason: 'library_document' }] });
+  });
+
+  it('refuses a readable start that brings a second Role', () => {
+    const person = { overrides: changes, inventory: inventory([entry('guest-scout', role('Scout')), entry('other', role('Other'))]) };
+    const envelope = (roleIds?: string) => ExternalActionRequestEnvelopeV1Schema.safeParse({ v: 1, input: {},
+      startingRole: projectRequesterRolesV1({ ...person, ...(roleIds ? { roleIds } : {}) }) });
+    expect(envelope('guest-scout').success).toBe(true);
+    expect(envelope().success).toBe(false);
   });
 });
