@@ -218,7 +218,7 @@ describe('SessionItem loading identity', () => {
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionListRenderableSessionFixture({
             id: 'sess_waiting_permission',
-            metadata: { path: '/work/workspace-is-not-the-title' },
+            metadata: { path: '/work/awaiting-permission-folder' },
             active: true,
             activeAt: Date.now(),
             hasPendingPermissionRequests: true,
@@ -249,8 +249,9 @@ describe('SessionItem loading identity', () => {
 
         // Waiting on its person is a settled state: the row says what it is called, it does not load.
         expect(screen.findByTestId('session-list-title-loading-sess_waiting_permission')).toBeNull();
-        expect(screen.getTextContent()).toContain('session.untitled');
-        expect(screen.getTextContent()).not.toContain('workspace-is-not-the-title');
+        // Its tab and header call it by its folder, so the row does too.
+        expect(screen.getTextContent()).toContain('awaiting-permission-folder');
+        expect(screen.getTextContent()).not.toContain('session.untitled');
     });
 
     it('names an untitled Session that stopped before it got a title instead of loading forever', async () => {
@@ -258,7 +259,7 @@ describe('SessionItem loading identity', () => {
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionListRenderableSessionFixture({
             id: 'sess_stopped_untitled',
-            metadata: { path: '/work/workspace-is-not-the-title', lifecycleState: 'stopped' },
+            metadata: { path: '/work/check-kitchen', lifecycleState: 'stopped' },
         });
         const item = { type: 'session', sessionId: session.id, serverId: 'server_a',
             storageKind: 'persisted', groupKind: 'date', groupKey: 'date' } satisfies SessionListIndexItem;
@@ -283,7 +284,7 @@ describe('SessionItem loading identity', () => {
         );
 
         expect(screen.findByTestId('session-list-title-loading-sess_stopped_untitled')).toBeNull();
-        expect(screen.getTextContent()).toContain('session.untitled');
+        expect(screen.getTextContent()).toContain('check-kitchen');
     });
 
     it('renders settled unknown identity instead of placeholders when metadata is unavailable', async () => {

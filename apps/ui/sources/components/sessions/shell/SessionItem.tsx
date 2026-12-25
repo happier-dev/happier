@@ -661,7 +661,9 @@ const SessionItemContent = React.memo(
             enabled: (reportsDepth ?? 0) > 0 && rowAttentionAnimationEnabled !== false
                 && isSessionAwarenessContentReadableV1(sessionStatus.awareness.encryption),
         });
-        const sessionNameResolved = workflowOccurrence?.title ?? savedSessionName;
+        // Until a Session has its own title, its tab, its header and this row name it alike: by the title owner's fallback.
+        const sessionNameResolved = workflowOccurrence?.title
+            ?? (isUntitledSessionName(savedSessionName) ? sessionDisplayTitle(session, serverId) : savedSessionName);
         const metadataUnavailable = 'metadataUnavailable' in session && session.metadataUnavailable === true;
         // An untitled Session's title is still coming only while its agent works; any other bucket (waiting on its
         // person, finished, stopped, offline) is settled and says its name.
