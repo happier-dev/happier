@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HappierUiPalette } from '../environment/types.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
+import { HappierColumnEdgeContext } from '../presentation/layout/columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierPageSectionDefaultSurfaceContext, useHappierPageSection } from '../presentation/layout/PageSection.js';
 import { HappierSectionContentContext } from '../presentation/layout/sectionContent.js';
@@ -274,6 +275,31 @@ describe('plugin page anatomy through the shared page owners', () => {
         </HappierPageSectionDefaultSurfaceContext.Provider>,
       );
       try { expect({ surface, divided }).toEqual({ surface, divided: { first: true, last: false } }); } finally { mount.unmount(); }
+    }
+  });
+
+  it('starts a flat section\'s rows on its title\'s edge, whatever part of the edge the column draws', () => {
+    for (const columnEdgePx of [0, HAPPIER_PAGE_METRICS.sheetInsetPx, HAPPIER_PAGE_METRICS.pageTextInsetPx]) {
+      const mount = mountPage(
+        <HappierColumnEdgeContext.Provider value={columnEdgePx}>
+          <HappierPageSectionDefaultSurfaceContext.Provider value="flat">
+            <ItemGroup title="Summary"><Item title="Conversation" /></ItemGroup>
+          </HappierPageSectionDefaultSurfaceContext.Provider>
+        </HappierColumnEdgeContext.Provider>,
+      );
+      const startOf = (text: string) => {
+        let element: Element | null = [...mount.container.querySelectorAll('*')].find(node => node.childElementCount === 0 && node.textContent === text)!;
+        let start = 0;
+        for (; element && element !== mount.container; element = element.parentElement) {
+          const style = getComputedStyle(element);
+          start += (parseFloat(style.marginInlineStart || style.marginLeft) || 0) + (parseFloat(style.paddingInlineStart || style.paddingLeft) || 0);
+        }
+        return start;
+      };
+      try {
+        const title = HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx;
+        expect({ columnEdgePx, title: startOf('Summary'), row: startOf('Conversation') }).toEqual({ columnEdgePx, title, row: title });
+      } finally { mount.unmount(); }
     }
   });
 
