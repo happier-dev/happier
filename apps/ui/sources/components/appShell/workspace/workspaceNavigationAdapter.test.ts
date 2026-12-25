@@ -740,6 +740,14 @@ describe('workspace navigation adapter', () => {
       expect(h.active().target.params.mobileSurface).toBe(surface);
     }
   });
+  it('stops naming the Details page when its phone tab returns to another page of the Session', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' });
+    h.adapter.initialize('/session/A1/details?serverId=home-a&details=scmReview&comparison=workingTree&view=walkthrough');
+    const tabId = h.active().id;
+    expect(h.adapter.openHref('/session/A1?serverId=home-a&mobileSurface=chat', { tabId, replace: true })).toBe(true);
+    expect(h.active()).toMatchObject({ id: tabId, target: { kind: 'session', params: { id: 'A1', mobileSurface: 'chat' } } });
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toBeUndefined();
+  });
   it.each(['git', 'files', 'terminal'].flatMap(tool => ['url', 'replace'].map(entry => ({ tool, entry }))))(
     'keeps phone /$tool selection and its return in the same Session destination through $entry', ({ tool, entry }) => {
     const h = harness([], { serverId: 'home-a', accountId: 'alice' });

@@ -193,6 +193,11 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             Object.assign(params, serializeSessionPaneUrlState({
                 ...parseSessionPaneUrlState(retained.params), ...incomingPane,
             }));
+        } else if (retained.kind === 'sessionDetails' && target.kind === 'session'
+            && target.params.mobileSurface && target.params.mobileSurface !== 'tabs') {
+            // A phone's Details tab that turns to another page of its Session no longer shows that Details page.
+            for (const key of SESSION_PANE_URL_PARAM_KEYS) delete params[key];
+            Object.assign(params, serializeSessionPaneUrlState({ ...parseSessionPaneUrlState(retained.params), details: undefined }));
         }
         // A responsive return to the Session root must not keep projecting the
         // phone child route from the previous view's params.
