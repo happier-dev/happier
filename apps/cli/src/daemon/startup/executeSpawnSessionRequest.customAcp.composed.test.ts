@@ -5580,9 +5580,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         ...team, recipientAccountId: binding.accountId, sourceMember, sourceVersion: 'source-version-1',
         material: { kind: 'provider_api_key', value: teamKey, runtimeBinding: {
           provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-          endpoint: { endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://team-models.example.test/v1',
-            protocol: application.protocol, publicHeaders: {} },
-          credentialTransport } } } }, randomBytes });
+          endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://team-models.example.test/v1',
+            protocol: application.protocol, publicHeaders: {}, credentialTransport }] } } } }, randomBytes });
     const teamPick = input.pick === 'team direct' || input.pick === 'team brokered';
     const presetKey = { resourceId: 'preset-key', revision: 7 };
     const presetGrant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId },
