@@ -185,7 +185,8 @@ export function isReviewScmPreparationEffectV1(rootActionId: string, effectActio
       && effectActionId === 'scm.status.snapshot';
 }
 /** These roots persist Review round records through the existing Artifact writer. */
-export function isReviewRecordWriteActionIdV1(actionId: string): boolean {
+export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typeof REVIEW_START_ACTION_ID_V1 | typeof REVIEW_IMPORT_ACTION_ID_V1
+  | typeof REVIEW_NEW_ROUND_ACTION_ID_V1 | typeof REVIEW_PREPARE_ROUND_ACTION_ID_V1 | typeof REVIEW_SETTLE_ROUND_ACTION_ID_V1 {
   return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
     || actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
 }

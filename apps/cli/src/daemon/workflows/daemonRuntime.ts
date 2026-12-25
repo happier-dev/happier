@@ -574,7 +574,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             executor: { requestApprovalForAdmittedInvocation: actionExecutor.requestApprovalForAdmittedInvocation,
               // Opening a Session starts an Agent, so a token's start is carried as for an Agent step. Code steps come here too.
               prepare: async (actionId, actionInput, context, options) => {
-                if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return await actionExecutor.prepare(actionId, actionInput, context, options);
+                if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !context) return await actionExecutor.prepare(actionId, actionInput, context, options);
                 const started = await resolveTokenStartContext(context, { ...startHost, workflowSessionAction: true,
                   ...(context.signal ? { signal: context.signal } : {}) });
                 return started.ok ? await actionExecutor.prepare(actionId, actionInput, started.context, options) : { kind: 'settled', result: started };

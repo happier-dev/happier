@@ -6,8 +6,8 @@ import { projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/n
 import { createProviderRuntimeStateStore } from '../runtimeState';
 
 /** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
-type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId'>
-  & Readonly<{ model?: Pick<NonNullable<SessionProviderBindingMetadataV1['model']>, 'id'>;
+type RejectedModelBinding = Readonly<{ connectionId: string;
+    model?: Pick<NonNullable<SessionProviderBindingMetadataV1['model']>, 'id'>;
     displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
 type FailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 

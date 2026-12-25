@@ -2,7 +2,9 @@ import type {
   SessionPermissionFollowUpPromptIntentV1,
 } from '@happier-dev/agents';
 import type { PluginAgentAcpMcpInputPolicyV2 } from '@happier-dev/protocol';
+import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 export type HostAcpMcpInputPolicy = Readonly<PluginAgentAcpMcpInputPolicyV2>;
+export type HostAcpPermissionModeMapping = NonNullable<AgentAcpRuntimeOptions['definition']>['permissionModeMapping'];
 
 export type HostAcpTimeouts = Partial<Readonly<{
   initMs: number;
@@ -225,6 +227,7 @@ export type AcpRuntimeDefinition = Readonly<{
   auth?: HostAcpAuthSpec;
   fsEnabled?: boolean;
   transportLifecycle?: HostAcpTransportLifecycle;
+  permissionModeMapping?: HostAcpPermissionModeMapping;
   permissionModeArgv?: HostAcpPermissionModeArgvSpec;
   sessionIdHeaderName?: string;
   toolNameInference?: HostAcpToolNameInference;
@@ -257,6 +260,7 @@ export type AcpRuntimeDefinitionInit = Readonly<{
   auth?: HostAcpAuthSpec;
   fsEnabled?: boolean;
   transportLifecycle?: HostAcpTransportLifecycle;
+  permissionModeMapping?: HostAcpPermissionModeMapping;
   permissionModeArgv?: HostAcpPermissionModeArgvSpec;
   sessionIdHeaderName?: string;
   toolNameInference?: HostAcpToolNameInference;

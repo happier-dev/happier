@@ -1,15 +1,13 @@
-import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { HostAcpPermissionModeMapping } from '../definition/_types';
 import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
 import type { SessionModeState } from '@/agent/acp/sessionSettings/sessionSettingsState';
-
-type PermissionModeMapping = NonNullable<AgentAcpRuntimeOptions['definition']>['permissionModeMapping'];
 
 /**
  * The modes the permission mapping selects. When the Agent's descriptor doesn't say which of its ids are Modes,
  * these are levels of asking and belong to the permission mode alone: never offered, and Build when chosen.
  */
 export function readApprovalLevelModeIds(
-  descriptor: AgentSessionModeDescriptor | null, mapping: PermissionModeMapping,
+  descriptor: AgentSessionModeDescriptor | null, mapping: HostAcpPermissionModeMapping,
 ): readonly string[] {
   if (!mapping || descriptor?.agentModeIds || descriptor?.modePermissionModes) return [];
   return Object.entries(mapping).flatMap(([intent, modes]) => intent === 'plan' ? [] : modes ?? []);

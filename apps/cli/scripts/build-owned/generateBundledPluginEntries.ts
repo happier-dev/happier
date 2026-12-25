@@ -2229,6 +2229,7 @@ async function readBundledAgentRuntimeFacts(params: Readonly<{
     const excerpt = (manifest: string) => JSON.stringify(manifest.slice(Math.max(0, differsAt - 120), differsAt + 80));
     throw new Error(
       `Bundled plugin source manifest differs from the statically projected canonical manifest: '${params.manifest.id}'`
+      + (params.targetOwnedOnly ? '. The generated copy may lag its source: refresh the generated files' : '')
       + ` (source ${excerpt(runtimeCanonicalManifest)}, projected ${excerpt(staticCanonicalManifest)})`,
     );
   }
