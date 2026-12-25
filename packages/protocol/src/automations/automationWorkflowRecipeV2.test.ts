@@ -168,6 +168,13 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       throw new Error('sealing failed');
     } })).rejects.toThrow('sealing failed');
     expect(runKey?.every(byte => byte === 0)).toBe(true);
+    // The person's defaults go along by name. The saved start holds no account, so a step that needs one stops until it is handed over.
+    const signIns = { defaultsByAgentTargetKey: { 'agent:happier.agent.claude/claude': { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId: 'usual' } } } } };
+    const named = armMaterial.projectArmedWorkflowRunMaterialV1({ ...projectionInput, signIns });
+    expect(named).toEqual({ ...material, signIns });
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: named!, use: async claim => claim.signIns }))
+      .resolves.toEqual({ ...signIns, accounts: [] });
     // An Account whose key was replaced since gets no start from the older arm.
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start,
       accountCurrentness: { ...ownerAccountCurrentness, contentKeyFingerprint: 'newer-root' }, use: async () => 'started',

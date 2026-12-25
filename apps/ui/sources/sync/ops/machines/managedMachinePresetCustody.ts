@@ -392,18 +392,24 @@ export async function prepareHostedWorkflowAutomationArmV1(
     });
     assertCurrent();
     if (!wake) return null;
+    const { readArmedWorkflowSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+    const steps = await readArmedWorkflowSignInChoicesInContext(account,
+        { definition: material.definition.content, workflowCopy: material.workflowCopy }, signal);
+    assertCurrent();
 
     const copyDataKey = getRandomBytes(32);
     try {
         const { homeId, id, revision } = preset;
         const projected = projectArmedWorkflowRunMaterialV1({
-            ...material, preset,
+            ...material, preset, signIns: steps?.signIns,
             scopedPreset: { homeId, id, revision, setupRevision, content: wake.content, copyDataKey: encodeBase64(copyDataKey) },
             hostedWakeCredential: wake.hostedWakeCredential,
         });
         if (!projected) return null;
         const prepared = await account.prepareAutomationArmingGrant({
-            ...authoring, resources: wake.resources, kind: 'hosted-workflow', material: projected,
+            ...authoring, kind: 'hosted-workflow', material: projected,
+            // Named without a revision: each account is read as it is when the Run is due, if its owner still allows it then.
+            resources: [...wake.resources, ...(steps?.accounts ?? []).map(ref => ({ kind: 'connectedService' as const, ownerAccountId: account.accountId, ref }))],
         }, signal);
         assertCurrent();
         return prepared?.grant ?? null;

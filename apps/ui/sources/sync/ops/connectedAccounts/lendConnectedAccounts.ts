@@ -7,7 +7,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -102,18 +102,31 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
     return defaultsByAgentTargetKey;
 }
 
-/** What one Run on another person's Machine needs: the accounts it names, and this person's default for each Agent it names. */
-async function readSignInsInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices }: ReturnType<typeof readWorkflowRunSignInNeedsV1>, machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+/** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
+export async function readSignInChoicesInContext(account: LazyActionAccountContext,
+    { agentTargets, connectedServices }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, machineId: string, signal?: AbortSignal) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal) : {};
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
     const pools = await readWorkflowRunPoolAccountsV1(choices, pool => readPoolAccountInContext(account, pool, signal));
-    const accounts = listWorkflowRunLentAccountsV1(choices, pools);
-    const lent = await lendConnectedAccountsInContext(account, accounts, signal);
-    return { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts: lent.map(entry => ({ account: entry.account,
+    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, pools) };
+}
+
+/** What one Run on another person's Machine needs: those accounts, read now. */
+async function readSignInsInContext(account: LazyActionAccountContext,
+    needs: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, machineId: string, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    const chosen = await readSignInChoicesInContext(account, needs, machineId, signal);
+    if (!chosen) return undefined;
+    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal);
+    return { ...chosen.signIns, accounts: lent.map(entry => ({ account: entry.account,
         content: entry.result.ok ? entry.result.content : { refusal: entry.result.code } })) };
+}
+
+/** The accounts a saved start names for its steps. It holds none of them, and there is no computer to ask yet. */
+export function readArmedWorkflowSignInChoicesInContext(account: LazyActionAccountContext,
+    start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], signal?: AbortSignal) {
+    return readSignInChoicesInContext(account, readArmedWorkflowSignInNeedsV1(start), '', signal);
 }
 
 export function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,

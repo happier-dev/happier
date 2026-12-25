@@ -5,6 +5,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -43,6 +46,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -197,6 +201,14 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     answerHostedEscrow(serverId, { body: { enabled: true } });
     const settings = storeAccountSettings(serverId, accountEncryptionMode, recoverySecret, { hostedWorkflowCustodyAllowed: true });
 
+    // Which account each Agent uses when a step names none. This person chose none yet; a case that did says so.
+    const defaults = createConnectedPurposeCatalogHttpBoundary({ mode: accountEncryptionMode,
+        material: accountEncryptionMode === 'plain' ? null : { type: 'legacy', secret: recoverySecret } });
+    harness.answer(serverId, defaults.path, { select: async (_input, request) => {
+        const response = await defaults.handle(request.url, request.init);
+        return { status: response?.status ?? 404, body: await response?.json() };
+    } });
+
     // This person's own Full Machine keeps requester custody local.
     harness.answer(serverId, 'POST /v1/machines/read-batch', { select: raw => ({ body: MachineReadBatchResponseV1Schema.parse({
         results: (raw as { machineIds: string[] }).machineIds.map(machineId => ({ machineId, status: 'found',
@@ -224,7 +236,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         const response = await automations.handle(new URL(request.url), request.init);
         return { status: response?.status ?? 404, body: await response?.json() };
     } });
-    return { serverId, settings, automations, persistCreate: persist('POST'), persistUpdate: persist('PUT'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+    return { serverId, settings, defaults, automations, persistCreate: persist('POST'), persistUpdate: persist('PUT'), ownerWriteRecipient, content, preset, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
         accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
@@ -411,6 +423,72 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 expect(screen.getTextContent()).not.toContain(reason);
                 expect(screen.findByTestId(toggle)?.props.disabled).toBe(false);
             }
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('asks for each AI account a step uses that the Home may not read yet, once, and says before the save which step has none it could use', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, true);
+        const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        const subscription = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+        const revision = `csr_${'a'.repeat(22)}`;
+        const profileRow = (ref: { service: typeof service; accountId: string }, kind: 'token' | 'oauth', displayName: string) => ({ ref, kind, displayName,
+            revisionSemantics: 'revisioned', credentialRevision: revision, status: 'connected', authenticationModeId: null,
+            configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null });
+        storage.setState({ profile: AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [
+            profileRow({ service, accountId: 'usual' }, 'token', 'Studio key'), profileRow({ service: subscription, accountId: 'plan' }, 'oauth', 'My plan')] }) });
+        home.defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: claude, purpose: 'model_upstream_api_key',
+            target: { kind: 'account', account: { service, accountId: 'usual' } } }).connectedAccountPurposeBindingsV1);
+        const account = await captureLazyActionAccountContext(home.serverId);
+        const content = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', { v: 1, values: { token: 'the-key' } });
+        account.dispose();
+        harness.answer(home.serverId, '/v4/connect/qualified/credential', { body: { ref: { service, accountId: 'usual' }, credentialRevision: revision,
+            revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'api-key', content, metadata: { kind: 'token', scopes: [] } } });
+        const allowed: unknown[] = [];
+        harness.answer(home.serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], { select: () => ({
+            body: { resources: [], ...(allowed.length > 0 ? { cloudSelection: 'ready' } : {}) } }) });
+        harness.answer(home.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']}`, { select: input => {
+            allowed.push(input);
+            return { body: { resourceId: (input as { resourceId: string }).resourceId, revision: 1 } };
+        } });
+        type Section = React.ComponentProps<typeof WorkflowTriggerSection>;
+        const open = (step: Record<string, unknown>, enabled = true) => renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} status="ready"
+            draft={{ adds: [{ clientId: 'daily', trigger: { ...schedule, enabled } }], updates: {}, removes: [] } satisfies Section['draft']}
+            onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} definition={createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: claude } }, blocks: [{ kind: 'step', id: 'ask', name: 'Write the report', input: [],
+                    document: { text: 'Write', references: [], attachments: [] }, result: { kind: 'text' }, ...step }] as never })} />);
+        const using = (binding: unknown, of = 'anthropic') => ({ execution: { connectedServices: { v: 2, bindingsByServiceId: { [`happier.agent.claude/${of}`]: binding } } } });
+        const allow = 'editor-trigger-custody-allow';
+        const toggle = 'editor-trigger:new:daily-toggle';
+        try {
+            // The person's default counts like an account the step names.
+            const asking = await open({});
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).not.toBeNull());
+            expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.accountAsk', { home: 'Hosted trigger Home', account: 'Anthropic · Studio key' }));
+            await asking.pressByTestIdAsync(allow);
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).toBeNull());
+            expect(allowed).toMatchObject([{ storedContent: { t: 'plain', v: {
+                source: { kind: 'qualified-connected-account', ref: { service, accountId: 'usual' } },
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                cloudSessionCredential: { credentialRevision: revision, values: { token: 'the-key' } } } } }]);
+            expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.armedState'));
+            // The Home can't hold a subscription, nor an account of a Team.
+            for (const step of [using({ source: 'connected', selection: 'profile', profileId: 'plan' }, 'claude-subscription'),
+                using({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'brokered' })]) {
+                const refused = await open(step, false);
+                await vi.waitFor(() => expect(refused.getTextContent()).toContain(t('workflows.triggers.custody.accountCannotBeHeld')));
+                expect(refused.getTextContent()).toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'Write the report' }));
+                expect(refused.findByTestId(toggle)?.props.disabled).toBe(true);
+                expect(refused.findByTestId(allow)).toBeNull();
+            }
+            // Without any account the preset's setup may still sign the Agent in, so this only says it.
+            const without = await open(using({ source: 'native' }), true);
+            await vi.waitFor(() => expect(without.getTextContent()).toContain(t('workflows.triggers.custody.stepWithoutAccount', { step: 'Write the report' })));
+            expect(without.findByTestId(toggle)?.props.disabled).toBe(false);
+            expect(allowed).toHaveLength(1);
         } finally {
             home.encryption.retireAccountMaterial();
         }
@@ -1002,6 +1080,32 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
+    it('names the accounts its steps sign in with, the person\'s default among them, and holds none of their sign-ins', async () => {
+        const home = await createArmingHome();
+        const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        home.defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: claude, purpose: 'model_upstream_api_key',
+            target: { kind: 'account', account: { service, accountId: 'usual' } } }).connectedAccountPurposeBindingsV1);
+        const pick = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+            'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId } } });
+        const step = (id: string, execution?: { connectedServices: ReturnType<typeof pick> }) => ({ kind: 'step' as const, id, input: [],
+            document: { text: id, references: [], attachments: [] }, result: { kind: 'text' as const }, ...(execution ? { execution } : {}) });
+        try {
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: claude } },
+                blocks: [step('usual-account'), step('named-account', { connectedServices: pick('work') })],
+            }) }, project: { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } }, trigger: schedule });
+            const { grant, material } = readHostedArm(home.writes[0]!.input);
+            // No revision: the Home reads each account as it is when the Run is due, so a renewed sign-in needs no new save.
+            expect(grant).toMatchObject({ resources: ['work', 'usual'].map(account =>
+                ({ kind: 'connectedService', ownerAccountId: accountId, ref: { service, accountId: account } })) });
+            expect(JSON.stringify(grant)).not.toContain('credentialRevision');
+            expect(material.signIns).toEqual({ defaultsByAgentTargetKey: { 'agent:happier.agent.claude/claude': pick('usual') } });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('renews a start by itself only on the computer the person saved it for', async () => {
         const controllers = ['a', 'b'].map(name => ({ machineId: `computer-${name}`, installationId: `installation-${name}` }));
         // Its own Home: the connection to another case's computers may still be open.
@@ -1016,7 +1120,8 @@ describe('saving an unattended trigger held by Happier', () => {
                 installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'), installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
             recoverySecret: home.recoverySecret, accountMlDsa65Pk: home.binding.mlDsa65Pk, randomBytes: getRandomBytes });
             if (!installation) throw new Error('Expected the installation binding fixture');
-            return [`${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`, { signer, installation, facts: ownFacts }] as const;
+            const method: string = `${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
+            return [method, { signer, installation, facts: ownFacts }] as const;
         })));
         const socket = installDisconnectedServerSocketBoundary(peer => {
             configureConnectedServerSocketBoundary(peer);

@@ -52,6 +52,8 @@ export function useHomeCloudConsent(
         attempt: number;
         pins: readonly HomeCloudConsentPin[] | null;
         ambiguous?: boolean;
+        /** The Home holds a copy of the account's current key. */
+        ready?: boolean;
         /** The Allow was there when this page last looked, and somebody else than this page ended it. */
         ended?: boolean;
     }>();
@@ -81,6 +83,7 @@ export function useHomeCloudConsent(
                     const pins = parsed?.success ? parsed.data.resources : null;
                     setLoaded(previous => ({ binding, account, attempt, pins,
                         ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous',
+                        ready: parsed?.success && parsed.data.cloudSelection === 'ready',
                         ended: surface === 'settings' && pins?.length === 0 && previous?.binding === binding
                             && Boolean(previous.pins?.length || previous.ended) }));
                 }

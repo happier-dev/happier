@@ -15,6 +15,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { AccountPqCurrentBindingProofSchema } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
@@ -244,7 +245,7 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   const accountKey = 'made-up-claude-key';
   const automationId = 'auto_00000000000000000000000000', templateVersion = 4, armingGrantId = randomUUID();
   const triggerId = AutomationTriggerIdSchema.parse('once-trigger');
-  // The step names one of the person's accounts. They let Happier read this one while everything of theirs is off.
+  // The step names no account, so the person's default for its Agent stands in. They let Happier read this one while everything of theirs is off.
   const contentRoot = deriveAccountContentRootV2(recoverySecret);
   const signedIn = await mutateQualifiedConnectedServiceCredential({ accountId, ref: account, expectedCredentialRevision: null, authenticationModeId: 'api-key',
     metadata: { kind: 'token', displayName: 'My key', scopes: [] }, content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
@@ -260,11 +261,12 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
   const task = 'Water the balcony plants', answerText = 'The plants have water';
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse({}), runKeyCensus: census,
+    signIns: { defaultsByAgentTargetKey: { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
       inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
-        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, connectedServices: { v: 2, bindingsByServiceId: {
-          'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } }, result: { kind: 'text' } }] } } } });
+        document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } } } });
   if (!material) throw new Error('Expected the material of this Workflow');
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);

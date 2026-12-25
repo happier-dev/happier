@@ -1220,6 +1220,13 @@ and sees which Workflows name them; it can't read the Workflow. The Home supplie
 content of these sign-ins, so the person relies on their Home for which sign-in arrives
 under the account's name.
 
+The person's defaults and the account of each Pool travel by name in the sealed material
+(`signIns`), as they were at the save, and their accounts are in the same `resources`
+list. A holder that hands no accounts over, such as a Team's computer, starts the Run
+with those names only, so a step that needs one stops instead of starting without it.
+Before the save the trigger asks for each missing Allow (`useHeldWorkflowSignIns`, one
+road with `useHomeCloudConsent`) and refuses a step whose account the Home can't hold.
+
 `account.encryption.hostedWorkflows.set` changes both. The Allow is written
 after the Home's setting and cleared before it. If only one write succeeds, the
 app says the change is half saved, refuses new arms and offers both answers

@@ -142,6 +142,13 @@ export function replaceWorkflowRunPoolsV1(connectedServices: ConnectedServiceBin
   })) };
 }
 
+/** The accounts a step's Agent starts with: those the step names or, where it names none, the person's default for its Agent. */
+export function readWorkflowStepAccountsV1(selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null }>,
+  signIns: Pick<WorkflowRunSignInsV1, 'defaultsByAgentTargetKey'> | undefined): ConnectedServiceBindingsV2 | null | undefined {
+  return selection.connectedServices !== undefined || !selection.agentTarget ? selection.connectedServices
+    : signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
+}
+
 /** The accounts named by these choices, each once. A Team's account names none; the step that picks it stops. */
 export function listWorkflowRunLentAccountsV1(choices: Iterable<ConnectedServiceBindingsV2>, pools?: WorkflowRunSignInsV1['pools']): QualifiedConnectedAccountRef[] {
   const accounts: QualifiedConnectedAccountRef[] = [];

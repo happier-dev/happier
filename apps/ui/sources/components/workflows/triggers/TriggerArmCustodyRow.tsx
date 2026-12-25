@@ -27,6 +27,7 @@ import { t } from '@/text';
 
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { readHeldWorkflowSteps, useHeldWorkflowSignIns } from './useHeldWorkflowSignIns';
 
 type ArmKind = NonNullable<ReturnType<typeof readAutomationArmingKindV1>>;
 type CustodyCopy = Readonly<{ value: TranslationKeyNoParams; description: TranslationKeyNoParams }>;
@@ -88,7 +89,7 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
-  /** A step or the preset's setup certainly can't run there, so the trigger can't be turned on; the description says which. */
+  /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry'; title: string; loading: boolean; onPress: () => void }> | null;
 }>;
@@ -248,9 +249,26 @@ export function useTriggerPresetCustody(props: Readonly<{
   const readRefusal = () => kind !== 'hosted-workflow' ? null
     : setupRefusal ? t(SETUP_REFUSAL_KEYS[setupRefusal])
       : readStepRefusal(props.definitionSource?.get() ?? props.definition);
-  const refusal = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNothing, readRefusal, readRefusal);
-  if (refusal === null) return custody && savedArm && props.outdated
-    ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
+  const subscribe = props.definitionSource?.subscribe ?? subscribeToNothing;
+  const stepRefusal = React.useSyncExternalStore(subscribe, readRefusal, readRefusal);
+  const held = kind === 'hosted-workflow';
+  const readSteps = () => readHeldWorkflowSteps(held ? props.definitionSource?.get() ?? props.definition : undefined);
+  const signIns = useHeldWorkflowSignIns(held ? scope : null, React.useSyncExternalStore(subscribe, readSteps, readSteps));
+  const refusal = stepRefusal ?? (signIns?.unusableStep
+    ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
+  if (refusal === null) {
+    if (!custody) return null;
+    const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
+    // First whether this Home may hold the Workflow at all, then each account its steps use there.
+    if (saved.action || props.off) return saved;
+    if (signIns?.ask) {
+      const { home, account, pending, allow } = signIns.ask;
+      return { value: custody.value, description: t('workflows.triggers.custody.accountAsk', { home, account }),
+        action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
+    }
+    return signIns?.stepWithoutAccount
+      ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
+  }
   return { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
 }
 

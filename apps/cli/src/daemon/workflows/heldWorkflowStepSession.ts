@@ -1,6 +1,3 @@
-import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
@@ -9,6 +6,7 @@ import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowStepAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
 /** The one Session a step of an encrypted guest's Run can have. Its id comes from the Run key, so the Home can't name another. */
@@ -46,9 +44,8 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
  * names none, the default the guest's device sent along with the Run stands in.
  */
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
-  selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null }>): ConnectedServiceBindingsV2 | null | undefined {
-  return selection.connectedServices !== undefined || !selection.agentTarget ? selection.connectedServices
-    : credentials?.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
+  selection: Parameters<typeof readWorkflowStepAccountsV1>[0]): ReturnType<typeof readWorkflowStepAccountsV1> {
+  return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns);
 }
 
 /**

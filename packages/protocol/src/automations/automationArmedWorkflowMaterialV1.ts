@@ -102,6 +102,8 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
     copyDataKey: z.optional(dataKeySchema),
   })),
   hostedWakeCredential: z.optional(hostedWakeCredentialSchema),
+  /** Which account a step signs in with when it names none, and the account of each Pool. Names only: the accounts are read when the Run is due. */
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
   return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
@@ -134,6 +136,7 @@ export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
   runKeyCensus: ArmedWorkflowRunMaterialV1['runKeyCensus'];
   scopedPreset?: ArmedWorkflowRunMaterialV1['scopedPreset'];
   hostedWakeCredential?: ArmedWorkflowRunMaterialV1['hostedWakeCredential'];
+  signIns?: ArmedWorkflowRunMaterialV1['signIns'];
 }>;
 
 /** Project the exact Workflow definition and Home census admitted for the selected preset. */
@@ -154,6 +157,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
       ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness, ownerWriteRecipient: runKeyCensus.ownerWriteRecipient },
     ...(scopedPreset ? { scopedPreset } : {}),
     ...(hostedWakeCredential ? { hostedWakeCredential } : {}),
+    ...(input.signIns ? { signIns: input.signIns } : {}),
   });
   return material.success ? material.data : null;
 }
@@ -512,6 +516,8 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
       definition: material.definition, launchFacts: material.launchFacts,
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
+      // Without an account yet: a step that needs one stops until it was handed over for this Run.
+      ...(material.signIns ? { signIns: { ...material.signIns, accounts: [] } } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
       resources: [], runDataKey, recipientKeyEnvelopes: [owner], ownerWriteRecipient,
       ...(setsUp ? { creationSetup: { setup, preset: { id: scopedPreset!.id, revision: scopedPreset!.revision,

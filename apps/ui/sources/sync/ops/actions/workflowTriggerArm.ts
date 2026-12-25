@@ -189,8 +189,11 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         };
         if (input.armingCustody === 'device') {
             const { controller } = found.preset;
-            const projected = controller ? projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset }) : null;
-            if (!controller || !projected) return null;
+            if (!controller) return null;
+            const { readArmedWorkflowSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+            const steps = await readArmedWorkflowSignInChoicesInContext(account, { definition: input.context, workflowCopy: input.workflowCopy }, signal);
+            const projected = projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset, signIns: steps?.signIns });
+            if (!projected) return null;
             const prepared = await account.prepareAutomationArmingGrant({
                 kind: 'device', controller, material: projected, resources: input.resources }, signal);
             return prepared?.grant ?? null;

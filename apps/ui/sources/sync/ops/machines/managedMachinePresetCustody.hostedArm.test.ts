@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -19,6 +20,7 @@ import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
@@ -130,6 +132,16 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                     storedContent: { t: 'plain', v: { ...linked, hostedWorkerConsents: consents } },
                 }] },
             });
+            // The step names no account; this person has a usual one for its Agent.
+            const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+            const usual = { service: { pluginId: agent.pluginId, localId: 'anthropic' }, accountId: 'usual' };
+            const defaults = createConnectedPurposeCatalogHttpBoundary({ mode: 'e2ee', material: { type: 'legacy', secret: recoverySecret } });
+            defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: agent, purpose: 'model_upstream_api_key',
+                target: { kind: 'account', account: usual } }).connectedAccountPurposeBindingsV1);
+            harness.answer(serverId, defaults.path, { select: async (_input, request) => {
+                const response = await defaults.handle(request.url, request.init);
+                return { status: response?.status ?? 404, body: await response?.json() };
+            } });
             const input = {
                 account,
                 preset: {
@@ -148,7 +160,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                                 blocks: [{ kind: 'step' as const, id: 'check',
                                     document: { text: 'Review the repository', references: [], attachments: [] },
                                     input: [], result: { kind: 'text' as const } }],
-                                defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                                defaults: { agentTarget: { kind: 'agent' as const, identity: agent } },
                             },
                             workspace: { directory: '/workspace/project' },
                             executionTarget: { kind: 'session' as const },
@@ -190,6 +202,8 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             expect(grant.resources).toEqual([
                 { kind: 'savedSecret', ownerAccountId: accountId, resourceId, resourceRevision },
                 { kind: 'connectedService', ownerAccountId: accountId, ref, credentialRevision },
+                // An account for the steps, unlike the one that makes the computer, is read as it is when the Run is due.
+                { kind: 'connectedService', ownerAccountId: accountId, ref: usual },
             ]);
             expect(JSON.stringify(grant)).not.toContain(encodeBase64(sourceKey));
 
