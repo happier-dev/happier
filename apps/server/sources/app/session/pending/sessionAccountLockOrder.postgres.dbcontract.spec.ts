@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -24,11 +25,15 @@ import {
 } from "@happier-dev/protocol";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("Session and Account lock order", () => {
+    const homeId = `srv_${"f".repeat(32)}`;
     beforeAll(async () => {
         if (!process.env.DATABASE_URL) throw new Error("Missing disposable PostgreSQL contract DATABASE_URL");
         vi.stubEnv("HAPPIER_WEB_LATENCY_TRACE", "1");
         initDbPostgres();
         await db.$connect();
+        // One identity for the file: work after a commit reads and keeps it for the process.
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { await db.$disconnect(); vi.unstubAllEnvs(); });
 
@@ -121,7 +126,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 action, mutationId: mutation.mutationId, decision: "applied", turnId,
             });
             expect(blocked, "Turn-only annotations publish no Account cursor").toBe(false);
-            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(before);
+            // Session readers compare updatedAt to notice changed Turn facts; nothing else in the row moves.
+            const after = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            expect(after).toEqual({ ...before, updatedAt: after.updatedAt });
+            expect(after.updatedAt.getTime()).toBeGreaterThanOrEqual(before.updatedAt.getTime());
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(beforeCursor + 1);
             const turn = await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } });
             if (action === "attach_agent_turn_id") expect(turn.agentTurnId).toBe("native-turn");
@@ -271,8 +279,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
     it("ends the open turn of another person's Session when the computer's owner removes it", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const guest = await db.account.create({ data: { encryptionMode: "plain" } });
-        const homeId = `srv_${"f".repeat(32)}`;
-        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}", installationId } });
         const turn = { turnId: randomUUID(), status: "in_progress", startedAt: 1n, updatedAt: 1n };
@@ -346,8 +352,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             } })).toEqual(before);
             expect(await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: machine.id })))
                 .toMatchObject({ ok: true });
+            // The admitted publisher may finish on its open socket, which the removal closes after its commit;
+            // its answer repeats its own snapshot. Coming back needs current Machine access.
             await expect(presence.publishSnapshot({ socket, binding,
                 completeSnapshot: { state: "idle", activeCount: 0 },
+            })).resolves.toMatchObject({ status: "unchanged", recipientCursors: [] });
+            await expect(createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: "idle", activeCount: 0 },
             })).resolves.toEqual({ status: "rejected", reason: "unauthorized" });
         } finally {
             release();
@@ -408,11 +419,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                     completeActivitySnapshot: { state: "unknown", activeCount: 0 },
                 }).then(result => { expect(result).toMatchObject({ status: "registered" }); })
                 : inTx(async tx => {
-                    await acquireSessionAccountCursorLocksInTx(tx, [session.id]);
                     if (change === "revoked") {
+                        // The removal admits the Account itself, exclusively, as its route does.
                         expect(await revokeMachineInTx(tx, { accountId: account.id, machineId: machine.id }))
                             .toMatchObject({ ok: true });
                     } else {
+                        await acquireSessionAccountCursorLocksInTx(tx, [session.id]);
                         await markAccountChanged(tx, { accountId: account.id, kind: "account", entityId: account.id });
                     }
                 });
@@ -441,20 +453,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             expect(observedAccountWait).toBe(true);
             release();
             await writer;
-            if (change === "cursor") {
+            if (change !== "superseded") {
                 await expect(activity).resolves.toMatchObject({ status: "applied", projection: {
                     runtimeActivityState: "active", runtimeActivityActiveCount: 1,
                     runtimeActivityRevision: Number(before.runtimeActivityRevision) + 1,
                 } });
             } else {
-                await expect(activity).resolves.toEqual({ status: "rejected",
-                    reason: change === "revoked" ? "unauthorized" : "superseded" });
+                await expect(activity).resolves.toEqual({ status: "rejected", reason: "superseded" });
             }
+            // Admitted work finishes after a removal; a new registration is refused.
+            if (change === "revoked") await expect(createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: "unknown", activeCount: 0 },
+            })).resolves.toEqual({ status: "rejected", reason: "unauthorized" });
             const after = await db.session.findUniqueOrThrow({ where: { id: session.id }, select: {
                 runtimeActivityState: true, runtimeActivityRevision: true, lastActiveAt: true, updatedAt: true,
             } });
             if (change !== "superseded") expect(after.lastActiveAt).toEqual(before.lastActiveAt);
-            if (change !== "cursor") expect(after).toMatchObject({ runtimeActivityState: "unknown",
+            if (change === "superseded") expect(after).toMatchObject({ runtimeActivityState: "unknown",
                 runtimeActivityRevision: before.runtimeActivityRevision });
         } finally {
             release();
@@ -468,12 +483,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         }
     });
 
-    it.each(["committed", "standalone"] as const)("replays before the Session guard when %s activation changes to a lower managed controller Account", async targetSource => {
+    it.each(["committed", "standalone"] as const)("replays when %s activation changes to a lower managed controller Account", async targetSource => {
         const stem = `pending-target-race-${randomUUID()}`;
         const custodian = await db.account.create({ data: { id: `${stem}-a`, encryptionMode: "plain" } });
         const requester = await db.account.create({ data: { id: `${stem}-z`, encryptionMode: "plain" } });
-        const homeId = `srv_${"f".repeat(32)}`;
-        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
         vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "3");
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         let allowInitialLock!: () => void;
@@ -536,10 +549,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             const execute = async <T>(fn: (tx: Tx) => Promise<T>, options?: { maxWait?: number; timeout?: number }) => transaction(async tx => {
                 const observed = new Proxy(tx, { get(boundary, key) {
                     if (key === "$queryRawUnsafe") return async <R>(query: string, ...values: unknown[]): Promise<R> => {
-                        const queriedAccountIds = Array.isArray(values[0]) ? values[0] : values;
+                        // One statement reads the Session's audience and locks it: it names the Session and any added Accounts.
+                        const queriedIds = values.flat();
                         const pause = interceptInitialLock && query.includes('FROM "Account"')
                             && query.includes("FOR KEY SHARE")
-                            && queriedAccountIds.includes(requester.id) && !queriedAccountIds.includes(custodian.id);
+                            && queriedIds.includes(session.id) && !queriedIds.includes(custodian.id);
                         if (pause) {
                             interceptInitialLock = false;
                             discovered();
@@ -615,8 +629,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
     it.each(["explicit", "committed", "standalone", "explicit-unenrolled"] as const)("waits for a foreign target Account before locking the Pending Session through %s admission", async targetSource => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain" } });
         const requester = await db.account.create({ data: { encryptionMode: "plain" } });
-        const homeId = `srv_${"f".repeat(32)}`;
-        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
         vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
         let releaseController!: () => void;
         const controllerMayContinue = new Promise<void>(resolve => { releaseController = resolve; });
