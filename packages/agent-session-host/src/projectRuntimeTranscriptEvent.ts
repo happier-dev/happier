@@ -724,7 +724,7 @@ async function projectRuntimeTranscriptEventContent(
   }
   if (event.kind === 'usage-observed') {
     const context = event.context?.source === 'provider_live' ? event.context : undefined;
-    const turnId = event.scope === 'turn_delta' && event.turnId && !event.sidechainId && (event.tokens || event.cost)
+    const turnId = event.scope === 'turn_delta' && event.turnId && (event.tokens || event.cost)
       && params.session.isWorkflowTurn?.(event.turnId) ? event.turnId : undefined;
     if (context || turnId) {
       if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
