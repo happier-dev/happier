@@ -1997,7 +1997,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             : props.materializedLeaves?.find((candidate) => candidate.sourceKey === sourceKey && candidate.blockId === entry.blockId);
         const block = definition === null || entry === undefined ? undefined
             : walkWorkflowBlocks(definition.blocks).find((candidate) => candidate.id === entry.blockId);
-        const agentTarget = leaf?.selection.agentTarget;
+        // Every accepted leaf carries the resolved default Agent; only an Agent step runs it.
+        const agentTarget = leaf?.kind === 'step' ? leaf.selection.agentTarget : null;
         const targetKey = agentTarget == null ? null : resolveBackendTargetKeyV2(agentTarget);
         const identity = (leaf?.role ? roleDisplayName(leaf.role) : null) ?? (targetKey === null ? null : presentEngine({ agentTargetKey: targetKey }).label ?? targetKey);
         const attempt = selectedInvocation?.attempt ?? props.selectedInvocationProgress?.attempt;

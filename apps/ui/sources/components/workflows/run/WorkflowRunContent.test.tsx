@@ -1576,6 +1576,26 @@ describe('WorkflowRunContent', () => {
         )
         .find((node) => typeof node.props.title === 'string');
       expect(agentHeader?.props.subtitle.toLowerCase()).toContain('codex');
+      // A command's leaf carries the workflow's default Agent too, but no Agent runs it.
+      await screen.update(
+        React.createElement(WorkflowRunContent, {
+          ...(screen.findByType(WorkflowRunContent as never)
+            ?.props as ContentProps),
+          materializedLeaves: materializedLeaves.map(
+            ({ role: _role, ...leaf }) => ({ ...leaf, kind: 'action' as const }),
+          ),
+        }),
+      );
+      expect(
+        screen
+          .findAllByTestId(
+            width === 390
+              ? 'workflow-run-selected-header'
+              : 'details-pane.header',
+          )
+          .find((node) => typeof node.props.title === 'string')
+          ?.props.subtitle.toLowerCase(),
+      ).not.toContain('codex');
       await screen.update(
         React.createElement(WorkflowRunContent, {
           ...(screen.findByType(WorkflowRunContent as never)
