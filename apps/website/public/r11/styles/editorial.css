@@ -680,6 +680,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .ed-walk__screen .ed-layer:has(> [data-mcrop-fit], > .only-narrow > [data-mcrop-fit], > .ed-fit--html), .ed-lg__fig .ed-layer:has(> [data-mcrop-fit], > .only-narrow) { place-items: center; padding: 16px; }
   .ed-walk__screen .ed-fit--html { width: 100%; max-width: none; }
   .ed-walk__screen .ed-shot, .ed-lg__fig .ed-shot { --cap-r: 12px 0 0 0; }
+  .ed-walk__screen .only-narrow > [data-mcrop-fit] .ed-shot { --cap-r: 12px; }
   /* The words sit close above the screen, so a step's text and picture read as one screen. */
   .ed-walk__stage { margin-top: 14px; row-gap: 14px; }
   .ed-walk__cap { row-gap: 8px; }

@@ -8,23 +8,22 @@
 .ed--connect-your-assistant .ca-who button::after { content: ""; position: absolute; right: 22%; bottom: -1px; left: 22%; height: 2px; border-radius: 2px; background: var(--fg); opacity: 0; transition: opacity .2s ease-out; }
 .ed--connect-your-assistant .ca-who button[aria-pressed="true"] { color: var(--fg); }
 .ed--connect-your-assistant .ca-who button[aria-pressed="true"]::after { opacity: 1; }
-.ed--connect-your-assistant .ca-who button:focus-visible, .ed--connect-your-assistant .ca-b:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; border-radius: 10px; }
+.ed--connect-your-assistant .ca-who button:focus-visible, .ed--connect-your-assistant .ca-ask:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; border-radius: 10px; }
 .ed--connect-your-assistant .ca-two { display: grid; grid-template-columns: minmax(0, 1fr) 84px minmax(0, .86fr); padding: 24px; }
-.ed--connect-your-assistant .ca-chat { display: grid; align-content: start; gap: 14px; min-width: 0; padding-top: 14px; }
+.ed--connect-your-assistant .ca-chat { display: grid; grid-template-rows: auto auto auto 1fr; gap: 14px; min-width: 0; padding-top: 14px; }
 .ed--connect-your-assistant .ca-h { display: flex; align-items: center; gap: 9px; min-height: 28px; font-size: 14.5px; color: var(--fg); }
 .ed--connect-your-assistant .ca-h b { font-weight: 600; }
 .ed--connect-your-assistant .ca-h small { margin-left: auto; font-size: 12.5px; color: var(--fg-3); }
 .ed--connect-your-assistant .aui-say b { font-weight: 600; }
 .ed--connect-your-assistant .ca-turn { display: grid; }
 .ed--connect-your-assistant .ca-turn > * { grid-area: 1 / 1; }
-.ed--connect-your-assistant .ca-ask { display: flex; align-items: flex-start; gap: 8px; }
+.ed--connect-your-assistant .ca-ask { position: relative; align-self: end; display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; padding: 0 6px 0 16px; border: 0; border-radius: 14px; font: 400 14px/1.4 var(--sans); color: var(--fg); text-align: left; background: var(--aui-fill); cursor: pointer; transition: background-color .15s ease-out; }
+.ed--connect-your-assistant .ca-ask i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--bg); background: var(--fg); transition: transform .12s ease-out; }
+.ed--connect-your-assistant .ca-ask:hover { background: var(--aui-fill-2); }
+.ed--connect-your-assistant .ca-ask:active i { transform: scale(.94); }
 .ed--connect-your-assistant .ca-after { display: grid; gap: 14px; visibility: hidden; opacity: 0; transform: translateY(6px); transition: opacity .25s ease-out, transform .25s ease-out; }
 .ed--connect-your-assistant .ca[data-sent] .ca-after { visibility: visible; opacity: 1; transform: none; }
 .ed--connect-your-assistant .ca[data-sent] .ca-ask { visibility: hidden; }
-.ed--connect-your-assistant .ca-b { position: relative; min-height: 36px; padding: 0 16px; border: 0; border-radius: 10px; font: 500 13.5px/1 var(--sans); color: var(--fg); background: var(--aui-fill-2); cursor: pointer; transition: transform .12s ease-out; }
-.ed--connect-your-assistant .ca-b::after { content: ""; position: absolute; inset: -4px 0; }
-.ed--connect-your-assistant .ca-b--on { color: var(--bg); background: var(--fg); }
-.ed--connect-your-assistant .ca-b:active { transform: scale(.97); }
 .ed--connect-your-assistant .ca-wire { position: relative; align-self: center; height: 1px; margin: 0 14px; background: var(--ca-line); }
 .ed--connect-your-assistant .ca-wire i { position: absolute; top: -4px; left: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--sun); }
 .ed--connect-your-assistant .ca-home { min-width: 0; padding: 14px 16px 6px; border-radius: 14px; background: var(--aui-fill); }
@@ -77,8 +76,8 @@
   .ed--connect-your-assistant .ca-who span { display: none; }
   .ed--connect-your-assistant .ca-two { gap: 12px; padding: 10px 12px 12px; }
   .ed--connect-your-assistant .ca-chat { gap: 9px; padding-top: 0; }
-  .ed--connect-your-assistant .ca-after { align-items: center; }
-  .ed--connect-your-assistant .ca-after .aui-you, .ed--connect-your-assistant .ca-home .ca-h, .ed--connect-your-assistant .ca-s:nth-child(n + 4) { display: none; }
+  .ed--connect-your-assistant .ca-after { gap: 9px; }
+  .ed--connect-your-assistant .ca-home .ca-h, .ed--connect-your-assistant .ca-s:nth-child(n + 4) { display: none; }
   .ed--connect-your-assistant .ca .aui-you p { padding: 7px 11px; }
   .ed--connect-your-assistant .ca-home { padding: 2px 12px; }
 }

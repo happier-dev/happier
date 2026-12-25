@@ -10,15 +10,18 @@ import { reduced } from '../engines/runtime.ts';
 import { ANY_ASSISTANT, ASSISTANTS } from '../engines/works-with.js';
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const cap = (id, size, crop, alt, mcrop) => ({ r11: `cli-sdk/${id}`, size, crop, mcrop, alt });
+/** A capture of the app. `phone` = [its frame from the lab's phone layout, that frame's size at 3x], shown on phones at reading size. */
+const cap = (id, size, crop, alt, phone) => ({
+  r11: `cli-sdk/${id}`,
+  size,
+  crop,
+  alt,
+  ...(phone && { narrow: { r11: `cli-sdk/connect-phone-${phone[0]}`, size: phone[1], crop: [0, 0, ...phone[1]], mcrop: [0, 0, ...phone[1]], density: 3, alt } }),
+});
 
 /* ── Hero: the same question from any assistant, one answer, and the session that carries on ─────────────────────────── */
 const WHO = [...ASSISTANTS, ANY_ASSISTANT];
 const ASKED = { needs: 'Keep the old CSV format?', work: 'Adding the new format', done: '14 tests pass' };
-const ANSWERS = [
-  ['Keep it', 'Keep the old format too.'],
-  ['Drop it', 'Drop the old format.'],
-];
 const SESSIONS = [
   ['Import speed-up', ASKED.needs, 'needs', 'Needs you'],
   ['Checkout redesign', 'devbox', 'work', 'Working'],
@@ -39,8 +42,8 @@ const heroHTML = () => `<div class="aui ca">
         ${you('What is blocked?')}
         ${say('One session is waiting for you. <b>Import speed-up</b> asks: keep the old CSV format?')}
         <div class="ca-turn">
-          <span class="ca-ask" data-ca-ask>${ANSWERS.map(([t], i) => `<button type="button" class="ca-b${i ? '' : ' ca-b--on'}" data-ca-a="${i}">${t}</button>`).join('')}</span>
-          <div class="ca-after" data-ca-after aria-live="polite">${you(`<span data-ca-mine>${ANSWERS[0][1]}</span>`)}<p class="aui-say" data-ca-reply>Sent. It’s working again.</p></div>
+          <button type="button" class="ca-ask" data-ca-ask aria-label="Send “Keep it”"><span>Keep it</span><i>${auiIcon('arrowUp', 16)}</i></button>
+          <div class="ca-after" aria-live="polite">${you('Keep it')}<p class="aui-say" data-ca-reply>Sent. It’s working again.</p></div>
         </div>
       </div>
       <div class="ca-wire" data-ca-wire aria-hidden="true"></div>
@@ -96,12 +99,9 @@ function mountHero(stage) {
     reset();
     pick(+b.dataset.caWho);
   });
-  at('ask').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-ca-a]');
-    if (!b) return;
+  at('ask').addEventListener('click', async () => {
     endTour();
     const me = (run += 1);
-    at('mine').textContent = ANSWERS[+b.dataset.caA][1];
     at('reply').textContent = 'Sent. It’s working again.';
     root.dataset.sent = '';
     await cross();
@@ -268,21 +268,21 @@ export default {
           icon: 'homes',
           title: 'Give your assistant the address',
           text: 'Open API tokens in Happier and choose Connect an assistant. Copy the address, or follow the steps written for Claude, ChatGPT, Grok Bot, Cursor, Codex CLI or Claude Code.',
-          pic: cap('connect-c-claude', [2880, 1800], [1400, 110, 1430, 1044], 'Connect an assistant in Happier: the address to copy, and Claude’s steps: open Claude, add and connect, then try it.', [1410, 300, 1380, 720]),
+          pic: cap('connect-c-claude', [2880, 1800], [1400, 110, 1430, 1044], 'Connect an assistant in Happier: the address to copy, and Claude’s steps: open Claude, add and connect, then try it.', ['address', [972, 990]]),
         },
         {
           station: 'Sign in',
           icon: 'lock',
           title: 'Sign in and check who’s asking',
           text: 'Your browser opens Happier. You see your account, your Home and the app that wants in. There’s no key to copy or store.',
-          pic: cap('connect-a-read', [2880, 2080], [880, 168, 1120, 570], 'Connect Claude? Mira Kovač, Happier Cloud and Claude side by side, with where the app returns to. Approve only if you just started this in Claude.'),
+          pic: cap('connect-a-read', [2880, 2080], [880, 168, 1120, 570], 'Connect Claude? Mira Kovač, Happier Cloud and Claude side by side, with where the app returns to. Approve only if you just started this in Claude.', ['sign-in', [996, 912]]),
         },
         {
           station: 'Access',
           icon: 'check',
           title: 'Choose what it may do',
           text: 'Read only is selected when the sheet opens. Pick more if you want more, then connect. You can change it any time.',
-          pic: cap('connect-a-read', [2880, 2080], [880, 744, 1120, 590], 'The access choices: Read only, selected, Full access and Limited, and Approve permission requests, off.'),
+          pic: cap('connect-a-read', [2880, 2080], [880, 744, 1120, 590], 'The access choices: Read only, selected, Full access and Limited, and Approve permission requests, off.', ['access', [990, 804]]),
           link: { href: '/use-cases/connect-your-assistant', label: 'Follow one connection from start to finish' },
         },
       ],
@@ -380,7 +380,7 @@ Authorization: Bearer <span class="c-sun">$HAPPIER_TOKEN</span>`,
             '<span><b>Encrypted content stays locked</b> until you turn it on for that one assistant.</span>',
           ],
           link: { href: '/security', label: 'How your content is protected →' },
-          pic: cap('connect-m-encrypted', [2880, 2198], [1380, 120, 1430, 950], 'Claude’s page in Happier: read-only actions on every session, you answer permission requests, and Allow encrypted content.', [1410, 300, 1170, 740]),
+          pic: cap('connect-m-encrypted', [2880, 2198], [1380, 120, 1430, 950], 'Claude’s page in Happier: read-only actions on every session, you answer permission requests, and Allow encrypted content.', ['manage', [972, 942]]),
         },
       ],
     },
