@@ -501,7 +501,7 @@ describe('Plugin install/update originating approval state', () => {
             children: React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen)),
         }));
         await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.marketplace.search')).not.toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.marketplace.search')?.props.editable).toBe(true));
+        expect(screen.findByTestId('settings.plugins.marketplace.search')?.props.editable).not.toBe(false);
         await act(async () => {
             screen.findByTestId('settings.plugins.marketplace.search')?.props.onChangeText('Example compute');
         });

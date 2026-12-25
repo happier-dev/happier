@@ -70,6 +70,8 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         : catalog.discoverEntries, [seedRequested, seedEntry, catalog.discoverEntries]);
     const changeQuery = React.useCallback((text: string) => { setQuery(text); setSeedRequested(false); }, []);
     const [selection, setSelection] = React.useState<Selection | null>(null);
+    // The dialog mounts one mode at a time; the link and its preview outlive a look at Browse.
+    const [gitDraft, setGitDraft] = React.useState<GitDraft>(EMPTY_GIT_DRAFT);
     const anatomy = React.useMemo(() => buildCapabilityCollectionAnatomy<PluginMarketplaceCatalogEntry>({
         title: entry => entry.title,
         description: entry => entry.description,
@@ -85,7 +87,7 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         modes: [{ key: 'catalog', kind: 'catalog', label: t('settingsPlugins.catalog.browse'), icon: 'cube' },
             ...(onPreviewGit ? [{ key: 'git', kind: 'input' as const, label: t('settingsPlugins.gitInstall.mode'), icon: 'link' as const,
                 ownsTools: true,
-                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={onPreviewGit}
+                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} draft={gitDraft} onDraftChange={setGitDraft} onPreview={onPreviewGit}
                     onAccepted={props.onClose} gitAccount={props.params.gitAccount} /> }] : [])],
         sources: slot.sources,
         ...(seedEntry ? { initialItemKey: keyOf(seedEntry) } : {}),
@@ -120,6 +122,14 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
     return <CapabilityAddModalBody {...props} config={config} />;
 }
 
+type GitDraft = Readonly<{
+    locator: string;
+    subdirectory: string;
+    /** The preview belongs to the exact link it read; editing the link drops it. */
+    preview: Readonly<{ key: string; result: PluginGitSourcePreviewResult | 'loading' }> | null;
+}>;
+const EMPTY_GIT_DRAFT: GitDraft = Object.freeze({ locator: '', subdirectory: '', preview: null });
+
 /**
  * The Git mode of the shared Add dialog (lab ideas-1118-platform scene 1, "Add from GitHub"), in the dialog's own input
  * shape (`renderFound`, as Skills' link mode): the repository link with Preview beside it and the optional folder lead
@@ -128,28 +138,27 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
  * row with its details beside it. The dialog's pinned footer carries the install note and the one primary, Review,
  * which leads to the listing's single evaluated confirmation through `plugins.install`.
  */
-function PluginGitSourceInput({ ctx, onAccepted, onPreview, gitAccount }: Readonly<{
+function PluginGitSourceInput({ ctx, draft, onDraftChange, onAccepted, onPreview, gitAccount }: Readonly<{
     ctx: CapabilityAddInputContext;
+    draft: GitDraft;
+    onDraftChange: React.Dispatch<React.SetStateAction<GitDraft>>;
     onAccepted: () => void;
     onPreview: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
     gitAccount?: ActiveServerAccountScopeLifetime | undefined;
 }>) {
     const edge = useAddDialogEdge();
     const { theme } = useUnistyles();
-    const [locator, setLocator] = React.useState('');
-    const [subdirectory, setSubdirectory] = React.useState('');
+    const { locator, subdirectory, preview } = draft;
     const parsed = PluginGitSourceV1Schema.safeParse({ locator: locator.trim(), subdirectory: subdirectory.trim() || undefined });
     const sourceKey = parsed.success ? JSON.stringify([parsed.data.locator, parsed.data.subdirectory ?? '']) : null;
-    // The preview belongs to the exact link it read; editing the link drops it.
-    const [preview, setPreview] = React.useState<Readonly<{ key: string; result: PluginGitSourcePreviewResult | 'loading' }> | null>(null);
     const current = preview && preview.key === sourceKey ? preview.result : null;
     const requestPreview = () => {
         if (!parsed.success || sourceKey === null) return;
         const key = sourceKey;
-        setPreview({ key, result: 'loading' });
+        onDraftChange(now => ({ ...now, preview: { key, result: 'loading' } }));
         // No result means the page's Account or Machine changed under the read: drop it, Preview stays beside the field.
-        void onPreview(parsed.data).then((result) => setPreview((now) => now?.key === key
-            ? (result ? { key, result } : null) : now));
+        void onPreview(parsed.data).then((result) => onDraftChange((now) => now.preview?.key === key
+            ? { ...now, preview: result ? { key, result } : null } : now));
     };
     const [reviewing, setReviewing] = React.useState(false);
     const ready = current !== null && current !== 'loading' && current.kind === 'preview';
@@ -158,7 +167,7 @@ function PluginGitSourceInput({ ctx, onAccepted, onPreview, gitAccount }: Readon
         setReviewing(true);
         try {
             const refusal = await current.review(onAccepted);
-            if (refusal) setPreview(now => now?.result === current ? { key: now.key, result: refusal } : now);
+            if (refusal) onDraftChange(now => now.preview?.result === current ? { ...now, preview: { key: now.preview.key, result: refusal } } : now);
         } finally {
             setReviewing(false);
         }
@@ -173,7 +182,7 @@ function PluginGitSourceInput({ ctx, onAccepted, onPreview, gitAccount }: Readon
         <View style={gitStyles.fields}>
             <View style={gitStyles.fieldRow}>
                 <View style={gitStyles.field}>
-                    <FieldTextInput testID={`${TEST_ID}.git.url`} value={locator} onChangeText={setLocator}
+                    <FieldTextInput testID={`${TEST_ID}.git.url`} value={locator} onChangeText={next => onDraftChange(now => ({ ...now, locator: next }))}
                         accessibilityLabel={t('settingsPlugins.gitInstall.repository')} placeholder={t('settingsPlugins.gitInstall.repository')}
                         inputMode="url" autoCapitalize="none" autoFocus monospace returnKeyType="go"
                         onSubmitEditing={requestPreview} />
@@ -182,7 +191,7 @@ function PluginGitSourceInput({ ctx, onAccepted, onPreview, gitAccount }: Readon
                     title={t('settingsPlugins.gitInstall.preview')} disabled={!parsed.success}
                     loading={current === 'loading'} onPress={requestPreview} />
             </View>
-            <FieldTextInput testID={`${TEST_ID}.git.subdirectory`} value={subdirectory} onChangeText={setSubdirectory}
+            <FieldTextInput testID={`${TEST_ID}.git.subdirectory`} value={subdirectory} onChangeText={next => onDraftChange(now => ({ ...now, subdirectory: next }))}
                 accessibilityLabel={t('settingsPlugins.gitInstall.subdirectory')} placeholder={t('settingsPlugins.gitInstall.subdirectory')}
                 autoCapitalize="none" monospace onSubmitEditing={requestPreview} />
         </View>
@@ -327,7 +336,7 @@ function PluginAddBrowseDetail({ entry, sources, onSelection }: Readonly<{
 function PluginAddDetail({ entry, detail, onSelection }: Readonly<{
     entry: PluginMarketplaceCatalogEntry;
     detail: Pick<ReturnType<typeof usePluginCatalogWithSources>,
-        'discoverEntries' | 'selectedItem' | 'current' | 'loadingDiscover' | 'refreshDiscover'>;
+        'discoverEntries' | 'selectedItem' | 'current' | 'loadingDiscover' | 'discoverError' | 'refreshDiscover'>;
     onSelection: (selection: Selection) => void;
 }>) {
     const selected = detail.discoverEntries[0];
@@ -337,8 +346,8 @@ function PluginAddDetail({ entry, detail, onSelection }: Readonly<{
             ? { sourceId: selected.sourceId, pluginId: selected.id, itemId: selectedItem.summary.itemId, version: selectedItem.summary.version }
             : null });
     }, [entry.sourceId, entry.itemId, detail.current, selected, selectedItem, onSelection]);
-    if (!selected) return <SurfaceStateCard kind={detail.loadingDiscover ? 'loading' : 'unavailable'} size="line"
-        title={detail.loadingDiscover ? t('common.loading') : t('settingsPlugins.surfaces.listingNotFoundTitle')}
+    if (!selected) return <SurfaceStateCard kind={detail.loadingDiscover ? 'loading' : detail.discoverError ? 'error' : 'unavailable'} size="line"
+        title={detail.loadingDiscover ? t('common.loading') : detail.discoverError ?? t('settingsPlugins.surfaces.listingNotFoundTitle')}
         action={{ label: t('common.retry'), onPress: detail.refreshDiscover }} />;
     return <>
         <CapabilityDetailHeader testID={`${TEST_ID}.detail.header`} title={selected.title} purpose={selected.description ?? undefined}

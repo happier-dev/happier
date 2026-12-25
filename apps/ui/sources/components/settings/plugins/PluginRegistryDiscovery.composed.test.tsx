@@ -257,6 +257,27 @@ it.each([false, true])('withdraws Plugin Add catalog reads during registry admin
     await mutation.unmount();
 });
 
+it('says why a chosen listing could not be read instead of calling it missing', async () => {
+    let broken = false;
+    const npm = npmBoundary();
+    await setupCatalog('add-detail-read-error', { handleExternalRequest: async url =>
+        broken && url.startsWith('https://registry.npmjs.org/') && !url.includes('/-/v1/search') ? new Response(null, { status: 503 }) : npm(url) });
+    const screen = await renderAddDialog({});
+    const config = () => screen.findAll(node => node.type === CapabilityAddModalBody)[0]!.props.config;
+    await waitForHomeGovernance(() => expect(config().catalog.items).toContainEqual(expect.objectContaining({ itemId: '@sample/one' })));
+    const entry = config().catalog.items.find((item: { itemId: string }) => item.itemId === '@sample/one');
+    broken = true;
+    const detail = await renderSettingsView(<CorePluginUiPresentationScope>{config().renderDetail(entry)}</CorePluginUiPresentationScope>);
+    const state = () => detail.findAll(node => node.props.kind !== undefined && node.props.title !== undefined && node.props.size === 'line')[0]?.props;
+    await waitForHomeGovernance(() => expect(state()?.kind).toBe('error'));
+    expect(state()?.title).not.toBe('settingsPlugins.surfaces.listingNotFoundTitle');
+    broken = false;
+    await act(async () => { state()!.action.onPress(); });
+    await waitForHomeGovernance(() => expect(detail.findByTestId('plugins.add.detail.header')).not.toBeNull());
+    await detail.unmount();
+    await screen.unmount();
+});
+
 it('keeps closed catalogs idle and settles cold legacy npm links as unresolved without guessing a package or scanning', async () => {
     const reads = observeRegistryReads();
     await setup('legacy-npm-cost', { handleExternalRequest: npmBoundary() });
@@ -619,7 +640,13 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     await screen.pressByTestIdAsync('plugins.add.git.preview');
     // While it reads, the dialog says so.
     await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add.git.previewReading')).not.toBeNull());
+    // Looking at Browse meanwhile loses neither the link nor what Preview finds.
+    const mode = (key: string) => screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(`:mode:${key}`))[0]!;
+    await screen.pressByTestIdAsync(mode('catalog').props.testID);
+    expect(screen.findByTestId('plugins.add.git.url')).toBeNull();
     await act(async () => { finishPreview?.(); });
+    await screen.pressByTestIdAsync(mode('git').props.testID);
+    expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe('https://github.com/acme/tools');
     await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add.git.previewSummary')).not.toBeNull());
     expect(screen.findByTestId('plugins.add.git.previewReading')).toBeNull();
     expect(onPreviewGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' });
