@@ -123,6 +123,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import {
     createPluginSurfaceActionHostApi,
     dispatchPluginSurfaceAction,
+    isOwnAccountWork,
     preparePluginSurfaceHostRead,
     readForeignPluginPage,
     type PluginSurfaceActionMountedBinding,
@@ -1267,14 +1268,19 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         return !target?.machineId || canManageMachine(resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId));
     };
     // Home carries a database Action on an Environment database (P3 M7) and each Action whose owner declares
-    // Machine Use. The mount reads those same two decisions; other Actions keep the Manage affordance.
-    const isMachineUseCall = (method: PluginUiHostMethodV1, payload: unknown): boolean => {
+    // Machine Use. The mount reads those same two decisions; other Actions on that Machine keep the Manage affordance.
+    // Work in the person's own Account never runs there, so the Machine's role says nothing about it. A page that
+    // another person's computer supplied gets none of that.
+    const isAdmittedWithoutManage = (method: PluginUiHostMethodV1, payload: unknown): boolean => {
         if (method !== 'executeAction') return false;
         const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(payload);
-        // An Action of the App itself carries no such declaration.
-        if (!parsed.success || PluginInvocableActionIdSchema.safeParse(parsed.data.action).success) return false;
+        if (!parsed.success) return false;
+        const foreign = readForeignPage() !== undefined;
+        const hostActionId = PluginInvocableActionIdSchema.safeParse(parsed.data.action);
+        if (hostActionId.success) return !foreign && isOwnAccountWork(hostActionId.data, parsed.data.input);
         const action = typeof parsed.data.action === 'string'
             ? { pluginId: input.facts.pluginId, localId: parsed.data.action } : parsed.data.action;
+        if (!foreign && isOwnAccountWork(action, parsed.data.input, () => resolveCurrentContributedAction(action))) return true;
         return readContributedActionMachineAdmissionV1(action) === 'use'
             || isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
                 { action, input: parsed.data.input }));
@@ -1282,7 +1288,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const isMethodAvailable = (method: PluginUiHostMethodV1, payload?: unknown): boolean => {
         // Control registration carries presentation only. The control owner checks the prepared invocation.
         if ((method === 'executeAction' || method === 'admitAction')
-            && !canManageActions() && !isMachineUseCall(method, payload)) return false;
+            && !canManageActions() && !isAdmittedWithoutManage(method, payload)) return false;
         return method === 'context' || method === 'openSurface' || method === 'openConnectedAccounts'
             || (isInteractionCurrent() && (((canAdmitHostReads || hasAccountResources()) && (method === 'readResource' || method === 'watchResource'))
                 || !isDaemonOwnedPluginSurfaceMethod(method) || isDaemonInteractionEnabled(false)));

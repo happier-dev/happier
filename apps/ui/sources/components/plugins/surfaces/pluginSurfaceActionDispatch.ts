@@ -10,7 +10,7 @@ import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/ac
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { fingerprintPluginAccountActionConfirmation, pluginActionConfirmationDependsOnInput, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
-import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, resolveActionExecutionPlacementForInput, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -132,6 +132,8 @@ import { createPluginRevealSessionInputHandler } from './pluginRevealSessionInpu
 
 import { t } from '@/text';
 import { isPluginPageCodeForeign, isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
@@ -2929,6 +2931,22 @@ function projectHostActionFailure(result: ActionExecuteFailure, actionRequestId?
         details: result.details as PluginUiJsonValueV1 | undefined, requestId: result.requestId ?? actionRequestId });
 }
 
+/**
+ * Whether the person's own Account does this work, so that the Machine a page is open on has no part in it.
+ * Input that an App Action's own schema refuses names no place, so it doesn't count.
+ */
+export function isOwnAccountWork(action: DispatchPluginSurfaceActionInput['action'], actionInput: unknown,
+    readDeclared?: () => PluginUiActionProjection | null | undefined): boolean {
+    const hostActionId = PluginInvocableActionIdSchema.safeParse(action);
+    if (!hostActionId.success) {
+        const declared = readDeclared?.();
+        return declared?.execution.target === 'account' && readPluginUiAccountExecutableOrigin(declared) !== null;
+    }
+    const spec = getActionSpec(hostActionId.data);
+    const operand = spec.inputSchema.safeParse(actionInput ?? {});
+    return operand.success && resolveActionExecutionPlacementForInput(spec, operand.data, { kind: 'plugin' }, 'plugin') === 'account';
+}
+
 /** Execution and Resource admission stamp exactly the same mounted caller. */
 function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, caller: MountedPluginActionCaller | null,
     clientCaller: Extract<NonNullable<DispatchPluginSurfaceActionInput['invocation']>, { kind: 'clientPluginAction' }>['clientActionBinding'] | null,
@@ -2963,14 +2981,24 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
         ...(personBegan ? { startedBy: 'user' as const } : {}),
     } : undefined;
     const foreignPage = caller ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
+    const pageBinding = caller && hostContext.externalActionTarget === undefined ? input.contributedAction : undefined;
+    const pageServerId = pageBinding?.accountLifetime?.scope.serverId ?? pageBinding?.serverId ?? hostContext.serverId;
+    // Nobody chose the page's Machine for this call. The person's own Account work, with what it says and their
+    // sign-in, goes there only when they are known to manage it; otherwise it finds one of their own Machines.
+    const sparesPageMachine = pageBinding !== undefined
+        && isOwnAccountWork(actionId === ACTION_INVOKE_ACTION_ID_V1 ? input.action : actionId, input.input, () => {
+            const identity = resolveContributedActionIdentity(input);
+            return identity ? input.resolveContributedAction?.(identity) : null;
+        })
+        && !canManageMachine(resolveServerScopedMachine(getStorage().getState(), pageServerId, pageBinding.machineId));
     const context: ActionExecutorContext = {
         ...hostContext,
         ...(foreignPage ? { foreignPage } : {}),
-        ...(caller && input.contributedAction && hostContext.externalActionTarget === undefined
-            ? { externalActionTarget: { kind: 'machine' as const, machineId: input.contributedAction.machineId },
-                serverId: input.contributedAction.accountLifetime?.scope.serverId
-                    ?? input.contributedAction.serverId ?? hostContext.serverId }
-            : {}),
+        ...(pageBinding ? { serverId: pageServerId } : {}),
+        ...(pageBinding && !sparesPageMachine
+            ? { externalActionTarget: { kind: 'machine' as const, machineId: pageBinding.machineId } } : {}),
+        ...(sparesPageMachine && hostContext.executionRunTargetMachineId === pageBinding?.machineId
+            ? { executionRunTargetMachineId: undefined } : {}),
         ...(inheritedSessionListAccess === undefined ? {} : { sessionListAccess: inheritedSessionListAccess }),
         // Admission belongs to the continued parent, not an Action it invokes.
         ...(clientCaller || resourceCaller ? { bypassApprovals: false } : {}),

@@ -4694,8 +4694,33 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it.each([['manage', 'page-machine'], ['use', undefined], [undefined, undefined]] as const)('sends the App\'s Account work to the page\'s Machine only when the person is known to manage it (%s)', async (role, expected) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        onTestFinished(() => { lifetime.retire(); getStorage().setState({ machineListByServerId: previous.machineListByServerId,
+            machineListStatusByServerId: previous.machineListStatusByServerId }); });
+        const { serverId } = lifetime.scope;
+        getStorage().setState({ machineListByServerId: { [serverId]: role ? [createMachineFixture({ id: 'page-machine', access: { role, accessState: 'ready',
+            resourceMode: 'plain', custodian: { accountId: 'otto', displayName: 'Otto' } } })] : [] }, machineListStatusByServerId: { [serverId]: role ? 'idle' : 'loading' } });
+        const places: unknown[] = [];
+        const execute: PluginSurfaceHostActionExecute = async (_actionId, _input, context) => {
+            places.push([context?.serverId, context?.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined, context?.executionRunTargetMachineId]);
+            return { ok: true, result: null };
+        };
+        const ask = (action: string, input: PluginUiJsonValueV1, chosen?: string) => dispatchPluginSurfaceAction({ action, input, callerPluginId: 'acme.page', callerContributionLocalId: 'page',
+            callerPageOrigin: { kind: 'account' }, callerBinding: { pluginId: 'acme.page', contributionLocalId: 'page', occurrenceId: 'page-occurrence' },
+            actionAccountLifetime: lifetime, contributedAction: { machineId: 'page-machine', serverId, accountLifetime: lifetime },
+            hostAction: { execute, context: { serverId, executionRunTargetMachineId: 'page-machine',
+                ...(chosen ? { externalActionTarget: { kind: 'machine', machineId: chosen } } : {}) } } });
+        await ask('notifications.notify_me', { message: 'News' });
+        await ask('notifications.notify_me', { message: 'News' }, 'page-machine');
+        await ask('projects.compute.exec', {});
+        expect(places).toEqual([[serverId, expected, expected], [serverId, 'page-machine', 'page-machine'], [serverId, 'page-machine', 'page-machine']]);
+    });
+
     it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
-        'account-projection-chosen', 'account-projection-chosen-unavailable'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
+        'account-projection-chosen', 'account-projection-chosen-unavailable', 'account-projection-use-page', 'account-projection-use-page-write', 'account-projection-manage-page'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createMachineFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -4711,8 +4736,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         const action = createClientTargetAction({ identity, accountPlacement: true });
         const guest = state === 'guest-read' || state === 'guest-explicit-read' || state === 'guest-write';
         // The mounted pane runs on a chosen Machine: a read stays there while that Machine offers the Action.
+        // A page open on somebody else's Machine: a person who may only use it has their Account work run by their own.
+        const pageWrite = state === 'account-projection-use-page-write';
+        const pageRole = state === 'account-projection-use-page' || pageWrite ? 'use' : state === 'account-projection-manage-page' ? 'manage' : undefined;
         const chosenMachineId = state === 'account-projection-chosen' ? 'usable'
-            : state === 'account-projection-chosen-unavailable' ? 'fixture' : undefined;
+            : state === 'account-projection-chosen-unavailable' || pageRole ? 'fixture' : undefined;
+        const expectedMachineId = pageRole === 'manage' ? 'fixture' : 'usable';
         const accountProjection = state === 'account-projection' || state === 'account-projection-explicit' || chosenMachineId !== undefined;
         const receiverOccurrence = 'happier.scm.forge.github:79';
         const accountCustody = JSON.stringify(['fixture-package', identity.pluginId, '1.2.3']);
@@ -4730,10 +4759,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         const fixtureBoundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
             serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'fixture',
             actionId: 'action.invoke', tokenEpoch: 0, execute: () => ({ selected: 'fixture' }),
+            ...(pageRole ? { custodian: { accountId: 'otto', displayName: 'Otto' }, sharedMachineRole: pageRole } : {}),
             ...(guest ? { failure: () => artifactFailure } : {}) });
         const offline = state === 'offline' || state === 'explicit-offline';
         const machines = ['fixture', 'usable'].map(id => createMachineFixture({ id, createdAt: id === 'fixture' ? 2 : 1,
-            active: !offline || id !== 'fixture', activeAt: id === 'fixture' && offline ? 0 : Date.now(), access: boundary.machine.access }));
+            active: !offline || id !== 'fixture', activeAt: id === 'fixture' && offline ? 0 : Date.now(),
+            access: (pageRole && id === 'fixture' ? fixtureBoundary : boundary).machine.access }));
         publishMachineActivityForTest(machines);
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [lifetime.scope.serverId]: machines }, machineListStatusByServerId: { [lifetime.scope.serverId]: 'idle' } });
@@ -4767,12 +4798,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         accountBrowserRelay.enabled = true;
         const accountActivation = accountProjection ? createClientActionActivation({
             pluginId: identity.pluginId, localId: identity.localId, accountPlacement: true, accountLifetime: lifetime,
-            occurrenceId: accountCustody, readOnly: true,
-            sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
+            occurrenceId: accountCustody, readOnly: !pageWrite,
+            ...(pageWrite ? {} : { sessionTarget: { field: 'sessionIds.*', cardinality: 'many' as const } }),
             accountHandler: () => { throw new Error('Browser read set must use the Machine'); },
         }) : undefined;
         try {
-            if (accountActivation) await accountActivation.composition.reconcile([accountActivation.activation]);
+            if (accountActivation && !pageWrite) await accountActivation.composition.reconcile([accountActivation.activation]);
             for (const machine of machines) {
                 if (!machine.active || state === 'cold' || state === 'explicit' || state === 'explicit-offline'
                     || state === 'account-projection-explicit') continue;
@@ -4787,15 +4818,19 @@ describe('Account Action placement through the executable dispatcher', () => {
                     resolveContributedAction: resolveExactClientAction(accountActivation.action),
                     pluginUiProjection: accountActivation.projection,
                     ...(chosenMachineId ? { contributedAction: { machineId: chosenMachineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime } } : {}),
+                    ...(pageRole ? { callerPluginId: identity.pluginId, callerContributionLocalId: 'page', actionAccountLifetime: lifetime,
+                        callerPageOrigin: { kind: 'account' as const },
+                        callerBinding: { pluginId: identity.pluginId, contributionLocalId: 'page', occurrenceId: accountCustody } } : {}),
                     hostAction: { execute: async () => { throw new Error('No local Action effect'); }, context: {
                         serverId: lifetime.scope.serverId,
                         ...(state === 'account-projection-explicit'
                             ? { externalActionTarget: { kind: 'machine', machineId: 'usable' } } : {}),
                     } },
                 });
-                expect(receivedOccurrenceId).toBe(accountCustody);
-                expect(outcome).toEqual({ ok: true, result: { selected: 'usable' } });
-                expect(effects).toBe(1);
+                expect(outcome).toEqual({ ok: true, result: { selected: expectedMachineId } });
+                expect(receivedOccurrenceId).toBe(expectedMachineId === 'usable' && !pageWrite ? accountCustody : undefined);
+                expect(effects).toBe(expectedMachineId === 'usable' ? 1 : 0);
+                if (pageRole === 'manage') return;
                 expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
                     && !(request.payload as { sectionRead?: unknown }).sectionRead)).toHaveLength(state === 'account-projection-explicit' ? 0 : 2);
                 return;
@@ -7044,6 +7079,12 @@ describe('Account Action placement through the executable dispatcher', () => {
         const result = { status: operation === 'link' || operation === 'attach' ? 'linked' : 'unlinked' };
         const accountLifetime = clientAccountLifetime();
         const machineId = 'provider-machine';
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const previous = getStorage().getState();
+        onTestFinished(() => getStorage().setState({ machineListByServerId: previous.machineListByServerId, machineListStatusByServerId: previous.machineListStatusByServerId }));
+        getStorage().setState({ machineListByServerId: { [accountLifetime.scope.serverId]: [createMachineFixture({ id: machineId, access: { role: 'manage',
+            accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'otto', displayName: 'Otto' } } })] },
+            machineListStatusByServerId: { [accountLifetime.scope.serverId]: 'idle' } });
         let confirmations = 0;
         let writes = 0;
         nestedActionConfirmation.onShow = (_approve, reject) => { confirmations += 1; reject(); };

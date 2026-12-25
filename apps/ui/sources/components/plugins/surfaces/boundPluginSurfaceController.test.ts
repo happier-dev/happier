@@ -259,6 +259,22 @@ it('admits Can-use executeAction for an Environment database target and for the 
         .resolves.toMatchObject(methodRefusal);
 });
 
+it.each([['the person\'s own', true], ['the Machine\'s', false]] as const)('admits an Account Action declared by %s installation without Manage: %s', async (_owner, admitted) => {
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] }, machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
+    const hostAccountOrigin = { ...CURRENT_ACCOUNT_LIFETIME.scope, custodyId: 'acme.browser:account',
+        sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@acme/browser' } } };
+    const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, resolveContributedAction: identity => ({
+        id: identity.localId, pluginId: identity.pluginId, occurrenceId: 'acme.browser:12', available: true, title: 'Settings',
+        scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
+        execution: { target: 'account', account: { artifactId: 'runtime', exportName: 'activate' } },
+        ...(admitted ? { hostAccountOrigin } : {}) }) as never } });
+    onTestFinished(() => controller.dispose());
+    const answer = await controller.hostApi.handleRequest(request('executeAction', { action: 'settings/read', input: {} }));
+    expect(JSON.stringify(answer).includes('host_api_method_unavailable:executeAction')).toBe(!admitted);
+});
+
 it('runs and applies through a Can-use mount, including inline commits and typed refusals', async () => {
     const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
         access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });

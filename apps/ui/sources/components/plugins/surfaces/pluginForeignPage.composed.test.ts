@@ -19,6 +19,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { setCurrentAuth } from '@/auth/context/currentAuth';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -62,7 +63,7 @@ const ARTIFACT = 'private-doc';
 const SHARED_SESSION = 'shared-session';
 const SECRET_LINE = 'The private question';
 
-async function openForeignPage() {
+async function openForeignPage(options: Readonly<{ friendAccessClass?: 'full' }> = {}) {
     // Each case gets a Home of its own, so a late read of the previous one cannot settle in this one.
     const SERVER_URL = `https://foreign-page-${++homes}.test`;
     const secret = new Uint8Array(32).fill(71);
@@ -86,8 +87,9 @@ async function openForeignPage() {
     // Alice's computer answers signed Actions; what it was asked to do is recorded.
     const ran: { machineId: string; actionId: string; input: unknown }[] = [];
     const relayEncryption = await Encryption.create(secret);
+    const actionTargets: string[] = [];
     const relays = new Map<string, ExternalActionAccountHttpBoundary>();
-    const relayed = ['action.spec.get', 'session.message.send'] as const;
+    const relayed = ['action.spec.get', 'session.message.send', 'notifications.notify_me'] as const;
     for (const actionId of relayed) {
         const machineId = OWN;
         relays.set(`${machineId}|${actionId}`, await createExternalActionAccountHttpBoundary({ serverUrl: SERVER_URL, serverIdentityId: HOME,
@@ -96,13 +98,16 @@ async function openForeignPage() {
                 if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                     { surface: 'ui', includeOutputSchema: false }) };
                 ran.push({ machineId, actionId, input });
+                if (actionId === 'notifications.notify_me') return { attemptedChannels: 1, deliveredChannels: 1 };
                 return actionId === 'session.message.send' ? { status: 'accepted', localId: 'sent-by-page' } : {};
             } }));
     }
     const ownRow = relays.get(`${OWN}|action.spec.get`)!;
-    const friendRow = createPlainSharedMachineRowFixture({ id: FRIEND, custodianAccountId: 'bob' });
+    const friendAccess = options.friendAccessClass ? { accessClass: options.friendAccessClass } : {};
+    const friendRow = { ...createPlainSharedMachineRowFixture({ id: FRIEND, custodianAccountId: 'bob' }), ...friendAccess };
 
-    const machineRow = (id: string) => id === OWN ? ownRow.projectMachineRow() : id === FRIEND ? friendRow : null;
+    let ownListed = true;
+    const machineRow = (id: string) => id === OWN ? ownListed ? ownRow.projectMachineRow() : null : id === FRIEND ? friendRow : null;
     const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: HOME, accountId: ALICE });
     let artifact: Record<string, unknown> | null = null;
     const served = await serveSessionActionHome({ homes: [{ key: 'home', serverUrl: SERVER_URL, serverIdentityId: HOME,
@@ -113,6 +118,7 @@ async function openForeignPage() {
         const { path, method, body } = request;
         const relayedAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
         if (relayedAction) {
+            actionTargets.push(JSON.stringify(body));
             const value = body as { machineId?: string; envelope?: { target?: { machineId?: string } }; target?: { machineId?: string } };
             const machineId = value.machineId ?? value.envelope?.target?.machineId ?? value.target?.machineId;
             const answer = await relays.get(`${machineId}|${relayedAction}`)?.handle(request.url, { method, headers: request.headers, body: JSON.stringify(body) });
@@ -122,7 +128,7 @@ async function openForeignPage() {
         const session = sessions.find(entry => path === `/v2/sessions/${entry.id}`);
         if (session) return Response.json({ session });
         if (path === `/v1/sessions/${SESSION}/messages`) return Response.json({ messages: [message], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
-        if (path === '/v1/machines') return Response.json([machineRow(OWN), machineRow(FRIEND)]);
+        if (path === '/v1/machines') return Response.json([machineRow(OWN), machineRow(FRIEND)].filter(Boolean));
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(body, machineRow);
         if (path.startsWith('/v1/machines/')) return Response.json({ machine: machineRow(decodeURIComponent(path.slice('/v1/machines/'.length))) });
         if (path === '/v1/artifacts' && method === 'POST') {
@@ -144,9 +150,10 @@ async function openForeignPage() {
     const serverId = served.homes.home!.id;
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(() => account.dispose());
+    const friendMachine = { ...createHydratedPlainMachineFixture({ id: FRIEND, accountId: 'bob', machine: { activeAt: Date.now() } }), access: friendRow.access, ...friendAccess };
     await publishMachineInventoryForTest(account.accountLifetime.scope, [
         { ...ownRow.machineProjection, storageMode: 'e2ee' as const, dataEncryptionKey: null, access: ownRow.machine.access },
-        { ...createHydratedPlainMachineFixture({ id: FRIEND, accountId: 'bob', machine: { activeAt: Date.now() } }), access: friendRow.access },
+        friendMachine,
     ]);
     // The App's list says where each Session runs.
     getStorage().getState().applySessions([[SESSION, OWN], [SHARED_SESSION, FRIEND]].map(([id, machineId]) => createSessionFixture({
@@ -157,7 +164,11 @@ async function openForeignPage() {
     const pluginId = 'bob.widget';
     const materializationRef = { pluginId, machineId: FRIEND, materializationId: 'bob-widget-current' };
     return {
-        account, serverId, signedOut, ran,
+        account, serverId, signedOut, ran, actionTargets,
+        leaveOnlyFriend() {
+            ownListed = false;
+            return publishMachineInventoryForTest(account.accountLifetime.scope, [friendMachine]);
+        },
         /** The page calls its own plugin's Action, which may name the computer it should run on. */
         async askOwnAction(target: 'daemon' | 'account', machineId?: string) {
             machineRequests.length = 0;
@@ -299,6 +310,57 @@ async function openHostApi(machineId: string, facts: Partial<BoundPluginSurfaceF
         return { answer, reached: [...reached] };
     } };
 }
+
+describe('the person\'s own page on another person\'s computer they may only use', () => {
+    const DESIGN = { pluginId: 'happier.design', resolveContributedAction: (identity: { pluginId: string; localId: string }) =>
+        PluginProjectedActionV2Schema.parse({ id: identity.localId, pluginId: identity.pluginId, occurrenceId: 'widget-occurrence', available: true,
+            title: 'Repository designs', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe', execution: { target: 'daemon' } }) } as const;
+    const askedOf = (page: Page, machineId: string) => [...machineRequests.map(entry => entry.method), ...page.actionTargets].filter(entry => entry.includes(machineId));
+    const needsManage = { answer: expect.objectContaining({ code: 'unavailable', message: t('toolView.actionOutcome.cause.machineManageRequired') }), reached: [] };
+
+    it('reads the person\'s own documents in the App and asks that computer for nothing', async () => {
+        const page = await openForeignPage();
+        const artifactId = await page.account.createArtifact({ kind: 'doc.v1', title: 'Private plan' } as never, 'Private plan body');
+        const api = await openHostApi(FRIEND, { ...DESIGN, rendererKind: 'reactNative' }, page);
+        machineRequests.length = 0;
+        expect(JSON.stringify((await api.ask('executeAction', { action: 'artifact.list', input: {} })).answer)).toContain('Private plan');
+        expect(JSON.stringify((await api.ask('executeAction', { action: 'artifact.get', input: { artifactId } })).answer)).toContain('Private plan body');
+        expect(askedOf(page, FRIEND)).toEqual([]);
+    }, 60_000);
+
+    it('refuses what would run on that computer and says why', async () => {
+        const page = await openForeignPage();
+        const api = await openHostApi(FRIEND, { ...DESIGN, rendererKind: 'reactNative' }, page);
+        machineRequests.length = 0;
+        expect(await api.ask('executeAction', { action: 'work/list-repo', input: { machineId: FRIEND, workspaceId: 'workspace' } })).toEqual(needsManage);
+        expect(await api.ask('executeAction', { action: 'projects.compute.exec', input: {} })).toEqual(needsManage);
+        expect(askedOf(page, FRIEND)).toEqual([]);
+    }, 60_000);
+
+    it.each([['their own computer', true], ['no computer of their own', false]] as const)('sends a notification through %s and nothing to that computer, which has full access', async (_where, own) => {
+        const page = await openForeignPage({ friendAccessClass: 'full' });
+        if (!own) await page.leaveOnlyFriend();
+        const api = await openHostApi(FRIEND, { ...DESIGN, rendererKind: 'reactNative' }, page);
+        machineRequests.length = 0;
+        const { answer } = await api.ask('executeAction', { action: 'notifications.notify_me', input: { message: 'Private news' } });
+        expect(askedOf(page, FRIEND)).toEqual([]);
+        expect(page.ran.map(entry => [entry.machineId, entry.actionId])).toEqual(own ? [[OWN, 'notifications.notify_me']] : []);
+        expect(answer).toMatchObject(own ? { deliveredChannels: 1 } : { code: 'target_unavailable' });
+    }, 60_000);
+
+    it('answers unreadable input instead of throwing', async () => {
+        const api = await openHostApi(FRIEND, { ...DESIGN, rendererKind: 'reactNative' });
+        expect((await api.ask('executeAction', { action: 'skills.read', input: {} })).answer).toMatchObject({ code: 'unavailable' });
+    }, 60_000);
+
+    it('gives a page whose code that computer supplied none of the person\'s documents', async () => {
+        const page = await openForeignPage();
+        await page.account.createArtifact({ kind: 'doc.v1', title: 'Private plan' } as never, 'Private plan body');
+        const api = await openHostApi(FRIEND, DESIGN, page);
+        expect(await api.ask('executeAction', { action: 'artifact.list', input: {} })).toEqual(needsManage);
+    }, 60_000);
+});
+
 const REFUSED = { answer: expect.objectContaining({ code: 'permission_denied' }), reached: [] };
 const message = (sessionId: string): ComposerRefV1 => ({ kind: 'session', sessionId });
 

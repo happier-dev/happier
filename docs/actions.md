@@ -3259,7 +3259,14 @@ read, and View writes keep Manage. Actions without a signed
 role declaration use the wrapper's Manage policy. A plugin page in the App reads
 the same declaration, so it doesn't refuse a call that Home admits, and sends
 the read through Home's signed admission when the person can't manage the
-Machine. Raw Machine RPC keeps its existing transport policy.
+Machine. Work in the person's own Account doesn't need a role on that Machine:
+host Actions placed on the Account and the plugin's own Account Actions are
+offered on such a page too. Unless the call names a Machine itself, the App
+sends this work to the page's Machine only when the person is known to manage
+it. Otherwise it runs where it does on a page without a Machine: in the App, or
+on a Machine chosen the same way as there: one of the person's own, or the one
+selected in MCP settings. A page whose code that Machine supplied is offered
+none of it. Raw Machine RPC keeps its existing transport policy.
 
 For an Environment Capture trace, the optional `workflowFindingId` selects
 one retained suspected N+1 finding on the existing trace Action. The same
