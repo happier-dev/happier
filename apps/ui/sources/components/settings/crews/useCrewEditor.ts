@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import type { LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
@@ -77,8 +78,8 @@ export function useCrewEditor(
             } catch (error) {
                 if (active.current) {
                     const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-                        ? error.code : 'action_failed';
-                    const result = { ok: false as const, errorCode: code, error: code };
+                        ? error.code : undefined;
+                    const result = { ok: false as const, ...normalizeActionExecutorThrownError(error, undefined, code) };
                     showRefusal(location, { result });
                     return result;
                 }

@@ -168,6 +168,21 @@ it('says a refused save in plain words and tries it again', async () => {
     expect(view.getTextContent()).not.toContain(t('crews.saveFailed'));
 });
 
+it.each([
+    { failure: 'refused', create: async () => ({ ok: false, errorCode: 'artifact_create_failed', error: 'Failed to create artifact: 503' }), says: 'artifact_create_failed' },
+    { failure: 'thrown without a code', create: async () => { throw new TypeError('Failed at /home/ada/crew'); }, says: 'TypeError' },
+])('keeps the technical cause of a Crew that was not created: $failure', async ({ create, says }) => {
+    const api = { create, update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api as never} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: valid, saved: null }} />);
+    await view.pressByTestIdAsync('crew.create');
+    expect(view.getTextContent()).toContain(t('crews.saveFailed'));
+    expect(view.getTextContent()).not.toContain(says);
+    await view.pressByTestIdAsync('crew.identity.failure.details');
+    expect(view.getTextContent()).toContain(says);
+    expect(view.getTextContent()).not.toContain('/home/ada');
+});
+
 it('redraws only the header while the name and description are typed, never the roster', async () => {
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     // Called once per row each time the roster draws.

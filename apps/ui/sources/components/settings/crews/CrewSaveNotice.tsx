@@ -13,8 +13,9 @@ export function CrewSaveNotice({ model, location, testID }: Readonly<{
     if (!refusal) return null;
     if (refusal.result.presetRefusal) return <LaunchProfileSaveNotice testID={testID} refusal={refusal.result.presetRefusal} />;
     const conflict = refusal.result.errorCode === 'version_mismatch';
-    const reason = conflict ? t('crews.conflict') : presentActionExecutionFailure(refusal.result, t('crews.saveFailed'), { closedCodesOnly: true }).reason;
-    return <SaveRefusalNotice testID={testID} title={reason}
+    const failure = conflict ? null : presentActionExecutionFailure(refusal.result, t('crews.saveFailed'), { closedCodesOnly: true });
+    return <SaveRefusalNotice testID={testID} title={failure?.reason ?? t('crews.conflict')}
+        details={failure?.technicalDetails.map(detail => `${detail.label}: ${detail.value}`)}
         conflict={conflict && refusal.change ? {
             onKeepMine: () => { void model.resolveConflict(location, true); },
             onShowTheirs: () => { void model.resolveConflict(location, false); },
