@@ -181,6 +181,35 @@ describe('real browser layout convergence', () => {
         })).rejects.toThrow(/measureWebLayout.*did not settle/u);
     });
 
+    it.each([['absolute', 'settles'], ['static', 'keeps measuring']] as const)('with %s rows, %s when their order alone changes', async (position) => {
+        const { container, field } = createChangingLayout();
+        const rows = ['first', 'second'].map((testId, index) => {
+            const row = document.createElement('div');
+            row.dataset.testid = testId;
+            Object.assign(row.style, { position, top: `${index * 20}px`, height: `${20 + index}px` });
+            return row;
+        });
+        const list = document.createElement('div');
+        // The list's pinned heading stays in the flow beside its positioned rows.
+        const heading = document.createElement('div');
+        heading.style.height = '8px';
+        list.append(heading, ...rows);
+        container.append(list);
+        let pass = 0;
+        const measured = measureWebLayout(container, {
+            viewport: { width: 390, height: 300 },
+            settle: async (replay) => {
+                await replay();
+                pass += 1;
+                if (pass <= 5) field.style.height = `${10 + pass}px`;
+                // A virtualized list puts its positioned rows in reading order half a second after the last one moved.
+                if (pass === 7) list.append(rows[0]!);
+            },
+        });
+        if (position === 'static') await expect(measured).rejects.toThrow(/did not settle/u);
+        else expect((await measured).rect('second').top).toBe(20);
+    });
+
     it('replays an existing platform observer after the harness module is reloaded', async () => {
         const { container, field } = createChangingLayout();
         // RNW caches its ResizeObserver independently of the test module's lifetime.

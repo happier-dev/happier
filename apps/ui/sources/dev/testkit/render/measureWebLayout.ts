@@ -218,6 +218,26 @@ function serializeMarkup(container: HTMLElement): string {
     return expandSizeShorthands(shippedLineHeights(container).innerHTML);
 }
 
+/**
+ * The markup that decides the layout. A child placed by its own `top` takes no room among its siblings, so its order
+ * moves no box: a virtualized list sorts such rows for reading and Tab half a second after the last one moved, and that
+ * pass is no layout change. Children in the flow keep their order.
+ */
+function layoutMarkup(container: HTMLElement): string {
+    const clone = container.cloneNode(true) as HTMLElement;
+    const placed = (node: ChildNode) => node instanceof HTMLElement && node.style.position === 'absolute' && node.style.top !== '';
+    // Inner lists first, so a parent sorts children whose own markup is already in one order.
+    for (const parent of Array.from(clone.querySelectorAll<HTMLElement>('*')).reverse()) {
+        const children = Array.from(parent.childNodes);
+        const rows = children.filter(placed) as HTMLElement[];
+        if (rows.length === 0 || children.length < 2) continue;
+        const order = rows.map((element) => ({ element, markup: element.outerHTML }))
+            .sort((left, right) => (left.markup < right.markup ? -1 : left.markup > right.markup ? 1 : 0));
+        parent.append(...order.map(({ element }) => element));
+    }
+    return clone.innerHTML;
+}
+
 function serialize(container: HTMLElement, width: number): string {
     // The live document owns theme variables and input modality. Preserve its
     // root attributes through the browser boundary, using the DOM's serializer.
@@ -326,10 +346,10 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         const { settle } = options;
         if (settle !== undefined) {
             // Owners measure in chains (a probe sizes a field, the field then measures its content), so
-            // replay until two passes in a row leave the markup unchanged.
+            // replay until two passes in a row leave the layout's markup unchanged.
             let unchanged = 0;
             for (let pass = 0; pass < 8 && unchanged < 2; pass += 1) {
-                const before = container.innerHTML;
+                const before = layoutMarkup(container);
                 // The elements serialized now are the ones the browser measures; a runtime that re-renders
                 // on its own timers (a virtualized list) may change the markup while the page loads.
                 const elements = Array.from(container.querySelectorAll('*'));
@@ -357,7 +377,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                     await new Promise<void>((resolve) => setTimeout(resolve, 0));
                     await new Promise<void>((resolve) => setTimeout(resolve, 0));
                 });
-                unchanged = container.innerHTML === before ? unchanged + 1 : 0;
+                unchanged = layoutMarkup(container) === before ? unchanged + 1 : 0;
             }
             if (unchanged < 2) {
                 throw new Error('measureWebLayout: layout did not settle after 8 passes (two unchanged passes required)');
