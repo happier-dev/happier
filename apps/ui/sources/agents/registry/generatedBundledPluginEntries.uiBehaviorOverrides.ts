@@ -1210,6 +1210,8 @@ const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   "claudeRemoteDebugEnabled": false,
   "claudeRemoteDisableTodos": false,
   "claudeRemoteEnableFileCheckpointing": false,
+  "claudeRemoteIdleReclaimEnabled": false,
+  "claudeRemoteIdleReclaimTimeoutMinutes": 30,
   "claudeRemoteMaxThinkingTokens": null,
   "claudeRemoteSettingSources": "user_project",
   "claudeRemoteSettingSourcesV2": [
