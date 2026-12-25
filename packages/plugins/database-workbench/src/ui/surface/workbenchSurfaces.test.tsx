@@ -5285,6 +5285,7 @@ describe('Database workbench surfaces', () => {
     let run: Control | undefined;
     let explain: Control | undefined;
     let analyze: Control | undefined;
+    let switchToReadWhileRunning: (() => Promise<void>) | undefined;
     const connected = { ...descriptor, origin: { label: 'Supabase' }, access: { canRead: true, canWrite: true } };
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
     const mountId = 'console-run';
@@ -5385,7 +5386,11 @@ describe('Database workbench surfaces', () => {
           if (refusedBeforeTheServer) {
             return { ok: true, result: { ok: false, status: 'failed', code: 'unsupported_action', reason: refusedBeforeTheServer } };
           }
-          if (request.requestId === 'run-unknown-console') {
+          if (request.requestId === 'run-unknown-write') {
+            expect(request.preparation?.input).toMatchObject({ mode: 'write' });
+            await switchToReadWhileRunning?.();
+          }
+          if (request.requestId === 'run-unknown-console' || request.requestId === 'run-unknown-write') {
             return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
             } } };
@@ -5494,6 +5499,23 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(document.body.textContent).toContain('Connection reset during COMMIT');
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
+      // A lost answer to a write is checked first, also once the Console is back in Read, whenever that happened.
+      const runAgain = 'The connection dropped before the answer came back. Run it again.';
+      const checkFirst = 'Workbench could not confirm the result, so check what changed in the database before trying again.';
+      const choose = async (name: string) => { await fixture.press(await fixture.getByRole('radio', { name })); await settle(); };
+      await choose('Write');
+      expect(await fixture.queryByText(runAgain), 'a read stays a read').toBeTruthy();
+      switchToReadWhileRunning = () => choose('Read');
+      await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-write' }); });
+      await settle(20);
+      expect(await fixture.queryByText(checkFirst), 'switched while it ran').toBeTruthy();
+      switchToReadWhileRunning = undefined;
+      await choose('Write');
+      await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-write' }); });
+      await settle();
+      await choose('Read');
+      expect(await fixture.queryByText(checkFirst), 'switched afterwards').toBeTruthy();
+      expect(await fixture.queryByText(runAgain)).toBeFalsy();
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-stopped-waiting' }); });
       await settle();
       expect(await fixture.getByText('Stopped waiting. This query may still finish on Supabase.')).toBeTruthy();

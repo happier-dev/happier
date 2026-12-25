@@ -47,6 +47,8 @@ export type ConsoleExecution = Readonly<{
     rowOffset?: number;
     error?: Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
+        /** The statement was sent in Write, whatever mode the editor is in now. */
+        sentAsWrite?: true;
         cause?: DatabaseFailureCauseV1;
         details?: unknown;
         /** The Action itself was refused, with a cause: the host has the words for it. */
@@ -85,11 +87,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     function binding(explainMode?: 'plan' | 'analyze', page = false, estimateOnly = false): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
+        let sentAsWrite = false;
         const controller: PluginUiActionControlController = {
             async prepare({ signal }) {
                 if (closed || signal.aborted || execution.get('run').running) return null;
                 const heldExecution = execution.get('run');
                 const mode = heldExecution.mode;
+                sentAsWrite = !explainMode && !page && mode === 'write';
                 if (page) {
                     const next = nextStatementPage(heldExecution.result);
                     if (!next || !originalRead) return null;
@@ -105,13 +109,17 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const descriptor = instance.target(targetKey);
                 const { engine, target } = descriptor;
                 const selected = selection.get('selection');
-                const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode,
-                    () => instance.statementRanges(sql, engine));
+                const readRanges = () => instance.statementRanges(sql, engine);
+                const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode, readRanges);
                 if (!statements.length) return null;
                 void flushDraft();
                 const inputsByStatement = parameterInputs.get('parameters');
+                // Write shows the fields of every statement it would run; Explain sends one of them, with its own values.
+                const firstInputs = explainMode && mode === 'write'
+                    ? Math.max(0, selectConsoleStatements(sql, selected, mode, readRanges).findIndex(({ range }) => range.end > statements[0]!.range.start))
+                    : 0;
                 const values = statements.map(({ sql: statement }, index) => {
-                    const inputs = inputsByStatement[index];
+                    const inputs = inputsByStatement[firstInputs + index];
                     if (!inputs?.length) return [];
                     const slots = readConsoleStatementLayout(statement, engine).flatMap(layout => layout.parameterSlots);
                     const lastIndex = slots.reduce((highest, slot) => Math.max(highest, slot.index), 0);
@@ -195,6 +203,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             message: cause?.message ?? ('reason' in result ? result.reason ?? result.code : result.code),
                             ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
+                            ...(sentAsWrite ? { sentAsWrite } : {}),
                             ...(statement ? { statementRange: statement.range } : {}),
                             ...(offset === undefined ? {} : { positionedIn: submittedSql,
                                 range: { start: offset, end: offset + (characters[(cause?.position ?? 1) - 1]?.length ?? 0) } }) } });
@@ -210,6 +219,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         ...(phase ? { phase } : {}),
                         ...(settled.requestId ? { requestId: settled.requestId } : {}),
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),
+                        ...(sentAsWrite ? { sentAsWrite } : {}),
                     } });
                 } else execution.set('run', { mode, running: false, ...retained });
                 submitted = [];

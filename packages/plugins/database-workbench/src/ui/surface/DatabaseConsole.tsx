@@ -435,11 +435,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
   // The host stops waiting immediately. The provider may still be processing cancellation.
-  const stoppedWaiting = (sql.mode === 'read' && sql.error?.code === 'aborted')
+  const stoppedWaiting = (error?.code === 'aborted' && !error.sentAsWrite)
     || (cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting');
   // What the Workbench refuses before the server sees it arrives as a reason, not as words.
   const refusedReason = sql.result?.ok === false && sql.result.code === 'unsupported_action' ? sql.result.reason : undefined;
-  const readModeRefusal = refusedReason === 'statement_changes_database' || sql.mode === 'read' && cause?.source === 'engine' && (
+  const readModeRefusal = refusedReason === 'statement_changes_database' || sql.mode === 'read' && !error?.sentAsWrite && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
   );
@@ -453,10 +453,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     : refusedReason === 'incomplete_sql_input'
       ? translate('plugins.database.console.incompleteSql', 'This SQL isn’t complete. Look for an open quote or comment.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
-    : error?.outcomeUnknown ? sql.mode === 'read'
-      ? translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')
-      : translate('plugins.database.failure.database_outcome_unknown',
+    : error?.outcomeUnknown ? error.sentAsWrite
+      ? translate('plugins.database.failure.database_outcome_unknown',
         'Workbench could not confirm the result, so check what changed in the database before trying again.')
+      : translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')
     : error?.message;
   const { savedQuery } = props;
   // A phone's header folds its actions into "…": History and the saved query's actions are its rows and open what they
@@ -665,7 +665,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               : errorMessage ?? sql.error.message}
             details={[sql.error.outcomeUnknown ? sql.error.message : undefined, sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
               sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
-            description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
+            description={[sql.error.hint, sql.error.outcomeUnknown || (sql.error.sentAsWrite && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
         ) : null)}

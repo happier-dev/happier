@@ -210,6 +210,27 @@ it('keeps the native write outcome unknown when the driver loses the COMMIT ackn
     expect(text.get().history).toEqual([]);
 });
 
+it('sends Explain the parameters shown for its own statement among several', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
+        statementRanges: databaseStatementRangesV1, client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
+    const sql = 'select $1; select $1;';
+    await console.setText(sql);
+    console.setMode('write');
+    console.setParameters([[{ type: 'text', value: 'first' }], [{ type: 'text', value: 'second' }]]);
+    for (const [selection, value] of [[{ start: sql.length, end: sql.length }, 'second'], [{ start: 11, end: 20 }, 'second'],
+        [{ start: 0, end: 0 }, 'first']] as const) {
+        console.setSelection(selection);
+        // A selection shows the fields of its own statements only.
+        if (selection.end > selection.start) console.setParameters([[{ type: 'text', value: 'second' }]]);
+        else console.setParameters([[{ type: 'text', value: 'first' }], [{ type: 'text', value: 'second' }]]);
+        const binding = console.explain();
+        expect(await binding.controller.prepare({ signal: new AbortController().signal })).toMatchObject({
+            input: { statement: { parameters: [{ type: 'text', value }] } } });
+        binding.controller.onSettled({ ok: false, errorCode: 'aborted', error: 'Stopped' });
+    }
+});
+
 it('stops the exact host control signal and leaves the same console ready for another deliberate run', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
