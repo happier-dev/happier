@@ -12,7 +12,8 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 export type ScopedSessionProject = Readonly<{
   host: ProjectFiniteActionRuntime;
   project: StartProjectV1;
-  authorization: ExternalActionExecutionAuthorizationV1 & Readonly<{ requesterHttpProjection: ExternalActionRequesterHttpProjectionV1 }>;
+  authorization: ExternalActionExecutionAuthorizationV1;
+  requester: ExternalActionRequesterHttpProjectionV1;
   requesterIdentity?: HostRequesterExecutionIdentity;
 }>;
 
@@ -30,8 +31,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   environment: Readonly<Record<string, string>> | undefined;
   assertCurrent(): Promise<void>;
 }>) {
-  const { host, project, authorization } = input;
-  const requester = authorization.requesterHttpProjection;
+  const { host, project, authorization, requester } = input;
   return createProjectAgentNativeLaunchOwner({
     cwd: input.cwd, ingress: { signal: input.signal },
     ...(input.operation ? { operation: input.operation } : {}),
@@ -47,7 +47,8 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
       isCurrent: async () => { await input.assertCurrent(); return !host.isCurrent || await host.isCurrent(); },
       accountId: requester.accountId, requesterIdentity: input.requesterIdentity,
       resolveWorkspaceExecutionConfig: async () => null,
-      accountAuthorization: { ...authorization, requesterAccountProjection: {
+      // A signed start hides its requester from copies, so the copy names it.
+      accountAuthorization: { ...authorization, requesterHttpProjection: requester, requesterAccountProjection: {
         accountId: requester.accountId, serverId: requester.serverId, isCurrent: requester.isCurrent,
         accountEncryptionMode: requester.accountEncryptionMode ?? authorization.binding.accountEncryptionMode ?? 'e2ee',
         projectRequestRows: { sent: project.rows, current: project.rows.workspaceRefs },

@@ -26,6 +26,7 @@ import type { PtyProcess, PtyExitEvent, PtySpawnParams } from '@/terminal/pty/pr
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost,
   type ProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createRunnerAgentProjectLaunchInvocation } from './runnerAgentProjectLaunch';
 import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -431,15 +432,18 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
           if (!host) throw new Error('Missing installed runtime');
-          const http = { accountId: 'guest', serverId: 'session-home', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
-            serverIdentityId: 'session-home-identity', serverHttpBaseUrl: 'https://session-home.test', createRequestHeaders: async () => ({}) };
-          return { host, project: brought.project, authorization: { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root',
+          const authorization = await projectExternalActionRequesterHttpAuthorization({ serverId: 'session-home', serverIdentityId: 'session-home-identity',
+            serverHttpBaseUrl: 'https://session-home.test', target: { kind: 'machine', machineId: 'machine' }, rootAdmitted: true,
+            installationId: f.installation.installationId, privateKey: f.installation.privateKey,
+            authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root',
             binding: { accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'session-home-identity', machineId: 'machine',
               custodianAccountId: 'custodian', installationId: f.installation.installationId, actionId: 'session.spawn_new', requestId: 'guest-start',
               requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'e2ee',
               restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
-              ...(brought.withoutSignIn ? {} : { sealsRequesterSignIn: true }) } }),
-            requesterHttpProjection: http } };
+              ...(brought.withoutSignIn ? {} : { sealsRequesterSignIn: true }) } }) });
+          const http = authorization?.requesterHttpProjection;
+          if (!authorization || !http) throw new Error('Missing the start its Home signed');
+          return { host, project: brought.project, authorization, requester: http };
         } } : {}) },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
         resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });

@@ -1,3 +1,4 @@
+import type { ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import type { StoppedScopedSession } from '../sessionRegistry';
@@ -9,6 +10,7 @@ import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
 export async function readScopedSessionStartProject(home: Parameters<typeof readScopedSessionHomeAuthority>[0], sessionId: string,
   requester: StoppedScopedSession['scopedSessionRequester'], signal?: AbortSignal): Promise<Readonly<{
     project: StartProjectV1; authorization: NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>['authorization'];
+    requester: ExternalActionRequesterHttpProjectionV1;
   }>> {
   const signed = await readScopedSessionHomeAuthority(home, requester);
   if (signed) {
@@ -17,7 +19,7 @@ export async function readScopedSessionStartProject(home: Parameters<typeof read
     const grants = await readRestrictedDaemonSessionEnvironment({ ...session, selection: [], connectedSelection: [], teamSelection: [],
       suppliedSecretNames: [], chosenSkills: [], bringsProject: true,
       openSession: () => openRestrictedDaemonSession({ ...session, sessionKeyDigest: requester.sessionKeyDigest }) });
-    if (grants && 'startProject' in grants && grants.startProject) return { project: grants.startProject, authorization };
+    if (grants && 'startProject' in grants && grants.startProject) return { project: grants.startProject, authorization, requester: authority.projection };
   }
   throw Object.assign(new Error(startProjectMissing.message), { code: startProjectMissing.code });
 }
