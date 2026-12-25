@@ -473,7 +473,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         (await import('@/plugins/runtime/reload/runtimeLease')).acquireAuthoritativePluginRuntimeRegistryLease)();
       let reportedRunning = false;
       let nativeStarted = false, firewallTouched = false;
-      let tailnetReconnect: Awaited<ReturnType<ApiMachineClient['admitTailnetMembershipReconnect']>>;
+      let tailnetReconnect: ReturnType<ApiMachineClient['admitTailnetMembershipReconnect']>;
       let receiverHostKeys: readonly MachineSetupNativeSshHostKeyV1[] = [];
       const phase = mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply';
       const report = async (state: 'running' | 'succeeded' | 'failed', errorCode?: string) => {
@@ -655,7 +655,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           && accessProviderRefsEqualV1(credentialSelection.provider, builtinTailscaleMembershipSelection.provider);
         const nativeInput = { homeId: input.homeId, machineId: input.machineId,
           ...(canRetainTailnetDispatch ? { onTailnetMembershipDispatch: async () => {
-            tailnetReconnect = await params.apiMachine.admitTailnetMembershipReconnect(ingress, cancellationSignal);
+            tailnetReconnect = params.apiMachine.admitTailnetMembershipReconnect(ingress, cancellationSignal);
           } } : {}),
           produceProcessEnvironment: async (environment: Readonly<Record<string, string>>, processSignal: AbortSignal) => {
             processCredentials ??= params.apiMachine.prepareConnectedAccountProcessEnvironment({
@@ -732,7 +732,6 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         // even when the first script failed before any completion callback.
         if (result.ok || completedScripts.size > 0 || result.errorCode === 'machine_setup_setup_failed') {
           if (cancellationSignal.aborted) return fail('cancelled');
-          const reconnectedPort = await tailnetReconnect?.currentPort(cancellationSignal);
           if (mode === 'apply' && prepared?.ok) {
             let ordinal = 0;
             for (const [sourceIndex, source] of sources.entries()) {
@@ -751,10 +750,10 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
             exclusions, observedSourceFacts,
             ...(!sameStrictJsonValue(sources, originalSources) ? { pendingScriptSources: originalSources } : {}),
           };
-          let written = reconnectedPort
-            ? await mutateMachineSetupDesiredV1(desiredWrite, reconnectedPort, { signal: cancellationSignal })
+          let written = tailnetReconnect
+            ? await mutateMachineSetupDesiredV1(desiredWrite, tailnetReconnect.port, { signal: cancellationSignal })
             : await desired.apply(desiredWrite, { signal: cancellationSignal });
-          if (!reconnectedPort && (written.status === 'locked' || written.status === 'unavailable')) {
+          if (written.status === 'locked' || written.status === 'unavailable') {
             // Admitted, confirmed work finishes: a reconnect with identical content keys
             // writes through the current port under the same revision CAS. A changed key
             // (rotation or revocation) leaves the effects applied and the record unsaved.

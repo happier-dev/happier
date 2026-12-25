@@ -539,15 +539,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
     let setupApplied = false;
     let roleMayHaveChangedMembership = false;
     let cleanupConfirmed = true;
-    let tailnetReconnect: Awaited<ReturnType<ApiMachineClient['admitTailnetMembershipReconnect']>>;
-    const settleTailnetReconnect = async () => {
-      if (!tailnetReconnect || !deps.context.signal) return undefined;
-      try { return await tailnetReconnect.currentPort(deps.context.signal); }
-      finally {
-        tailnetReconnect.dispose();
-        tailnetReconnect = undefined;
-      }
-    };
+    let tailnetReconnect: ReturnType<ApiMachineClient['admitTailnetMembershipReconnect']>;
+    const settleTailnetReconnect = async () => deps.context.signal
+      ? await tailnetReconnect?.currentPort(deps.context.signal) : undefined;
     const restorePriorSelection = async () => {
       if (!selectionRecordWritten) return true;
       try {
@@ -617,7 +611,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         if (!membershipEntry) return refuse('access_provider_target_unsupported');
         const isBuiltinTailscale = accessProviderRefsEqualV1(change.selection.provider, builtinTailscaleMembershipSelection.provider);
         const tailnetDispatch = isBuiltinTailscale ? { onTailnetMembershipDispatch: async () => {
-          tailnetReconnect = await deps.admitTailnetMembershipReconnect?.();
+          tailnetReconnect = deps.admitTailnetMembershipReconnect?.();
         } } : {};
         const inspectSelectedProfile = async () => {
           if (!await current()) return refuse('plan_changed');
@@ -808,7 +802,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             return refuseMembershipElevation(left);
           }
         }
-        metadataPort = await settleTailnetReconnect() ?? metadataPort;
+        // A failed first reconnect does not undo the change; the computer itself is asked next.
+        await settleTailnetReconnect().catch(() => undefined);
+        metadataPort = tailnetReconnect?.port ?? metadataPort;
         const observed = await observeMachineReachability({ state: currentState, providers,
           additionalSelection: change.selection, isCurrent: current });
         const network = observed.privateNetworks.find(network => accessProviderRefsEqualV1(network.provider, change.selection.provider));
@@ -840,7 +836,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         // the native cause and give the observation a chance to reach Home.
         await settleTailnetReconnect().catch(() => undefined);
       }
-    } finally { tailnetReconnect?.dispose(); }
+    }
     const observed = await observeMachineReachability({ state: currentState, providers,
       isCurrent: deps.isCurrent }).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_exec_termination_incomplete') {
@@ -859,13 +855,19 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       };
     });
     let observation: MachineReachabilityObservationV1 = observed;
-    try { observation = await deps.publish(verifiedPublicSsh
+    const settled = verifiedPublicSsh
       ? { ...observed, management: { ...observed.management, publicSsh: verifiedPublicSsh } }
       : plan.basis.nativeFirewall && !plan.basis.firewallTransition
         ? { ...observed, nativeFirewall: prepared.observation.nativeFirewall,
           management: { ...observed.management, publicSsh: prepared.observation.management.publicSsh } }
-        : observed); }
-    catch (error) {
+        : observed;
+    try {
+      observation = await deps.publish(settled).catch(async (error: unknown) => {
+        // The changed membership can take the Home connection with it only now; the same observation goes out once more.
+        if (!await settleTailnetReconnect().catch(() => undefined)) throw error;
+        return deps.publish(settled);
+      });
+    } catch (error) {
       if (knownFailure) return knownFailure;
       // An admitted Join or Leave can move Home's route. Keep its native
       // observation and any file recovery in the unknown receipt when publication fails.
@@ -881,7 +883,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             remedy: 'Use the independent administrator console to inspect the saved firewall state before restoring access.' } }
             : setupApplied ? { details: { setupOutcome: 'applied' } } : {}) };
       }
-    }
+    } finally { tailnetReconnect?.dispose(); }
     if (knownFailure) return knownFailure;
     return { status, machineId: deps.target.machineId, ...currentState, observation,
       ...(status === 'saved_not_enforced' ? { nextStep: 'apply_firewall_recipe' as const } : {}),

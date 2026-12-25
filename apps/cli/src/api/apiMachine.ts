@@ -299,7 +299,7 @@ import { createConnectedServicesProjectionRetryScheduler } from './connectedServ
 import { isConnectedServiceGenerationReconciliationNotAcknowledgeableError } from '@/daemon/connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import {
     RpcHandlerManager,
-    type RpcTransportDisconnect,
+    RpcTransportDisconnect,
     type RpcHandlerRegistrationReadiness,
 } from './rpc/RpcHandlerManager';
 import type { RpcHandlerActiveExecution, RpcHandlerContext, RpcLocalActionContext } from './rpc/types';
@@ -444,7 +444,6 @@ import {
 import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { describeConnectionState } from '@/api/connection/describeConnectionState';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
-import { observeOffTailnetHomeRoute } from '@/api/machine/connection/observeOffTailnetHomeRoute';
 import {
     CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
     publishMachineOperationProtocolCapabilitiesOnSocket,
@@ -6696,30 +6695,29 @@ export class ApiMachineClient {
         };
     }
 
-    /** Installed native owners arm this at the dispatch edge of their admitted tailnet effect. */
-    async admitTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>, signal: AbortSignal) {
-        const socket = this.socket;
-        if (!socket?.connected || this.currentConnectionState.phase !== 'online') return undefined;
-        if (!await observeOffTailnetHomeRoute(this.machineRuntimeServerHttpBaseUrl, signal)) return undefined;
-        if (signal.aborted || socket !== this.socket || !socket.connected) return undefined;
-        return this.captureTailnetMembershipReconnect(ingress);
-    }
-
-    captureTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>) {
+    /**
+     * Installed native owners arm this at the dispatch edge of their admitted tailnet effect.
+     * Joining or leaving replaces the routes of the computer, whatever address its Home has. The socket may
+     * notice only while the result is being saved, so `port` finishes that save over the one reconnect.
+     */
+    admitTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>, signal: AbortSignal) {
+        if (signal.aborted || !this.socket?.connected || this.currentConnectionState.phase !== 'online') return undefined;
+        const capturedPort = this.captureMachineMetadataFieldPort();
         const admittedMachine = this.machine;
         const transportSignal = this.rpcHandlerManager.captureOriginalTransportSignal(ingress);
         let recovery: Promise<MachineMetadataFieldPortV1> | undefined;
-        let release = () => {};
-        const forget = this.rpcHandlerManager.retainTransportDisconnect(transportSignal, (reason, abort) => {
-            if (recovery || (reason.transportReason !== 'transport close'
-                && reason.transportReason !== 'transport error' && reason.transportReason !== 'ping timeout')) return false;
+        let recovering = false;
+        let abortRequest = () => {};
+        const begin = (reason: RpcTransportDisconnect) => {
             const stateAtLoss = this.currentConnectionState;
             const firstAttempt = stateAtLoss.attempt + (stateAtLoss.phase === 'online' ? 1 : 0);
             const result = Promise.withResolvers<MachineMetadataFieldPortV1>();
             recovery = result.promise;
+            recovering = true;
             // Native confirmation can arrive after the connection settles.
             void result.promise.catch(() => {});
             const finish = (failure?: RpcTransportDisconnect) => {
+                recovering = false;
                 release();
                 if (failure) result.reject(failure);
                 else if (!this.machineContentReady || !sameMachineContentKeyBasis(admittedMachine, this.machine)) {
@@ -6731,9 +6729,10 @@ export class ApiMachineClient {
                 if (state.phase === 'auth_failed' || state.phase === 'shutting_down' || state.phase === 'idle'
                     || state.failure || state.attempt > firstAttempt) {
                     finish(reason);
-                    abort();
+                    abortRequest();
                 }
             };
+            release();
             release = () => {
                 this.tailnetReconnectListeners.delete(onRefresh);
                 this.connectionStateListeners.delete(onState);
@@ -6741,14 +6740,46 @@ export class ApiMachineClient {
             this.tailnetReconnectListeners.add(onRefresh);
             this.connectionStateListeners.add(onState);
             onState(this.currentConnectionState);
+        };
+        // A Run's step has no request on this connection; the connection's own state tells it of the loss.
+        const onLoss = (state: ManagedConnectionState) => {
+            if (state.phase !== 'online') begin(new RpcTransportDisconnect(state.reason ?? undefined));
+        };
+        this.connectionStateListeners.add(onLoss);
+        let release = () => { this.connectionStateListeners.delete(onLoss); };
+        const forget = this.rpcHandlerManager.retainTransportDisconnect(transportSignal, (reason, abort) => {
+            if (reason.transportReason !== 'transport close'
+                && reason.transportReason !== 'transport error' && reason.transportReason !== 'ping timeout') return false;
+            if (recovery) {
+                if (recovering) abortRequest = abort;
+                return recovering;
+            }
+            abortRequest = abort;
+            begin(reason);
             return true;
         });
-        return {
-            currentPort: async (signal: AbortSignal) => {
-                signal.throwIfAborted();
-                transportSignal.throwIfAborted();
-                return recovery ? waitForObservation(recovery, AbortSignal.any([signal, transportSignal])) : undefined;
+        const currentPort = async (signal: AbortSignal) => {
+            signal.throwIfAborted();
+            transportSignal.throwIfAborted();
+            return recovery ? waitForObservation(recovery, AbortSignal.any([signal, transportSignal])) : undefined;
+        };
+        const port: MachineMetadataFieldPortV1 = {
+            read: async () => (await currentPort(signal) ?? capturedPort).read(),
+            compareAndSwap: async input => {
+                const used = await currentPort(signal) ?? capturedPort;
+                const answer = await used.compareAndSwap(input);
+                if (answer.status === 'applied' || answer.status === 'conflict') return answer;
+                const reconnected = await currentPort(signal);
+                if (!reconnected || reconnected === used) return answer;
+                // Home still holds what this write was based on, so the lost one never landed.
+                const snapshot = await reconnected.read();
+                return snapshot.status === 'ready' && snapshot.metadataVersion === input.expectedMetadataVersion
+                    ? reconnected.compareAndSwap(input) : { status: 'outcomeUnknown' };
             },
+        };
+        return {
+            port,
+            currentPort,
             dispose: () => { forget(); release(); },
         };
     }

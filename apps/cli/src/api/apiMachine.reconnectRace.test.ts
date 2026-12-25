@@ -12,6 +12,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { logger } from '@/ui/logger';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
+import type { Machine, MachineMetadata } from './types';
 
 const ioMock = vi.hoisted(() => vi.fn());
 const probeReadiness = vi.hoisted(() => vi.fn<() => Promise<ReadinessProbeResult>>(async () => ({ status: 'ready' })));
@@ -56,10 +57,10 @@ function createSocket(id: string): ApiSessionSocketStub {
     });
 }
 
-function createClient(dependencies?: ApiMachineClientLifecycleDependencies) {
+function createClient(dependencies?: ApiMachineClientLifecycleDependencies, metadata: Machine['metadata'] = null) {
     const client = new ApiMachineClient('token', {
         id: 'machine-1', encryptionMode: 'plain',
-        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        metadata, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
     }, {
         runtimeId: 'runtime-dev', cliVersion: '0.2.4-dev', publicReleaseChannel: 'dev',
         startupSource: 'manual', serviceManaged: false,
@@ -79,11 +80,11 @@ function expectTransfer(socket: ApiSessionSocketStub) {
     expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, expect.objectContaining({ targetMachineId: 'machine-2' }));
 }
 
-async function connectPair(dependencies?: ApiMachineClientLifecycleDependencies) {
+async function connectPair(dependencies?: ApiMachineClientLifecycleDependencies, metadata?: Machine['metadata']) {
     const first = createSocket('first');
     const second = createSocket('second');
     bindApiSessionSocketSequenceMock(ioMock, [first, second]);
-    const client = createClient(dependencies);
+    const client = createClient(dependencies, metadata);
     const onConnect = vi.fn();
     const ownershipConflict = vi.fn();
     client.connect({ onConnect, onOwnershipConflict: ownershipConflict });
@@ -229,7 +230,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const settled = createDeferred<unknown>();
         pair.client.getMachineRoleRpcHandlerManager().registerHandler('neutral.membership', async (_input, context) => {
             if (!context) throw new Error('Expected an RPC handler context');
-            const recovery = pair.client.captureTailnetMembershipReconnect(context);
+            const recovery = pair.client.admitTailnetMembershipReconnect(context, context.signal);
+            if (!recovery) throw new Error('Expected an online Home connection');
             admitted.resolve(context.signal);
             await nativeFinished.promise;
             try {
@@ -263,6 +265,44 @@ describe('ApiMachineClient reconnect race handling', () => {
             await expect(settled.promise).resolves.toBe('continued');
             expect(signal.aborted).toBe(false);
         }
+    });
+
+    it.each(['lost before Home saved it', 'saved by Home, answer lost', 'changed by somebody else'] as const)(
+        'finishes the write of a Run whose membership change replaced the Home connection (%s)', async outcome => {
+        const before: MachineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: '/home/ada', happyHomeDir: '/home/ada/.happier', happyLibDir: '/lib' };
+        const wanted = { ...before, displayName: 'written' };
+        const saved = outcome === 'lost before Home saved it' ? { metadata: before, metadataVersion: 0 }
+            : { metadata: outcome === 'changed by somebody else' ? { ...before, displayName: 'theirs' } : wanted, metadataVersion: 1 };
+        const pair = await connectPair({ loadMachine: async () => ({ id: 'machine-1', encryptionMode: 'plain', dataEncryptionKey: null,
+            ...saved, daemonState: null, daemonStateVersion: 1 }) }, before);
+        const answerSecond = pair.second.emitWithAck.getMockImplementation();
+        pair.second.emitWithAck.mockImplementation(async (event, payload) => event === 'machine-update-metadata'
+            ? { result: 'success', version: 1, metadata: (payload as { metadata: string }).metadata } : answerSecond?.(event, payload));
+        const answerFirst = pair.first.emitWithAck.getMockImplementation();
+        pair.first.emitWithAck.mockImplementation(async (event, payload) => {
+            if (event !== 'machine-update-metadata') return answerFirst?.(event, payload);
+            // The route is already gone; the socket learns it only while this answer is awaited.
+            pair.first.disconnect();
+            throw new Error('socket has been disconnected');
+        });
+        // A Run's step has no request on this connection, so no transport cancellation reaches it.
+        const run = new AbortController();
+        const recovery = pair.client.admitTailnetMembershipReconnect({ signal: run.signal }, run.signal);
+        if (!recovery) throw new Error('Expected an online Home connection');
+        try {
+            const answer = await recovery.port.compareAndSwap({ metadata: wanted, expectedMetadataVersion: 0 });
+            const writes = pair.second.emitWithAck.mock.calls.filter(([event]) => event === 'machine-update-metadata');
+            if (outcome === 'lost before Home saved it') {
+                expect(answer).toMatchObject({ status: 'applied', metadataVersion: 1, metadata: { displayName: 'written' } });
+                expect(writes).toHaveLength(1);
+            } else {
+                // The caller observes what Home holds now; the write is never repeated over it.
+                expect(answer).toEqual({ status: 'outcomeUnknown' });
+                expect(writes).toHaveLength(0);
+                expect(await recovery.port.read()).toMatchObject({ status: 'ready', ...saved });
+            }
+        } finally { recovery.dispose(); }
     });
 
     it('signals terminal credential rejection after retiring the Machine transport', async () => {

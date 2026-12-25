@@ -110,7 +110,8 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } });
     const configured = MachineReachabilityConfigureResultV1Schema.parse(await executeMachineReachabilityTransition(
       f.configureInput(review), { ...deps,
-        admitTailnetMembershipReconnect: async () => ({
+        admitTailnetMembershipReconnect: () => ({
+          port: f.metadata.port,
           currentPort: async () => { connected = true; return f.metadata.port; },
           dispose() {},
         }),
@@ -123,6 +124,48 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     expect(f.hostNative.tailscaleMutations).toEqual([['logout']]);
     expect(configured).toMatchObject({ status: 'outcome_unknown', errorCode: 'native_effect_failed',
       observation: { privateNetworks: [{ provider: selected.provider, state: 'needsAuth', networkIdentity: null }] } });
+  });
+
+  it.each([true, false])('settles a Leave whose loss of the Home connection shows only while the result is saved (saved login: %s)', async savedLogin => {
+    const selected = builtin(false);
+    const f = await journey('external', [], {
+      authoredProvider: createDockerNetworkAuthoredProvider(false, true), providerSelection: selected, builtinTailscale: true,
+    });
+    const { metadata, metadataVersion } = f.metadata.read();
+    expect(await f.metadata.port.compareAndSwap({ expectedMetadataVersion: metadataVersion,
+      metadata: { ...metadata, accessProviderSelections: savedLogin ? [selected] : [] } })).toMatchObject({ status: 'applied' });
+    const review = parseReachabilityInspectResult(await inspectMachineReachability({
+      serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'leave', selection: selected },
+    }, f.dependencies(f.context())));
+    const deps = f.dependencies({ ...f.context(), signal: new AbortController().signal, operationAcceptance: {
+      operationId: 'builtin-leave-late-loss', actionId: 'machines.reachability.configure', accept() {},
+    } });
+    let lossSeen = false;
+    let disposed = false;
+    const configured = MachineReachabilityConfigureResultV1Schema.parse(await executeMachineReachabilityTransition(
+      f.configureInput(review), { ...deps,
+        // The connection captured at the start is gone after the logout.
+        port: { read: () => f.metadata.port.read(), compareAndSwap: async () => { lossSeen = true; return { status: 'outcomeUnknown' }; } },
+        admitTailnetMembershipReconnect: () => ({
+          port: { read: () => f.metadata.port.read(),
+            compareAndSwap: input => { lossSeen = true; return f.metadata.port.compareAndSwap(input); } },
+          currentPort: async () => {
+            expect(disposed).toBe(false);
+            return lossSeen ? f.metadata.port : undefined;
+          },
+          dispose() { disposed = true; },
+        }),
+        publish: async observation => {
+          if (!lossSeen) { lossSeen = true; throw new Error('socket has been disconnected'); }
+          return deps.publish(observation);
+        },
+      },
+    ));
+    expect(f.hostNative.tailscaleMutations).toEqual([['logout']]);
+    expect(configured).toMatchObject({ status: 'applied', selections: [] });
+    expect(configured).not.toHaveProperty('errorCode');
+    expect(f.metadata.read()).toMatchObject({ metadata: { accessProviderSelections: [] } });
+    expect(disposed).toBe(true);
   });
 
   it('saves closing public SSH without turning on a firewall that is off, and leads to the firewall step', async () => {

@@ -83,7 +83,6 @@
     "src/api/client/serverEndpointFailureLog.ts",
     "src/api/connectedServices/connectedServicesProjectionRetryScheduler.ts",
     "src/api/machine/capturedMachineAction.ts",
-    "src/api/machine/connection/observeOffTailnetHomeRoute.ts",
     "src/api/machine/finalizedUploadHold.ts",
     "src/api/machine/legacyDirectSessionResponseCompatibility.ts",
     "src/api/machine/liveStreamFrameBudget.ts",

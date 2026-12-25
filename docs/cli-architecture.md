@@ -4329,12 +4329,14 @@ editor or the complete live journey has been verified.
 
 #### Machine setup and bootstrap ownership
 
-On Linux, an admitted native Tailscale membership change can preserve its current
-request through one transport disconnect when the direct Home IPv4 endpoint is in
-`100.64.0.0/10` and the kernel routes it outside `tailscale0` at dispatch. The
-daemon's connection supervisor supplies the reconnect result. The Machine content
-key must match before the owner can publish confirmed native results through the
-refreshed metadata port and its existing revision check. Caller Stop and the
+An admitted native Tailscale membership change keeps its current request, or its
+step of a Run, through one transport disconnect. Joining or leaving replaces the
+computer's routes whatever address its Home has, and the socket may notice only
+while the result is being saved. The daemon's connection supervisor supplies the
+reconnect result. The Machine content key must match before the owner can publish
+confirmed native results through the refreshed metadata port and its existing
+revision check. A write that was lost with the connection is sent once more only
+while Home still holds the revision it was based on. Caller Stop and the
 operation deadline still apply. If the admitted result remains unconfirmed,
 the operation settles with a typed unknown and a warning. Network displays
 the native membership it can observe, and a further change requires review.
