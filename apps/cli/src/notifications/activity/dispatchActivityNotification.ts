@@ -411,6 +411,8 @@ async function dispatchActivityNotification(params: Readonly<{
   channelDestinations?: readonly HealthCheckAlertChannelV1[];
   /** The selected-channel policy owner reports suppression to explicit diagnostic callers. */
   onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason'] | 'destination_required') => void;
+  /** One attempted channel took nothing; `reason` is the sender's own code. */
+  onChannelNotReached?: (channelId: string, reason: string) => void;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels' | 'sendHostNotification'> | null;
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
   /** Existing source-owned personal Follow CAS before outward delivery. Inbox rows stay derived. */
@@ -502,6 +504,7 @@ async function dispatchActivityNotification(params: Readonly<{
   };
   const recordChannel = (channelId: string, kind: NotificationChannelOutcome['kind'], cause?: NotificationChannelOutcome['cause']) => {
     outcome.channels.push({ channelId, kind, status: cause ? 'failed' : 'delivered', ...(cause ? { cause } : {}) });
+    if (cause) params.onChannelNotReached?.(channelId, cause.errorCode);
   };
   const selectedChannelIds = serviceHealth
     ? new Set(params.serviceHealthCommit?.alerts?.channels.map(channel => channel.channelId)
@@ -828,6 +831,7 @@ async function dispatchActivityNotification(params: Readonly<{
           ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
           destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
           ...(params.actionContext ? { actionContext: params.actionContext } : {}),
+          ...(params.operationContext ? { requesterAccount: params.operationContext } : {}),
           beforeSend: assertCurrent,
         });
         if (accepted) outcome.deliveredChannels += 1;

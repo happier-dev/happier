@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
-import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -110,8 +112,15 @@ export function createCliNotificationActionDeps(
   const forCaller = (context: ActionExecutorContext) => {
     const credentials = params.savedSecretOperationContext?.credentials ?? params.credentials;
     if (!credentials) return createCliNotificationActionDepsForHost(params, workflowAction);
+    // A guest's call without a signed request (a Workflow step) still names them. The computer's owner never stands in.
+    const asker = context.externalActionExecutionAuthorization
+      || context.machineAdmission?.actorAccountId === readAccountIdFromToken(credentials.token)
+      ? {} : resolvePluginInvocationSecretCustody(context);
     const custody = resolveRequesterSavedSecretActionCustody({ credentials,
-      authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      authorization: context.externalActionExecutionAuthorization, operationContext: asker.requesterAccount ?? params.savedSecretOperationContext });
+    if (asker.requesterSavedSecretCustodyWithheld || custody.operation?.settingsWithheld) {
+      throw createRequesterSettingsUnavailableError('requester_account_settings');
+    }
     return createCliNotificationActionDepsForHost({ ...params, credentials: custody.credentials,
       savedSecretOperationContext: custody.operation,
       serverHttpBaseUrl: custody.operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
@@ -247,7 +256,8 @@ function createCliNotificationActionDepsForHost(
       }));
       const channels = input.channelDestinations?.map(selection => selection.channelId) ?? input.channels;
       let missingDestination = false;
-      const delivery = await dispatchActivityNotificationAsync({
+      const notReached: { channelId: string; reason: string }[] = [];
+      const counts = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         actionContext: context,
         expoPushSender: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
@@ -259,6 +269,7 @@ function createCliNotificationActionDepsForHost(
         onChannelSuppressed: (_channelId, reason) => {
           if (reason === 'destination_required') missingDestination = true;
         },
+        onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
@@ -266,6 +277,7 @@ function createCliNotificationActionDepsForHost(
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
+      const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}) };
       if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || (channels?.length && missingDestination))) {
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',

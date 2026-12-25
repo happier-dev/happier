@@ -30,9 +30,16 @@ export const NotificationsNotifyMeInputV1Schema = lazyZodSchema(() => z.strictOb
   }
 })));
 
+/** Channels that took nothing, and why. Left out when every one was reached. */
+export const NotificationChannelsNotReachedV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  channelId: z.string().check(z.minLength(1)),
+  reason: z.string().check(z.minLength(1)),
+})));
+
 export const NotificationsNotifyMeResultV1Schema = lazyZodSchema(() => z.strictObject({
   attemptedChannels: z.number().check(z.int(), z.nonnegative()),
   deliveredChannels: z.number().check(z.int(), z.nonnegative()),
+  notReached: z.optional(NotificationChannelsNotReachedV1Schema),
 }));
 
 export type NotificationsNotifyMeInputV1 = z.infer<typeof NotificationsNotifyMeInputV1Schema>;

@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import type { NotificationsNotifyMeInputV1 } from '../account/notifications/notifyMeV1.js';
+import { NotificationChannelsNotReachedV1Schema, type NotificationsNotifyMeInputV1 } from '../account/notifications/notifyMeV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 import { PluginDeclarativeDataFieldV1Schema } from '../plugins/contributions/ui/declarativeDataV1.js';
 import { WidgetInstanceRefV1Schema } from '../widgets/widgetInstanceV1.js';
@@ -49,6 +49,7 @@ export const ReportsBoardDigestResultV1Schema = lazyZodSchema(() => z.strictObje
   artifactId: z.string().check(z.trim(), z.minLength(1)),
   attemptedChannels: z.number().check(z.int(), z.nonnegative()),
   deliveredChannels: z.number().check(z.int(), z.nonnegative()),
+  notReached: z.optional(NotificationChannelsNotReachedV1Schema),
   /** Chosen widgets the report shows as unavailable. Left out when every one was read. */
   unavailableWidgets: z.optional(z.number().check(z.int(), z.positive())),
 }));

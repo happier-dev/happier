@@ -56,7 +56,8 @@ export type PluginNotificationSenderBinding = Readonly<{
     occurrenceId: string;
     retirementSignal?: AbortSignal;
     isCurrent(): boolean | Promise<boolean>;
-    send(request: PluginNotificationSendRequest, signal: AbortSignal, actionContext?: ActionExecutorContext): unknown | Promise<unknown>;
+    send(request: PluginNotificationSendRequest, signal: AbortSignal, actionContext?: ActionExecutorContext,
+        requesterAccount?: PluginInvocationServicesSeed['requesterAccount']): unknown | Promise<unknown>;
 }>;
 
 export type PluginNativeNotificationRequest = Readonly<{
@@ -411,6 +412,7 @@ async function waitForNotificationSender(
     request: PluginNotificationSendRequest,
     signal: AbortSignal,
     actionContext?: ActionExecutorContext,
+    requesterAccount?: PluginInvocationServicesSeed['requesterAccount'],
 ): Promise<unknown | typeof NOTIFICATION_SENDER_RETIRED> {
     if (signal.aborted) return NOTIFICATION_SENDER_RETIRED;
     return await new Promise((resolve, reject) => {
@@ -429,7 +431,7 @@ async function waitForNotificationSender(
         }
         let pending: unknown;
         try {
-            pending = actionContext ? binding.send(request, signal, actionContext) : binding.send(request, signal);
+            pending = actionContext || requesterAccount ? binding.send(request, signal, actionContext, requesterAccount) : binding.send(request, signal);
         } catch (error) {
             finish(reject, error);
             return;
@@ -458,6 +460,8 @@ export type StablePluginNotificationsOwner = Readonly<{
         destination?: unknown;
         /** The host-admitted caller for nested sender effects. Never included in the SDK request. */
         actionContext?: ActionExecutorContext;
+        /** Whose notification this is: their channel settings and secrets are used. Left out for the installed Account. */
+        requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];
         /** Host Account custody is rechecked after plugin activation, before delivery. */
         beforeSend?: () => void | Promise<void>;
     }>): Promise<boolean>;
@@ -590,7 +594,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     ...(attachments === undefined ? {} : { attachments }),
                     ...(data === undefined ? {} : { data }),
                     ...(destination === undefined ? {} : { destination }),
-                }), signal, request.actionContext);
+                }), signal, request.actionContext, request.requesterAccount);
                 if (result === NOTIFICATION_SENDER_RETIRED || signal.aborted
                     || !await isSenderBindingCurrent(available.binding)) return false;
                 const delivery = readSenderResult(result, deliveryId, request.channelId);

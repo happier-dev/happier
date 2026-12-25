@@ -9982,7 +9982,13 @@ the Account's attention policy, quiet hours and preview privacy. Webhook and plu
 channels carry the message when the Account has no preview preference. An explicit
 preview choice still applies, and the message-content switch can restrict it further.
 Phone push defaults to status-only. The result reports
-`attemptedChannels` and `deliveredChannels`; it does not create an Inbox item.
+`attemptedChannels` and `deliveredChannels`, and names each channel that took
+nothing with its reason in `notReached`; it does not create an Inbox item.
+
+On somebody else's computer the message goes to the channels of the person it is
+for: their settings, their addresses and their saved secrets, never those of the
+computer's owner. Where that computer can't read that person's settings, nothing
+is sent and the call fails with `requester_account_material_unavailable`.
 
 Notify me is safe and does not require confirmation by default, including Agent
 and MCP callers, because it sends only to the caller's own Account. An explicit

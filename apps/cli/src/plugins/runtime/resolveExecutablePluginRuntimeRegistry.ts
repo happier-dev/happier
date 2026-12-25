@@ -4672,15 +4672,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     occurrenceId: entry.occurrenceId,
                     retirementSignal: resolveRuntimeConsumerLifecycle(ref.pluginId).retirementSignal,
                     isCurrent: isChannelLocallyCurrent,
-                    async send(request, signal, actionContext?: RpcActionExecutorContext) {
+                    async send(request, signal, actionContext?: RpcActionExecutorContext, notifiedAccount?: SavedSecretOperationContextV1) {
                         const lifetime = createPluginInvocationLifetime(
                             composePluginConsumerSignal(ref.pluginId, signal),
                         );
                         const immutableGenerationId = immutableGenerationIdsByPluginId.get(ref.pluginId);
                         const sourceCustody = readCurrentPluginSourceCustody(ref.pluginId);
                         const approvalContext = actionContext ?? callerSeed?.approvalContext;
-                        const { requesterAccount, requesterSavedSecretCustodyWithheld } = (actionContext
-                            ? resolvePluginInvocationSecretCustody(actionContext)
+                        // The Account whose push and webhook addresses the host read is also the one this channel answers to.
+                        const notifiedPerson = readOtherNotificationRequester({ requesterAccount: notifiedAccount });
+                        const { requesterAccount, requesterSavedSecretCustodyWithheld } = (notifiedPerson
+                            ? { requesterAccount: notifiedPerson, requesterSavedSecretCustodyWithheld: undefined }
+                            : actionContext ? resolvePluginInvocationSecretCustody(actionContext)
                             : callerSeed) ?? {};
                         const initiatingActionCaller = actionContext?.actionCaller ?? callerSeed?.initiatingActionCaller;
                         const channelSeed = Object.freeze({

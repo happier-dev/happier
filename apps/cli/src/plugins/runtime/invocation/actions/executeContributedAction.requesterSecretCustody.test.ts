@@ -16,6 +16,8 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import {
+    commitActiveNotificationChannelCatalog,
+    getActiveAccountSettingsSnapshotLifetimeToken,
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -35,6 +37,8 @@ import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalA
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
+import { createCliNotificationActionDeps } from '@/session/actions/cliActionDeps/notifications';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import { executeContributedAction } from './executeContributedAction';
@@ -146,7 +150,8 @@ describe('executeContributedAction requester Secret custody', () => {
                 events: [{ id: 'notice', kind: 'event', title: 'Notice' }],
                 notifications: [{ id: 'notices', kind: 'activity', title: 'Notices',
                     eventIds: ['notice'], defaultChannels: ['relay'] }],
-                notificationChannels: [{ id: 'relay', kind: 'plugin', title: 'Relay', defaultEnabled: true }],
+                notificationChannels: [{ id: 'relay', kind: 'plugin', title: 'Relay', defaultEnabled: true },
+                    { id: 'mailbox', kind: 'plugin', title: 'Mailbox', defaultEnabled: true }],
                 composerReferences: [{ id: 'issues', title: 'Issues', description: 'Search issues', icon: 'search',
                     triggers: ['$'] }],
                 },
@@ -170,6 +175,12 @@ describe('executeContributedAction requester Secret custody', () => {
                     catch (error) { return { deliveryId, channelId, status: 'failed', code: error.code }; }
                     if (request.data?.rejectWithToken) throw new Error(token);
                     return { deliveryId, channelId, status: 'accepted', evidence: 'provider' };
+                });
+                // The address is a saved Setting. A notice is accepted where the address is the one its text names.
+                api.notifications.registerChannel('mailbox', async ({ deliveryId, channelId, body }, context) => {
+                    const address = await context.services.settings.forScope({ kind: 'account' }).get('region');
+                    return address === body ? { deliveryId, channelId, status: 'accepted', evidence: 'provider' }
+                        : { deliveryId, channelId, status: 'failed', code: 'wrong_address' };
                 });
                 api.composerReferences.register('issues', {
                     async search(_query, context) {
@@ -326,6 +337,37 @@ describe('executeContributedAction requester Secret custody', () => {
         expect(await channels.sendHostNotification(noticeFor(custodianAccountId))).toBe(true);
         expect(await channels.sendHostNotification({ ...noticeFor(custodianAccountId), data: { rejectWithToken: true } })).toBe(false);
         await expect(channels.sendHostNotification(noticeFor(requesterAccountId)))
+            .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+    });
+
+    it('sends "Notify me" to the address of the person whose work it is, and says so where it can\'t', async () => {
+        const { runtime, session } = await createRequesterFixture();
+        const { credentials, serverHttpBaseUrl, savedSecretOperationContext } = session.admitted;
+        const { notificationChannelCatalog } = notificationCatalogFixture(accountSettingsParse({}));
+        expect(await savedSecretOperationContext.commitNotificationChannelCatalog({ expectedSettingsVersion: 1, catalog: notificationChannelCatalog })).toBe(true);
+        expect(commitActiveNotificationChannelCatalog({ scopeKey: resolveAccountSettingsScopeKey(credential(custodianAccountId)),
+            lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: notificationChannelCatalog })).toBe(true);
+        const notify = (address: string, host: Pick<Parameters<typeof createCliNotificationActionDeps>[0], 'credentials' | 'savedSecretOperationContext'>,
+            actorAccountId = requesterAccountId, channels = ['mailbox']) => createCliNotificationActionDeps({ ...host, serverHttpBaseUrl,
+            resolvePluginNotifications: () => runtime.registry.pluginNotifications }, null).notificationsNotifyMe!(
+            { message: address, channels: channels.map(channel => `${pluginId}/${channel}`) },
+            // What a scheduled Workflow of this person carries on somebody else's computer.
+            { surface: 'agent', authority: 'account_automation', runtimeAccountId: actorAccountId,
+                machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role: 'manage', encryptionMode: 'plain' },
+            } as Parameters<NonNullable<ReturnType<typeof createCliNotificationActionDeps>['notificationsNotifyMe']>>[1]);
+        const delivered = { attemptedChannels: 1, deliveredChannels: 1 };
+        expect.soft(await notify(custodianAccountId, { credentials: credential(custodianAccountId) }, custodianAccountId)).toEqual(delivered);
+        expect.soft(await notify(requesterAccountId, { credentials, savedSecretOperationContext })).toEqual(delivered);
+        // One channel can't be reached: the others still go out, and the result names the one that didn't.
+        expect.soft(await notify(requesterAccountId, { credentials, savedSecretOperationContext }, requesterAccountId, ['mailbox', 'relay']))
+            .toEqual({ attemptedChannels: 2, deliveredChannels: 1, notReached: [{ channelId: `${pluginId}/relay`, reason: expect.any(String) }] });
+        // This computer can't open an encrypted Account's Settings: nothing is sent, and the step says so.
+        const withheld = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
+            serverHttpBaseUrl, isCurrent: async () => true });
+        await expect.soft(notify(requesterAccountId, { credentials, savedSecretOperationContext: withheld }))
+            .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+        // Without the asking person's own sign-in, the computer's owner never gets their notice.
+        await expect.soft(notify(custodianAccountId, { credentials: credential(custodianAccountId) }))
             .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
     });
 
