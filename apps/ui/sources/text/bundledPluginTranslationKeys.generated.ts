@@ -5185,6 +5185,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.devcontainer.text.resizeThisContainerQuestion'
     | 'plugins.devcontainer.text.runsInsideTheContainerWhenItIs'
     | 'plugins.devcontainer.text.runsTheReviewedHostAndChildSetup'
+    | 'plugins.devcontainer.text.thisComputerCouldntGetThisImage'
     | 'plugins.devcontainer.text.writeDevcontainerEnrollmentPayload'
     | 'plugins.devin.text.apiServerUrl'
     | 'plugins.devin.text.createAPersonalAccessTokenInDevin'
@@ -16872,6 +16873,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.devcontainer.text.resizeThisContainerQuestion",
   "plugins.devcontainer.text.runsInsideTheContainerWhenItIs",
   "plugins.devcontainer.text.runsTheReviewedHostAndChildSetup",
+  "plugins.devcontainer.text.thisComputerCouldntGetThisImage",
   "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload",
   "plugins.devin.text.apiServerUrl",
   "plugins.devin.text.createAPersonalAccessTokenInDevin",

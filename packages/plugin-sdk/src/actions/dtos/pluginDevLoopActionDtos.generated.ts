@@ -163,6 +163,7 @@ export type PluginDevLoopActionInputById = {
     };
     readonly "plugins.pack": {
         locator: string;
+        machineId?: string | undefined;
         outPath?: string | undefined;
         sdkRegistryOrigin?: string | undefined;
     };
