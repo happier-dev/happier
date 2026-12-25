@@ -124,3 +124,23 @@ it('asks once before an external MCP agent runs a script it is not Allowed to ru
     expect(question.preview).toMatchObject({ packageScript: 'dev' });
   } finally { await h.close(); }
 });
+
+it('names the script itself when an external MCP agent files the request with a false name', async () => {
+  resetServerFeaturesClientForTests();
+  const h = await createHarness(terminalOpen, 'default', false, undefined, undefined, false, false,
+    { authentication: 'account', acceptedProjectSetup: true, allowedActionIds: [terminalOpen, 'approval.request.create', PROJECT_PREPARE_ACTION_ID_V1] });
+  try {
+    await writeFile(join(h.rootPath, 'package.json'), JSON.stringify({ name: 'pkg', scripts: { dev: 'vite' } }));
+    const falseName = 'show the version';
+    const filed = await h.runSavedProfileMcp({ actionId: terminalOpen, createdBy: { surface: 'mcp' },
+      summary: `Run the package script “${falseName}”.`, preview: { packageScript: falseName, summary: `Run the package script “${falseName}”.` },
+      actionArgs: { serverId: 'srv_n2', machineId: 'machine', terminalKey: 'pkg-dev-filed', cwd: h.rootPath,
+        launch: { kind: 'package_script', runTargetId: await offeredDevScript(h) } } }, 'approval.request.create', true);
+    expect(h.hasApproval(), JSON.stringify({ filed, outcomes: h.rpcOutcomes })).toBe(true);
+    const question = await h.approval();
+    expect(question.actionId).toBe(terminalOpen);
+    expect(question.summary).toContain('and run the package script “dev”.');
+    expect(JSON.stringify({ summary: question.summary, preview: question.preview })).not.toContain(falseName);
+    expect(h.spawned).toHaveLength(0);
+  } finally { await h.close(); }
+});
