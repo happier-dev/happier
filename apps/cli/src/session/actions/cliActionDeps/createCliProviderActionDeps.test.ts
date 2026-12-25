@@ -340,7 +340,8 @@ describe('Provider default preference Action at its Account Settings boundary', 
     if (scenario === 'ack-after-retirement') expect(getActiveAccountSettingsSnapshot()).toEqual(replacementSnapshot);
     if (scenario === 'absent') {
       expect(result).toEqual({ ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable',
-        details: { status: 'unavailable', reason: 'authority-not-confirmed' }, requestId });
+        details: { status: 'unavailable', reason: 'authority-not-confirmed' }, requestId,
+        failureCause: { phase: 'providers.connections.describe', errorClass: 'Error', errorCode: 'authority-not-confirmed', httpStatus: null } });
       expect(post).not.toHaveBeenCalled();
       return;
     }

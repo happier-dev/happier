@@ -231,7 +231,8 @@ describe('Provider Connection Team broker source', () => {
       signal: new AbortController().signal,
     });
     if (kind === 'loopback') {
-      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'provider_authorization_changed' } });
+      // Consent for all Machines covers public addresses only; this Machine has none of its own.
+      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'provider_not_enabled_on_machine' } });
       expect(requests).toEqual([]);
       return;
     }
