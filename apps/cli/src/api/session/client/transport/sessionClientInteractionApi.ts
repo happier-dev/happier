@@ -7,6 +7,7 @@ import { Socket } from 'socket.io-client';
 import { INITIAL_SHARED_ACCOUNT_VIEW_CONNECT, type AccountUpdatesSocket } from './sessionClientTransport';
 import { configuration } from '@/configuration';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import { readModeLiftedByOwnMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
 import type {
@@ -269,6 +270,8 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     token: string;
     message: PendingQueueMaterializedMessage;
     metadata: Metadata | null;
+    /** The Session's person keeps its mode in a record this computer can't read. */
+    modeIsSealed?: boolean;
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
     readRunPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
@@ -405,9 +408,10 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             const runPermissionCeiling = payload.role === 'user'
                 ? params.readRunPermissionCeiling?.(request, inputAdmissionReceipt)
                 : undefined;
+            const sessionMode = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent ?? 'default';
             const currentSessionPermissionCeiling = runPermissionCeiling
-                ?? resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent
-                ?? 'default';
+                ?? (params.modeIsSealed ? readModeLiftedByOwnMessage(request, inputAdmissionReceipt, meta.permissionMode, sessionMode) : undefined)
+                ?? sessionMode;
             authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt });
         }
     } catch {
@@ -542,6 +546,7 @@ export function createSessionClientInteractionApi(
         getSessionConnectionSupervisor: () => import('@happier-dev/connection-supervisor').ManagedConnectionSupervisor | null;
         getRpcHandlerManager: () => Pick<RpcHandlerManager, 'handleRequest'>;
         getMetadata: () => Metadata | null;
+        isModeSealed?: () => boolean;
         setMetadata: (metadata: Metadata | null) => void;
         getMetadataVersion: () => number;
         setMetadataVersion: (version: number) => void;
@@ -841,6 +846,7 @@ export function createSessionClientInteractionApi(
                 token: deps.token,
                 message: messageToReconcile,
                 metadata: target ? target.getMetadataSnapshot() : deps.getMetadata(),
+                modeIsSealed: !target && deps.isModeSealed?.() === true,
                 crypto: deps.getStoredContentCryptoContext(),
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),

@@ -73,7 +73,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId' | 'permissionMode'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -122,6 +122,16 @@ describe('reopening a stopped Session of another person', () => {
     session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
       ownerMetadata: { t: 'plain', v: { v: 1 } }, ...session }),
     accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } });
+
+  // Somebody else's message may start it, and the person may have chosen a lower mode meanwhile. Their own message names theirs.
+  it.each([['yolo', 'default'], ['safe-yolo', 'default'], ['default', 'default'], ['read-only', 'read-only'], ['plan', 'plan']] as const)(
+    'kept %s, starts again in %s', async (permissionMode, startsIn) => {
+      const { installationId } = await stopGuestSession({ place: { permissionMode } });
+      answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+        admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+      await (await machine()).reconnect();
+      expect(started.map(options => options.permissionMode)).toEqual([startsIn]);
+    });
 
   it('starts it from what this Machine stored, whatever else the Home answers', async () => {
     // The start owner decides about a sandbox, so a Session that names one is never handed over as one of the Machine itself.

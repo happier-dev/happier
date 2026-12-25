@@ -2236,6 +2236,7 @@ export class ApiSessionClient extends EventEmitter {
             getSessionConnectionSupervisor: () => this.sessionConnectionSupervisor,
             getRpcHandlerManager: () => this.rpcHandlerManager,
             getMetadata: () => this.metadata,
+            isModeSealed: () => !this.hasOwnerMetadataAuthority(),
             setMetadata: (metadata) => {
                 this.metadata = metadata;
             },

@@ -1,4 +1,5 @@
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 
@@ -190,6 +191,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     ...(resume ? { resume } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
+    // Any message may have asked for this start, and the person may have chosen a lower mode while the Session was stopped.
+    ...(restored.permissionMode && resolvePermissionPrivilegeOrdinal(restored.permissionMode)! > resolvePermissionPrivilegeOrdinal('default')!
+      ? { permissionMode: 'default' as const } : {}),
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt, requester },
     spawnActionContext: { externalActionExecutionAuthorization: authorization,
       // Its secrets come back through the picks and grants of this Session.

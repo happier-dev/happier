@@ -1579,6 +1579,13 @@ a crash. No other path opens an existing Session on a Restricted Machine:
 `restricted_machine_session_requires_trusted_fork` before it reads from the Home, and
 the CLI asks for a message in the Session, which opens it again.
 
+That computer can't read the permission mode in the person's record. `keepSessionStartLimits` keeps
+a start mode stricter than `default` for the whole Session, and a reopening starts at no more than
+`default`. Only the person's own typed message lifts a stricter mode, to `default`. Known limit:
+a mode the person changes while the Session runs or is stopped reaches that computer with their own
+next message, so until then somebody else's message runs in the mode of the start, or in `default`
+when that was higher.
+
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that
 Run at attempt one. All three requests carry the same sealed Run grant. Home

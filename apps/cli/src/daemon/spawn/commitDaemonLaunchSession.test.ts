@@ -661,7 +661,7 @@ describe('commitDaemonLaunchSession', () => {
         });
         try {
           // The runner can't open the settings its person sealed, so what limits the start comes with its launch.
-          const startLimits = { allowedTools: ['Read'], unlistedTools: 'deny', nativeSandbox: 'on', workspaceWrites: 'deny' } as const;
+          const startLimits = { allowedTools: ['Read'], unlistedTools: 'deny', nativeSandbox: 'on', workspaceWrites: 'deny', permissionMode: 'read-only' } as const;
           const runnerSettings = async (attachPayload: SessionAttachFilePayload) => (await createBaseSessionForAttach({
             existingSessionId: sessionId, metadata: { path: '/repo', host: 'host', flavor: 'claude' } as Metadata, state: { controlledByUser: false },
             sessionAttachFilePath: (await createSessionAttachFile({ happySessionId: sessionId, payload: attachPayload })).filePath,
@@ -800,7 +800,7 @@ describe('commitDaemonLaunchSession', () => {
               expect(JSON.stringify(requester)).not.toContain('private-role-text');
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
-                respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });
+                respawn: { version: 1, directory: '/repo', permissionMode: startLimits.permissionMode }, scopedSessionRequester: requester });
               await removeSessionMarker(trackingKey);
               reopening = true;
               await withDaemonReopening({ token, target: { homeId, accountId, sessionId, machineId, installationId } }, async notice => {
