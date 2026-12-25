@@ -173,7 +173,7 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
     <ItemGroup
       testID="workflow-runs:now:starting-computer"
       title={t('workflows.destination.now.newComputerTitle')}
-      description={t('workflows.destination.now.newComputerBody')}
+      description={starting.some((run) => run.state === 'queued') ? t('workflows.destination.now.newComputerBody') : undefined}
     >
       {starting.map((run) => (
         <Item

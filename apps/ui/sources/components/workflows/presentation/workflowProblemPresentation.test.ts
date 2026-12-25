@@ -166,6 +166,11 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
     });
 
+    it('says that the setup failed when the new computer never got as far as the Run', () => {
+        const failed = new WorkflowActionError({ message: 'machine_setup_setup_failed', rawCode: 'machine_setup_setup_failed' });
+        expect(resolveWorkflowProblemPresentation(failed, 'start').message).toBe('workflows.problem.machineSetupFailed');
+    });
+
     it('names the Machine Pool that is full or gone, on a failed Run and on a refused start', () => {
         for (const [code, message] of [['maximum_reached', 'machinePools.resolveMaximumReached'], ['pool_not_found', 'machinePools.poolNotFound']] as const) {
             expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: code })?.message).toBe(message);
