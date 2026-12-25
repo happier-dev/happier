@@ -275,6 +275,24 @@ describe('known-cause failure rows whose Agent line carries only the code', () =
     });
 });
 
+describe('rows about what the provider refused', () => {
+    it.each([
+        ['billing', { code: 'claude_billing_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400 } }, 'Provider session failed'],
+        ['the request', { code: 'claude_permission_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 403 } }, 'The provider refused this request.'],
+    ])('says %s in the App\'s own words, not the line the computer stored', (_name, issue, stored) => {
+        const text = `Claude turn failed: ${stored}`;
+        const normalized = normalizeRawMessage('refused', 'refused', 100, {
+            role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'message', message: text } },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: 100, agentId: 'claude', sanitizedPreview: stored, ...issue } },
+        });
+        const message = agent({ meta: normalized?.meta, text });
+        const { summary, unexplained } = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
+        expect(unexplained).toBe(false);
+        expect(resolveTranscriptMessageDisplayText(message).text).toBe(summary);
+    });
+});
+
 describe('unexplained runtime failure rows', () => {
     it('reads as the plain cause, not the Agent line with its raw diagnostic', () => {
         const raw = 'Claude Agent SDK process exited before emitting a result (exitCode=1): Error: Invalid MCP configuration: MCP config file not found: /tmp/happier-1000/happier-claude-mcp-config-28V9LT/payload.json';

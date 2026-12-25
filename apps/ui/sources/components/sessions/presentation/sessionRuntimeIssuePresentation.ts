@@ -173,8 +173,7 @@ function resolveSessionStartupFailureCause(
     if (issue?.teamCredential?.reasonCode === 'access_removed') {
         return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
     }
-    // Every Agent's provider says it this way; only Claude also has its own code.
-    if (code === 'claude_billing_error' || failureCause?.httpStatus === 402) return t('session.runtimeFailure.providerCreditRequired');
+    if (needsProviderCredit(code, failureCause)) return t('session.runtimeFailure.providerCreditRequired');
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
@@ -547,10 +546,16 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
     provider_endpoint_unauthorized: 'session.providerEndpointFailure.unauthorized',
 } satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
 
+/** Every Agent's provider says it this way; only Claude also has its own code. */
+function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failureCause']): boolean {
+    return code === 'claude_billing_error' || cause?.httpStatus === 402;
+}
+
 /** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
 function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
     if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
     const cause = issue.failureCause;
+    if (needsProviderCredit(issue.code, cause)) return t('session.runtimeFailure.providerCreditRequired');
     if (cause?.failureReason === 'plan') return t('session.runtimeFailure.providerPlanEnded');
     if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit') return t('session.providerEndpointFailure.rateLimited');
     if (cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
@@ -654,7 +659,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal),
+        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
