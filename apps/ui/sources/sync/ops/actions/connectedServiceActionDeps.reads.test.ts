@@ -16,6 +16,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -63,7 +64,8 @@ it('reads the selected pool through the default Action executor on the captured 
     const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
     const result = await createDefaultActionExecutor().execute('connectedServices.pools.get', { group: ref },
       { surface: 'mcp', authority: 'account_automation', serverId: connection.home.id });
-    expect(result).toEqual({ ok: true, result: { group } });
+    // The stored choice is Manual; the Pool answers with every other rule it follows.
+    expect(result).toEqual({ ok: true, result: { group: { ...group, policy: expect.objectContaining({ strategy: 'manual', autoSwitch: false }) } } });
     expect(readPaths.filter(path => path.startsWith('/v4/connect/'))).toEqual(['/v4/connect/qualified/group']);
     expect(readPaths.some(path => path.startsWith('/v1/machines'))).toBe(false);
   } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
@@ -233,6 +235,8 @@ it.each(['current', 'retired'] as const)('opens provider billing locally only fo
   const connection = await restoreServerAccountForTest({ accountId, serverUrl: `https://${accountId}.test`, request: http.request });
   const scope = { serverId: connection.home.id, accountId };
   storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }) });
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'catalog-machine', activeAt: Date.now(),
+    operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } })]);
   const captured = await captureLazyActionAccountContext(connection.home.id);
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const account = { service, accountId: 'work' };

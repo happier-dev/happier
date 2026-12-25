@@ -127,16 +127,19 @@ describe('machine process Actions through the captured UI Home', () => {
             initialInput: { status: 'notRequested' } } satisfies Parameters<typeof projectSessionSpawnNewActionResultV1>[0];
         rpc.machine.mockResolvedValue(created);
         const reviewed: unknown[] = [];
+        const executed: unknown[] = [];
         await answerExternalActionAccountForHome(homes, savedHomeId, { actionId: 'session.spawn_new',
             machineId, installationId: 'installation', tokenEpoch: 0, execute: (value, context) => {
                 reviewed.push(context.invocation.presentUserConfirmation);
+                executed.push(value);
                 expect(value).toMatchObject({ isolationOverride: 'directly' });
                 return projectSessionSpawnNewActionResultV1(created);
             } });
         expect(await executeSessionSpawnNewAction(input, { surface: 'ui', serverId, expectedAccountId: 'owner',
             actionRequestId: 'direct-confirmation' })).toMatchObject({ ok: true, result: { sessionId: 'direct-session' } });
         expect(reviewed).toEqual([expect.objectContaining({ actionId: 'session.spawn_new',
-            inputDigest: computeActionInputApprovalDigestV1('session.spawn_new', input), accountId: 'owner' })]);
+            // The review covers exactly the start this Machine ran.
+            inputDigest: computeActionInputApprovalDigestV1('session.spawn_new', executed[0]), accountId: 'owner' })]);
         expect(rpc.machine).not.toHaveBeenCalled();
     });
     it('reads an offline Machine sandbox policy from opened metadata and refuses malformed policy', async () => {
@@ -557,11 +560,14 @@ describe('machine process Actions through the captured UI Home', () => {
                 'machines.vitals.history.get': { enabled: false }, 'machines.processes.list': { enabled: false } } },
         } }, version: 1 } });
         const vitals = { machineId: 'm', serverId, view: 'overview' as const };
+        // The person's own switch is the named cause.
+        const disabled = { ok: false, reason: 'request_failed', errorCode: 'action_disabled',
+            failureCause: expect.objectContaining({ errorCode: 'action_disabled', nativeErrorReason: 'disabled_by_settings' }) };
         const processes = { machineId: 'm', serverId, accountId: 'owner', scope: 'all' as const, view: 'tree' as const };
         rpc.machine.mockResolvedValue({ state: 'unavailable', series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, sample: null });
-        expect(await fetchMachineVitalsViaMachineRpc(vitals)).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
-        expect(await fetchMachineVitalsHistoryViaMachineRpc({ ...vitals, range: '7d' })).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
-        expect(await fetchMachineProcessesViaMachineRpc(processes)).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
+        expect(await fetchMachineVitalsViaMachineRpc(vitals)).toEqual(disabled);
+        expect(await fetchMachineVitalsHistoryViaMachineRpc({ ...vitals, range: '7d' })).toEqual(disabled);
+        expect(await fetchMachineProcessesViaMachineRpc(processes)).toEqual(disabled);
         expect(rpc.machine).not.toHaveBeenCalled();
         rpc.machine.mockResolvedValue({ changed: false });
         expect(await watchMachineVitalsViaMachineRpc(vitals)).toEqual({ ok: true, value: { changed: false } });

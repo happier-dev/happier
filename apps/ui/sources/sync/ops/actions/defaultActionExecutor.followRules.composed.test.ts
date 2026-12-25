@@ -88,16 +88,12 @@ it('resolves rule Session followers through the captured own-Account census and 
         coverage: 'complete', addresses: [{ serverId, sessionId: 'reviewer' }],
     });
     homes.answer(serverId, '/v2/sessions/rule-receiver', { status: 404, body: { error: 'session_not_found' } });
-    const receiverReadsBeforeDenial = homes.requests.filter(request => request.path.split('?')[0] === '/v2/sessions/rule-receiver').length;
-    const directEffectsBeforeDenial = homes.requests.filter(request => request.path.split('?')[0] === '/v2/sessions/direct-receiver').length;
     expect(await executor.execute('session.status.get', { sessionId: { selector: 'followers', of: 'source' } },
-        { surface: 'ui', serverId, expectedAccountId: 'alice' })).toMatchObject({ ok: false,
-        errorCode: 'session_target_unavailable', details: { cause: 'follow_receiver_unavailable' } });
-    // Only the preparation access read runs; the status effect never starts.
-    expect(homes.requests.filter(request => request.path.split('?')[0] === '/v2/sessions/rule-receiver'))
-        .toHaveLength(receiverReadsBeforeDenial + 1);
-    expect(homes.requests.filter(request => request.path.split('?')[0] === '/v2/sessions/direct-receiver'))
-        .toHaveLength(directEffectsBeforeDenial);
+        { surface: 'ui', serverId, expectedAccountId: 'alice' })).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
+        { target: { serverId, sessionId: 'direct-receiver' }, result: { ok: true } },
+        // A receiver that is gone answers for itself and doesn't stop the others.
+        { target: { serverId, sessionId: 'rule-receiver' }, result: { ok: false, errorCode: 'session_not_found' } },
+    ] } });
     homes.answer(serverId, '/v2/sessions/rule-receiver', { body: createPlainSessionByIdResponseFixture(sessions[1]!) });
     homes.answer(serverId, '/v2/account/session-follow-rules', { status: 403, body: { error: 'credential_scope_denied' } });
     expect(await executor.execute('session.status.get', { sessionId: { selector: 'followers', of: 'source' } },

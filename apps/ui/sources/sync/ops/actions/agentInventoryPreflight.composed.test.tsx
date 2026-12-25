@@ -182,10 +182,10 @@ it('preserves a lost real ACK through the inventory Action failure and bridge', 
         const result = await createDefaultActionExecutor().execute('agents.session_modes.list', {
             agentId: 'external.agent/reader', machineId: 'lost-machine', probe: { cwd: '/repo' },
         }, { surface: 'ui', serverId: f.home.id });
-        expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown',
+        expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false, errorCode: 'RPC_OUTCOME_UNKNOWN',
             details: { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' } });
         expect(await invokeAgentInventoryProbeAction(f.params('lost-machine'), 'probeModes')).toEqual({
-            supported: false, reason: 'outcomeUnknown', errorCode: 'action_outcome_unknown', requestDisposition: 'outcomeUnknown' });
+            supported: false, reason: 'outcomeUnknown', errorCode: 'RPC_OUTCOME_UNKNOWN', requestDisposition: 'outcomeUnknown' });
         f.mode.set('unavailable-machine', 'unavailable');
         expect(await invokeAgentInventoryProbeAction(f.params('unavailable-machine'), 'probeModes')).toMatchObject({
             supported: true, response: { ok: true, result: { source: 'unavailable', availableModes: [] } } });
@@ -196,15 +196,17 @@ it('preserves a lost real ACK through the inventory Action failure and bridge', 
 });
 
 it.each([
-    ['agents.models.list', true], ['agents.config_options.list', true], ['agents.models.list', false],
-] as const)('keeps uncertainty in the neighboring inventory Action %s (preflight input: %s)', async (actionId, preflight) => {
+    // A probe carries the Machine transport's own code; the catalogue read names it as an Action outcome.
+    ['agents.models.list', true, 'RPC_OUTCOME_UNKNOWN'], ['agents.config_options.list', true, 'RPC_OUTCOME_UNKNOWN'],
+    ['agents.models.list', false, 'action_outcome_unknown'],
+] as const)('keeps uncertainty in the neighboring inventory Action %s (preflight input: %s)', async (actionId, preflight, errorCode) => {
     const f = await preflightHome();
     f.mode.set('lost-machine', 'lost');
     try {
         const result = await createDefaultActionExecutor().execute(actionId, {
             agentId: 'external.agent/reader', machineId: 'lost-machine', ...(preflight ? { probe: { cwd: '/repo' } } : {}),
         }, { surface: 'ui', serverId: f.home.id });
-        expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown',
+        expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false, errorCode,
             details: { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' } });
         expect(f.issued).toEqual(['lost-machine']);
     } finally { await f.dispose(); }

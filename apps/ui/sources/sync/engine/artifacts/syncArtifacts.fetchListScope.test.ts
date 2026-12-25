@@ -6,18 +6,15 @@ import {
     ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createDeferred } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactProvenance } from '@/components/artifacts/artifactBrowserModel';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
     type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { decodeBase64 } from '@/encryption/base64';
 import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
@@ -742,26 +739,25 @@ describe('fetchAndApplyArtifactsList', () => {
         const rows: Artifact[] = await Promise.all([1, 2].map(async index => ({ ...plainHead(index),
             kindHint: 'approval_request.v1',
             encryptionMode: 'e2ee' as const, dataEncryptionKey, provenanceDataEncryptionKey,
-            header: await artifactEncryption.encryptHeader({ title: `Profile ${index}`, kind: 'approval_request.v1', approvalStatus: 'open' }),
+            // A key goes only to readers the item itself names: this one was created for their Team.
+            header: await artifactEncryption.encryptHeader({ title: `Profile ${index}`, kind: 'approval_request.v1', approvalStatus: 'open',
+                sealedFor: { artifactId: plainHead(index).id, ownerAccountId: 'owner', teamId: 'team' } }),
             body: await artifactEncryption.encryptBody({ body: `Profile body ${index}` }), publicAudience: 'none' as const })));
         const paths: string[] = [];
         let changed = false;
         let sourcePublication = false;
         let projectDesignRead = false;
         const projectSourcePatch = { owner: { kind: 'team' as const, teamId: 'team' }, audience: [] };
-        const signingSecret = new Uint8Array(32).fill(24);
-        const signingPublic = ed25519.getPublicKey(signingSecret);
+        const homeId = 'srv_sealed_reads';
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
         const recipientSecret = new Uint8Array(32).fill(25);
-        const recipientPublic = x25519.getPublicKey(recipientSecret);
-        const recipientFingerprint = computeContentPublicKeyFingerprint(recipientPublic);
-        const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]),
-            contentPublicKey: recipientPublic });
+        const { projection: recipientProof, verified } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'recipient', recoverySecret: recipientSecret });
+        const recipientEncryption = await Encryption.create(recipientSecret);
         const prepared: ArtifactRecipientKeyEnvelopeCommitInputV1[] = [];
         const census = (artifact: Artifact) => ({ artifactId: artifact.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
             dataEncryptionKey, provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey, callerDataEncryptionKey: changed ? changedDataEncryptionKey : dataEncryptionKey,
-            recipients: [{ recipientAccountId: 'recipient', contentKey: { status: 'available',
-                accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
-                contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: recipientFingerprint,
+            recipients: [{ recipientAccountId: 'recipient', ...recipientProof, contentPublicKeyFingerprint: verified.bindingFingerprint,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
                 encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] });
         const request = vi.fn(async (path: string, init?: RequestInit) => {
             const target = new URL(path, 'https://captured.test');
@@ -778,8 +774,7 @@ describe('fetchAndApplyArtifactsList', () => {
                 if (sourcePublication) expect(input).toMatchObject({ projectSourceId: 'source', projectSourcePatch });
                 expect(input.expectedDataEncryptionKey).toBe(dataEncryptionKey);
                 expect(input.recipientKeyEnvelopes.map(item => item.recipientAccountId)).toEqual(['recipient']);
-                expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey),
-                    recipientSecretKeyOrSeed: recipientSecret })).toEqual(key);
+                expect(await recipientEncryption.decryptEncryptionKey(input.recipientKeyEnvelopes[0]!.encryptedDataKey, { dataKeyPurpose: 'artifact' })).toEqual(key);
                 prepared.push(input);
                 return json({ appliedRecipientAccountIds: ['recipient'], skippedRecipientAccountIds: [] });
             }
@@ -806,9 +801,10 @@ describe('fetchAndApplyArtifactsList', () => {
             return json({ error: 'unexpected request' });
         });
         const { fetchArtifactsWithBodiesFromApi } = await import('./syncArtifacts');
-        const params = { credentials: { token: 'token' }, encryption, artifactDataKeys: new Map(), request };
+        const params = { credentials: { token: createAccountTokenForTests('owner') }, serverId, encryption, artifactDataKeys: new Map(), request };
         const details = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: rows.map(row => row.id) });
-        expect(batches.mock.calls.map(([envelopes]) => envelopes.length)).toEqual([4]);
+        // One batch per purpose: what the Artifacts hold, and who made them.
+        expect(batches.mock.calls.map(([envelopes]) => envelopes.length)).toEqual([2, 2]);
         expect(individualUnwraps.mock.calls.length).toBe(0);
         expect(paths.filter(path => !path.endsWith('/key-envelopes'))).toEqual(['/v1/artifacts/read']);
         expect(prepared.map(input => input.artifactId).sort()).toEqual(rows.map(row => row.id).sort());
@@ -897,7 +893,8 @@ describe('fetchAndApplyArtifactsList', () => {
         const { fetchArtifactsWithBodiesFromApi } = await import('./syncArtifacts');
         const refusal = await fetchArtifactsWithBodiesFromApi({ credentials: { token: 'token' }, encryption: null,
             artifactDataKeys: new Map(), request, artifactIds: [head.id] }).catch((error: unknown) => error);
-        expect(refusal).toMatchObject({ code: 'artifact_content_unavailable', status: 500 });
+        // A failing Home is a service fault, not a verdict about the content.
+        expect(refusal).toMatchObject({ code: 'service_unavailable', status: 500 });
         expect(shouldRetryError(refusal)).toBe(true);
     });
 

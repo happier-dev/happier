@@ -14,7 +14,7 @@ let serverId: string;
 beforeEach(async () => {
     await homes.reset();
     serverId = await homes.addHome({ name: 'Feature Home', serverUrl: 'https://feature-opt-out.test',
-        serverIdentityId: 'feature-home', accountId: 'owner', currentAccount: true });
+        serverIdentityId: 'feature-home', accountId: 'owner', currentAccount: true, botsEnabled: true });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 1,
         content: { t: 'plain', v: { featureToggles: { bots: false, deployments: false,
             'sessions.conversations': false, teams: false, 'sessions.following': false, browser: false, devices: false,
