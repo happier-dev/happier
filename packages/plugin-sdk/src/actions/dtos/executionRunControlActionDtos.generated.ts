@@ -25,6 +25,7 @@ export type ExecutionRunControlActionInputById = {
         profileId?: string | undefined;
         profileSourceCustody?: ActionDtoShape_fde7701004131297;
         secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+        presetSecretReferences?: Record<string, string> | undefined;
         requiredMachineSecretNames?: string[] | undefined;
         initialContext?: string | undefined;
         initialContextMode?: 'bootstrap' | 'first_turn' | undefined;
@@ -121,6 +122,7 @@ export type ExecutionRunControlActionInputById = {
             profileId?: string | undefined;
             profileSourceCustody?: ActionDtoShape_fde7701004131297;
             secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+            presetSecretReferences?: Record<string, string> | undefined;
             requiredMachineSecretNames?: string[] | undefined;
             initialContext?: string | undefined;
             initialContextMode?: 'bootstrap' | 'first_turn' | undefined;
