@@ -356,6 +356,18 @@ it("starts a person's Session on their own Restricted computer by their own API 
     } finally { await j.app.close(); }
 });
 
+it('refuses a start by API key on a computer that a Run made for itself, before anything reaches it', async () => {
+    const j = await createGuestJourney('restricted', { starter: 'owner' });
+    try {
+        // A Run's own computer is the one whose installation is signed for that Run.
+        await db.machine.update({ where: { id: j.machineId }, data: { installationBinding: { v: 2 } } });
+        const refused = await j.start((await j.createKey()).token);
+        expect(refused.json(), refused.body).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable',
+            details: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } } });
+        expect(j.received).toEqual([]);
+    } finally { await j.app.close(); }
+});
+
 it("leaves a start on the person's own computer with their key", async () => {
     const j = await createGuestJourney('full');
     try {

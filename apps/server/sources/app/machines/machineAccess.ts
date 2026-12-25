@@ -1425,7 +1425,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const ownRestrictedStart = access.owned && row.accessClass === 'restricted' && directSessionStart;
     const madeForOneRun = ownRestrictedStart && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id);
     // A person's own direct start on a Machine that serves one Run is refused here, before any credential or spawn work.
-    if (madeForOneRun && start.signIn !== 'api_token') {
+    if (madeForOneRun) {
         return { kind: 'denied', code: 'unsupported_operation',
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
     }
@@ -1435,7 +1435,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
-    if ((!access.owned || ownRestrictedStart && !madeForOneRun && accountSessionStart)
+    if ((!access.owned || ownRestrictedStart && accountSessionStart)
         && !signedStart && (requesterCustody || accountSessionStart)) {
         const placedSessionStart = accountSessionStart && directSessionStart;
         const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
