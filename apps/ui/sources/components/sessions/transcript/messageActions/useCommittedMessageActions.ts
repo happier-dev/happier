@@ -31,6 +31,7 @@ import { VoiceSayActionResultSchema } from '@happier-dev/protocol/actions/voiceC
 import type { ReadAloudReadiness } from './ReadAloudReadinessSubscription';
 import { resolveVoiceProviderReadinessPresentation, translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
+import { primeWebAudioPlayback } from '@/voice/output/webAudioContext';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
@@ -181,6 +182,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
                     readAloudRecovery?.title].filter(Boolean).join(' · '),
             disabledRecovery: readAloudRecovery,
             icon: 'speaker-high', title: t('committedMessageActions.readAloud'), onPress: async () => {
+                primeWebAudioPlayback();
                 try {
                     const sessionAddress = normalizeSessionAddress(input.serverId
                         ?? (transcriptSource?.sessionId === input.sessionId ? transcriptSource.serverId : null), input.sessionId);

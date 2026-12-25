@@ -434,6 +434,32 @@ describe('Committed row and native menu availability', () => {
         expect(home.requestsFor('/v1/discussions/second-opinion/preview')).toHaveLength(0);
     });
 
+    it('unlocks browser audio within the Read aloud press, before the speech is ready', async () => {
+        const { resetWebAudioContextForTests } = await import('@/voice/output/webAudioContext');
+        const resume = vi.fn(async () => undefined);
+        const previousContext = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+        Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: class { resume = resume; } });
+        resetWebAudioContextForTests();
+        const previousOs = platformState.os;
+        platformState.os = 'web';
+        const screen = await renderScreen(element('agent-text', {}));
+        try {
+            const button = screen.findHostByTestId('transcript-message-readAloud:m1');
+            if (!button) throw new Error('Missing Read aloud');
+            await act(async () => {
+                const reading = button.props.onPress();
+                expect(resume).toHaveBeenCalledOnce();
+                await reading;
+            });
+        } finally {
+            await screen.unmount();
+            platformState.os = previousOs;
+            resetWebAudioContextForTests();
+            if (previousContext) Object.defineProperty(globalThis, 'AudioContext', previousContext);
+            else Reflect.deleteProperty(globalThis, 'AudioContext');
+        }
+    });
+
     it('says a failed read-aloud in the app notice instead of a blocking dialog', async () => {
         const { Modal } = await import('@/modal');
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
