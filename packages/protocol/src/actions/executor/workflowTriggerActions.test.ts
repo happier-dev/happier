@@ -564,8 +564,8 @@ it.each([
 
 describe('a Workflow a Broker may start while every device is off', () => {
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-  const listed = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
-    { kind: 'action', id: 'list', actionId: 'session.list', input: {} } ] });
+  // Agent steps only: a computer that starts without the Account's keys can't run a built-in Action.
+  const listed = definition;
   const draft = { project: { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset' } },
   trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
 
