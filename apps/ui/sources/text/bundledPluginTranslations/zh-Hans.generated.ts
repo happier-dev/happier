@@ -10282,6 +10282,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.prWatch.stopPullRequest": "停止关注 · {pullRequest}",
   "plugins.triage.prWatch.theAgent": "代理",
   "plugins.triage.prWatch.unlink": "取消与此会话的关联",
+  "plugins.triage.publication.answers": "将发布在该问题的 GitHub 讨论串中；如果没有讨论串，则发布在审查摘要中：{comments}",
   "plugins.triage.publication.canceled": "发布已取消",
   "plugins.triage.publication.canceled.description": "未向 {forge} 发送任何内容。",
   "plugins.triage.publication.clearSummary": "清空评审摘要",

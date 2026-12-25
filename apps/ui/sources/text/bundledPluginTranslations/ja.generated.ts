@@ -10282,6 +10282,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.prWatch.stopPullRequest": "監視を停止 · {pullRequest}",
   "plugins.triage.prWatch.theAgent": "エージェント",
   "plugins.triage.prWatch.unlink": "このセッションからリンクを解除",
+  "plugins.triage.publication.answers": "GitHub 上の該当する指摘のスレッドに投稿します。スレッドがない場合はレビューの概要に投稿します: {comments}",
   "plugins.triage.publication.canceled": "公開はキャンセルされました",
   "plugins.triage.publication.canceled.description": "{forge} には何も送信されていません。",
   "plugins.triage.publication.clearSummary": "レビューの概要を消去",

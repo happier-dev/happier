@@ -199,6 +199,7 @@ export type ReviewCommentsActionInputById = {
             anchor: ActionDtoShape_20372eb0207b3e90;
             snapshot: ActionDtoShape_48bd1238732aebd8 | ActionDtoShape_899a8fcbab11db8f | ActionDtoShape_613a403f3847e663 | ActionDtoShape_f503ab2934dd1993 | ActionDtoShape_e716c01e4fcf8844 | ActionDtoShape_101ea76f67e2f82a;
             body: string;
+            replyToCommentId?: string | undefined;
             placement?: 'summary' | undefined;
         }[];
         verdict: null | ActionDtoShape_97bcbe20dfb506da;
@@ -243,6 +244,7 @@ export type ReviewCommentsActionResultById = {
         entries: {
             happierCommentId: string;
             publicationCorrelationId: string;
+            replyToCorrelationId?: string | undefined;
         }[];
         verdict: null | {
             publicationCorrelationId: string;
