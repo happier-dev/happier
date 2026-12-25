@@ -39,6 +39,12 @@ const oauth = {
         scopes: ['openid', 'profile', 'w_member_social'],
         identify: linkedInIdentity,
     },
+    mastodon: {
+        authorizationUrl: '/oauth/authorize',
+        tokenUrl: '/oauth/token',
+        // Instances before 4.3 know no 'profile' scope.
+        scopes: ['read:accounts', 'read:statuses', 'write:statuses', 'write:media'],
+    },
 };
 
 function transport(context: { signal: AbortSignal; services: { http: Transport['http'] } }, options?: { signal?: AbortSignal }): Transport {
@@ -48,12 +54,17 @@ function transport(context: { signal: AbortSignal; services: { http: Transport['
     };
 }
 
+const diagnosticMessages: Readonly<Record<string, string>> = {
+    reconnect_required: 'Reconnect this account and check the application credentials.',
+    outcome_unknown: 'The account provider did not confirm the authorization. Reconnect before trying again.',
+    mastodon_oauth_registration_failed: 'Happier could not register with this Mastodon instance. Check its address and try again, or use an access token.',
+    mastodon_oauth_revoke_failed: 'The Mastodon instance did not confirm that the token was revoked.',
+};
+
 function diagnostic(code: string) {
     return {
         code, severity: 'error' as const,
-        message: code === 'reconnect_required' ? 'Reconnect this account and check the application credentials.'
-            : code === 'outcome_unknown' ? 'The account provider did not confirm the authorization. Reconnect before trying again.'
-                : 'The account provider could not verify the connection.',
+        message: diagnosticMessages[code] ?? 'The account provider could not verify the connection.',
     };
 }
 
@@ -133,6 +144,8 @@ async function metaAccount(io: Transport, provider: keyof typeof metaOAuth, toke
         profileUrl: (ig ? 'https://www.instagram.com/' : 'https://www.threads.net/@') + encodeURIComponent(handle) } };
 }
 
+const oauthConfigurations = { ...oauth, ...metaOAuth };
+
 type CredentialReader = ConnectedAccountReadContext['credentials'];
 
 async function retainedGrant(credentials: CredentialReader, signal: AbortSignal) {
@@ -150,31 +163,61 @@ async function retainedGrant(credentials: CredentialReader, signal: AbortSignal)
     return { token, identity, expiresAtMs: expiresAt === null ? undefined : Number(expiresAt), scopes };
 }
 
+function mastodonOrigin(value: unknown): string {
+    // The account configuration admits only an exact HTTPS origin.
+    return new URL(field(value, 'invalid_input')).origin;
+}
+
+/** An instance has no application of ours: each sign-in registers one there, for its own return address. */
+async function registerMastodonClient(io: Transport, origin: string, callbackUrl: string) {
+    try {
+        const response = await requestOAuthEndpoint(io.http, origin + '/api/v1/apps', io.signal, { form: new URLSearchParams({
+            client_name: 'Happier', redirect_uris: callbackUrl, scopes: oauth.mastodon.scopes.join(' '),
+        }) });
+        if (response.status < 200 || response.status >= 300) throw refusal('mastodon_oauth_registration_failed');
+        const app = jsonBody(response);
+        return { clientId: field(app.client_id), secret: field(app.client_secret) };
+    } catch {
+        io.signal.throwIfAborted();
+        throw refusal('mastodon_oauth_registration_failed');
+    }
+}
+
 function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
     const meta = provider === 'instagram' || provider === 'threads' || provider === 'facebook-pages' ? provider : undefined;
-    const config = provider === 'x' || provider === 'linkedin' ? oauth[provider] : metaOAuth[provider];
-    async function exchange(io: Transport, clientId: string, clientSecret: string, form: URLSearchParams) {
+    const mastodon = provider === 'mastodon';
+    const config = oauthConfigurations[provider];
+    const status: ConnectedAccountRuntime['status'] = async (context, options) => {
+        const { signal } = transport(context, options);
+        try {
+            const grant = await retainedGrant(context.credentials, signal);
+            if (grant.expiresAtMs !== undefined && grant.expiresAtMs <= Date.now()) return { status: 'expired' };
+            return presentation(grant.identity, grant.scopes, grant.expiresAtMs);
+        } catch (error) { return healthFailure(error, signal); }
+    };
+
+    async function exchange(io: Transport, tokenUrl: string, clientId: string, clientSecret: string, form: URLSearchParams) {
         let response;
         try {
             if (provider === 'x') {
                 form.delete('client_id');
                 const basic = encodeBase64(new TextEncoder().encode(clientId + ':' + clientSecret));
                 response = await io.http.request({
-                    url: config.tokenUrl, method: 'POST', redirect: 'error',
+                    url: tokenUrl, method: 'POST', redirect: 'error',
                     headers: { authorization: 'Basic ' + basic, 'content-type': 'application/x-www-form-urlencoded' },
                     body: new TextEncoder().encode(form.toString()),
                 }, { signal: io.signal });
             } else {
-                form.delete('code_verifier');
+                if (!mastodon) form.delete('code_verifier');
                 form.set('client_secret', clientSecret);
-                response = await requestOAuthEndpoint(io.http, config.tokenUrl, io.signal, { form });
+                response = await requestOAuthEndpoint(io.http, tokenUrl, io.signal, { form });
             }
         } catch (error) {
             io.signal.throwIfAborted();
             if (isPluginError(error)) throw error;
             throw refusal('outcome_unknown');
         }
-        if (response.finalUrl !== config.tokenUrl) throw refusal('outcome_unknown');
+        if (response.finalUrl !== tokenUrl) throw refusal('outcome_unknown');
         if ([400, 401, 403].includes(response.status)) throw refusal('reconnect_required');
         if (response.status < 200 || response.status >= 300) throw refusal('provider_unavailable');
         const body = jsonBody(response);
@@ -191,17 +234,24 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
         authentication: { modes: { oauth: {
             kind: 'oauthAuthorizationCode',
             async begin(input, context, options) {
-                const { signal } = transport(context, options);
+                const io = transport(context, options);
+                const { signal } = io;
                 try {
-                    const clientId = field(context.configuration.values.clientId, 'reconnect_required');
-                    const secret = field(await context.configuration.getSecret('clientSecret', { signal }), 'reconnect_required');
-                    const authorizationUrl = buildOAuthAuthorizationCodeUrl(config.authorizationUrl, input, { clientId, scopes: [...config.scopes] });
+                    const origin = mastodon ? mastodonOrigin(context.configuration.values.origin) : '';
+                    const authorizeAt = origin + config.authorizationUrl;
+                    const { clientId, secret } = mastodon
+                        ? await registerMastodonClient(io, origin, input.callbackUrl)
+                        : {
+                            clientId: field(context.configuration.values.clientId, 'reconnect_required'),
+                            secret: field(await context.configuration.getSecret('clientSecret', { signal }), 'reconnect_required'),
+                        };
+                    const authorizationUrl = buildOAuthAuthorizationCodeUrl(authorizeAt, input, { clientId, scopes: [...config.scopes] });
                     if (!authorizationUrl) throw refusal('reconnect_required');
                     await Promise.all([
                         context.attemptCredentials.set('oauthClientId', clientId, { signal }),
                         context.attemptCredentials.set('oauthClientSecret', secret, { signal }),
                     ]);
-                    return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer: new URL(config.authorizationUrl).origin };
+                    return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer: new URL(authorizeAt).origin };
                 } catch (error) { return authFailure(error, signal); }
             },
             async complete(input, context, options) {
@@ -215,7 +265,8 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                     ]);
                     const clientId = field(rawClientId, 'reconnect_required');
                     const secret = field(rawSecret, 'reconnect_required');
-                    const grant = await exchange(io, clientId, secret, buildOAuthAuthorizationCodeForm(input, clientId));
+                    const origin = mastodon ? mastodonOrigin(context.configuration.values.origin) : '';
+                    const grant = await exchange(io, origin + config.tokenUrl, clientId, secret, buildOAuthAuthorizationCodeForm(input, clientId));
                     const long = meta ? await metaExchange(io,
                         metaOAuth[meta].graph + (meta === 'facebook-pages' ? META_GRAPH_VERSION + '/oauth/access_token' : '/access_token'),
                         { grant_type: meta === 'facebook-pages' ? 'fb_exchange_token' : metaOAuth[meta].prefix + '_exchange_token',
@@ -223,13 +274,15 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                                 ? { client_id: clientId, fb_exchange_token: grant.token } : { access_token: grant.token }) }) : undefined;
                     const selected = meta && long ? await metaAccount(io, meta, long.token,
                         typeof context.configuration.values.pageId === 'string' ? context.configuration.values.pageId : undefined) : undefined;
-                    const identity = selected?.identity ?? ('identify' in config ? await config.identify(io, grant.token) : undefined);
+                    const identity = mastodon ? await mastodonIdentity(io, origin, grant.token)
+                        : selected?.identity ?? ('identify' in config ? await config.identify(io, grant.token) : undefined);
                     if (!identity) throw refusal('reconnect_required');
                     const scopes = grant.scopes ?? [...config.scopes];
                     const expiry = long ? long.expiresAtMs : grant.expiresAtMs;
                     await Promise.all([
                         store.set('token', selected?.token ?? grant.token, { signal }),
                         ...(long ? [store.set('metaUserToken', long.token, { signal })] : []),
+                        ...(mastodon ? [store.set('origin', origin, { signal })] : []),
                         store.set('providerId', identity.id, { signal }),
                         store.set('handle', identity.handle, { signal }),
                         store.set('displayName', identity.displayName, { signal }),
@@ -238,20 +291,19 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                         ...(grant.refreshToken ? [store.set('refreshToken', grant.refreshToken, { signal })] : []),
                         ...(expiry !== undefined ? [store.set('expiresAtMs', String(expiry), { signal })] : []),
                     ]);
+                    if (mastodon) {
+                        return { status: 'connected', displayName: identity.displayName,
+                            providerIdentity: { accountId: identity.id, organizationId: origin }, scopes,
+                            ...(expiry === undefined ? {} : { expiresAtMs: expiry }) };
+                    }
                     return presentation(identity, scopes, expiry);
                 } catch (error) { return authFailure(error, signal); }
             },
             async cancel() {},
         } } },
-        async status(context, options) {
-            const { signal } = transport(context, options);
-            try {
-                const grant = await retainedGrant(context.credentials, signal);
-                if (grant.expiresAtMs !== undefined && grant.expiresAtMs <= Date.now()) return { status: 'expired' };
-                return presentation(grant.identity, grant.scopes, grant.expiresAtMs);
-            } catch (error) { return healthFailure(error, signal); }
-        },
+        status,
         async refresh(context, options) {
+            if (mastodon) return status(context, options);
             const io = transport(context, options);
             const { signal } = io;
             try {
@@ -279,7 +331,7 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                 const refreshToken = field(rawRefreshToken, 'reconnect_required');
                 const clientId = field(rawClientId, 'reconnect_required');
                 const secret = field(rawSecret, 'reconnect_required');
-                const grant = await exchange(io, clientId, secret, new URLSearchParams({
+                const grant = await exchange(io, config.tokenUrl, clientId, secret, new URLSearchParams({
                     grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken,
                 }));
                 const stage = context.stagedCredentials;
@@ -296,15 +348,35 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                 return { status: failure.status === 'rejected' ? 'reconnectRequired' : 'unavailable', diagnostic: failure.diagnostic };
             }
         },
-        async revoke() { return { status: 'remoteUnsupported' }; },
+        async revoke(context, options) {
+            if (!mastodon) return { status: 'remoteUnsupported' };
+            const { http, signal } = transport(context, options);
+            const get = (key: string) => context.credentials.get(key, { signal });
+            try {
+                const [clientId, secret] = await Promise.all([get('oauthClientId'), get('oauthClientSecret')]);
+                if (clientId === null && secret === null) return { status: 'remoteUnsupported' };
+                const origin = field(await get('origin'), 'reconnect_required');
+                const response = await requestOAuthEndpoint(http, origin + '/oauth/revoke', signal, { form: new URLSearchParams({
+                    client_id: field(clientId), client_secret: field(secret), token: field(await get('token')),
+                }) });
+                if (response.status >= 200 && response.status < 300) return { status: 'remoteRevoked' };
+            } catch {
+                signal.throwIfAborted();
+            }
+            return { status: 'outcomeUnknown', diagnostic: diagnostic('mastodon_oauth_revoke_failed') };
+        },
         async materialize(request, context, options) {
             if (request.kind !== 'environment' || request.keys.length !== 1 || request.keys[0] !== SOCIAL_GRANT_KEY) {
                 throw refusal('credential_unavailable');
             }
-            const { signal } = transport(context, options);
+            const { http, signal } = transport(context, options);
             const grant = await retainedGrant(context.credentials, signal);
             if (grant.expiresAtMs !== undefined && grant.expiresAtMs <= Date.now()) throw refusal('reconnect_required');
-            return materializeGrant(grant);
+            if (!mastodon) return materializeGrant(grant);
+            const origin = field(await context.credentials.get('origin', { signal }), 'reconnect_required');
+            const response = await http.request({ url: origin + '/api/v2/instance', redirect: 'error' }, { signal });
+            const configuration = response.status === 200 ? asObject(jsonBody(response).configuration) : undefined;
+            return materializeGrant({ ...grant, origin, configuration });
         },
     };
 }
@@ -382,39 +454,47 @@ const appPasswordDeclaration = {
     fields: [textField('handle', 'Handle', false), textField('appPassword', 'App password', true)],
 };
 
+const mastodonConfiguration = {
+    scope: 'account' as const, changeBehavior: 'reconnect' as const,
+    fields: [{ ...textField('origin', 'Instance URL', false), semantic: 'connectedAccountOrigin' as const }],
+};
+
 function oauthDescriptor(provider: OAuthProvider, title: string) {
+    const runtime = oauthRuntime(provider);
+    const fallback = provider === 'mastodon' ? manualTokenMode('mastodon') : undefined;
     return {
         declaration: { title, authentication: { defaultModeId: 'oauth', modes: [{
             id: 'oauth', title: { key: `plugins.social.account.signIn.${provider}`, fallback: 'Sign in with ' + title }, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, browserReachability: 'unreachable' as const,
-            scopes: provider === 'x' || provider === 'linkedin' ? oauth[provider].scopes : [...metaOAuth[provider].scopes],
-            configuration: provider === 'facebook-pages' ? {
+            scopes: [...oauthConfigurations[provider].scopes],
+            configuration: provider === 'mastodon' ? mastodonConfiguration : provider === 'facebook-pages' ? {
                 ...byoApplication, fields: [...byoApplication.fields, textField('pageId', 'Facebook Page ID', false)],
             } : byoApplication,
-        }] } },
-        runtime: oauthRuntime(provider),
+            ...(fallback ? { secretCredentialKeys: ['oauthClientSecret'] } : {}),
+        }, ...(fallback ? [fallback.declaration] : [])] } },
+        runtime: fallback ? { ...runtime, authentication: { modes: {
+            ...runtime.authentication.modes, [fallback.declaration.id]: fallback.mode,
+        } } } : runtime,
     };
 }
 
-function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
+function manualTokenMode(service: 'mastodon' | 'devto') {
     const mastodon = service === 'mastodon';
     const tokenField = { ...textField('token', '', true), title: mastodon
         ? { key: 'plugins.social.account.accessToken', fallback: 'OAuth access token' }
         : { key: 'plugins.social.account.personalApiKey', fallback: 'Personal API key' } };
-    const originField = { ...textField('origin', 'Instance URL', false), semantic: 'connectedAccountOrigin' as const };
     const mode: Extract<ConnectedAccountRuntime['authentication']['modes'][string], { kind: 'manual' }> = {
         kind: 'manual',
         async complete(input, context, options) {
             const io = transport(context, options);
             try {
                 const token = field(input.fields.token, 'invalid_input');
-                const origin = mastodon ? URL.parse(field(context.configuration.values.origin, 'invalid_input')) : undefined;
-                if (mastodon && (!origin || origin.protocol !== 'https:' || origin.href !== origin.origin + '/')) throw refusal('invalid_input');
-                const identity = origin ? await mastodonIdentity(io, origin.origin, token) : await devtoIdentity(io, token);
+                const origin = mastodon ? mastodonOrigin(context.configuration.values.origin) : undefined;
+                const identity = origin ? await mastodonIdentity(io, origin, token) : await devtoIdentity(io, token);
                 const store = context.attemptCredentials;
                 await Promise.all([
                     store.set('token', token, { signal: io.signal }),
-                    ...(origin ? [store.set('origin', origin.origin, { signal: io.signal })] : []),
+                    ...(origin ? [store.set('origin', origin, { signal: io.signal })] : []),
                     store.set('providerId', identity.id, { signal: io.signal }),
                     store.set('handle', identity.handle, { signal: io.signal }),
                     store.set('displayName', identity.displayName, { signal: io.signal }),
@@ -424,6 +504,17 @@ function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
             } catch (error) { return authFailure(error, io.signal); }
         },
     };
+    return {
+        declaration: {
+            ...appPasswordDeclaration, id: 'token', title: tokenField.title, fields: [tokenField],
+            ...(mastodon ? { configuration: mastodonConfiguration } : {}),
+        },
+        mode,
+    };
+}
+
+function manualTokenDescriptor(service: 'devto', title: string) {
+    const { declaration, mode } = manualTokenMode(service);
     const status: ConnectedAccountRuntime['status'] = async (context, options) => {
         const io = transport(context, options);
         try {
@@ -438,18 +529,11 @@ function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
             if (input.kind !== 'environment' || input.keys.length !== 1 || input.keys[0] !== SOCIAL_GRANT_KEY) throw refusal('credential_unavailable');
             const io = transport(context, options);
             const grant = await retainedGrant(context.credentials, io.signal);
-            if (!mastodon) return materializeGrant(grant);
-            const origin = field(await context.credentials.get('origin', { signal: io.signal }), 'reconnect_required');
-            const response = await io.http.request({ url: origin + '/api/v2/instance', redirect: 'error' }, { signal: io.signal });
-            const configuration = response.status === 200 ? asObject(jsonBody(response).configuration) : undefined;
-            return materializeGrant({ ...grant, origin, configuration });
+            return materializeGrant(grant);
         },
     };
     return {
-        declaration: { title, authentication: { defaultModeId: 'token', modes: [{
-            ...appPasswordDeclaration, id: 'token', title: tokenField.title, fields: [tokenField],
-            ...(mastodon ? { configuration: { scope: 'account' as const, changeBehavior: 'reconnect' as const, fields: [originField] } } : {}),
-        }] } }, runtime,
+        declaration: { title, authentication: { defaultModeId: 'token', modes: [declaration] } }, runtime,
     };
 }
 

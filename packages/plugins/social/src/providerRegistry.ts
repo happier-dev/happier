@@ -51,7 +51,7 @@ const catalog = [
     entry('instagram', 'Instagram Business or Creator', 'oauth', true, instagramConstraints, 'Connect a professional account with content publishing permission.', { requiresMedia: true, requiresPublicMediaUrl: true }),
     entry('facebook-pages', 'Facebook Pages', 'oauth', true, facebookConstraints, 'Connect the account that manages the Page and enter the Page ID.', { requiresPublicMediaUrl: true }),
     entry('threads', 'Threads', 'oauth', true, threadsConstraints, 'Connect an OAuth application with content publishing permission.', { requiresPublicMediaUrl: true }),
-    entry('mastodon', 'Mastodon', 'token', false, mastodonConstraints, 'Enter your instance URL and an access token with read and write permissions.', { supportsMetrics: true }),
+    entry('mastodon', 'Mastodon', 'oauth', false, mastodonConstraints, 'Enter your instance URL and sign in in your browser, or paste an access token.', { supportsMetrics: true }),
     entry('devto', 'Dev.to', 'token', true, devtoConstraints, 'Create a personal API key and enter it to publish articles.', { requiresArticleTitle: true }),
 ] as const;
 type CatalogEntry = typeof catalog[number];
