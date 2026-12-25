@@ -1187,9 +1187,10 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
         scopes: [],
       })).resolves.toEqual(expected);
       expect(mutateCredential).toHaveBeenCalledOnce();
-      // A named refusal is terminal: no read-back reconciliation, no
-      // configuration write and no Account Settings effect.
-      expect(readCredential).not.toHaveBeenCalled();
+      // A named refusal is terminal: no configuration write and no Account
+      // Settings effect. One read asks whether the account is already connected;
+      // it isn't, so the Home's own code stays.
+      expect(readCredential).toHaveBeenCalledOnce();
       expect(mutateConfiguration).not.toHaveBeenCalled();
     }
   });
@@ -1701,10 +1702,17 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
         token: 'token-1',
         encryption: {
           type: 'dataKey' as const,
-          publicKey: new Uint8Array(32),
+          publicKey: nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
           machineKey: material.machineKey,
         },
       };
+      // An encrypted write asks the Home for the Account's current write rule first.
+      vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));
+        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: null,
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey),
+          accountScopedWriteV2At: null } };
+      });
       const credentialRevision = 'csr_1234567890123456789012';
       const credentialContent =
         accountMode === 'plain'
