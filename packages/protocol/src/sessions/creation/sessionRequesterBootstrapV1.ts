@@ -1546,6 +1546,8 @@ const SessionRequesterSessionBootstrapOpenedRequestV1Schema = lazyZodSchema(() =
 const SessionRequesterWorkflowBootstrapOpenedRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionRequesterWorkflowBootstrapRpcRequestV1Schema.shape,
   requesterBootstrap: SessionRequesterCreationContextV1Schema,
+  /** An encrypted Account's schedule, sealed by `sealRetainedArmedWorkflowV1`. It travels only inside the sealed box. */
+  armedWorkflow: z.optional(z.string().check(z.minLength(1))),
 }));
 const SessionRequesterBootstrapOpenedRequestV1Schema = lazyZodSchema(() => z.union([
   SessionRequesterSessionBootstrapOpenedRequestV1Schema, SessionRequesterWorkflowBootstrapOpenedRequestV1Schema,
@@ -1605,7 +1607,7 @@ function sealInstalledRequest<T extends InstalledRequest>(input: SealInstalledRe
     installationId: input.installationId, request: input.request });
   const ciphertext = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(plaintext)),
     recipientPublicKey: ed25519.utils.toMontgomery(input.installationPublicKey), randomBytes: input.randomBytes });
-  const { requesterBootstrap: _requesterBootstrap, ...request } = input.request;
+  const { requesterBootstrap: _requesterBootstrap, armedWorkflow: _armedWorkflow, ...request } = { armedWorkflow: undefined, ...input.request };
   return { ...request,
     requesterBootstrap: { kind: 'installation_sealed_v1' as const, installationId: plaintext.installationId,
       ciphertext: encodeBase64(ciphertext, 'base64url') } };

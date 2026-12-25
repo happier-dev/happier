@@ -4,7 +4,7 @@ import {
 import type { AutomationTeamArmedWorkflowStartV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 
-import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 function rearmRequired(): Error {
@@ -51,13 +51,19 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArm
   });
 }
 
+/** One Run's key and the public key it answers to, beside a sign-in that stays otherwise unchanged. */
+export function bindHeldRunKey(credentials: StoredCredentials, { accountXWingPublicKey, ...run }: Parameters<typeof bindHeldWorkflowRun>[1]
+  & Readonly<{ accountXWingPublicKey: Uint8Array }>): StoredCredentials {
+  return bindHeldWorkflowRun(preserveStoredCredentialsHostContext(credentials, { ...credentials, accountXWingPublicKey }), run);
+}
+
 /** The computer's own sign-in plus the Run key and the person's public key its sealed start brought, exactly as a guest's Run is held. */
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
   start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'signIns'>,
 ): StoredCredentials {
   const owner = start.recipientKeyEnvelopes[0];
   if (!owner) throw rearmRequired();
-  return bindHeldWorkflowRun({ ...credentials, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey) }, { runId, birth: {
+  return bindHeldRunKey(credentials, { runId, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey), birth: {
     runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
     ...(start.signIns ? { signIns: start.signIns } : {}) } });
 }

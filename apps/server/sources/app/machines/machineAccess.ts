@@ -714,6 +714,8 @@ type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'term
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
     /** A background Run request whose sender seals what an encrypted Account's Run needs. */
     | Readonly<{ kind: 'background_run' }>
+    /** An Automation's due Run: the computer keeps the sign-in and the sealed Workflow its person saved there. */
+    | Readonly<{ kind: 'kept_workflow' }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
 
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
@@ -1463,8 +1465,14 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         } else {
             const account = postQuantumAccountsById?.get(input.actorAccountId)
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
-            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account, false);
-            if (denied) return denied;
+            // Keeping a schedule there, and its due Runs, bring no Account key: the computer opens only that Workflow.
+            const keptWorkflow = input.purpose === 'workflow' ? start?.kind === 'kept_workflow'
+                : custodyMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY;
+            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
+                keptWorkflow && isPostQuantumAccount(account) && row.accessClass === 'full'
+                && await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId }) === 'full');
+            // A schedule was saved with Full access, so without it the access it needs has ended.
+            if (denied) return start?.kind === 'kept_workflow' && isPostQuantumAccount(account) ? { kind: 'denied', code: 'access_denied' } : denied;
         }
     }
     if (method) {

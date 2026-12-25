@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
+import { readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { RequesterActionChoicesV1Schema, WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -82,12 +83,16 @@ export const CustodySchema = z.strictObject({
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
   /** An encrypted guest's saved Off and Ask choices as their App sent them; this installation can't read their Settings. */
   actionChoices: z.optional(RequesterActionChoicesV1Schema),
-  /** One Run's key as an encrypted guest's device sealed it for this installation. */
-  workflowRunBirth: z.optional(WorkflowRunBirthV1Schema),
+  /** One Run's key as an encrypted guest's device sealed it for this installation, or as this installation made it for their due schedule. */
+  workflowRunBirth: z.optional(z.strictObject({ ...WorkflowRunBirthV1Schema.shape,
+    dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)) })),
+  /** An encrypted guest's schedule: the Workflow as their device sealed it for this installation. Opened only when a Run is due. */
+  armedWorkflow: z.optional(z.string().check(z.minLength(1))),
   credentials: StoredRequesterCustodyCredentialsSchema,
 }).check(
   z.refine(value => !value.workflowRunBirth || value.scope === 'workflow_trigger' && !value.automationId
     && value.credentials.accountXWingPublicKey !== undefined && !value.credentials.encryption),
+  z.refine(value => !value.armedWorkflow || value.scope === 'workflow_trigger' && value.automationId !== undefined),
   z.refine(value => !value.workspaceSyncRows || value.scope === 'workspace_sync_relationship'
     && value.workspaceSyncRows.relationship?.relationshipId === value.sessionId),
   z.refine(value => !value.credentials.rotatedContent || value.machineAdmission?.custodianAccountId === value.attribution.accountId),

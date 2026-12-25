@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createActionExecuteFailureError, readActionFailureCauseV1, createActionRefusalDetailsV1, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionDeps/types';
@@ -287,7 +288,9 @@ export function createCliWorkflowFamily(
       ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
       ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody } : {}),
       requesterCustody: { serverId: params.serverId ?? projectHomeId, serverIdentityId: params.serverIdentityId,
-        isCredentialCurrent: params.isCredentialCurrent },
+        isCredentialCurrent: params.isCredentialCurrent,
+        readRunKeyCensus: signal => workflowRunStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,
+          visibleTeamId: null }, signal ? { signal } : {}) },
       ...(host.nativeAccount ? { nativeAccount: host.nativeAccount } : {}),
       deploymentAction: host.deploymentAction,
       sessionList,

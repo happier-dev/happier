@@ -224,6 +224,7 @@ async function assertMachineAssignmentsCanBeWritten(params: {
                 actorAccountId: params.accountId,
                 machineIds: availableMachineIds,
                 purpose: 'workflow',
+                requesterStart: { kind: 'kept_workflow' },
             })
             : null;
         const unknown: string[] = [];
@@ -411,6 +412,7 @@ export async function hasAdmittedAdditionalAutomationAssignmentInTx(
         actorAccountIds: owners,
         machineId,
         purpose: 'workflow',
+        requesterStart: { kind: 'kept_workflow' },
     });
     for (const actorAccountId of owners) {
         if (admissions.get(actorAccountId)?.kind === 'admitted') return true;

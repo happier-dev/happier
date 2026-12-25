@@ -19,7 +19,7 @@ import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServ
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { resolveAutomationTemplateRetainedSession } from '@/daemon/automation/automationRetainedSession';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
-import { readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
+import { readMachineInstallationXWingPublicKey, readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -28,6 +28,8 @@ import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from
   '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -35,6 +37,8 @@ type CliTriggerRequesterCustodyOptions = Readonly<{
   serverId: string;
   serverIdentityId?: string;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
+  /** Who may read a Run this Account starts, for the start an encrypted Account's schedule leaves on another Machine. */
+  readRunKeyCensus?: (signal?: AbortSignal) => Promise<unknown>;
 }>;
 
 function createCliTriggerRequesterCustody(params: Readonly<{
@@ -47,7 +51,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal }: Readonly<{ signal?: AbortSignal }> = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal, readKeptWorkflow } = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -55,10 +59,14 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       const custodian = observed?.row.access?.custodian;
       if (observed?.legacyOwnerOnly) return;
       if (!accountId || !observed) return unavailable('admission_unavailable');
+      let encrypted = false;
       const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed.row,
+        // For a schedule this computer seals the Workflow it runs beside the sign-in, never an Account key.
+        scopedStart: readKeptWorkflow !== undefined,
         accountEncryptionMode: async () => {
           const mode = await runWithServerHttpBaseUrl(serverUrl, () =>
             new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({ signal, throwOnTransportError: true }));
+          encrypted = mode === 'e2ee';
           return mode === 'unknown' ? unavailable('admission_unavailable') : mode;
         },
       });
@@ -77,11 +85,25 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       if (encodeBase64(publicKey, 'base64') !== installationPublicKey) return unavailable('admission_unavailable');
       // The receiving Machine has its own saved profile id for this Home; only the Home identity is shared.
       const serverId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(options.serverId) ?? options.serverId;
+      const armedWorkflow = encrypted && readKeptWorkflow ? await runWithServerHttpBaseUrl(serverUrl, async () => {
+        const [start, installationXWingPublicKey, census, { settings }] = await Promise.all([
+          readKeptWorkflow({ accountId: custodian.accountId, installationId }),
+          readMachineInstallationXWingPublicKey(machineId, credentials, signal),
+          options.readRunKeyCensus?.(signal),
+          import('@/settings/accountSettings/bootstrapAccountSettingsContext').then(({ bootstrapAccountSettingsContext }) =>
+            bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', signal })),
+        ]);
+        if (!installationXWingPublicKey) return unavailable('admission_unavailable');
+        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+          computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
+          armingGrantId: randomUUID(), randomBytes: getRandomBytes });
+      }) : undefined;
       const deliver = async (operation: 'retain' | 'retire', requestSignal?: AbortSignal) => {
         const request = sealSessionRequesterBootstrapRpcRequestV1({ installationId, installationPublicKey: publicKey,
           randomBytes: getRandomBytes, request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId, machineId }, scopeId,
               ...(automationId ? { automationId } : {}), operation },
+            ...(armedWorkflow && operation === 'retain' ? { armedWorkflow } : {}),
             requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await prepareRequesterCredentials(credentials,
               { machineId, ownMachine: false, serverHttpBaseUrl: serverUrl, signal: requestSignal }) } } });
         const result = await callExactMachineRpc({ credentials, serverUrl, machineId, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,

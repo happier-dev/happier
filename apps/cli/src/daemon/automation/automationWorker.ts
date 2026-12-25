@@ -35,6 +35,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
 import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import type { WorkflowStepActivity } from '@/daemon/workflows/worker';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -61,7 +62,9 @@ type WorkflowRecoveryRequester = Readonly<{ credentials: StoredCredentials; attr
   machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
 
 export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials: StoredCredentials }>
-  | Readonly<{ kind: 'requester'; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1 }>;
+  | Readonly<{ kind: 'requester'; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1;
+    /** The schedule's own Workflow, sealed for this installation, when it can't open the person's Library. */
+    armedWorkflow?: RetainedArmedWorkflowCustody }>;
 
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
@@ -971,7 +974,8 @@ export function startAutomationWorker(params: {
         await releaseRequester(previousRequester.release, requesterWake.runId);
       }
       const runCredentials: AutomationRunCredentials = requester
-        ? { kind: 'requester', credentials: requester.credentials, attribution: requester.attribution }
+        ? { kind: 'requester', credentials: requester.credentials, attribution: requester.attribution,
+          ...(requester.armedWorkflow ? { armedWorkflow: requester.armedWorkflow } : {}) }
         : { kind: 'installed', credentials: params.credentials };
       if (stopped) return;
       const executionCredentials = runCredentials.credentials;

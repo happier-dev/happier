@@ -117,6 +117,95 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
 export type ArmedWorkflowRunMaterialV1 = z.infer<typeof ArmedWorkflowRunMaterialV1Schema>;
 export type ArmedWorkflowRunMaterialScopeV1 = ArmedWorkflowRunMaterialV1['scope'];
 
+/**
+ * The same start, kept on somebody else's computer the person has Full access to, for one schedule. That computer
+ * can't open the person's Library, so the Workflow goes along. No Preset and no secret does.
+ */
+export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
+  const { scopedPreset: _scopedPreset, hostedWakeCredential: _hostedWakeCredential, ...kept } = ArmedWorkflowRunMaterialV1Schema.shape;
+  return z.strictObject({ ...kept,
+    scope: z.omit(armMaterialScopeSchema, { presetId: true }),
+    workflowCopy: ArmedWorkflowCopyV1Schema,
+  }).check(z.refine(({ scope, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } }) =>
+    ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee' && ownerWriteRecipient?.kind === 'other'));
+});
+export type RetainedArmedWorkflowV1 = z.infer<typeof RetainedArmedWorkflowV1Schema>;
+
+/** Whose schedule the copy belongs to, and the one computer that may open it. */
+export type RetainedArmedWorkflowHolderV1 = Readonly<{
+  homeId: string; accountId: string; automationId: string; triggerId: string; machineId: string; installationId: string;
+}>;
+
+function retainedArmedWorkflowContext(holder: RetainedArmedWorkflowHolderV1): Uint8Array {
+  return new TextEncoder().encode(`happier:retained-armed-workflow:v1\0${JSON.stringify([holder.homeId, holder.accountId,
+    holder.automationId, holder.triggerId, holder.machineId, holder.installationId])}`);
+}
+
+function belongsToRetainedHolder({ scope }: RetainedArmedWorkflowV1, holder: RetainedArmedWorkflowHolderV1): boolean {
+  return scope.homeId === holder.homeId && scope.accountId === holder.accountId && scope.automationId === holder.automationId;
+}
+
+export async function sealRetainedArmedWorkflowV1(input: Readonly<{
+  material: z.input<typeof RetainedArmedWorkflowV1Schema>;
+  holder: RetainedArmedWorkflowHolderV1;
+  installationXWingPublicKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<string> {
+  const material = RetainedArmedWorkflowV1Schema.parse(input.material);
+  if (!belongsToRetainedHolder(material, input.holder)) throw new Error('retained_armed_workflow_scope_mismatch');
+  const plaintext = new TextEncoder().encode(JSON.stringify(material));
+  try {
+    return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
+      context: retainedArmedWorkflowContext(input.holder), randomBytes: input.randomBytes });
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+/** What a schedule starts, as the person's device read it for the computer that will start it. */
+export type KeptWorkflowStartV1 = Readonly<{
+  automationId: string; triggerId: string; templateVersion: number;
+  content: z.input<typeof RetainedArmedWorkflowV1Schema>['definition'];
+  workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
+}>;
+
+/** Adds what only the person's own sign-in can read, and seals it for that one computer. */
+export function sealKeptWorkflowStartV1(input: Readonly<{
+  start: KeptWorkflowStartV1;
+  computer: Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'machineId' | 'installationId'>
+    & Readonly<{ installationXWingPublicKey: string }>;
+  settings: LaunchSettings;
+  runKeyCensus: ProjectArmedWorkflowRunMaterialV1Input['runKeyCensus'];
+  armingGrantId: string;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<string> {
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy }, runKeyCensus } = input;
+  const { installationXWingPublicKey, ...computer } = input.computer;
+  return sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
+    installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
+    material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
+      armingGrantId: input.armingGrantId }, definition: content, workflowCopy,
+    launchFacts: projectWorkflowMaterializationLaunchFacts(input.settings),
+    runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
+      ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
+}
+
+export async function openRetainedArmedWorkflowV1(input: Readonly<{
+  sealedStart: string;
+  holder: RetainedArmedWorkflowHolderV1;
+  installationXWingSeed: Uint8Array;
+}>): Promise<RetainedArmedWorkflowV1 | null> {
+  const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: input.sealedStart,
+    recipientXWingSeed: input.installationXWingSeed, context: retainedArmedWorkflowContext(input.holder) });
+  if (!plaintext) return null;
+  try {
+    const material = RetainedArmedWorkflowV1Schema.safeParse(readJsonPlaintext(plaintext));
+    return material.success && belongsToRetainedHolder(material.data, input.holder) ? material.data : null;
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
 export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
   accountId: string;
   armingGrantId: string;
@@ -488,7 +577,7 @@ type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenc
  * owner to the public key in their own arm, and wipes it when `use` ends.
  */
 export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
-  material: ArmedWorkflowRunMaterialV1;
+  material: ArmedWorkflowRunMaterialV1 | RetainedArmedWorkflowV1;
   runId: string;
   accountCurrentness: RestrictedWorkflowFirstStart['accountCurrentness'];
   trigger?: ArmedRunTrigger;
@@ -500,7 +589,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
   const { material, runId, accountCurrentness, trigger, randomBytes } = input;
   const { ownerAccountCurrentness, ownerWriteRecipient } = material.runKeyCensus;
   const runDataKey = input.runDataKey ?? randomBytes(32);
-  const { scopedPreset } = material;
+  const scopedPreset = 'scopedPreset' in material ? material.scopedPreset : undefined;
   const setup = scopedPreset?.content.setup;
   const setsUp = setup && Boolean(setup.toolchain || setup.items?.length || setup.scripts?.some(script => script.body));
   try {

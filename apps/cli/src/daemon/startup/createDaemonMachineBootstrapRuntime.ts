@@ -944,8 +944,9 @@ export function createDaemonMachineBootstrapRuntime(
       const requesterWorkAttributionV1 = automationApiMachine && automationAccountId && automationInstallationId
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;
-      const coordinateWorkflowRun = automationApiMachine && params.createWorkflowRunCoordinatorForMachine
-        ? async (...[claim, runCredentials]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
+      type CoordinateWorkflowRun = NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>;
+      const coordinateHeldRun: CoordinateWorkflowRun | null = automationApiMachine && params.createWorkflowRunCoordinatorForMachine
+        ? async (claim, runCredentials) => {
           // Each claim owns its requester lifetime, including parallel leaves.
           // Ordinary local controls remain unprivileged; only this captured
           // Workflow transport carries the admitted Run's captured Account custody.
@@ -1017,6 +1018,20 @@ export function createDaemonMachineBootstrapRuntime(
           }
         }
         : null;
+      const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials) => {
+        if (runCredentials.kind !== 'requester' || !runCredentials.armedWorkflow) return await coordinateHeldRun(claim, runCredentials);
+        const { armedWorkflow, ...requester } = runCredentials;
+        const [{ runRetainedArmedWorkflow }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
+          import('../workflows/retainedArmedWorkflow'),
+          import('../identity/store'),
+        ]);
+        const installation = readInstallationIdentityIfExistsSync();
+        const homeId = await params.resolveCurrentServerIdentityId?.();
+        if (!installation || !homeId) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+        return await runRetainedArmedWorkflow({ claim, requester: { ...requester, armedWorkflow }, homeId,
+          happyHomeDir: configuration.happyHomeDir, installationXWingSeed: await readOrCreateInstallationXWingSeed(installation),
+          run: async (opened, credentials) => await coordinateHeldRun(opened, { ...requester, credentials }) });
+      });
       const homeIdentity = await params.resolveCurrentServerIdentityId?.();
       const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
       const claimTeamArmedStart: Parameters<typeof startAutomationWorker>[0]['claimTeamArmedStart'] =

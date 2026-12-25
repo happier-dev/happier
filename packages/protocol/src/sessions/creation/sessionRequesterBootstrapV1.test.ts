@@ -1102,6 +1102,14 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(open({ ...sealed, input: { ...scoped.input, automationId: 'another-automation' } })).toBeNull();
     expect(open({ ...sealed, input: { ...scoped.input, operation: operation === 'retain' ? 'retire' : 'retain' } })).toBeNull();
     expect(open({ ...sealed, scope: 'session' })).toBeNull();
+    // A schedule's own Workflow travels inside the same box, never beside it.
+    const withWorkflow = { ...scoped, armedWorkflow: 'sealed-workflow' };
+    const carried = bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: withWorkflow,
+      installationId: 'installation', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    expect(carried).not.toHaveProperty('armedWorkflow');
+    expect(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.safeParse(carried).success).toBe(true);
+    expect(open(carried)).toEqual(withWorkflow);
+    expect(open({ ...carried, armedWorkflow: 'another-workflow' })).toBeNull();
   });
 
   it('carries no requester sign-in bytes and opens only for the current exact installation and authored input', () => {

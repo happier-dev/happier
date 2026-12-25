@@ -888,6 +888,33 @@ describe('callMachineRpc', () => {
     expect(socket.emit).not.toHaveBeenCalled();
   });
 
+  it('delivers an encrypted Account’s sealed schedule to another person’s Full Machine, and no other sign-in', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const machineId = 'shared-machine';
+    const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
+      : { status: 200, data: { machine: { storageMode: 'plain', id: machineId, kind: 'persistent',
+        installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+      } } });
+    socket.emit.mockImplementation((_event, _payload, ack) => ack({ ok: true, result: { ok: true } }));
+    const requesterBootstrap = { v: 1, disposition: 'ordinary_requester', credentials: { token: 'fixture-requester' } } as const;
+    const seal = { installationId: 'installed-current', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes };
+    const call = { credentials: { token: callerToken, encryption: null }, machineId, requireCurrentMachine: true } as const;
+    await expect(callExactMachineRpc({ ...call, method: RPC_METHODS.SESSION_SPAWN_NEW,
+      request: sealSessionRequesterBootstrapRpcRequestV1({ ...seal, request: { kind: 'requester_session_bootstrap_v1', requesterBootstrap,
+        input: { executionTarget: { serverId: 'home', machineId }, directory: { kind: 'path', path: '/workspace' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } }) })).rejects.toBeDefined();
+    expect(socket.emit).not.toHaveBeenCalled();
+    await expect(callExactMachineRpc({ ...call, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+      request: sealSessionRequesterBootstrapRpcRequestV1({ ...seal, request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
+        input: { executionTarget: { serverId: 'home', machineId }, scopeId: 'trigger', automationId: 'automation', operation: 'retain' },
+        requesterBootstrap } }) })).resolves.toEqual({ ok: true });
+    expect(socket.emit).toHaveBeenCalledOnce();
+  });
+
   it('delivers only the named installation’s sealed Workflow Trigger custody through the Machine Use method', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const machineId = 'trigger-machine';

@@ -189,7 +189,10 @@ describe('Machine current access (real SQLite)', () => {
                     phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'pq_account_foreign_machine',
                 });
             }
-            for (const rpcMethod of rpcMethods) {
+            // Keeping a schedule there brings no Account key, so only the computer's own key for this guest is still missing.
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id,
+                rpcMethod: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
+            for (const rpcMethod of rpcMethods.filter(method => method !== RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY)) {
                 expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, rpcMethod }), rpcMethod)
                     .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
                 const reply = await call(rpcMethod);
@@ -270,6 +273,37 @@ describe('Machine current access (real SQLite)', () => {
         // A Restricted share gives no Full place, reviewed or not.
         await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
         expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual(refused);
+    });
+
+    it('admits an encrypted member’s schedule on a Full computer, and keeps every other kept or unsigned start refused', async () => {
+        const { owner, machine } = await fixture();
+        await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+        const outsider = await createRotatedE2eeAccount({ seed: 121 });
+        const guest = await createRotatedE2eeAccount({ seed: 122 });
+        const team = await db.team.create({ data: { name: 'Kept schedule Team' } });
+        await db.teamMembership.createMany({ data: [owner.id, guest.accountId].map(accountId => ({
+            teamId: team.id, accountId, role: 'member',
+        })) });
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+        const keep = (actorAccountId: string, rpcMethod: string = RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY) =>
+            access.resolveMachineAdmission({ actorAccountId, machineId: machine.id, rpcMethod });
+        const due = (actorAccountId: string) => inTx(tx => access.resolveMachineAdmissionInTx(tx, { actorAccountId,
+            machineId: machine.id, purpose: 'workflow', requesterStart: { kind: 'kept_workflow' } }));
+        expect(await keep(guest.accountId)).toMatchObject({ kind: 'admitted', role: 'use', custodianAccountId: owner.id });
+        expect(await due(guest.accountId)).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id });
+        const refused = { kind: 'denied', code: 'pq_account_foreign_machine' };
+        // A direct Run brings its own signed start; without it nothing starts. A Session start keeps its own road.
+        expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, { actorAccountId: guest.accountId,
+            machineId: machine.id, purpose: 'workflow' }))).toEqual(refused);
+        expect(await keep(guest.accountId, RPC_METHODS.SPAWN_HAPPY_SESSION)).toEqual(refused);
+        for (const decide of [keep, due]) {
+            expect(await decide(outsider.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
+        }
+        await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
+        expect(await keep(guest.accountId)).toEqual(refused);
+        // The saved schedule's page says that their access ended.
+        expect(await due(guest.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {

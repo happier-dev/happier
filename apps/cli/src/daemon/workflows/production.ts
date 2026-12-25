@@ -2285,7 +2285,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const startAuthorization = restricted?.teamArmingGrantId
       ? { teamArmingGrantId: restricted.teamArmingGrantId }
-      : restricted ? { restrictedRunGrant: restricted.grant }
+      : restricted?.grant ? { restrictedRunGrant: restricted.grant }
         : claim.restrictedRunGrant ? { restrictedRunGrant: claim.restrictedRunGrant } : {};
     const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
       priorAlertConditionStates }: Readonly<{

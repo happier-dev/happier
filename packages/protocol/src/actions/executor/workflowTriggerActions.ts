@@ -421,6 +421,23 @@ function joinsSharedChecksUnnamed(row: Pick<AutomationDefinitionDetail, 'deploym
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
 }
+type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
+
+/** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
+export async function readTriggerWorkflowCopy({ target, source, resolveWorkflow }: Readonly<{ target: TriggerTargetV1;
+  source: TriggerWorkflowSource; resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow'] }>) {
+  const { definition, metadata, revision, savedBy, version } = source;
+  const read = await readArmedWorkflowCopyV1({ definition,
+    ...(target.kind === 'workflow' ? { target: { ref: target.ref,
+      ...(metadata ? { metadata: { title: metadata.title, ...(metadata.description === undefined ? {} : { description: metadata.description }) } } : {}),
+      ...(revision ? { revision, savedBy: savedBy ?? null } : {}), ...(version === undefined ? {} : { version }) } } : {}),
+    readChild: ref => resolveWorkflow(formatWorkflowDefinitionRefV1(ref)) });
+  if (!read.ok) refuse(read.error.code, read.error);
+  const versions: ArmedWorkflowVersionsV1 = { bodyVersions: Object.fromEntries(listArmedSavedWorkflowsV1(read.copy)
+    .map(({ ref, bodyVersion }) => [ref, bodyVersion])) };
+  return { workflowCopy: read.copy, versions };
+}
+
 function refuseInput(code: NonNullable<NonNullable<Extract<WorkflowActionFailureV1, { errorCode: 'invalid_input' }>['details']>['code']>): never {
   return refuse('invalid_input', { code });
 }
@@ -1056,18 +1073,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       && (!caller || !hasPresentUserActionConsentV1(actionId, input, caller))) refuse('present_user_required');
     if (input.armingCustody !== undefined && scope) refuse('automation_rearm_required');
   };
-  /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
-  const readWorkflowCopy = async ({ target, source, resolveWorkflow }: Readonly<{ target: TriggerTargetV1;
-    source: Awaited<ReturnType<typeof resolveTarget>>; resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow'] }>) => {
-    const { definition, metadata, revision, savedBy, version } = source;
-    const read = await readArmedWorkflowCopyV1({ definition,
-      ...(target.kind === 'workflow' ? { target: { ref: target.ref,
-        ...(metadata ? { metadata: { title: metadata.title, ...(metadata.description === undefined ? {} : { description: metadata.description }) } } : {}),
-        ...(revision ? { revision, savedBy: savedBy ?? null } : {}), ...(version === undefined ? {} : { version }) } } : {}),
-      readChild: ref => resolveWorkflow(formatWorkflowDefinitionRefV1(ref)) });
-    if (!read.ok) refuse(read.error.code, read.error);
-    return read.copy;
-  };
   const prepareArming = async (input: Pick<WorkflowTriggerAddRequestV1, 'armingCustody' | 'termsAcceptance'> & Readonly<{ armingIssuer?: 'private_provision_broker' }>,
     identity: Pick<WorkflowTriggerArmInput, 'automationId' | 'templateVersion'>,
     context: WorkflowTriggerContextV1 | Readonly<{
@@ -1096,9 +1101,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
       if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
       if (!workflow) refuse('automation_rearm_required');
-      const workflowCopy = await readWorkflowCopy(workflow);
-      const saved = listArmedSavedWorkflowsV1(workflowCopy);
-      context.armedWorkflow = { bodyVersions: Object.fromEntries(saved.map(({ ref, bodyVersion }) => [ref, bodyVersion])) };
+      const { workflowCopy, versions } = await readTriggerWorkflowCopy(workflow);
+      context.armedWorkflow = versions;
       if (armingIssuer) withdrawalSigningSeed = randomBytes(32);
       request = { ...scope, context, presetTarget: { homeId, presetId }, workflowCopy,
         ...(workflow.replaced ? { replacedWorkflow: workflow.replaced } : {}),
@@ -1448,7 +1452,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const prepared = await prepareTriggerProjection(value, row.scopeSessionId, await resolveTarget(value.target, !base.legacy, undefined, resolveWorkflow), resolveWorkflow);
       const workspace = value.context.workspace;
       const armed = value.context.armedWorkflow;
-      const newer = row.arming && armed && [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1));
+      const holder = armed?.holder;
+      const kept = row.arming || holder?.kind === 'computer'
+        && row.assignments.some(({ enabled, machineId }) => enabled && machineId === holder.machineId);
+      const newer = kept && armed && [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1));
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
         ...(newer ? { armedWorkflowOutdated: true as const } : {}),
         ...(targetProject ? { project: targetProject } : {}),

@@ -866,14 +866,16 @@ export async function callExactMachineRpc(call: Readonly<{
           ? privateRequest.input.executionTarget.machineId : privateRequest.input.targetMachineId;
         if (params.method !== expectedMethod || targetMachineId !== machineId) throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
         let bootstrap = privateRequest.requesterBootstrap;
+        // Its sender sealed it after asking the owner below, and an encrypted Account's schedule brings no Account key.
+        const keptSchedule = expectedMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY && 'kind' in bootstrap;
         // The bootstrap carries the requester's sign-in, and this Machine runs their Sessions without it.
-        if (machineTarget.access?.sessionStart === 'scoped') {
+        if (machineTarget.access?.sessionStart === 'scoped' && !keptSchedule) {
           throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
         }
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({
           requesterAccountId: params.externalAction?.context.externalActionExecutionAuthorization?.binding.accountId
             ?? readAccountIdFromToken(params.credentials.token) ?? '',
-          machine: machineTarget,
+          machine: machineTarget, scopedStart: keptSchedule,
           accountEncryptionMode: async () => {
             const requester = readRequesterAccountActionContext(params.externalAction?.context.externalActionExecutionAuthorization);
             const mode = requester?.accountEncryptionCurrentness.mode

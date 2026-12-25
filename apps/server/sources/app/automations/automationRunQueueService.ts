@@ -54,7 +54,7 @@ export async function loadAutomationScheduleHolds(
         const machineIds = automation.assignments.filter(assignment => assignment.enabled).map(assignment => assignment.machineId);
         return automation.enabled && triggers.length > 0 && machineIds.length > 0 ? [{ automation, triggers, machineIds }] : [];
     });
-    const admissions = scheduled.length === 0 ? null : await resolveMachineAdmissionsInTx(db, { actorAccountId: accountId, purpose: "workflow",
+    const admissions = scheduled.length === 0 ? null : await resolveMachineAdmissionsInTx(db, { actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
         machineIds: [...new Set(scheduled.flatMap(({ machineIds }) => machineIds))] });
     for (const { automation, triggers, machineIds } of scheduled) {
         const accessEnded = machineIds.every(machineId => {

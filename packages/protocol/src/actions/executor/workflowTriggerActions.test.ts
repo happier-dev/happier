@@ -1,3 +1,4 @@
+import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import tweetnacl from 'tweetnacl';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
@@ -1022,6 +1023,54 @@ function manualReceipt(automationId: string): AutomationV3RunMutationResponse {
     attempt: 0, errorCode: null, producedSessionId: null, executionDispatchState: null, executionAttempt: 0,
     replyHandoffState: 'none', replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1 } };
 }
+
+it('hands an encrypted person’s schedule on another person’s computer the Workflow it runs, and says when that copy is old', async () => {
+  const f = fixture();
+  const savedBy = { kind: 'person', accountId: 'owner' } as const;
+  f.saveSourceAs(savedBy, 100);
+  const kept: KeptWorkflowStartV1[] = [];
+  const offered: boolean[] = [];
+  const host = createAccountWorkflowTriggerActions({
+    automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    // Stands for a computer that can't open this Account's Library.
+    workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
+      offered.push(options?.readKeptWorkflow !== undefined);
+      if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow({ accountId: 'friend', installationId: 'friend-install' }));
+    } },
+  });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const { set } = await host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger }, caller);
+  const row = () => f.rows.get(set.automationId)!;
+  expect(kept).toEqual([expect.objectContaining({ automationId: set.automationId, triggerId: row().triggers[0]!.id, templateVersion: 1,
+    workflowCopy: { children: {}, target: { ref: workflow, definition, metadata: { title: 'Review' },
+      revision: expect.objectContaining({ bodyVersion: 2 }), savedBy } } })]);
+  expect(kept[0]!.content).toMatchObject({ workspace: { directory: project.directory } });
+  expect(row().executionRecipe).toMatchObject({ workflow: { t: 'encrypted' } });
+  const read = async () => (await host.list({ automationId: set.automationId })).sets[0]!;
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+
+  f.saveSourceAs(savedBy, 200);
+  const outdated = await read();
+  expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
+  await host.update({ automationId: set.automationId, expectedRevision: outdated.revision,
+    patch: { target: { kind: 'workflow', ref: workflow } } }, caller);
+  expect(kept[1]).toMatchObject({ templateVersion: row().templateVersion, workflowCopy: { target: { revision: { bodyVersion: 3 } } } });
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+  // The same schedule on the person's own computer again: nothing is kept elsewhere, so nothing is old.
+  f.saveSourceAs(savedBy, 300);
+  f.rows.set(row().id, { ...row(), assignments: row().assignments.map(assignment => ({ ...assignment, machineId: 'own' })) });
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+
+  offered.length = 0;
+  await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',
+    actionIds: ['scm.commit.create'], subject: { kind: 'machine', serverId: 'home-one', machineId: project.machineId } } }, caller);
+  expect(offered).toEqual([false]);
+});
 
 it.each([
   { role: 'manager', reachesOthers: true },

@@ -670,6 +670,20 @@ describe('machineRpcWithServerScope', () => {
         await expect(machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.SESSION_SPAWN_NEW,
             payload, serverId: b.id, requireEncryptedPayload: true })).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });
         expect(calls).toHaveLength(0);
+        // A schedule its sender already sealed for this Machine passes only where the person may start work of their own.
+        const { sealSessionRequesterBootstrapRpcRequestV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const schedule = sealSessionRequesterBootstrapRpcRequestV1({ request: { kind: payload.kind, scope: 'workflow_trigger',
+            input: { executionTarget: payload.input.executionTarget, scopeId: 'trigger', operation: 'retain' },
+            requesterBootstrap: payload.requesterBootstrap }, installationId: 'installation', randomBytes: length => new Uint8Array(length).fill(7),
+            installationPublicKey: Uint8Array.from(atob('11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo='), char => char.charCodeAt(0)) });
+        const save = () => machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+            payload: schedule, serverId: b.id, requireEncryptedPayload: true });
+        await expect(save()).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });
+        const refused = rows.b.get('machine-plain')!;
+        rows.b.set('machine-plain', { ...refused, access: { ...row.access, sessionStart: 'scoped', custodian: { accountId: 'account-a', displayName: 'Alice' } } });
+        answer = () => ({ retained: true });
+        await expect(save()).resolves.toEqual({ retained: true });
+        expect(calls).toHaveLength(1);
     });
 
     it.each(['restricted', undefined, 'unknown', null, 42, {}].flatMap(accessClass => [

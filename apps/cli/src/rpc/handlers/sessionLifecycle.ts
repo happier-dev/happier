@@ -523,6 +523,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
             return bootstrapRefused();
         }
         let requesterBootstrap = parsed.data.requesterBootstrap;
+        let armedWorkflow: string | undefined;
         if ('kind' in requesterBootstrap) {
             if (!context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -535,6 +536,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                     installationPrivateKey: decodeBase64(installation.identity.privateKey, 'base64url') }) : null;
             if (!opened) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             requesterBootstrap = opened.requesterBootstrap;
+            armedWorkflow = opened.scope === 'workflow_trigger' ? opened.armedWorkflow : undefined;
         }
         let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
         try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context,
@@ -559,7 +561,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                 }
                 if (parsed.data.input.operation === 'retain') {
                     await retainWorkflowRequesterCredentials({ scopeId: parsed.data.input.scopeId,
-                        automationId: parsed.data.input.automationId,
+                        automationId: parsed.data.input.automationId, ...(armedWorkflow ? { armedWorkflow } : {}),
                         happyHomeDir: boundary.happyHomeDir, credentials: admitted.credentials,
                         attribution: admitted.attribution, homeServerIdentityId: admitted.homeServerIdentityId,
                         machineAdmission: context.machineAdmission });

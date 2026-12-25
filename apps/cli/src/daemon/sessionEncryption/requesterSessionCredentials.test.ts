@@ -305,6 +305,24 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   await retained?.release();
   expect(await rpc.invokeLocal(method, seal('retire'), options)).toEqual({ ok: true });
   expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
+  // An encrypted guest's schedule brings its Workflow in the same sealed request.
+  const nightly = request('retain');
+  const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly, armedWorkflow: 'sealed-workflow',
+    input: { ...nightly.input, scopeId: 'nightly', automationId: 'automation' } },
+  installationId: 'installation', installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+  expect(await rpc.invokeLocal(method, sealed, options)).toEqual({ ok: true });
+  const withWorkflow = await acquireWorkflowRequesterCredentials({ ...binding, scopeId: 'nightly' });
+  expect(withWorkflow).toMatchObject({ armedWorkflow: { triggerId: 'nightly', sealedStart: 'sealed-workflow' } });
+  await withWorkflow?.release();
+  // Their next save decides alone: an Account that is plain by now sends no Workflow, and the old copy goes.
+  const savedAgain = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly,
+    input: { ...nightly.input, scopeId: 'nightly', automationId: 'automation' } },
+  installationId: 'installation', installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+  expect(await rpc.invokeLocal(method, savedAgain, options)).toEqual({ ok: true });
+  const withoutWorkflow = await acquireWorkflowRequesterCredentials({ ...binding, scopeId: 'nightly' });
+  expect(withoutWorkflow?.attribution.accountId).toBe('bob');
+  expect(withoutWorkflow).not.toHaveProperty('armedWorkflow');
+  await withoutWorkflow?.release();
 });
 afterAll(async () => { await runtimeFixture?.dispose(); runtimeFixture = undefined; });
 afterEach(async () => {

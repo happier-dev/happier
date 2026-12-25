@@ -36,6 +36,11 @@ export type WorkflowClaimForCoordination = Readonly<{
   }> | Readonly<{
     grant?: never;
     teamArmingGrantId: string;
+  }> | Readonly<{
+    grant?: never;
+    teamArmingGrantId?: never;
+    /** The person's own schedule on somebody else's computer. Their own sign-in starts it, so it needs no grant. */
+    retainedTriggerId: string;
   }>);
   /**
    * This computer was made for the Run and its setup didn't finish: it failed, or the computer stopped during it. The

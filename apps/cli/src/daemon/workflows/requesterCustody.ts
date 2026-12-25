@@ -19,6 +19,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { getAutomationDefinition } from '@/api/automations';
 import { observeAccountChanges, type AccountChangeNotification } from '@/api/observeAccountChanges';
 import { ChangeKindSchema } from '@happier-dev/protocol/changes';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -82,11 +83,15 @@ async function listAutomationRequesterScopeIds(input: AutomationScopeBinding): P
     && scope.attribution.accountId === input.accountId).map(scope => scope.sessionId);
 }
 
-async function retainWorkflowRequesterCredentialsLocked(input: Readonly<{
+type RetainedWorkflowRequester = Readonly<{
   scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
   machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
   fromRunClaim?: true;
-}>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+  /** An encrypted Account's schedule, sealed for this installation. */
+  armedWorkflow?: string;
+}>;
+
+async function retainWorkflowRequesterCredentialsLocked(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
@@ -105,11 +110,7 @@ async function retainWorkflowRequesterCredentialsLocked(input: Readonly<{
   return record;
 }
 
-async function retainWorkflowRequesterCredentialsCore(input: Readonly<{
-  scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
-  machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
-  fromRunClaim?: true;
-}>, options?: Readonly<{ notify?: boolean }>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+async function retainWorkflowRequesterCredentialsCore(input: RetainedWorkflowRequester, options?: Readonly<{ notify?: boolean }>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
@@ -121,11 +122,7 @@ async function retainWorkflowRequesterCredentialsCore(input: Readonly<{
   } };
 }
 
-export async function retainWorkflowRequesterCredentials(input: Readonly<{
-  scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
-  machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
-  fromRunClaim?: true;
-}>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+export async function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
   return await retainWorkflowRequesterCredentialsCore(input);
 }
 
@@ -236,6 +233,13 @@ async function readBinding(input: ScopeBinding, automationId?: string) {
     if (code !== 'ENOENT') logger.warn('[REQUESTER CUSTODY] Workflow requester custody was not readable', { scopeId: input.scopeId, reason: code ?? name });
     return null;
   }
+}
+
+/** The key an encrypted guest's Run already has here, with their public key. */
+export async function readHeldWorkflowRun(input: ScopeBinding) {
+  const stored = (await readBinding(input))?.stored;
+  return stored?.workflowRunBirth && stored.credentials.accountXWingPublicKey !== undefined
+    ? { birth: stored.workflowRunBirth, accountXWingPublicKey: decodeBase64(stored.credentials.accountXWingPublicKey) } : undefined;
 }
 
 async function markWorkflowRequesterCredentialsForRetirement(record: NonNullable<Awaited<ReturnType<typeof readBinding>>>): Promise<void> {
@@ -651,6 +655,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     return null;
   }
   return { credentials, attribution: stored.value.attribution, currentRole,
+    ...(stored.stored.armedWorkflow ? { armedWorkflow: { triggerId: input.scopeId, sealedStart: stored.stored.armedWorkflow } } : {}),
     ...(stored.stored.machineAdmission ? { machineAdmission: {
       actorAccountId: stored.value.attribution.accountId, ...stored.stored.machineAdmission } } : {}),
     release: holdExecutionScope(input, stored.value, stored.stored.retireWhenIdle) };

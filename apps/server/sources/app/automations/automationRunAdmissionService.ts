@@ -1397,7 +1397,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             select: { id: true },
         }),
     );
-    const machineAdmissions = await resolveMachineAdmissionsInTx(params.tx, { actorAccountId: params.accountId, purpose: 'workflow',
+    const machineAdmissions = await resolveMachineAdmissionsInTx(params.tx, { actorAccountId: params.accountId, purpose: 'workflow', requesterStart: { kind: 'kept_workflow' },
         machineIds: [
             ...automations.filter(row => workflowRecipes.has(row.id))
                 .flatMap(row => row.assignments.map(assignment => assignment.machineId)),

@@ -116,6 +116,8 @@ async function prepareScopedMachineRequestPayload<A>(
     const request = SessionRequesterBootstrapRpcRequestV1Schema.safeParse(params.payload);
     if (privateBootstrap) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: target.targetAccountId ?? '',
         accountEncryptionMode: readAccountMode,
+        // Its sender sealed it after asking this same owner, and an encrypted Account's schedule brings no Account key.
+        scopedStart: request.success && request.data.scope === 'workflow_trigger' && 'kind' in request.data.requesterBootstrap,
         machine: { access: transport.access, accessClass: transport.accessClass, kind: transport.machineKind } });
     if (transport.mode !== 'plain') return params.payload;
     const installationId = transport.installationId;

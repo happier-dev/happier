@@ -1214,6 +1214,7 @@ async function readBoundCustody(path: string, expected: Pick<RequesterCredential
     materializationKey: value.v === 1 ? value.materializationKey : undefined,
     workspaceSyncRows: value.v === 1 ? value.workspaceSyncRows : undefined,
     actionChoices: value.v === 1 ? value.actionChoices : undefined,
+    armedWorkflow: value.v === 1 ? value.armedWorkflow : undefined,
     workspace: value.v === 2 ? value.workspace : undefined,
     sourceExecutionIdentity: value.v === 2 ? value.sourceExecutionIdentity : undefined,
     sourceAdmission: value.v === 1 ? value.sourceAdmission : undefined }
@@ -1515,6 +1516,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   materializationKey?: string;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   actionChoices?: RequesterActionChoicesV1;
+  armedWorkflow?: string;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
   const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
@@ -1523,6 +1525,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
     ...(input.actionChoices ? { actionChoices: input.actionChoices } : {}),
     ...(input.scope ? { scope: input.scope } : {}),
     ...(heldRun?.runId === input.sessionId ? { workflowRunBirth: heldRun.birth } : {}),
+    ...(input.armedWorkflow ? { armedWorkflow: input.armedWorkflow } : {}),
     ...(input.endpointRole ? { endpointRole: input.endpointRole } : {}),
     ...(input.executionIdentity ? { executionIdentity: input.executionIdentity } : {}),
     ...(input.automationId ? { automationId: input.automationId } : {}),
@@ -1558,6 +1561,7 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
       || !isDeepStrictEqual(existing.sourceExecutionIdentity, input.sourceExecutionIdentity)) throw new Error('requester_session_custody_mismatch');
     created = false;
     // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home, Action choices and the link's rows.
+    // A schedule's Workflow isn't kept: only its person's save writes that record, and the save decides.
     const merged = JSON.stringify({
       ...(existing.materializationKey ? { materializationKey: existing.materializationKey } : {}),
       ...(existing.workspaceSyncRows ? { workspaceSyncRows: existing.workspaceSyncRows } : {}),

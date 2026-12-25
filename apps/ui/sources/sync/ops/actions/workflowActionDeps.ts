@@ -110,6 +110,10 @@ import type { AccountActionTransport } from './accountActionTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { prepareRequesterSessionForSpawn } from './requesterSessionSpawnPreparation';
@@ -283,16 +287,33 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const directory = resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath: metadata?.path?.trim() ?? '' }).machinePath;
         return directory ? { machineId, directory } : undefined;
     };
+    const sealKeptWorkflow = async ({ id: machineId, access, installationXWingPublicKey }: MachinePublishedRowV1, installationId: string,
+        readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>) => {
+        const homeId = account.serverIdentityId;
+        if (!homeId || !access || !installationXWingPublicKey) targetUnavailable();
+        const [start, settings, census] = await Promise.all([
+            readKeptWorkflow({ accountId: access.custodian.accountId, installationId }), account.readSettings(),
+            runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
+                { signal: account.invocationSignal }),
+        ]);
+        account.assertCurrent();
+        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+            computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
+            armingGrantId: randomUUID(), randomBytes: getRandomBytes });
+    };
     // Account authoring stays local. Only shared targets need the existing
     // private installation channel to retain the requester's own sign-in.
-    const deliverRequesterCustody = async (input: Parameters<NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain']>[0]) => {
+    const deliverRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain'] = async (input, options) => {
+        const readKeptWorkflow = options?.readKeptWorkflow;
         account.assertCurrent();
         const readTransport = account.readTransport;
         if (!readTransport) targetUnavailable();
-        const machine = (await readMachineRows({ readTransport,
+        const machine = (await readMachineRows({ readTransport, ...(readKeptWorkflow ? { projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1 } : {}),
             machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
+            // For a schedule the person's own device seals the Workflow it runs beside their sign-in, never an Account key.
+            scopedStart: readKeptWorkflow !== undefined,
             accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal) });
         if (custodyAccess === 'local') return;
         if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
@@ -300,10 +321,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const installationPublicKey = readMachineInstallationPublicKey(machine.installationPublicKey);
         if (!installationId || !installationPublicKey) targetUnavailable();
         const requesterBootstrap = await prepareRequesterSessionForSpawn(account, input.machineId, account.invocationSignal);
+        const armedWorkflow = readKeptWorkflow && await account.resolveAccountMode(account.invocationSignal) === 'e2ee'
+            ? await sealKeptWorkflow(machine, installationId, readKeptWorkflow) : undefined;
         const payload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
             kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },
                 scopeId: input.scopeId, ...(input.automationId ? { automationId: input.automationId } : {}), operation: 'retain' }, requesterBootstrap,
+            ...(armedWorkflow ? { armedWorkflow } : {}),
         }, installationId, installationPublicKey, randomBytes: getRandomBytes });
         const response = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId: input.machineId, serverId: account.serverId, accountId: account.accountId,

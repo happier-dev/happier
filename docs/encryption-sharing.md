@@ -1257,7 +1257,7 @@ it to the selected installation. Trigger authoring delivers the sealed message w
 the trigger id and its Automation id. Direct one-occurrence starts retain custody
 under the Run id. The existing requester credential owner uses the same local at-rest handling as
 Session custody. The full-sign-in disclosure states that trigger custody stays
-on this Machine while the trigger exists. A direct Run retires at terminal;
+on this Machine until the trigger is turned off. A direct Run retires at terminal;
 disable/delete retires trigger custody after its admitted Runs finish. A
 definite admission refusal retires newly introduced custody; an unknown reply
 does not pretend admission failed.
@@ -1269,6 +1269,27 @@ recipient census before a Run exists. The canonical storage operation classifier
 applies the admitted-installation requirement only to execution. Signed Actions
 still require their existing purpose and target authorization. The admitted
 installation is execution authority, not a new human read grant.
+
+An encrypted Account's schedule on somebody else's Full Machine also needs its
+Workflow there, because that Machine never receives an Account key or recovery
+key. At save, the person's device seals one copy to the installation's X-Wing key
+(`sealKeptWorkflowStartV1`): the Workflow and the Workflows inside it, the folder,
+the launch facts a start reads from their settings, and the public key each Run is
+sealed for. No saved secret or Provider key is in it. The box opens only for that
+Home, Account, Automation, trigger, Machine and installation, and it is kept in the
+trigger's own requester custody, so turning the trigger off or losing access
+deletes both. For each due start, and for "Run now", the Machine derives one Run
+key from its installation key, bound to the Account, trigger, Run and due time, and
+seals it to the person. The trigger's encrypted content records which versions were
+sent, so their devices can say when the copy is older; saving the trigger again
+replaces it. Only schedules work this way. A trigger visible to a Team, one that
+belongs to a Session, and every other kind of start stay refused there.
+
+Accepted limits: whoever controls that Machine can read the Workflow from the save
+on, and can work out the keys of the Runs it started for this schedule. The Home
+decides when a start is due, and names the installation key it is sealed to, as it
+does for a Run the person starts there themselves. After the person's Account key
+changes, the schedule waits until it is saved again.
 
 The Automation association stays inside the sealed message and protected local
 custody record. Existing guest Account-change and reconnect observation reads

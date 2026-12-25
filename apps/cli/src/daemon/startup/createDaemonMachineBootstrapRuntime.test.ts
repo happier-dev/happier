@@ -39,7 +39,9 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createDeferred } from '@/testkit/async/deferred';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { commitMachineContentRootToCredentials, readStoredCredentials, updateSettings, writeCredentialsDataKey, writeStoredCredentialsForServerId } from '@/persistence';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
+import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
 import { readVoiceInferencePaths } from '../voiceInference/voiceInferencePaths';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -2247,6 +2249,49 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     });
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
     expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledOnce();
+  });
+
+  it('starts an encrypted guest\'s due schedule with the Workflow kept here and that Run\'s own key', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-retained-schedule-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    onTestFinished(async () => {
+      homeAdmission.admitted = null;
+      envScope.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
+    const claims: WorkflowClaimForCoordination[] = [];
+    const createWorkflowRunCoordinatorForMachine = vi.fn(() => async (claim: WorkflowClaimForCoordination) => {
+      claims.push(claim);
+      return { state: 'succeeded' as const };
+    });
+    automationWorkerMocks.startAutomationWorker.mockReturnValueOnce({
+      stop: vi.fn(), catchUp: async () => {}, refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
+    });
+    const homeId = 'srv_retained_schedule';
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      api: { machineSyncClient: vi.fn(() => ({ enqueueSessionPendingByMachine: vi.fn(), dispatchSessionServerStart: vi.fn() })) } as never,
+      isWorkflowFeatureEnabled: () => true, resolveCurrentServerIdentityId: () => homeId, createWorkflowRunCoordinatorForMachine,
+    }));
+    await runtime.createConnectedApiMachine({ id: 'machine_1' } as never);
+    await runtime.startAutomationWorkerForMachine('machine_1');
+    const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)![0] as Parameters<typeof startAutomationWorker>[0];
+    admitWorkflowRequester();
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine_1', installationId };
+    const { material, armedWorkflow, accountCurrentness, automationCause, accountXWingPublicKey } = await createRetainedArmedWorkflowFixture({
+      homeId, accountId: 'guest', automationId: 'automation-1', triggerId: 'd64b55a0-33b9-4fdd-b878-c46459a57988', machineId: 'machine_1', installationId,
+    }, await readOrCreateInstallationXWingSeed(installation));
+    await expect(workerParams.coordinateWorkflowRun?.({ runId: 'run_1', automationId: 'automation-1', attempt: 1, expectedRevision: 1,
+      accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
+    { kind: 'requester', credentials: { token: 'guest-token', encryption: null }, attribution,
+      armedWorkflow: { triggerId: automationCause.kind === 'trigger' ? automationCause.triggerId : '', sealedStart: armedWorkflow } })).resolves.toEqual({ state: 'succeeded' });
+    expect(claims).toMatchObject([{ runId: 'run_1', restrictedFirstStart: { definition: material.definition, accountId: 'guest' } }]);
+    expect(createWorkflowRunCoordinatorForMachine).toHaveBeenCalledWith(expect.objectContaining({ runCredentials: expect.objectContaining({
+      credentials: expect.objectContaining({ token: 'guest-token', encryption: null, accountXWingPublicKey }) }) }));
   });
 
   it('coordinates an admitted Workflow after the server disables new Workflow claims', async () => {

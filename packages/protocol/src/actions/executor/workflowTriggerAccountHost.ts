@@ -82,6 +82,7 @@ import {
   readManagedMachineTriggerAction,
   readSavedHealthCheckSourceSnapshotV1,
   readSavedEnvironmentHealthCheckDefinitionsV1,
+  readTriggerWorkflowCopy,
   type WorkflowTriggerActionsDependencies,
   type WorkflowTriggerAutomationOperations,
   type WorkflowTriggerActions,
@@ -107,6 +108,8 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import type { ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
+import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 
 function unavailable(code = 'content_unavailable', details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -648,6 +651,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   const rejoinSavedWorkflowSchedule = async (
     authored: AutomationDefinitionCreateRequest,
     written: AutomationDefinitionCreateRequest,
+    armedWorkflow?: ArmedWorkflowVersionsV1,
   ): Promise<AutomationDefinitionDetail | null> => {
     const recipe = authored.executionRecipe;
     // Save Workflow schedules reuse the definition ID. Independent trigger and observation
@@ -677,10 +681,10 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     if (!pluginJsonValuesEqual(storedHeader, writtenHeader)) return null;
     const context = await openRetained(admitted.current, history => openWorkflowEnvelope(workflow, admitted.current, history));
     const description = authored.description ?? null;
-    if (!pluginJsonValuesEqual(context, { ...admitted.context, display: { name: authored.name, description } })) return null;
+    if (!pluginJsonValuesEqual(context, { ...admitted.context, ...(armedWorkflow ? { armedWorkflow } : {}), display: { name: authored.name, description } })) return null;
     return { ...row, name: authored.name, description };
   };
-  const sealCreatePrivateDisplay = async (input: AutomationDefinitionCreateRequest): Promise<AutomationDefinitionCreateRequest> => {
+  const sealCreatePrivateDisplay = async (input: AutomationDefinitionCreateRequest, armedWorkflow?: ArmedWorkflowVersionsV1): Promise<AutomationDefinitionCreateRequest> => {
     if (input.observationOnly) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
     }
@@ -697,7 +701,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     if (input.executionRecipe?.v !== 2) return input;
     const display = { name: input.name, description: input.description ?? null };
     const cached = sealedWorkflowRecipes.get(input.executionRecipe);
-    if (cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
+    if (cached && !armedWorkflow && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
     }
     return {
@@ -707,14 +711,14 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       executionRecipe: cached
         ? await sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(cached.current) }, {
           templateVersion: input.executionRecipe.templateVersion,
-          context: { ...cached.context, display },
+          context: { ...cached.context, display, ...(armedWorkflow ? { armedWorkflow } : {}) },
           deploymentEnvironment: input.executionRecipe.deploymentEnvironment,
         })
         : await sealPrivateDisplay(input.executionRecipe, input.executionRecipe.templateVersion, display),
     };
   };
   const sealReconcilePrivateDisplay = async (input: AutomationDefinitionReconcileRequest,
-    row: AutomationDefinitionDetail, observationDisplayStored = false): Promise<AutomationDefinitionReconcileRequest> => {
+    row: AutomationDefinitionDetail, observationDisplayStored = false, armedWorkflow?: ArmedWorkflowVersionsV1): Promise<AutomationDefinitionReconcileRequest> => {
     if (row.observationOnly) {
       if (!observationDisplayStored) {
         const opened = await readRetainedDisplay(row, await params.resolveEncryption());
@@ -747,14 +751,17 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       : row.executionRecipe?.v === 2 ? row.executionRecipe : null;
     if (!recipe) return input;
     // This name was never opened, so the saved one stays as it is.
-    if (input.executionRecipe === undefined && input.name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1) return input;
-    const display = { name: input.name, description: input.description };
+    const unopenedName = input.executionRecipe === undefined && input.name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1;
+    if (unopenedName && !armedWorkflow) return input;
     const cached = input.executionRecipe?.v === 2 ? sealedWorkflowRecipes.get(input.executionRecipe) : undefined;
-    if (cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
+    const opened = cached ?? await openWorkflowDefinition(recipe);
+    const sameStart = !armedWorkflow || pluginJsonValuesEqual(opened.context.armedWorkflow ?? null, armedWorkflow);
+    if (unopenedName && sameStart) return input;
+    const display = unopenedName && opened.context.display ? opened.context.display : { name: input.name, description: input.description };
+    if (sameStart && cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
     }
-    const opened = cached ?? await openWorkflowDefinition(recipe);
-    if (input.executionRecipe === undefined && opened.context.display !== undefined
+    if (sameStart && input.executionRecipe === undefined && opened.context.display !== undefined
       && opened.context.display.name === display.name && opened.context.display.description === display.description) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
     }
@@ -764,7 +771,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       description: null,
       executionRecipe: await sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(opened.current) }, {
         templateVersion: input.executionRecipe?.v === 2 ? input.executionRecipe.templateVersion : row.templateVersion + 1,
-        context: { ...opened.context, display }, deploymentEnvironment: recipe.deploymentEnvironment,
+        context: { ...opened.context, display, ...(armedWorkflow ? { armedWorkflow } : {}) }, deploymentEnvironment: recipe.deploymentEnvironment,
       }),
     };
   };
@@ -1112,20 +1119,44 @@ if (trigger.kind === 'sessionLifecycle') {
       else await params.workflowRequesterCustody?.retire(scope, { signal });
     }
   };
+  type KeptDefinition = Pick<AutomationDefinitionListItem, 'workflowDefinitionId' | 'scopeSessionId' | 'templateVersion'>
+    & Readonly<{ recipe: AutomationDefinitionCreateRequest['executionRecipe'] | AutomationDefinitionDetail['executionRecipe']; triggers: readonly RequesterScopeTrigger[] }>;
+  /** Another person's computer can't open this Account's Library, so a schedule there gets the Workflow as this save reads it. */
+  const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget, left: (versions: ArmedWorkflowVersionsV1) => void) => {
+    const recipe = kept?.recipe;
+    if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget || kept.scopeSessionId
+      || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
+    return async (computer: Readonly<{ accountId: string; installationId: string }>): Promise<KeptWorkflowStartV1> => {
+      const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
+      const { display: _display, armedWorkflow: _armedWorkflow, ...content } = context;
+      const { workspace, inlineDefinition } = content;
+      const resolveWorkflow = (ref: string) => params.resolveWorkflow(ref,
+        workspace ? { project: { machineId: scope.machineId, directory: workspace.directory } } : undefined);
+      const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
+      const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
+        : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
+      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow });
+      left({ ...versions, holder: { kind: 'computer', machineId: scope.machineId, ...computer } });
+      return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy };
+    };
+  };
   const commitRequesterScopes = async (
     previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
-    write: () => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
+    write: (armedWorkflow?: ArmedWorkflowVersionsV1) => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
+    kept?: KeptDefinition,
   ) => {
+    let armedWorkflow: ArmedWorkflowVersionsV1 | undefined;
     const rollback = new Map<string, () => Promise<void>>();
     try {
       for (const scope of next) {
-        const undo = await params.workflowRequesterCustody?.retain(scope, { signal });
+        const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; });
+        const undo = await params.workflowRequesterCustody?.retain(scope, { signal, ...(readKeptWorkflow ? { readKeptWorkflow } : {}) });
         if (undo) rollback.set(requesterScopeKey(scope), undo);
       }
       await beforeWrite?.();
     } catch (error) { await retireRequesterScopes(next, previous, signal, rollback); throw error; }
     let committed: AutomationDefinitionDetail;
-    try { committed = await write(); }
+    try { committed = await write(armedWorkflow); }
     catch (error) {
       if (isConfirmedActionWriteRefusal(error)) await retireRequesterScopes(next, previous, signal, rollback);
       throw error;
@@ -1191,22 +1222,23 @@ if (trigger.kind === 'sessionLifecycle') {
         }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
-          return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(
+          return commitRequesterScopes(requesterScopes(existing), nextScopes, async armedWorkflow => materializePrivateDetail(
             await params.automations.reconcile(existing.id, await sealReconcilePrivateDisplay({
               expectedTemplateVersion: existing.templateVersion, name: existing.name, description: existing.description,
               enabled: true, assignments: [], removedTriggers: [], triggers: existing.triggers.map(trigger => ({
                 kind: 'existing' as const, triggerId: trigger.id, expectedRevision: trigger.revision,
               })),
-            }, existing), existing)), beforeWrite, signal);
+            }, existing, false, armedWorkflow), existing)), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
+            templateVersion: existing.templateVersion + 1, triggers: existing.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })) });
         }
-        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId,
-          triggers: triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger })) });
+        const nextTriggers = triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger }));
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId, triggers: nextTriggers });
         const deploymentPreview = await savedPreview(input.executionRecipe, current);
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId, deploymentPreview) } : item));
-        return commitRequesterScopes([], nextScopes, async () => {
-          const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }));
+        return commitRequesterScopes([], nextScopes, async armedWorkflow => {
+          const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }, armedWorkflow));
           let committed: AutomationDefinitionDetail;
           try {
             committed = await params.automations.create(written, beforeWrite, signal);
@@ -1216,7 +1248,7 @@ if (trigger.kind === 'sessionLifecycle') {
             const code = readActionErrorCodeV1(error);
             if (code === 'workflow_outcome_unresolved' || code === 'automation_create_conflict') {
               // A missing or unreadable incumbent leaves the original failure intact.
-              const rejoined = await rejoinSavedWorkflowSchedule(input, written).catch(() => null);
+              const rejoined = await rejoinSavedWorkflowSchedule(input, written, armedWorkflow).catch(() => null);
               if (rejoined) return rejoined;
             }
             if (!savedHealthCheck || code !== 'workflow_outcome_unresolved') throw error;
@@ -1230,7 +1262,8 @@ if (trigger.kind === 'sessionLifecycle') {
             throw Object.assign(new Error('storage_unavailable', { cause: error }), { code: 'storage_unavailable' });
           }
           return materializePrivateDetail(committed);
-        }, beforeWrite, signal);
+        }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
+          workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null });
       },
       reconcile: async (automationId, request, row, beforeWrite, signal) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
@@ -1359,20 +1392,22 @@ if (trigger.kind === 'sessionLifecycle') {
               randomBytes: params.randomBytes, binding: { ...previous.binding, triggerRevision: item.expectedRevision + 1 },
               definition: previous.definition })) };
         }));
-        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: automationId,
-          observationOnly: row.observationOnly,
-          triggers: input.triggers.map(item => {
-            if (item.kind === 'new') return { id: item.triggerId, enabled: item.trigger.enabled, definition: item.trigger };
-            const previous = row.triggers.find(trigger => trigger.id === item.triggerId);
-            if (!previous) return unavailable('currentness_conflict');
-            const enabled = item.enabled ?? previous.enabled;
-            return { id: item.triggerId, enabled, definition: item.trigger === undefined ? previous : { ...item.trigger, enabled } };
-          }) });
+        const nextTriggers = input.triggers.map((item): RequesterScopeTrigger => {
+          if (item.kind === 'new') return { id: item.triggerId, enabled: item.trigger.enabled, definition: item.trigger };
+          const previous = row.triggers.find(trigger => trigger.id === item.triggerId);
+          if (!previous) return unavailable('currentness_conflict');
+          const enabled = item.enabled ?? previous.enabled;
+          return { id: item.triggerId, enabled, definition: item.trigger === undefined ? previous : { ...item.trigger, enabled } };
+        });
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: automationId, observationOnly: row.observationOnly, triggers: nextTriggers });
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
-        return commitRequesterScopes(requesterScopes(row), nextScopes, async () => materializePrivateDetail(
+        return commitRequesterScopes(requesterScopes(row), nextScopes, async armedWorkflow => materializePrivateDetail(
           await params.automations.reconcile(automationId,
-            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored), row), row),
-        ), beforeWrite, signal);
+            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored, armedWorkflow), row), row),
+        ), beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
+          templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
+          workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
+          scopeSessionId: input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId });
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody) return params.automations.delete(automationId);

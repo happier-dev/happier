@@ -1,0 +1,93 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import fastify from 'fastify';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { expect, it } from 'vitest';
+
+import type { StoredCredentials } from '@/persistence';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
+import { acquireWorkflowAutomationRequesterCredentials, acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials } from './requesterCustody';
+import { runRetainedArmedWorkflow } from './retainedArmedWorkflow';
+import { createRetainedArmedWorkflowFixture } from './retainedArmedWorkflow.testkit';
+import type { WorkflowClaimForCoordination } from './worker';
+
+const automationId = 'cd4638cd-444a-42fd-93a2-0be35bffdb9c';
+const triggerId = 'd64b55a0-33b9-4fdd-b878-c46459a57988';
+const runId = 'f64b55a0-33b9-4fdd-b878-c46459a57988';
+const attribution = { serverId: 'home-profile', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+const homeId = 'srv_shared-home';
+const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
+const admission = { actorAccountId: 'guest', custodianAccountId: 'custodian', role: 'use' as const, encryptionMode: 'e2ee' as const };
+
+it('starts an encrypted guest\'s due schedule with the Workflow they saved here, and reopens the same Run after a restart', async () => {
+  const app = fastify();
+  app.get('/v1/machines/machine/access', async () => createMachineAccessReadFixture({
+    machineId: 'machine', custodianAccountId: 'custodian', effectiveAccessClass: 'full' }));
+  app.get('/v1/account/profile', async () => ({ id: 'guest' }));
+  app.get('/v1/account/encryption/currentness', async () => ({ ...witness, updatedAt: 1, signingKeyFingerprint: null }));
+  app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async () => ({ runs: [] }));
+  await app.ready();
+  const origin = 'http://retained-workflow.test';
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'retained-workflow-'));
+  try {
+    const installationXWingSeed = new Uint8Array(32).fill(41);
+    const holder = { homeId, accountId: 'guest', automationId, triggerId, machineId: 'machine', installationId: 'installation' };
+    const { material, armedWorkflow, automationCause: cause, accountXWingPublicKey: guestKey } =
+      await createRetainedArmedWorkflowFixture(holder, installationXWingSeed);
+    const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
+    const retained = await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: triggerId, automationId, attribution,
+      credentials, machineAdmission: admission, armedWorkflow });
+    expect(await readFile(retained.path, 'utf8')).not.toContain('private words');
+    const acquired = await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: triggerId, serverHttpBaseUrl: origin });
+    await acquired?.release();
+    const forRunNow = await acquireWorkflowAutomationRequesterCredentials({ happyHomeDir, serverId: 'home-profile', accountId: 'guest', automationId,
+      machineId: 'machine', installationId: 'installation', serverHttpBaseUrl: origin });
+    await forRunNow?.release();
+    expect(forRunNow?.armedWorkflow).toEqual({ triggerId, sealedStart: armedWorkflow });
+    if (!acquired?.armedWorkflow) throw new Error('The Workflow was not kept with the schedule');
+
+    const claim: WorkflowClaimForCoordination = { runId, automationId, attempt: 1, expectedRevision: 1, accountCurrentness: witness,
+      definitionEnvelope: 'sealed-for-the-guest', automationCause: cause };
+    const { armedWorkflow: kept } = acquired;
+    const start = async (change: Partial<WorkflowClaimForCoordination> = {}, from: Partial<typeof attribution> = {}) =>
+      await runRetainedArmedWorkflow({ claim: { ...claim, ...change }, homeId, happyHomeDir, installationXWingSeed,
+        requester: { credentials: acquired.credentials, attribution: { ...attribution, ...from }, armedWorkflow: kept },
+        run: async (opened, held) => ({ runKey: encodeBase64(opened.restrictedFirstStart?.runDataKey ?? new Uint8Array()), opened, held }) });
+
+    const first = await start();
+    if (!('held' in first)) throw new Error('The due schedule did not start');
+    expect(first.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
+    expect(first.held).toMatchObject({ token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey,
+      heldWorkflowRun: { runId, birth: { runDataKey: first.runKey } } });
+    // Before its first saved snapshot the Run already has its own record; the same Run opens with the same key and seal.
+    await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: runId, attribution, credentials: first.held, machineAdmission: admission, fromRunClaim: true });
+    const again = await start();
+    if (!('held' in again)) throw new Error('The same Run did not open again');
+    expect(again.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
+    expect(again.opened.restrictedFirstStart?.recipientKeyEnvelopes).toMatchObject([
+      { recipientAccountId: 'guest', encryptedDataKey: first.held.heldWorkflowRun?.birth.dataEncryptionKey }]);
+    const continued = await start({ acceptedEnvelope: 'accepted' });
+    if (!('held' in continued)) throw new Error('The accepted Run did not continue');
+    expect(continued.opened.restrictedFirstStart).toBeUndefined();
+    expect(continued.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
+
+    const nextRun = await start({ runId: 'a64b55a0-33b9-4fdd-b878-c46459a57988' });
+    expect('held' in nextRun && nextRun.runKey).not.toBe(first.runKey);
+    // "Run now" runs the same kept copy, with a key of its own.
+    const now = await start({ runId: 'c64b55a0-33b9-4fdd-b878-c46459a57988', automationCause: { kind: 'manual', invokedAt: 2000 } });
+    if (!('held' in now)) throw new Error('Run now did not start');
+    expect(now.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
+    expect(now.runKey).not.toBe(first.runKey);
+    for (const [change, from] of [
+      [{ automationId: 'other' }], [{ automationCause: { ...cause, triggerId: runId } }],
+      [{ accountCurrentness: { ...witness, contentKeyFingerprint: 'changed-key' } }], [{}, { accountId: 'custodian' }], [{}, { installationId: 'replacement' }],
+    ] as const) {
+      expect(await start({ runId: 'b64b55a0-33b9-4fdd-b878-c46459a57988', ...change } as Partial<WorkflowClaimForCoordination>, from)).toEqual({
+        state: 'failed', reason: 'workflow_trigger_target_save_required', admission: 'refused' });
+    }
+  } finally { restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true }); }
+});

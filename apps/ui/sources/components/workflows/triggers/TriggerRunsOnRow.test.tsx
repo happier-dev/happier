@@ -17,6 +17,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
+const { useTriggerPresetCustody } = await import('./TriggerArmCustodyRow');
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 const machines = ['studio', 'linux'].map((id) => createMachineFixture({ id, activeAt: Date.now() }));
 
@@ -69,6 +70,25 @@ describe('trigger Runs on', () => {
             onChange={vi.fn()} description="Where this trigger runs" />);
         expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'trigger' }));
         expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
+    });
+    it('says when the copy kept on another person\'s Machine is older than the Workflow, until the trigger is off', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const shared = createMachineFixture({ id: 'studio', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+        storage.getState().applyMachines([shared, machines[1]!], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const read = async (machineId: string, state: Readonly<{ outdated?: boolean; off?: boolean }>) => {
+            const custody: { current: ReturnType<typeof useTriggerPresetCustody> } = { current: null };
+            function Probe() {
+                custody.current = useTriggerPresetCustody({ target: { machineId, directory: '/repo' }, ...state });
+                return null;
+            }
+            await (await renderScreen(<Probe />)).unmount();
+            return custody.current?.description ?? null;
+        };
+        expect(await read('studio', { outdated: true })).toBe(t('workflows.triggers.custody.olderVersion'));
+        expect(await read('studio', {})).toBeNull();
+        expect(await read('studio', { outdated: true, off: true })).toBeNull();
+        expect(await read('linux', { outdated: true })).toBeNull();
     });
     it('says before the save that a run cannot start a machine only the person\'s devices can start', async () => {
         if (!home) throw new Error('Expected a bound Home');

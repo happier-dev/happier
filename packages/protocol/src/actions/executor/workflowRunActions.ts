@@ -10,6 +10,7 @@ import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/s
 import { readSessionPlacementProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
+import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
 export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Schema,
   matchesApprovedOperationStepV1 } from '../approvedOperationV1.js';
@@ -644,7 +645,10 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   /** Private host custody, settled before admission; never part of Action input or stored Run content. */
   workflowRequesterCustody?: Readonly<{
     retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string; machineInstallationId?: string }>,
-      options?: Readonly<{ signal?: AbortSignal }>) => Promise<void | (() => Promise<void>)>;
+      options?: Readonly<{ signal?: AbortSignal;
+        /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
+        readKeptWorkflow?: (computer: Readonly<{ accountId: string; installationId: string }>) => Promise<KeptWorkflowStartV1>;
+      }>) => Promise<void | (() => Promise<void>)>;
     /** Session birth supplies the already minted trigger identities before their rows are committed. */
     retainInitialTriggers?: (admissions: readonly SessionInitialTriggerAdmissionV1[]) => Promise<Readonly<{
       cleanupOnFailure: () => Promise<void>;

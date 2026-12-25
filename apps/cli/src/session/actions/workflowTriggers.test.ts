@@ -1,10 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import fastify from 'fastify';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
-import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   type AutomationDefinitionDetail, type AutomationDefinitionCreateRequest, type AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
@@ -18,12 +21,13 @@ import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/ac
 import { ActionIdSchema, getActionSpec, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol';
 
 const network = vi.hoisted(() => ({ currentness: vi.fn(), session: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), reconcile: vi.fn(), remove: vi.fn(),
-  publishedMachine: vi.fn(), machineRpc: vi.fn(), grants: vi.fn() }));
+  publishedMachine: vi.fn(), machineRpc: vi.fn(), grants: vi.fn(), preparedMachine: vi.fn() }));
 // These are network transport adapters; Workflow semantics and the Account codec remain real.
 vi.mock('@/api/automations', () => ({ listAutomationDefinitions: network.list, listAutomationDefinitionDetails: network.list, getAutomationDefinition: network.get,
   createAutomationDefinition: network.create, reconcileAutomationDefinition: network.reconcile, deleteAutomationDefinition: network.remove }));
 vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById: network.session }));
-vi.mock('@/api/machine/readPublishedMachineRow', () => ({ readPublishedMachineRowWithLegacyOwnerProof: network.publishedMachine }));
+vi.mock('@/api/machine/readPublishedMachineRow', async importOriginal => ({ ...await importOriginal<typeof import('@/api/machine/readPublishedMachineRow')>(),
+  readPublishedMachineRowWithLegacyOwnerProof: network.publishedMachine }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: network.machineRpc }));
 // Genuine socket boundary: the receiver's live Account observation is not part of these contracts.
 vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Account socket unavailable'); } }));
@@ -356,6 +360,92 @@ describe('CLI workflow trigger Account codec', () => {
     } finally {
       restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true });
     }
+  }, 60_000);
+  it('leaves an encrypted Account’s schedule on another person’s Full computer with the Workflow it runs, and no Account key', async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
+    network.currentness.mockResolvedValue({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1 });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const computerSeed = new Uint8Array(32).fill(11);
+    const row = { id: 'shared-machine', installationId: 'installation', accessClass: 'full',
+      installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: { sessionStart: 'scoped',
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    network.publishedMachine.mockResolvedValue({ row, legacyOwnerOnly: false });
+    const computerKey = Buffer.from((await createXWingDraft11Recipient(computerSeed)).publicKey).toString('base64url');
+    network.preparedMachine.mockImplementation(async accept => ({ machineId: row.id, status: 'found', machine: { ...row, managedMachineRef: null,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      ...(accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? { installationXWingPublicKey: computerKey } : {}) } }));
+    // The computer's real receiving handler and custody; Home's answers about the guest are the HTTP boundary.
+    const [{ RpcHandlerManager }, { registerSessionSpawnNewRpcHandlers }, { acquireWorkflowRequesterCredentials }, { runRetainedArmedWorkflow },
+      { mkdtemp, readdir, readFile, rm }, { tmpdir }, { join }] = await Promise.all([
+      import('@/api/rpc/RpcHandlerManager'), import('@/rpc/handlers/sessionLifecycle'), import('@/daemon/workflows/requesterCustody'),
+      import('@/daemon/workflows/retainedArmedWorkflow'), import('node:fs/promises'), import('node:os'), import('node:path')]);
+    const origin = 'http://shared-home.test';
+    const app = fastify();
+    app.get('/v1/account/profile', async () => ({ id: 'requester' }));
+    app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async () => network.currentness());
+    app.get('/v2/account/settings', async () => ({ content: null, version: 0 }));
+    app.post('/v1/machines/read-batch', async request => ({ results: [await network.preparedMachine(request.headers.accept)] }));
+    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
+      machineId: row.id, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
+    registerOtherComputerSignInRoute(app);
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'guest-encrypted-schedule-'));
+    onTestFinished(async () => { restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true }); });
+    const receiver = new RpcHandlerManager({ scopePrefix: row.id, encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ allowed: true }) });
+    registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: receiver, requesterBootstrapBoundary: { serverId: 'owner-profile', serverHttpBaseUrl: origin,
+      happyHomeDir, getObservedServerIdentityId: () => 'srv_home',
+      readInstallation: async () => ({ machineId: row.id, identity: { installationId: 'installation', version: 1, createdAt: 1,
+        publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') } }),
+      spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
+    network.machineRpc.mockImplementation(async ({ request, method }) => receiver.invokeLocal(method, request, { rpcContext: {
+      callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: row.id,
+        installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
+    const ownerKey = Buffer.from((await createXWingDraft11Recipient(new Uint8Array(32).fill(5))).publicKey).toString('base64');
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: { type: 'legacy', secret }, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home',
+        readRunKeyCensus: async () => ({ runId: '11111111-1111-4111-8111-111111111111', ownerAccountId: 'requester', access: 'owner',
+          encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+          ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
+          ownerWriteRecipient: { kind: 'other', publicKey: ownerKey, bindingFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } }) } });
+    const written = await actions.add({ target: { kind: 'inline', definition }, project: { machineId: row.id, directory: '/work' }, trigger },
+      { surface: 'cli', authority: 'present_user' });
+    const opened = openSessionRequesterBootstrapRpcRequestV1({ request: network.machineRpc.mock.calls[0]![0].request, machineId: row.id,
+      installationId: 'installation', installationPrivateKey: installation.secretKey });
+    for (const encoding of ['base64', 'base64url'] as const) expect(JSON.stringify(opened)).not.toContain(Buffer.from(secret).toString(encoding));
+    if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !written.triggerId) throw new Error('Expected the kept Workflow');
+    const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: computerSeed,
+      holder: { homeId: 'srv_home', accountId: 'requester', automationId: written.set.automationId, triggerId: written.triggerId,
+        machineId: row.id, installationId: 'installation' } });
+    expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } });
+    expect(Object.keys(kept!.launchFacts).sort()).toEqual(['allowLists', 'policy', 'workDepthLimit']);
+
+    // The person is away, and the schedule is due: the computer has their sign-in and this Workflow, and nothing else of the Account.
+    const files = (await readdir(happyHomeDir, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+    for (const file of files) {
+      const bytes = await readFile(join(file.parentPath, file.name), 'utf8');
+      for (const encoding of ['base64', 'base64url'] as const) expect(bytes).not.toContain(Buffer.from(secret).toString(encoding));
+    }
+    const custody = await acquireWorkflowRequesterCredentials({ scopeId: written.triggerId, happyHomeDir, serverId: 'owner-profile',
+      machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+    if (!custody?.armedWorkflow) throw new Error('The computer did not keep the Workflow');
+    await custody.release();
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const started = await runRetainedArmedWorkflow({ homeId: 'srv_home', happyHomeDir, installationXWingSeed: computerSeed,
+      requester: { ...custody, armedWorkflow: custody.armedWorkflow },
+      claim: { runId, automationId: written.set.automationId, attempt: 1, expectedRevision: 1, definitionEnvelope: 'sealed-for-the-guest',
+        accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
+        automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: written.triggerId, triggerRevision: 1, triggerKind: 'schedule',
+          occurrenceKey: Buffer.alloc(32, 9).toString('base64url'), occurredAt: 1000, evidence: { scheduledFor: 1000 } }) },
+      run: async (claim, credentials) => ({ start: claim.restrictedFirstStart, credentials }) });
+    expect(started).toMatchObject({ start: { definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } },
+      credentials: { encryption: null, heldWorkflowRun: { runId } } });
   }, 60_000);
   it('authors and opens a Workflow trigger on a root-only daemon', async () => {
     const contentRoot = new Uint8Array(32).fill(8);

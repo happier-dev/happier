@@ -26,6 +26,8 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
+import { useWorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { readHeldWorkflowSteps, useHeldWorkflowSignIns } from './useHeldWorkflowSignIns';
 
@@ -232,6 +234,7 @@ export function useTriggerPresetCustody(props: Readonly<{
   const presetId = placement?.kind === 'preset' && placement.homeId === profile?.serverIdentityId ? placement.presetId : '';
   const { state: { value: preset } } = useMachinePreset(scope?.serverId ?? '', presetId);
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
+  const requester = useWorkflowRequesterDisclosure({ machineId: props.target?.machineId, accountLifetime: props.accountLifetime, retention: 'trigger' });
   const savedArm = props.arming && !props.off ? props.arming : undefined;
   const requested = !armPlacement || !profile ? null : readPlacementKind(armPlacement);
   // Whether this Home can hold a Workflow is its own published fact; nothing is offered while it is still being read.
@@ -257,7 +260,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   const refusal = stepRefusal ?? (signIns?.unusableStep
     ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
   if (refusal === null) {
-    if (!custody) return null;
+    // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
+    if (!custody) return requester && props.outdated && !props.off
+      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: t('workflows.triggers.custody.olderVersion'), action: null } : null;
     const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;

@@ -180,6 +180,25 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       accountCurrentness: { ...ownerAccountCurrentness, contentKeyFingerprint: 'newer-root' }, use: async () => 'started',
     })).resolves.toBeNull();
 
+    // The same start kept for a schedule on somebody else's computer: it names no preset and opens only there, for that trigger.
+    const { presetId: _presetId, ...keptScope } = scope;
+    const { scopedPreset: _keptPreset, ...keptRest } = material;
+    const kept = { ...keptRest, scope: keptScope, workflowCopy: { children: {} } };
+    const computerSeed = new Uint8Array(32).fill(41);
+    const holder = { homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId, triggerId: 'trigger-1',
+      machineId: 'shared-machine', installationId: 'shared-installation' };
+    const sealedStart = await armMaterial.sealRetainedArmedWorkflowV1({ material: kept, holder, randomBytes,
+      installationXWingPublicKey: (await createXWingDraft11Recipient(computerSeed)).publicKey });
+    const open = (change: Partial<typeof holder> = {}, seed = computerSeed) =>
+      armMaterial.openRetainedArmedWorkflowV1({ sealedStart, holder: { ...holder, ...change }, installationXWingSeed: seed });
+    await expect(open()).resolves.toEqual(kept);
+    for (const other of [{ accountId: 'other' }, { automationId: 'other' }, { triggerId: 'other' }, { machineId: 'other' }, { installationId: 'other' }]) {
+      await expect(open(other), JSON.stringify(other)).resolves.toBeNull();
+    }
+    await expect(open({}, new Uint8Array(32).fill(42))).resolves.toBeNull();
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: (await open())!, use: async claim => claim.definition }))
+      .resolves.toEqual(material.definition);
+
     const controllerSecret = new Uint8Array(32).fill(22);
     const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
     const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
