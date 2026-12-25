@@ -93,8 +93,8 @@ describe('canvas run status', () => {
     ];
     let revision = 0;
     home.answer(serverId, route, {
-      select: (input: { operation?: string }) => {
-        if (input.operation !== 'invocations.list')
+      select: (input) => {
+        if (typeof input !== 'object' || input === null || !('operation' in input) || input.operation !== 'invocations.list')
           return { status: 404, body: { error: 'not_found' } };
         const [fetch, draft] = steps[Math.min(revision, steps.length - 1)]!;
         return {

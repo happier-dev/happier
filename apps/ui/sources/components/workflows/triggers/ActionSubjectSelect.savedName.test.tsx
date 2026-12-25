@@ -24,7 +24,7 @@ import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { act } from 'react-test-renderer';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -133,7 +133,7 @@ describe('A reopened Action trigger names its saved resource', () => {
       ])));
       expect(execute).not.toHaveBeenCalled();
       const choose = (title: string) => {
-        const row = menu().props.items.find(item => item.title === title);
+        const row = menu().props.items.find((item: DropdownMenuItem) => item.title === title);
         expect(row).toBeDefined();
         return act(async () => menu().props.onSelect(row!.id));
       };

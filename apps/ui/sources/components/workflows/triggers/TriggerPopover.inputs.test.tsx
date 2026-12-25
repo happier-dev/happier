@@ -1,6 +1,7 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import type { SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import type { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
@@ -1168,7 +1169,7 @@ describe('Run a workflow trigger inputs', () => {
             machineId={null} serverId={served.homes.turns!.profileId} />);
         const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'turn-workflow-session')!;
         const activePolicy = () => screen.findAllByType(SegmentedTabBar)
-            .find(node => node.props.tabs.some(tab => tab.id === 'thisTurn'))?.props.activeTabId;
+            .find(node => node.props.tabs.some((tab: SegmentedTab) => tab.id === 'thisTurn'))?.props.activeTabId;
         const originalWhen = { kind: 'turnEnds', subject, sourceTurnId: 'turn-a' } as const;
         const effectiveWhen = () => change.mock.lastCall?.[0] ?? originalWhen;
         const browseSessions = async () => {
@@ -1290,7 +1291,7 @@ describe('Run a workflow trigger inputs', () => {
             status="ready" onRetry={vi.fn()} stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={inputs} />);
         // No Environment sends telemetry yet: the field offers where one is made, never a box for stored values.
         await waitForHomeGovernance(() => expect(screen.findByTestId('chosen-workflow-trigger-input-environment-empty'), screen.getTextContent()).not.toBeNull());
-        expect(screen.findAll(node => node.type === 'TextInput' && node.props.accessibilityLabel === 'environment')).toHaveLength(0);
+        expect(screen.findAll(node => typeof node.type === 'string' && String(node.type) === 'TextInput' && node.props.accessibilityLabel === 'environment')).toHaveLength(0);
         // A person without a Project folder can add the first one.
         await waitForHomeGovernance(() => expect(screen.findByTestId('chosen-workflow-trigger-input-folder-empty'), screen.getTextContent()).not.toBeNull());
         // An optional choice says what happens without one.

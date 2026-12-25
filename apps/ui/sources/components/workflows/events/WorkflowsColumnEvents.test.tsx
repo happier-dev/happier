@@ -28,8 +28,8 @@ const stableScope = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', async () => {
-  const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeNativeMock({ platformOS: 'web' });
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock();
 });
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
