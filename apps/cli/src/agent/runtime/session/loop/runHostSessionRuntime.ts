@@ -188,6 +188,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
@@ -5004,6 +5005,8 @@ async function runHostedSessionRuntime(
             session, provider: config.agentMessageType, providerName: config.providerName,
           });
           await createSessionTurnLifecycle({ session, agentId: policyAgentId,
+            // No message began this turn: a waiting one is refused by its own settlement below.
+            readTurnFacts: () => stampTurnFacts({ sessionWorkDepth: session.getWorkDepth?.() ?? 0, hostContextOnly: true }),
             onAcceptedTurnFailure: async (event, issue) => {
               const project = async () => {
                 try { await projectFailure(event, { issue }); }

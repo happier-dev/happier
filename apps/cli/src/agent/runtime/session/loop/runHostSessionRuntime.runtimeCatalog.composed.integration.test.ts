@@ -14263,6 +14263,8 @@ describe('runHostSessionRuntime', () => {
       expect(mutations.filter(mutation => mutation.action === 'fail')).toEqual([expect.objectContaining({
         issue: expect.objectContaining({ code: 'codex_continuation_unreachable' }),
       })]);
+      // The message is named by its own settlement above; the failed turn accepted none.
+      expect(mutations.filter(mutation => mutation.action === 'begin')).toEqual([expect.objectContaining({ initiator: 'host' })]);
       expect(fixture.requests.some(request => request.method === 'thread/read')).toBe(true);
       expect(fixture.requests.some(request => request.method === 'turn/start')).toBe(false);
     });
@@ -15164,8 +15166,9 @@ describe('runHostSessionRuntime', () => {
     setSessionRuntimeFactory(harness.config, async () => { throw new Error('The Agent could not open its conversation'); });
     // A failed end would have the daemon start and fail it again on its own.
     await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
-    expect(harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly [unknown]) => SessionTurnMutationV1Schema.parse(mutation).action))
-      .toEqual(['begin', 'fail']);
+    // Without 'host' the Home looks for the message behind this turn, finds none and holds the news for a waiting Session.
+    expect(harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly [unknown]) => SessionTurnMutationV1Schema.parse(mutation)))
+      .toEqual([expect.objectContaining({ action: 'begin', initiator: 'host' }), expect.objectContaining({ action: 'fail' })]);
     expect(harness.session.enqueueAgentMessageCommitted.mock.calls.map(([, body]: readonly [unknown, unknown]) => body))
       .toEqual([expect.objectContaining({ type: 'message' }), expect.objectContaining({ type: 'turn_failed' })]);
     expect(harness.session.close).toHaveBeenCalledOnce();

@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { AgentState, Metadata } from '@/api/types';
 import { initializeBackendRunSession } from './initializeBackendRunSession';
+import { DaemonSessionReadinessError } from './startupSideEffects';
 import { logger } from '@/ui/logger';
 
 describe('initializeBackendRunSession attachment', () => {
@@ -85,6 +86,44 @@ describe('initializeBackendRunSession attachment', () => {
 
     expect(refused).toEqual([]);
     expect(reported).toEqual([expect.objectContaining({ hostPid: 4242, lifecycleState: 'running' })]);
+  });
+
+  it('reports a start the daemon never acknowledged as ended by the host', async () => {
+    let metadata = { startedBy: 'daemon', path: '/repo', hostPid: process.pid } as Metadata;
+    const mutations: unknown[] = [];
+    const session = {
+      sessionId: 'committed-session',
+      ensureMetadataSnapshot: async () => metadata,
+      getMetadataSnapshot: () => metadata,
+      waitForMetadataUpdate: async () => undefined,
+      refreshSessionSnapshotFromServerRequired: async () => undefined,
+      updateMetadata: async (update: (current: Metadata) => Metadata) => { metadata = update(metadata); },
+      enqueueSessionTurnMutation: async (mutation: unknown) => { mutations.push(mutation); },
+      canWriteOwnerMetadata: () => true,
+      getWorkDepth: () => 1,
+      close: async () => undefined,
+    } as unknown as ApiSessionClient;
+    const state = { controlledByUser: false } as AgentState;
+
+    await expect(initializeBackendRunSession({
+      api: { sessionSyncClient: () => session },
+      existingSessionId: session.sessionId,
+      sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+        metadata, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+      } },
+      metadata, state, uiLogPrefix: '[unacknowledged]', requireDaemonAckOnAttach: true,
+      startupMetadataOverrides: { permissionModeOverride: null },
+    }, {
+      reportSessionToDaemonIfRunningFn: async () => { throw new DaemonSessionReadinessError('no answer'); },
+      persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+      sendTerminalFallbackMessageIfNeededFn: () => undefined,
+    })).rejects.toBeInstanceOf(DaemonSessionReadinessError);
+
+    expect(mutations).toEqual([
+      expect.objectContaining({ action: 'begin', initiator: 'host', workDepth: 1 }),
+      expect.objectContaining({ action: 'fail' }),
+    ]);
   });
 
   it('refuses startup when the daemon has not supplied a Session', async () => {

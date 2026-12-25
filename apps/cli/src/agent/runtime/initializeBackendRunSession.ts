@@ -240,13 +240,17 @@ export async function initializeBackendRunSession(
               && current.hostPid === metadata.hostPid
               && current.hostProcessStartTimeMs === metadata.hostProcessStartTimeMs
           if (matchesReportedRunner(session.getMetadataSnapshot())) {
-            const [{ resolveAgentIdFromSessionMetadata }, { createSessionTurnLifecycle }, { classifyPrimarySessionRuntimeIssue }] = await Promise.all([
+            const [{ resolveAgentIdFromSessionMetadata }, { createSessionTurnLifecycle }, { classifyPrimarySessionRuntimeIssue }, { stampTurnFacts }] = await Promise.all([
               import('@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata'),
               import('@/agent/runtime/session/turn/lifecycle'),
               import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue'),
+              import('@/agent/runtime/session/turn/stampTurnFacts'),
             ])
             const agentId = resolveAgentIdFromSessionMetadata(metadata) ?? undefined
-            await createSessionTurnLifecycle({ session, agentId }).failTurn({ allocateWhenIdle: true,
+            await createSessionTurnLifecycle({ session, agentId,
+              // The start ends before any message was taken.
+              readTurnFacts: () => stampTurnFacts({ sessionWorkDepth: session.getWorkDepth?.() ?? 0, hostContextOnly: true }),
+            }).failTurn({ allocateWhenIdle: true,
               issue: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, provider: agentId }),
             })
             // A failed report may never have given the daemon this Session id.
