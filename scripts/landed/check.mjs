@@ -33,6 +33,7 @@ const MINUTE = 60_000;
 const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=12h'].flatMap(one => ['-p', one]);
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
+const CURRENT = 'refs/p03/generated-current'; // the newest commit whose generated files are up to date: repo-dev runs it
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
@@ -655,7 +656,7 @@ async function follow(folder) {
         publish();
         if (run.code !== 0) break;
         if (patches) {
-          landing = await land(patches, state[name].sha, folder, lands).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
+          landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
           if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
           else state[name].landed = state[name].sha;
           appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
@@ -670,9 +671,17 @@ async function follow(folder) {
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
+/** Moves CURRENT on origin and in the store where repo-dev reads it. Without force Git only moves it forward. */
+async function moveCurrent(commit, complete) {
+  if (!complete) return `; ${CURRENT} stays: not every generator ran`;
+  const store = git('config', '--default', root, '--get', 'happier.peercheckout').trim();
+  const run = await sh(`git push -q --no-follow-tags origin ${commit}:${CURRENT} && git -C ${quote(store)} -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}`);
+  return run.code === 0 ? `; ${CURRENT} is at ${commit.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
+}
+
 /** Lands the generated files that nobody changed since they were made. The next round makes the others again. */
-export async function land(patches, sha, folder, really = true) {
-  if (!Object.keys(patches).length) return 'the generated files were current';
+export async function land(patches, sha, folder, really = true, complete = true) {
+  if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${really ? await moveCurrent(sha, complete) : ''}`;
   git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${NEWEST}`);
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, NEWEST)));
   const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
@@ -685,7 +694,7 @@ export async function land(patches, sha, folder, really = true) {
   // They were written from everything landed up to that revision, so an older line in them may go.
   const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');
   const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} ${merged} --patch-file ${quote(patch)}`);
-  return run.code === 0 ? `${count}: landed ${clock(Date.now())}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}`;
+  return run.code === 0 ? `${count}: landed ${clock(Date.now())}${await moveCurrent(git('rev-parse', /^[0-9a-f]{40}$/mu.exec(run.output)?.[0] ?? '').trim(), complete)}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}`;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

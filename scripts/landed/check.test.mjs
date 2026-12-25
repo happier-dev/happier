@@ -166,10 +166,27 @@ test('lands generated files, also over an older generated line, but none that so
   write('c.json', 'old\n');
   write('b.json', 'by hand\n');
   push('fix: change it by hand');
+  // A second checkout with its own store reads the ref there.
+  const peer = join(home, 'peer');
+  execFileSync('git', ['clone', '-q', join(home, 'origin'), peer]);
+  git('config', 'happier.peercheckout', peer);
   const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
+  const current = () => [join(home, 'origin'), peer].map(at => execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/p03/generated-current'], { cwd: at, encoding: 'utf8' }).trim());
+  const at = (...args) => git('rev-parse', ...args).trim();
+  await land({}, sha, home);
+  assert.deepEqual(current(), [sha, sha], 'nothing out of date: the checked commit');
+  await land({ 'a.json': 'broken' }, sha, home);
+  await land(patches, sha, home, false);
+  assert.deepEqual(current(), [sha, sha], 'a refused landing leaves it');
   assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since: landed/u);
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'made\n']);
   assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
+  const landed = at('origin/v0.3');
+  assert.deepEqual(current(), [landed, landed], 'the landing');
+  assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: peer, encoding: 'utf8' }), new RegExp(landed.slice(0, 7), 'u'), 'its reader watches the reflog');
+  assert.match(await land({}, sha, home), /current[^\n]*refs\/p03\/generated-current stays: [^\n]*(?:rejected|non-fast-forward)/u);
+  assert.deepEqual(current(), [landed, landed], 'never back');
+  assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
 });
 
 test('a long step on one worker does not hold up a step on another', async t => {

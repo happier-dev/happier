@@ -2185,10 +2185,10 @@ selects one committed revision plus its declared overlay and prepares the tree
 on each execution host. Daemon-hosted
 processes inherit the selected CLI entrypoint. Committed repo-dev also serves
 its Server and daemon from pinned source. Metro and its shared runtime and Web
-publications follow the rolling generator’s `refs/p03/generated-current` ref.
-The generator refreshes the ref about every 15 minutes, so an App fix reaches
-Metro that much later than origin. The follower logs both revisions and the time
-between their commit timestamps; a lag well past 15 minutes means the refresh
+publications follow `refs/p03/generated-current`, which `scripts/landed/check.mjs`
+moves forward after each complete round of the generators. A round takes about
+10 to 15 minutes, so an App fix reaches Metro that much later than origin.
+The follower logs both revisions and the time between their commit timestamps; a lag well past 15 minutes means the refresh
 needs attention.
 If the generated ref is missing, it logs the fallback to `origin/v0.3`.
 The Server and daemon prepare a replacement when the operator moves the local
