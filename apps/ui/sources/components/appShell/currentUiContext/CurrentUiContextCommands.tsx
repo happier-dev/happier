@@ -22,6 +22,8 @@ export type CurrentUiContextCommandInvocation = Readonly<{
     /** The child follows caller cancellation and the mounted execution once handed off. */
     executeWithMountedLifetime(engine: CurrentUiContextMountedCommandExecution,
         ...args: Parameters<CurrentUiContextMountedCommandExecution['execute']>): ReturnType<CurrentUiContextMountedCommandExecution['execute']>;
+    /** The caller, for work its surface owns: a command that leaves the screen, as Retry does, doesn't end what it started. */
+    mountedCaller: ActionExecutorContext;
 }>;
 
 function bindCommandInvocation(context: ActionExecutorContext, callerSignal?: AbortSignal): CurrentUiContextCommandInvocation {
@@ -35,12 +37,14 @@ function bindCommandInvocation(context: ActionExecutorContext, callerSignal?: Ab
                 expectedAccountId: engine.binding?.scope.accountId, signal, execute })
             : execute(actionId, input, { ...origin, signal });
     };
+    const mountedCaller = { ...context, signal: callerSignal };
     return {
         execute: (...args) => dispatch(context, ...args),
         executeWithMountedLifetime: (...args) => {
             if (context.signal?.aborted) return Promise.resolve({ ok: false, errorCode: 'stale_surface', error: 'stale_surface' });
-            return dispatch({ ...context, signal: callerSignal }, ...args);
+            return dispatch(mountedCaller, ...args);
         },
+        mountedCaller,
     };
 }
 
@@ -380,7 +384,7 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
             if (!local) return false;
             const caller = callerContext ?? { surface: 'ui' as const, authority: 'present_user' as const,
                 actionCaller: { kind: 'host' as const } };
-            const applied = await local.invoke(input, caller, invocation ?? bindCommandInvocation(caller));
+            const applied = await local.invoke(input, caller, invocation ?? bindCommandInvocation(caller, caller.signal));
             return typeof applied === 'object' && applied !== null ? applied.ok : applied !== false;
         }
         if (!composition.isCurrent()) return false;

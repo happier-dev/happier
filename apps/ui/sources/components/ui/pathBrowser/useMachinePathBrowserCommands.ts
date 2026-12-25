@@ -117,12 +117,13 @@ export function useMachinePathBrowserCommands(props: Readonly<{
                 ...(key === 'search' ? { input: { value: 'string' } }
                     : key === 'activate' || key === 'disclosure' || key === 'contextMenu' || key === 'retryDirectory'
                         ? { input: { path: 'rendered node path' } } : {}) }),
-            invoke: (input, context) => key === 'activate' && input === undefined
+            invoke: (input, context, invocation) => key === 'activate' && input === undefined
                 ? { ok: true, result: { selectedPath: props.selectedPath, searchQuery: props.searchQuery, showHidden: props.showHidden,
                     canConfirm: props.canConfirm, canCreateFolder: props.canCreateFolder,
                     nodes: props.nodes.flatMap(node => node.type === 'directory' || node.type === 'file'
                     ? [{ path: node.path, type: node.type, expanded: node.type === 'directory' && node.isExpanded }] : []) } }
-                : apply(key, input, context),
+                // The browser owns its reads: they end with the browser, not with the command that asked for them.
+                : apply(key, input, invocation?.mountedCaller ?? context),
         } satisfies CurrentUiContextLocalCommand));
     const commands = useCurrentUiContextLocalCommands(definitions, { foregroundOverlay: true, contextKey: props.scope });
     const latestApply = React.useRef(apply);

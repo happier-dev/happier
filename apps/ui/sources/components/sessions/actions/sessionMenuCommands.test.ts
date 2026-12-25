@@ -6,7 +6,8 @@ import { SESSION_COPY_ID_MENU_ITEM_ID, SESSION_COPY_PROVIDER_ID_MENU_ITEM_ID } f
 
 describe('Session menu commands', () => {
     const unexpectedDispatch = async (): Promise<never> => { throw new Error('Local menu selection dispatched an Action'); };
-    const invocation = { execute: unexpectedDispatch, executeWithMountedLifetime: unexpectedDispatch };
+    const invocation = { execute: unexpectedDispatch, executeWithMountedLifetime: unexpectedDispatch,
+        mountedCaller: { surface: 'ui' as const, authority: 'present_user' as const } };
 
     it('exposes the color picker root and keeps choices inside its presenter', async () => {
         let selected: unknown;
