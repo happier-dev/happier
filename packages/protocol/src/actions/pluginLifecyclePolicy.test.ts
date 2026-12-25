@@ -34,6 +34,26 @@ describe('plugin lifecycle confirmation policy', () => {
     expect(schema.safeParse({ ...input, approved: true }).success).toBe(false);
   });
 
+  it('answers an install preview at once and keeps the question for the install itself', () => {
+    const actionId = 'plugins.install' as const;
+    const spec = getActionSpec(actionId);
+    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const route = (input: unknown, context: Parameters<typeof resolveActionApprovalRouting>[0]['context']) =>
+      resolveActionApprovalRouting({ actionId, spec, input, settings, context });
+    const install = { path: '/plugins/acme' };
+    for (const surface of ['cli', 'agent', 'mcp'] as const) {
+      expect(route({ ...install, dryRun: true }, { surface }).required).toBe(false);
+      expect(route(install, { surface }).required).toBe(true);
+      expect(route({ ...install, dryRun: false }, { surface }).required).toBe(true);
+    }
+    const ownUi = { surface: 'ui' as const, authority: 'present_user' as const };
+    expect(route({ ...install, dryRun: true }, ownUi).uiConfirmationRequired === true).toBe(false);
+    expect(route(install, ownUi).uiConfirmationRequired).toBe(true);
+    // Only a local install has a preview; any other source refuses the field instead of installing unasked.
+    expect(spec.inputSchema.safeParse({ dryRun: true, machineId: 'machine-1',
+      source: { kind: 'installed', pluginId: 'acme.lifecycle' } }).success).toBe(false);
+  });
+
   for (const id of ['plugins.enable', 'plugins.disable', 'plugins.rollback', 'plugins.update_policy.set', 'plugins.trust.forget']) {
     it(`keeps ${id} automation review waivable independently from own-UI defaults`, async () => {
       const actionId = id as ActionId;

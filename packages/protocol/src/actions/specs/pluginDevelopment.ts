@@ -429,6 +429,10 @@ const personDescriptions: Partial<Record<PluginDevLoopActionIdV1, string>> = {
   'plugins.update_policy.set': 'Change whether the installed plugin can receive explicit updates.',
 };
 
+function isPluginInstallPreview(input: unknown): boolean {
+  return typeof input === 'object' && input !== null && 'dryRun' in input && input.dryRun === true;
+}
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
@@ -505,8 +509,11 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     ...(actionId === 'plugins.install' ? {
       // Install & Trust defaults to one ordinary approval Artifact on every
       // caller surface; users can change that policy through Action settings.
+      // A preview reads the plugin's manifest and installs nothing, so there is nothing to agree to.
+      safetyForInput: (input: unknown) => isPluginInstallPreview(input) ? 'safe' as const : 'danger' as const,
       approvalPolicy: {
         uiConfirmation: 'policy' as const,
+        uiConfirmationForInput: (input: unknown) => !isPluginInstallPreview(input),
       },
       cli: {
         acceptsServerId: true as const,
