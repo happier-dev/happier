@@ -26,6 +26,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useProviderConnectionModelName } from '@/providers/hooks/useProviderConnectionModelName';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { Typography } from '@/constants/Typography';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -720,12 +722,18 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
         connectionId: modelRef && 'providerConnectionId' in modelRef ? modelRef.providerConnectionId : null, modelId: modelRef?.modelId,
         machineId: facts.agentPickerContext?.machineId ?? null, serverId: facts.agentPickerContext?.serverId ?? null });
     // The CLI's own model is no choice to name: the summary is the Agent alone.
-    const modelLabel = providedModelName ?? (params.values.modelSelection == null
+    const listedLabel = providedModelName ?? (params.values.modelSelection == null
         ? readAuthoredSessionModelRef(params.values)?.modelId
         : modelControl.kind === 'options'
             ? modelControl.selectedOptionId === 'default' ? undefined
                 : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
             : params.values.modelSelection.ref.modelId);
+    // The model list is read only while its picker is open: a closed select still names the model, never its raw id.
+    const modelId = readAuthoredSessionModelRef(params.values)?.modelId;
+    const modelLabel = listedLabel !== undefined && listedLabel === modelId && params.values.agentTarget
+        ? findKnownModelName({ agentId, agentTargetKey: resolveBackendTargetKeyV2(params.values.agentTarget), modelId,
+            serverId: facts.agentPickerContext?.serverId }) ?? listedLabel
+        : listedLabel;
     return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
         agentLabel: enginePicker.label, values: params.values, modelLabel, defaultAgentPending: facts.defaultAgentPending });
 }

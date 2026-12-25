@@ -7,7 +7,7 @@ export type ProviderCollectionCopy = typeof en;
 export const en = {
     settingsProvidersCollection: {
         usage: {
-            description: ({ provider }: { provider: string }) => `${provider} balances and spend, in the reported currency.`,
+            description: ({ provider }: { provider: string }) => `What ${provider} reports: balances, spend and limits.`,
             scopeKey: 'This key',
             scopeAccount: 'Account',
             amountLeft: ({ amount }: { amount: string }) => `${amount} left`,

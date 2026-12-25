@@ -42,7 +42,7 @@ import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
-import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
+import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
 import { LocalVoiceSttGroup, VOICE_LOCAL_STT_SETTINGS } from '@/voice/settings/panels/localStt/LocalVoiceSttGroup';
 import { VoiceHearControls, VOICE_HEAR_SETTINGS } from '@/voice/settings/panels/VoiceHearControls';
@@ -163,7 +163,7 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
     : (() => {
       const agentTitle = steps.find((step) => step.roles.includes('think'))?.engine.title ?? t('settingsVoice.pages.conversations.talkToAgent');
       const modelId = cfg.agent.chatModelSource === 'session' ? '' : cfg.agent.chatModelSelection?.modelId ?? cfg.agent.chatModelId;
-      const model = modelId && modelId !== 'default' ? resolveSessionModelLabel(cfg.agent.agentId, null, modelId) ?? modelId : null;
+      const model = modelId && modelId !== 'default' ? resolveSessionModelLabel(cfg.agent.agentId, null, modelId) ?? findBundledModelName(modelId) ?? modelId : null;
       return model ? { value: model, qualifier: agentTitle } : { value: agentTitle };
     })();
   const tabs: readonly SegmentedTab<Stage>[] = [

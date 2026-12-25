@@ -4,11 +4,10 @@ import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execut
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ScmDiffSummaryCatalogProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 
-import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { isBundledAgentId } from '@/agents/catalog/catalog';
-import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
+import { resolveBundledStaticModelDisplayName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { t } from '@/text';
 
@@ -31,7 +30,7 @@ export function resolveExecutionRunSelectionLabel(
   connectionLabel: (connectionId: string) => string | null,
   /** Display only, from the canonical Connected/Team route presenter for this resolved selection. */
   resolvedSourceLabel?: string | null,
-  /** The Agent catalog's title for one of its own models; a Provider or Team model id is already its name. */
+  /** The Agent catalog's title for one of its own models; it never renames a Provider or Team model. */
   nativeModelLabel?: (modelId: string) => string | null,
   /** The effort the Run was started with; none when its Agent has no such option. */
   reasoningEffort?: string | null,
@@ -42,10 +41,7 @@ export function resolveExecutionRunSelectionLabel(
     ? null
     : selection.modelSelection?.modelId ?? selection.modelId ?? null;
   const modelId = selection.modelSelection?.modelId ?? selection.teamCredentialModel?.modelId ?? selection.modelId;
-  const model = modelId ? resolveModelDisplayName({
-    id: modelId,
-    name: nativeModelId ? nativeModelLabel?.(nativeModelId) ?? undefined : undefined,
-  }, []) : null;
+  const model = modelId ? resolveBundledStaticModelDisplayName(modelId, nativeModelId ? nativeModelLabel?.(nativeModelId) : null) : null;
   return [
     t(PROVENANCE_KEY[selection.source]),
     connectionId ? connectionLabel(connectionId) : resolvedSourceLabel,
@@ -97,9 +93,8 @@ export function resolveRunAnsweringEngine(params: Readonly<{
     agentId = undefined;
   }
   return {
-    label: resolveModelDisplayName({ id: modelId,
-      name: resolveRunNativeModelLabel(params.backendTarget, params.catalogProfiles, params.selection, params.sessionModels)(modelId) ?? undefined,
-    }, []),
+    label: resolveBundledStaticModelDisplayName(modelId,
+      resolveRunNativeModelLabel(params.backendTarget, params.catalogProfiles, params.selection, params.sessionModels)(modelId)),
     agentId,
   };
 }

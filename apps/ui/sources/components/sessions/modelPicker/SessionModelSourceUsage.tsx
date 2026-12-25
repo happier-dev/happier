@@ -58,7 +58,8 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
                             meter.tone === 'danger' ? styles.amountDanger : null,
                         ]}>
                             {formatProviderUsageAmount(meter.amount, meter.unit, meter.currency)
-                                ?? (meter.remainingPct === null ? null : formatPercent(meter.remainingPct))}
+                                ?? (meter.remainingPct === null ? null
+                                    : t('connectedServices.quota.remaining', { percent: formatPercent(meter.remainingPct) }))}
                         </Text>
                     </Text>
                 ) : !failure && usage.refreshing && !props.onOpenApproval ? (

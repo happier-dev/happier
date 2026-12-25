@@ -15928,7 +15928,7 @@ const de: ProviderCollectionCopy = {
             sourcePluginBody: 'Wird mit seinem Plugin aktualisiert',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Guthaben und Ausgaben von ${provider}, in der gemeldeten Währung.`,
+            description: ({ provider }: { provider: string }) => `Was ${provider} meldet: Guthaben, Ausgaben und Limits.`,
             scopeKey: 'Dieser Schlüssel',
             scopeAccount: 'Konto',
             amountLeft: ({ amount }: { amount: string }) => `${amount} übrig`,

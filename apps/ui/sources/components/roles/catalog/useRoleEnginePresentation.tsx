@@ -16,6 +16,9 @@ import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOptionsForAgentType, type ModelOption } from '@/sync/domains/models/modelOptions';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
+import { findKnownModelName } from '@/sync/domains/models/knownModelName';
+import { readProviderCatalogModel } from '@/sync/store/settings/providerCatalogSnapshot';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 /**
@@ -51,12 +54,14 @@ function readEffortName(option: ModelOption | undefined, effort: string): string
 
 /**
  * The model and effort of a role's engine in the words the composer's picker uses: the Agent's
- * static model catalog names the model, and that model's effort option names the effort. An id the
- * catalog cannot name stays as it is.
+ * static model catalog names the model, and that model's effort option names the effort. A
+ * Provider connection's model reads by that connection's own name for it, then by the name the App
+ * already knows (`findKnownModelName`); an id nobody names stays as it is.
  */
 export function describeRoleEngineChoice(
     agentId: string | null,
     engine: RoleEngineV1,
+    scope?: ServerAccountScope | null,
 ): Readonly<{ model: string | null; effort: string | null }> {
     const resolvedAgentId = agentId ?? readRoleEngineAgentId(engine.agentTargetKey);
     const options = resolvedAgentId ? getModelOptionsForAgentType(resolvedAgentId) : [];
@@ -66,7 +71,11 @@ export function describeRoleEngineChoice(
             ?? options.map((option) => readEffortName(option, engine.effort!)).find(Boolean)
             ?? engine.effort
         : null;
-    return { model: engine.modelId ? model?.label ?? resolveModelDisplayName({ id: engine.modelId }, []) : null, effort };
+    if (!engine.modelId) return { model: null, effort };
+    const provided = engine.providerConnectionId ? readProviderCatalogModel(scope, engine.providerConnectionId, engine.modelId)?.name?.trim() : null;
+    const known = provided || findKnownModelName({ agentId: resolvedAgentId, modelId: engine.modelId, serverId: scope?.serverId,
+        agentTargetKey: resolveRoleEngineTargetKey(engine.agentTargetKey), providerConnectionId: engine.providerConnectionId });
+    return { model: known ?? resolveModelDisplayName({ id: engine.modelId }, []), effort };
 }
 
 export type RoleEnginePresentation = Readonly<{
@@ -168,7 +177,7 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             };
         }
         const entry = entriesByTargetKey.get(resolveRoleEngineTargetKey(engine.agentTargetKey)) ?? null;
-        const choice = describeRoleEngineChoice(entry?.agentId ?? null, engine);
+        const choice = describeRoleEngineChoice(entry?.agentId ?? null, engine, scope);
         const parts = [entry?.title ?? null, choice.model, choice.effort]
             .filter((part): part is string => Boolean(part));
         const label = parts.length > 0 ? joinHappierFacts(...parts) : null;
@@ -182,5 +191,5 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             unavailable: entry === null && settled,
             pending: false,
         };
-    }, [defaultEntry, entriesByTargetKey, namesDefault, settled]);
+    }, [defaultEntry, entriesByTargetKey, namesDefault, scope, settled]);
 }

@@ -78,6 +78,20 @@ describe('ProviderConnectionUsageSectionView failure recovery', () => {
         expect(rendered).toContain(`−${formatUsageCost(0.0123, 'CNY')}`);
         expect(rendered).toContain(formatUsageCost(1.25, 'USD'));
     });
+    it('reads a window the provider reports only as a share, with its reset, never as unavailable', async () => {
+        const base = failedRefresh({});
+        const { screen } = await renderSection({ ...base, groups: [{ scope: 'account' as const, meters: [
+            { meterId: 'weekly', label: 'Weekly quota', unit: 'unknown' as const, amount: null, remainingPct: 90,
+                resetAtMs: Date.now() + 3 * 60 * 60_000 + 30_000, tone: 'success' as const, estimated: false },
+            { meterId: 'unread', label: 'Credits', unit: 'usd' as const, amount: null, remainingPct: null,
+                tone: 'neutral' as const, estimated: false },
+        ] }] });
+        const label = (id: string) => String(screen.findByTestId(`provider-connection-usage:meter:${id}`)?.props.accessibilityLabel);
+        expect(label('weekly')).toContain('90%');
+        expect(label('weekly')).toContain('3h');
+        expect(label('weekly')).not.toContain(t('common.unavailable'));
+        expect(label('unread')).toContain(t('common.unavailable'));
+    });
     it('says a negative balance needs credit and opens the provider, and says nothing for a positive one', async () => {
         const withBalance = (remaining: number) => ({ ...failedRefresh({}), groups: [{ scope: 'account' as const, meters: [
             { meterId: 'balance', label: 'Balance (USD)', unit: 'usd' as const, amount: { kind: 'remaining' as const, remaining },

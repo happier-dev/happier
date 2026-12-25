@@ -15805,7 +15805,7 @@ const es: ProviderCollectionCopy = {
             sourcePluginBody: 'Se actualiza con su plugin',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Saldos y gasto de ${provider}, en la moneda informada.`,
+            description: ({ provider }: { provider: string }) => `Lo que informa ${provider}: saldos, gasto y límites.`,
             scopeKey: 'Esta clave',
             scopeAccount: 'Cuenta',
             amountLeft: ({ amount }: { amount: string }) => `Quedan ${amount}`,

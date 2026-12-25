@@ -15953,7 +15953,7 @@ const ru: ProviderCollectionCopy = {
             sourcePluginBody: 'Обновляется вместе с плагином',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Баланс и расходы ${provider} в указанной валюте.`,
+            description: ({ provider }: { provider: string }) => `Что сообщает ${provider}: баланс, расходы и лимиты.`,
             scopeKey: 'Этот ключ',
             scopeAccount: 'Аккаунт',
             amountLeft: ({ amount }: { amount: string }) => `Осталось ${amount}`,

@@ -15910,7 +15910,7 @@ const ca: ProviderCollectionCopy = {
             sourcePluginBody: 'S’actualitza amb el seu connector',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Saldos i despesa de ${provider}, en la moneda informada.`,
+            description: ({ provider }: { provider: string }) => `El que informa ${provider}: saldos, despesa i límits.`,
             scopeKey: 'Aquesta clau',
             scopeAccount: 'Compte',
             amountLeft: ({ amount }: { amount: string }) => `Queden ${amount}`,

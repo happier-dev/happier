@@ -15823,7 +15823,7 @@ const zhHant: ProviderCollectionCopy = {
             sourcePluginBody: '隨其外掛一起更新',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `${provider} 的餘額和支出，依回報的幣別顯示。`,
+            description: ({ provider }: { provider: string }) => `${provider} 回報的餘額、支出和限額。`,
             scopeKey: '此金鑰',
             scopeAccount: '帳戶',
             amountLeft: ({ amount }: { amount: string }) => `剩餘 ${amount}`,

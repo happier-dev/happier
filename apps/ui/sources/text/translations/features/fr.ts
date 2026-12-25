@@ -15941,7 +15941,7 @@ const fr: ProviderCollectionCopy = {
             sourcePluginBody: 'Mis à jour avec son plugin',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Soldes et dépenses de ${provider}, dans la devise indiquée.`,
+            description: ({ provider }: { provider: string }) => `Ce que ${provider} indique : soldes, dépenses et limites.`,
             scopeKey: 'Cette clé',
             scopeAccount: 'Compte',
             amountLeft: ({ amount }: { amount: string }) => `${amount} restants`,

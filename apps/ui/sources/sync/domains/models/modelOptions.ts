@@ -6,6 +6,7 @@ import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCat
 import { t } from '@/text';
 import { AGENT_IDS, isBundledAgentId } from '@/agents/catalog/catalog';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { applySessionConfigOptionOverrideRules, computeAcpConfigOptionControlsForProvider, computeSessionConfigOptionControls, computeSessionConfigOptionControlsFromOverride, normalizeAcpConfigOptionsArray, resolveSessionConfigOptionOverridesFromMetadata, type AcpConfigOption, type SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
 import { isSessionModelCatalogForAgent, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
@@ -305,14 +306,33 @@ export function getModelOptionsForModes(modes: readonly ModelMode[]): readonly M
     }));
 }
 
-let bundledModelNames: ReadonlyArray<Readonly<{ id: string; name: string; aliases?: readonly string[] }>> | undefined;
+type BundledModelNames = Parameters<typeof resolveModelDisplayName>[1];
+let bundledAgentModelNames: BundledModelNames | undefined;
+let bundledProviderModelNames: BundledModelNames | undefined;
 
-/** Usage records can retain a model id without the Agent that declared it. */
-export function resolveBundledStaticModelDisplayName(modelId: string): string {
-    bundledModelNames ??= AGENT_IDS.flatMap(agentId => getAgentStaticModels(agentId, { catalogOnly: true }).map(model => ({
+/**
+ * The App's own name for a model id without the Agent that declared it, as a Usage record or a saved choice can hold
+ * it: the bundled Agents' word for it, then the bundled Providers'. Null when neither lists it.
+ */
+export function findBundledModelName(modelId: string): string | null {
+    const unnamed = resolveModelDisplayName({ id: modelId }, []);
+    const read = (catalog: BundledModelNames) => {
+        const name = resolveModelDisplayName({ id: modelId }, catalog);
+        return name !== unnamed && name !== modelId ? name : null;
+    };
+    bundledAgentModelNames ??= AGENT_IDS.flatMap(agentId => getAgentStaticModels(agentId, { catalogOnly: true }).map(model => ({
         id: model.id, name: model.name, aliases: model.extendedContextModelId ? [model.extendedContextModelId] : undefined,
     })));
-    return resolveModelDisplayName({ id: modelId }, bundledModelNames);
+    const byAgent = read(bundledAgentModelNames);
+    if (byAgent) return byAgent;
+    bundledProviderModelNames ??= Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS).flatMap(({ definition: { catalog } }) =>
+        'staticModels' in catalog ? catalog.staticModels ?? [] : []);
+    return read(bundledProviderModelNames);
+}
+
+/** What the caller already has as its name, else the App's own, else the id without its Provider path. */
+export function resolveBundledStaticModelDisplayName(modelId: string, name?: string | null): string {
+    return resolveModelDisplayName({ id: modelId, name: name && name !== modelId ? name : findBundledModelName(modelId) ?? undefined }, []);
 }
 
 function getStaticModelOptionsForAgentType(

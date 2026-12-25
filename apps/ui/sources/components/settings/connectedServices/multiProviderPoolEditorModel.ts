@@ -2,7 +2,7 @@ import type { MultiProviderPoolLegV1, MultiProviderPoolV1 } from '@happier-dev/p
 import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { formatProviderReasoningEffortLevelLabel, ProviderReasoningEffortLevelV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
-import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
+import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { isConnectedAccountSignedOut } from './account/connectedAccountCredentialStatusLabel';
 import { projectIndexMeters } from './index/projectIndexMeters';
 import { projectPoolUsage, type PoolQuotaSnapshot } from './pools/derivePoolUsage';
@@ -22,7 +22,7 @@ export function replaceMultiProviderPoolLegs(pool: MultiProviderPoolV1, legs: Mu
 export function formatMultiProviderPoolModelLabel(agentId: string, modelId: string, effortValueId?: string | null): string {
     const effort = effortValueId ? ProviderReasoningEffortLevelV1Schema.safeParse(effortValueId) : null;
     return [
-        resolveSessionModelLabel(agentId, null, modelId) ?? modelId,
+        resolveSessionModelLabel(agentId, null, modelId) ?? findBundledModelName(modelId) ?? modelId,
         effort ? (effort.success ? formatProviderReasoningEffortLevelLabel(effort.data) : effortValueId) : null,
     ].filter(Boolean).join(' · ');
 }

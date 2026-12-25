@@ -26,6 +26,7 @@ import {
     findModelOptionForEffectiveModelId,
     getModelOptionsForSession,
     readObservedSessionModelOption,
+    findBundledModelName,
     resolveSessionModelLabel,
     supportsFreeformModelSelectionForSession,
     type ModelOption,
@@ -210,7 +211,7 @@ export function useSessionAuthoringControls(
         if (label) return label;
         const retained = input.modelCatalogNames?.retainedModelName?.(effectiveModelPolicy.selectedModelId);
         if (retained) return retained;
-        return input.modelCatalogNames?.namesPending ? null : effectiveModelPolicy.selectedModelId;
+        return input.modelCatalogNames?.namesPending ? null : findBundledModelName(effectiveModelPolicy.selectedModelId) ?? effectiveModelPolicy.selectedModelId;
     }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.modelCatalogNames, modelOptions]);
 
     const appliedModelPresentation = React.useMemo<SessionAuthoringAppliedModelPresentation | null>(() => {
@@ -219,7 +220,7 @@ export function useSessionAuthoringControls(
         if (!appliedModelId || !status) return null;
         const found = findModelOptionForEffectiveModelId(modelOptions, appliedModelId);
         const label = found && found.label !== found.value ? found.label
-            : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? appliedModelId;
+            : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? findBundledModelName(appliedModelId) ?? appliedModelId;
         return {
             optionValue: found?.value ?? appliedModelId,
             status,

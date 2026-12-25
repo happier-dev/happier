@@ -183,6 +183,11 @@ function view(
         remaining: -2.4,
         limitScope: 'account',
       },
+      // A plan's windows come as a share of the quota with a reset, never as an amount (Z.AI's Coding Plan).
+      ...[
+        { meterId: 'plan-5-hour', label: '5-hour quota', utilizationPct: 1, resetsAt: now + 3 * 60 * 60_000 },
+        { meterId: 'plan-weekly', label: 'Weekly quota', utilizationPct: 10, resetsAt: now + 4 * 24 * 60 * 60_000 },
+      ].map(window => ({ ...USD, ...window, unit: 'unknown', used: null, limit: null, limitScope: 'account' })),
     ],
     now - 4 * 60_000,
   );

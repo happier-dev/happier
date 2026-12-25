@@ -16,6 +16,7 @@ import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveSer
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
+import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -1304,7 +1305,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'agentModel') {
         // The Agent catalog's own title for its model ("GPT-6 Luna"), as every Session surface reads it; a hand-typed one reads by its id.
         const title = resolveRunNativeModelLabel(reference.agentTargetKey, sources.nativeModelCatalog)(reference.id);
-        return { text: resolveModelDisplayName({ id: reference.id, name: title ?? undefined }, []), named: true };
+        return { text: resolveBundledStaticModelDisplayName(reference.id, title), named: true };
     }
     if (reference?.kind === 'providerModel') {
         const name = sources.providerModelName;

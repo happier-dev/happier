@@ -1,7 +1,6 @@
 import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -12,6 +11,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
+import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
 import { t } from '@/text';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { choiceRunsAgent, isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
@@ -155,9 +155,9 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     const teamCredentialModel = reviewer.teamCredentialModel ?? inherited?.teamCredentialModel;
     const modelSelection = teamCredentialModel ? undefined : reviewer.modelSelection ?? inherited?.selection;
     const modelId = teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
-    const model = modelId ? inherited?.label ?? resolveModelDisplayName({ id: modelId, name: resolveRunNativeModelLabel(target, undefined, {
+    const model = modelId ? inherited?.label ?? resolveBundledStaticModelDisplayName(modelId, resolveRunNativeModelLabel(target, undefined, {
             modelSelection: modelSelection ?? null, teamCredentialModel: teamCredentialModel ?? null,
-        })(modelId) ?? undefined }, []) : (roleNamesEngine && inheritedModel?.engineRoles?.get(reviewer.roleId!))
+        })(modelId)) : (roleNamesEngine && inheritedModel?.engineRoles?.get(reviewer.roleId!))
             || t(runsSessionAgent ? 'agentInput.agent.sameAsSession' : 'agentInput.model.useCliSettings');
     // A missing sign-in still leaves the chosen model in force, so the row keeps naming it after the reason.
     return { label, subtitle: choice.unavailableReason ?? [reason ?? runnerTitle, model].filter(Boolean).join(' · ') };

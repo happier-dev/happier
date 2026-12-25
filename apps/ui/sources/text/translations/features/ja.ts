@@ -15863,7 +15863,7 @@ const ja: ProviderCollectionCopy = {
             sourcePluginBody: 'プラグインと一緒に更新',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `${provider} の残高と支出を、報告された通貨で表示します。`,
+            description: ({ provider }: { provider: string }) => `${provider} が報告する残高、支出、上限です。`,
             scopeKey: 'このキー',
             scopeAccount: 'アカウント',
             amountLeft: ({ amount }: { amount: string }) => `残り ${amount}`,

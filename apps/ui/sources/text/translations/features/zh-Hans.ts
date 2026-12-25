@@ -15803,7 +15803,7 @@ const zhHans: ProviderCollectionCopy = {
             sourcePluginBody: '随其插件一起更新',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `${provider} 的余额和支出，按报告的币种显示。`,
+            description: ({ provider }: { provider: string }) => `${provider} 报告的余额、支出和限额。`,
             scopeKey: '此密钥',
             scopeAccount: '账户',
             amountLeft: ({ amount }: { amount: string }) => `剩余 ${amount}`,

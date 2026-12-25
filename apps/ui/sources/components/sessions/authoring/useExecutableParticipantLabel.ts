@@ -10,7 +10,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
+import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
@@ -28,7 +28,7 @@ export function resolveExecutableModelParticipantDisplay(
   // Match ordinary Session authoring: a selected freeform id remains its label
   // when the Agent catalog supplies none; it is never reinterpreted as default.
   const modelLabel = resolveSessionModelLabel(agentId ?? launch.agentTarget.identity.localId, null, modelId ?? 'default')
-    ?? (modelId && modelId !== 'default' ? modelId : t('agentInput.model.useCliSettings'));
+    ?? (modelId && modelId !== 'default' ? findBundledModelName(modelId) ?? modelId : t('agentInput.model.useCliSettings'));
   const machine = machines.find(entry => entry.id === launch.executionTarget.machineId);
   const machineLabel = getMachineDisplayName(machine ?? { id: launch.executionTarget.machineId, absence: 'unlisted' }, machines);
   // A participant started from a saved Preset or Role carries that name in its launch.

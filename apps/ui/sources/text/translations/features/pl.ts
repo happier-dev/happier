@@ -15943,7 +15943,7 @@ const pl: ProviderCollectionCopy = {
             sourcePluginBody: 'Aktualizowany razem z wtyczką',
         },
         usage: {
-            description: ({ provider }: { provider: string }) => `Salda i wydatki ${provider} w zgłoszonej walucie.`,
+            description: ({ provider }: { provider: string }) => `Co podaje ${provider}: salda, wydatki i limity.`,
             scopeKey: 'Ten klucz',
             scopeAccount: 'Konto',
             amountLeft: ({ amount }: { amount: string }) => `Pozostało ${amount}`,

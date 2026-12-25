@@ -91,7 +91,7 @@ describe('resolveExecutionRunSelectionLabel', () => {
     }, label, 'Claude · Work')).toBe(`${t('runPage.menu.selectionInherited')} · Claude · Work · sonnet`);
   });
 
-  it('names a native model by its catalog title and leaves Provider and Team model ids as they are', () => {
+  it('names a native model by its catalog title and never puts the Agent\'s own title on a Provider or Team model', () => {
     const catalog = (modelId: string) => (modelId === 'claude-haiku-4-5' ? 'Haiku 4.5' : null);
     expect(resolveExecutionRunSelectionLabel({
       source: 'inherited',
@@ -99,20 +99,21 @@ describe('resolveExecutionRunSelectionLabel', () => {
     }, label, 'Work pool', catalog)).toBe(`${t('runPage.menu.selectionInherited')} · Work pool · Haiku 4.5`);
     expect(resolveExecutionRunSelectionLabel({ source: 'explicit', modelId: 'claude-haiku-4-5' }, label, null, catalog))
       .toBe(`${t('runPage.menu.selectionExplicit')} · Haiku 4.5`);
-    // A Provider route names its own model; the Agent's catalog must not rename it.
+    // A Provider or Team route's model reads by the name the App knows for it; the Agent's own title must not rename it.
+    const agentTitle = () => 'Agent title';
     expect(resolveExecutionRunSelectionLabel({
       source: 'inherited',
       modelSelection: {
         agentTargetKey: 'agent:claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
         modelId: 'claude-haiku-4-5',
       },
-    }, label, null, catalog)).toBe(`${t('runPage.menu.selectionInherited')} · Main gateway · claude-haiku-4-5`);
+    }, label, null, agentTitle)).toBe(`${t('runPage.menu.selectionInherited')} · Main gateway · Haiku 4.5`);
     expect(resolveExecutionRunSelectionLabel({
       source: 'inherited', teamCredentialModel: {
         kind: 'team_credential_provider_model', teamId: 'team-work', resourceId: 'resource-work',
         expectedResourceRevision: 2, deliveryMode: 'brokered', agentTargetKey: 'agent:claude', modelId: 'claude-haiku-4-5',
       },
-    }, label, 'Work Team', catalog)).toBe(`${t('runPage.menu.selectionInherited')} · Work Team · claude-haiku-4-5`);
+    }, label, 'Work Team', agentTitle)).toBe(`${t('runPage.menu.selectionInherited')} · Work Team · Haiku 4.5`);
   });
 
   // The Session composer asking a walkthrough has no admitted Machine catalog, but the Session already lists its own

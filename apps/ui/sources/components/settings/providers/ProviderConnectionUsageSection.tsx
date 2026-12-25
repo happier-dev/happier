@@ -49,7 +49,7 @@ const SOURCE_FAILED_KEY = {
 
 /**
  * A Provider connection's Usage section (rendered only when its Provider declares usage sources): what
- * the provider reports in money, grouped by whose money it is ("This key", "Account"), with the shared
+ * the provider reports (balances, spend, quotas), grouped by whose it is ("This key", "Account"), with the shared
  * usage header (as of, Refresh) and the optional billing key a source asks for. Presented demand
  * acquires once; an unbound billing key shows no account figures, only the field that adds one.
  */
@@ -182,12 +182,13 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
                                 key={meter.meterId}
                                 testID={`${testID}:meter:${meter.meterId}`}
                                 label={meter.label}
-                                amount={formatProviderUsageAmount(meter.amount, meter.unit, meter.currency)}
+                                // A window reported only as a share ("5-hour quota") reads as that share, like an account's.
+                                amount={meter.amount === null && meter.remainingPct !== null ? undefined
+                                    : formatProviderUsageAmount(meter.amount, meter.unit, meter.currency)}
                                 remainingPct={meter.remainingPct}
-                                resetsAt={null}
+                                resetsAt={meter.resetAtMs ?? null}
                                 tone={meter.tone}
                                 estimated={meter.estimated}
-                                now={0}
                             />
                         ))}
                     </UsageMeterStack>

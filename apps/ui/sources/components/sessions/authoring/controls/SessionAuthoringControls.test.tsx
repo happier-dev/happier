@@ -19,6 +19,7 @@ import type {
   PluginProjectedAgentConnectedAccountPurposeV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
@@ -420,6 +421,24 @@ describe('SessionAuthoringControls', () => {
     expect(summary).not.toContain('agentInput.model.useCliSettings');
     expect(summary).not.toContain(' · ');
     await screen.unmount();
+  });
+
+  it('names the chosen model before any list of its Agent was read, and keeps an id nobody names', async () => {
+    const { useSessionAuthoringEngineSummary } =
+      await import('./SessionAuthoringControls');
+    let summary = '';
+    function Host({ modelId }: Readonly<{ modelId: string }>) {
+      const values = baseValues();
+      summary = useSessionAuthoringEngineSummary({ values: { ...values, modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: buildBackendTargetKeyV2(values.agentTarget!), providerConnectionId: null, modelId } } } });
+      return null;
+    }
+    const known = await renderScreen(<Host modelId="glm-5.3-flash" />);
+    expect(summary).toMatch(/ \u00b7 GLM-5\.3-Flash$/u);
+    await known.unmount();
+    const unknown = await renderScreen(<Host modelId="own-private-model" />);
+    expect(summary).toMatch(/ \u00b7 own-private-model$/u);
+    await unknown.unmount();
   });
 
   it('shows a field it cannot offer as explicitly unavailable', async () => {
