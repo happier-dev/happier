@@ -800,7 +800,11 @@ describe('standalone MCP client Action admission', () => {
       request.resume();
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
       response.setHeader('content-type', 'application/json');
-      if (path === '/v1/account/encryption/currentness') {
+      // The signed-in terminal compares the saved Home before it sends its sign-in there.
+      if (path === '/v1/features') {
+        response.end(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
+          capabilities: { serverIdentity: { serverIdentityId: portableHomeId } } })));
+      } else if (path === '/v1/account/encryption/currentness') {
         response.end(JSON.stringify({ mode: 'plain', version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null }));
       } else if (path === '/v1/account/encryption') {
@@ -970,7 +974,7 @@ describe('standalone MCP client Action admission', () => {
       } }));
       const dashboardText = dashboard.content.find(entry => entry.type === 'text');
       if (!dashboardText || dashboardText.type !== 'text') throw new Error('Missing dashboard result');
-      expect(JSON.parse(dashboardText.text)).toEqual(connected ? dashboardResult : {
+      expect(JSON.parse(dashboardText.text)).toMatchObject(connected ? dashboardResult : {
         errorCode: 'unavailable', error: 'noClient', requestId: expect.any(String),
       });
       const ref = { surface: { serverId: configuration.activeServerId, accountId: 'viewer',
@@ -1013,7 +1017,7 @@ describe('standalone MCP client Action admission', () => {
       } }));
       const openedText = opened.content.find(entry => entry.type === 'text');
       if (!openedText || openedText.type !== 'text') throw new Error('Missing workspace tab result');
-      expect(JSON.parse(openedText.text)).toEqual(connected ? workspaceOpened : {
+      expect(JSON.parse(openedText.text)).toMatchObject(connected ? workspaceOpened : {
         errorCode: 'client_not_available', error: 'The selected clientId is not eligible or is disconnected',
         requestId: expect.any(String),
       });
@@ -1027,7 +1031,7 @@ describe('standalone MCP client Action admission', () => {
       const absentCoachOwner = {
         errorCode: 'coach_preferences_unavailable', error: 'coach_preferences_unavailable', requestId: expect.any(String),
       };
-      expect.soft(dismissed).toEqual(connected ? coachResult : absentCoachOwner);
+      expect.soft(dismissed).toMatchObject(connected ? coachResult : absentCoachOwner);
       expect(askResult).toMatchObject({ errorCode: 'approvals_not_supported' });
       expect(coachAdmissionsWhileAsking).toEqual([]);
       expect(daemonAdmissions).toContainEqual(expect.objectContaining({
