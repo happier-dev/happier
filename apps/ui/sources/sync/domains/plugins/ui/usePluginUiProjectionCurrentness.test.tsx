@@ -1554,7 +1554,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         });
     });
 
-    it('never reports unavailable while the Home credential binding is still resolving', async () => {
+    it('starts from the retained catalog and never reports a passing unavailable', async () => {
         projectionRuntime.describe.mockResolvedValueOnce(supportedProjection('Retained catalog'));
         const warm = await renderHook(() => usePluginUiProjectionCurrentness({
             machineId: 'machine-1',
@@ -1563,9 +1563,8 @@ describe('usePluginUiProjectionCurrentness', () => {
         await waitForHomeGovernance(() => expect(warm.getCurrent().phase).toBe('current'));
         await warm.unmount();
 
-        // The credential read has not answered on the first render. That is no
-        // verdict about the Machine, so a consumer must not see a withdrawal
-        // which the very next render retracts.
+        // The Home's credential is already known, so the first render has its Account. A consumer must
+        // not see a withdrawal which the very next render retracts.
         setMachine({ active: false });
         const phases: string[] = [];
         const cold = await renderHook(() => {
@@ -1577,7 +1576,7 @@ describe('usePluginUiProjectionCurrentness', () => {
 
         expect(cold.getCurrent().phase).toBe('retainedOffline');
         expect(phases).not.toContain('unavailable');
-        expect(phases[0]).toBe('establishing');
+        expect(phases[0]).toBe('retainedOffline');
     });
 
     it('leaves a daemon-answered unavailable target unavailable when it later goes offline', async () => {
@@ -1780,16 +1779,11 @@ describe('usePluginUiProjectionCurrentness', () => {
             expect(projectionRuntime.describe).toHaveBeenCalledTimes(1);
         });
 
-        // The exact Home must finish native credential admission before any
-        // device custody can be disclosed. Once admitted, its first frame
-        // already has the read-only catalog; a later restoration effect must
-        // not make this assertion pass retroactively.
-        expect(renderedScopes[0]).toMatchObject({
-            accountCurrent: false, accountId: null, catalog: undefined,
-            interactionEnabled: false, browserProjection: null,
-        });
+        // The Home's credential is already known, so the very first frame has the
+        // read-only catalog; a later restoration effect must not make this
+        // assertion pass retroactively. No frame shows it without its Account.
         expect(renderedScopes.filter((frame) => !frame.accountCurrent).every((frame) => frame.catalog === undefined)).toBe(true);
-        expect(renderedScopes.find((frame) => frame.accountCurrent)).toMatchObject({
+        expect(renderedScopes[0]).toMatchObject({ accountCurrent: true,
             accountId: 'account-a', catalog: { en: { title: 'Retained catalog' } },
             phase: 'establishing', interactionEnabled: false, browserProjection: null,
         });

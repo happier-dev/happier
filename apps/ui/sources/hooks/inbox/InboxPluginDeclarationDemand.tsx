@@ -4,6 +4,7 @@ import { useMachinePresenceMembership } from '@/sync/domains/machines/reachabili
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAppShellMachinePresentationCoverage } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 
 const INBOX_PROJECTION_SECTIONS = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
 
@@ -29,6 +30,15 @@ function PresentedInboxPluginDeclarations() {
 }
 
 function MachineDeclarationDemand(props: Readonly<{ machineId: string; serverId: string }>) {
-    usePluginUiProjectionCurrentness({ ...props, sections: INBOX_PROJECTION_SECTIONS });
+    const { pluginUiProjection } = usePluginUiProjectionCurrentness({ ...props, sections: INBOX_PROJECTION_SECTIONS });
+    const resources = pluginUiProjection?.resourcesById;
+    const pluginIds = React.useMemo(() => JSON.stringify([...new Set(Object.values(resources ?? {})
+        .filter(resource => resource.sessionInbox).map(resource => resource.pluginId))].sort()), [resources]);
+    // AppShell publishes an Inbox source only from its plugin's selected origin; keep that selection demanded.
+    React.useEffect(() => {
+        const releases = (JSON.parse(pluginIds) as string[])
+            .map(pluginId => subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId, () => {}));
+        return () => { for (const release of releases) release(); };
+    }, [pluginIds]);
     return null;
 }
