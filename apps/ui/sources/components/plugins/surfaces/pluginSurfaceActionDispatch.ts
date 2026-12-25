@@ -208,6 +208,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
+import { activateAddressedAccountExecutables } from '@/components/plugins/reactNative/addressedAccountExecutables';
 import { executeContributedActionAtRuntimeHost, resolvesAccountActionLocally } from './accountActionPlacement';
 import { readAccountTargetedContributionSnapshot } from './accountTargetedContributionSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -3303,6 +3304,12 @@ async function executeContributedAction(
         }
         return runMachineAccountAction(input, projectedAction, { serverId, accountId }, settlement.input, readOnly,
             sourceMachineId ?? undefined, accountOrigin ? true : undefined);
+    }
+    if (projectedAction.execution.target === 'account' && accountOrigin
+        && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountOrigin)
+        && !resolveClientContributedActionSelection(input, identity, projectedAction)) {
+        await activateAddressedAccountExecutables({ accountLifetime: input.actionAccountLifetime!,
+            platform: resolvePluginUiClientExecutablePlatform() });
     }
     // Missing confidential operands enter the existing request producer before
     // either placement's executable schema can reject the value-free input. That

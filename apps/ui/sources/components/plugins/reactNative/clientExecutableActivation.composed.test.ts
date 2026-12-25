@@ -73,6 +73,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     });
 });
 
+// The desktop's native HTTP host runs Account Actions in the App instead of on a computer.
+vi.mock('@/utils/platform/tauri/transferFetch', () => ({
+    resolveTauriRuntimeFetch: async () => (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+}));
+
 // Compile the maintained external author fixture once during collection. Its
 // bytes are not part of the packaged app inventory or any preseeded cache.
 const authoredAccountArtifact = await (async () => {
@@ -174,23 +179,26 @@ afterEach(() => {
     rpcIo.request.mockReset().mockImplementation(async () => ({ ok: false, code: 'artifact_unavailable', diagnostics: [] }));
 });
 
-it('admits unused Account callbacks without acquiring bytes and acquires once on the first Resource read', async () => {
+async function answerByteHome(url: RequestInfo | URL, init?: RequestInit): Promise<Response | null> {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({ features: {
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+        } }));
+    }
+    if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+    if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+    return createPlainAccountEncryptionCurrentnessHttpResponse(path)
+        ?? createPlainMachineReadHttpResponseFixture(path, init, accountByteHome.accountId, { daemonState: pluginArtifactTransferDaemonState });
+}
+
+/** One restored Home whose Account installed the authored fixture, with its computer supplying the bytes. */
+async function serveAuthoredAccount() {
     const { manifest, graph, bytes } = authoredAccountArtifact;
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://account-byte-home.test',
         accountId: accountByteHome.accountId, serverIdentityId: accountByteHome.homeId,
         configureSocket: configureConnectedServerSocketBoundary,
-        request: async (url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/features' || path === '/v1/features/authenticated') {
-                return Response.json(createRootLayoutFeaturesResponse({ features: {
-                    machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
-                } }));
-            }
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            return createPlainAccountEncryptionCurrentnessHttpResponse(path)
-                ?? createPlainMachineReadHttpResponseFixture(path, init, accountByteHome.accountId, { daemonState: pluginArtifactTransferDaemonState });
-        } });
+        request: answerByteHome });
     onTestFinished(() => connection.dispose());
     const scope = { serverId: connection.serverId, accountId: accountByteHome.accountId };
     const { storage } = await import('@/sync/domains/state/storage');
@@ -214,19 +222,14 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
         archiveDigestSha256: release.archiveDigestSha256, uiArtifacts: slots.map(({ artifactGraph: _graph, ...slot }) => slot),
         enabled: true, trustState: 'trusted', observedAt: 1 });
     const store = createPluginAccountAvailabilityReaderStore();
-    store.replace({ scope, snapshot: { availabilityCursor: 1,
+    const snapshot = { availabilityCursor: 1,
         materializations: [materialization], snapshots: [{ serverIdentityId: materialization.serverIdentityId,
             machineId: materialization.machineId, materializations: [materialization] }],
         intentReads: [{ pluginId: manifest.id, response: { availabilityCursor: 1, hostingCapability: { enabled: false },
             intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'disabled',
                 writableCollections: [], revision: 'selected-1' }, release, uiArtifacts: [], packageAssets: [] } }],
-    } });
-    const reader = store.bind(scope);
-    const projection = reader.readAccountUiProjection();
-    if (!projection) throw new Error('Expected selected Account declarations');
-    const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web' });
-    expect(targets).toHaveLength(1);
-    expect(targets[0]).toMatchObject({ authority: { kind: 'account' }, executionOrigin: null });
+    } satisfies Parameters<typeof store.replace>[0]['snapshot'];
+    store.replace({ scope, snapshot });
     const byteResponse = DaemonPluginUiArtifactBytesReadResponseSchema.parse({ ok: true, artifactFamily: 'reactNative',
         cacheIdentity: { artifactDigest: graph.digest }, artifact: { artifactKind: 'reactNativeBundle',
             digest: graph.digest, format: 'plainJs', byteSize: bytes.length },
@@ -239,6 +242,18 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
             cacheIdentity: { artifactDigest: graph.digest } });
         return byteResponse;
     });
+    return { connection, scope, lifetime, snapshot, reader: store.bind(scope), cancellations,
+        retire: () => { current = false; for (const cancel of [...cancellations]) cancel(); } };
+}
+
+it('admits unused Account callbacks without acquiring bytes and acquires once on the first Resource read', async () => {
+    const { manifest } = authoredAccountArtifact;
+    const { reader, lifetime, cancellations, retire } = await serveAuthoredAccount();
+    const projection = reader.readAccountUiProjection();
+    if (!projection) throw new Error('Expected selected Account declarations');
+    const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web' });
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toMatchObject({ authority: { kind: 'account' }, executionOrigin: null });
     const host = createPluginUiExecutableModuleHost();
     const composition = getPluginUiClientExecutableComposition(host);
     try {
@@ -271,11 +286,43 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
         expect(rpcIo.request).toHaveBeenCalledTimes(1);
         await observation.dispose();
     } finally {
-        current = false;
-        for (const cancel of [...cancellations]) cancel();
+        retire();
         await composition.unload();
         expect(cancellations.size).toBe(0);
     }
+});
+
+it("runs an Account Action of one Home while another Home is focused, until that Account's lifetime ends", async () => {
+    const { manifest } = authoredAccountArtifact;
+    const { scope, lifetime, snapshot, retire } = await serveAuthoredAccount();
+    const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const { createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
+    // AppShell serves the focused Account; this one is only addressed by a page beside it.
+    const focused = await restoreServerAccountForTest({ serverUrl: 'https://focused-home.test',
+        accountId: 'focused-account', serverIdentityId: 'srv_focused_home', activation: 'switch',
+        additionalRequestOrigins: ['https://account-byte-home.test'], configureSocket: configureConnectedServerSocketBoundary,
+        request: answerByteHome });
+    onTestFinished(() => focused.dispose());
+    expect(getActiveServerAccountScope()?.accountId).toBe('focused-account');
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({ id: 'installed-byte-supplier', activeAt: Date.now(),
+        daemonState: pluginArtifactTransferDaemonState })], false, { sourceServerId: scope.serverId });
+    replacePluginAccountAvailabilityProjection({ scope, snapshot });
+    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
+    if (!projection) throw new Error('Expected selected Account declarations');
+    const run = () => dispatchPluginSurfaceAction({
+        action: { pluginId: manifest.id, localId: 'echo' }, input: { key: 'beside' }, clientAction: {},
+        invocationSurface: 'ui', originSurface: 'ui', actionAccountLifetime: lifetime, pluginUiProjection: projection,
+        resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
+    });
+    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
+    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
+    expect(rpcIo.request).toHaveBeenCalledTimes(1);
+    retire();
+    expect(await run()).toMatchObject({ ok: false });
 });
 
 it('publishes a healthy target while unrelated bytes are parked, then withdraws it before a late result', async () => {

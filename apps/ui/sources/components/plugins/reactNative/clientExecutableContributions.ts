@@ -14,6 +14,7 @@ import type { PluginDragSourceRuntime, PluginDropTargetRuntime } from '@happier-
 import type { PluginProjectedWorkItemsEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginAccountActionHandler, PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createPluginRegistrationScope, type PluginRuntimeRegistration } from '@/sync/domains/plugins/registrationScope';
 
@@ -1404,6 +1405,25 @@ export function getInstalledPluginUiClientExecutableComposition(): PluginUiClien
     return getPluginUiClientExecutableComposition();
 }
 
+/** Account code of Homes beside the focused one; `addressedAccountExecutables` fills and withdraws it. */
+const addressedAccountExecutables = new Map<string, PluginUiClientExecutableComposition>();
+
+export function publishAddressedAccountExecutables(
+    scope: ServerAccountScope,
+    composition: PluginUiClientExecutableComposition,
+): () => void {
+    const key = serverAccountScopeKeySuffix(scope);
+    addressedAccountExecutables.set(key, composition);
+    return () => {
+        if (addressedAccountExecutables.get(key) === composition) addressedAccountExecutables.delete(key);
+    };
+}
+
+function readAddressedAccountExecutables(origin: ServerAccountScope | null): PluginUiClientExecutableComposition | undefined {
+    return origin && addressedAccountExecutables.size > 0
+        ? addressedAccountExecutables.get(serverAccountScopeKeySuffix(origin)) : undefined;
+}
+
 /**
  * One exact client-Action eligibility lookup. Projection admission alone does
  * not prove that its executable module committed a handler, so every consumer
@@ -1476,7 +1496,8 @@ export function resolvePluginUiClientActionRefusal(input: Readonly<{
         ? { kind: 'account', serverId: account.serverId, accountId: account.accountId, custodyId: account.custodyId }
         : stamped ? { machineId: stamped.machineId, serverId: stamped.serverId } : undefined;
     if (!authority) return null;
-    return (input.reader ?? getInstalledPluginUiClientExecutableComposition()).readRefusal?.(resolved.address, authority) ?? null;
+    return (input.reader ?? getInstalledPluginUiClientExecutableComposition()).readRefusal?.(resolved.address, authority)
+        ?? (input.reader ? undefined : readAddressedAccountExecutables(account))?.readRefusal?.(resolved.address, authority) ?? null;
 }
 
 export function resolvePluginUiClientActionRegistration(input: Readonly<{
@@ -1491,7 +1512,8 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
     const { action } = input;
     let registration: PluginUiClientExecutableRegistration | null;
     try {
-        registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read(address);
+        registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read(address)
+            ?? (input.reader ? undefined : readAddressedAccountExecutables(accountOrigin))?.read(address) ?? null;
     } catch {
         return null;
     }
