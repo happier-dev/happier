@@ -142,6 +142,7 @@ import {
   type RegisterExecutionRunOccurrence,
 } from './runOccurrenceWitness';
 import { readExecutionRunStartLimits } from './rolePolicy';
+import { limitAgentStartToCallerV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
@@ -3420,6 +3421,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       let connectedServicesDefaultWarning: ExecutionRunState['connectedServicesDefaultWarning'];
       if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
       const roleSessionMetadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
+      // A Run may use what its Session's tool list and its own list both allow.
+      if (params.sessionId !== null && roleSessionMetadata?.unlistedTools === 'deny') {
+        params = limitAgentStartToCallerV1(params, 'execution_run', { callerLimits: { onlyTools: roleSessionMetadata.allowedTools ?? [] } });
+      }
       if (!retained && !params.resumeHandle) {
         if (params.sessionId !== null) {
           if (params.approvalProfileId === undefined) params = { ...params,

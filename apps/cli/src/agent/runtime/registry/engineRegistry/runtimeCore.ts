@@ -629,10 +629,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                         const parentToolPolicy = host?.session.getMetadataSnapshot();
                         if (parentToolPolicy?.unlistedTools === 'deny') {
                             const parentTools = new Set(parentToolPolicy.allowedTools ?? []);
-                            const runTools = new Set(options.start?.allowedTools ?? []);
                             if (options.start?.unlistedTools !== 'deny'
-                                || parentTools.size !== runTools.size
-                                || [...parentTools].some((tool) => !runTools.has(tool))) {
+                                || options.start.allowedTools?.some((tool) => !parentTools.has(tool))) {
                                 throw createExecutionRunCodedError('execution_run_not_allowed',
                                     'Execution Run tool policy does not match its confined parent Session');
                             }

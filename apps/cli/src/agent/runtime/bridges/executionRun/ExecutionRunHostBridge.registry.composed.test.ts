@@ -567,6 +567,32 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  const guest = { requestRef: 'guest-start', requester: { serverId: 'home', accountId: 'guest' },
+    persona: { serverId: 'home', sessionId: 'admitted-session' }, origin: null };
+  it.each([
+    { who: 'the owner', start: { requestedBy: 'account_owner' as const }, allowedTools: ['Read', 'Grep'] },
+    { who: 'a guest', start: { requestedBy: guest }, allowedTools: ['Read', 'Grep'] },
+    { who: 'a token', start: { requestedBy: 'not_named' as const }, allowedTools: ['Read', 'Grep'] },
+    { who: 'the owner as a Review', start: { requestedBy: 'account_owner' as const, intent: 'review' as const,
+      intentInput: ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: 'Review it.' }) },
+      allowedTools: ['Read', 'Grep'] },
+    { who: 'a start with fewer tools', start: { allowedTools: ['Read'], unlistedTools: 'deny' as const }, allowedTools: ['Read'] },
+    { who: 'a start with other tools', start: { allowedTools: ['Read', 'Bash'] }, allowedTools: ['Read'] },
+    { who: 'a start with no common tool', start: { allowedTools: ['Bash'] }, allowedTools: [] },
+  ])('a Run in a Session with a tool list gets no tool the Session lacks: $who', async ({ start, allowedTools }) => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, parentMetadata: { allowedTools: ['Read', 'Grep'], unlistedTools: 'deny' }, run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const started = await fixture.start({ modelId: 'requested-child-model', ...start });
+      await vi.waitFor(() => expect([native.opens.length, fixture.bridge?.getPublic(started.runId)?.error]).toEqual([1, undefined]));
+      expect(native.opens).toMatchObject([{ configuration: { allowedTools, unlistedTools: 'deny' } }]);
+      // The stored start names the list a later reopening goes by.
+      expect(fixture.bridge!.get(started.runId)?.launch).toMatchObject({ allowedTools, unlistedTools: 'deny' });
+      await fixture.bridge!.stop(started.runId);
+      await fixture.bridge!.waitForTerminal(started.runId);
+    } });
+  });
+
   it('runs a Run without any tool in Read only, whatever permission it asks for', async () => {
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, run: async fixture => {
       const native = createNativeSessionBoundary();

@@ -887,7 +887,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('admits the same confined parent policy when the Run list is reordered', async () => {
+  it.each([
+    { list: 'the same tools in another order', allowedTools: ['WebSearch', 'mcp__wilson-brief__*'] },
+    { list: 'fewer tools', allowedTools: ['WebSearch'] },
+    { list: 'no tool', allowedTools: [] },
+  ])('admits a Run with $list under a confined parent', async ({ allowedTools }) => {
     const { backend, agent } = createContributions();
     const open = vi.fn();
     const adapter = await resolveBackendRuntimeCore({
@@ -902,7 +906,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       scope: 'session_owned', cwd: '/parent', runId: 'child', controllerOccurrenceId: 'child-occurrence',
       callId: 'child-call', sidechainId: 'child-side', backendId: AGENT_ID, permissionMode: 'read-only',
       start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable',
-        allowedTools: ['WebSearch', 'mcp__wilson-brief__*'], unlistedTools: 'deny' },
+        allowedTools, unlistedTools: 'deny' },
       sessionInteractionHost: { session: { sessionId: 'parent', getMetadataSnapshot: () => ({
         path: '/parent', allowedTools: ['mcp__wilson-brief__*', 'WebSearch'], unlistedTools: 'deny',
       }) }, machineId: 'machine-a', permissionHandler: {
