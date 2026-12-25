@@ -32,7 +32,7 @@ describe('Copilot plugin manifest', () => {
     return adapter;
   }
 
-  function bindingInput(adapter: AgentProviderBindingAdapter, protocol: 'openai-chat' | 'anthropic'): AgentProviderBindingMaterializeInput {
+  function bindingInput(adapter: AgentProviderBindingAdapter, protocol: 'openai-chat' | 'openai-responses' | 'anthropic'): AgentProviderBindingMaterializeInput {
     return {
       v: 1,
       binding: {
@@ -48,7 +48,7 @@ describe('Copilot plugin manifest', () => {
     };
   }
 
-  it.each(['openai-chat', 'anthropic'] as const)('materializes the registered %s binding without ambient credentials or model overrides', async protocol => {
+  it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('materializes the registered %s binding without ambient credentials or model overrides', async protocol => {
     const adapter = await registeredProviderAdapter();
     const output = AgentProviderBindingMaterializationV1Schema.parse(await adapter.materialize(bindingInput(adapter, protocol)));
     const environment = Object.fromEntries(output.env.map(row => [row.name, row.value]));
@@ -59,13 +59,14 @@ describe('Copilot plugin manifest', () => {
       COPILOT_PROVIDER_TYPE: protocol === 'anthropic' ? 'anthropic' : 'openai',
       COPILOT_MODEL: 'exact/native-model',
       COPILOT_PROVIDER_API_KEY: null, COPILOT_PROVIDER_BEARER_TOKEN: null,
-      COPILOT_PROVIDER_WIRE_API: null, COPILOT_PROVIDER_WIRE_MODEL: null,
+      COPILOT_PROVIDER_HEADERS: null, COPILOT_PROVIDER_API_KEY_COMMAND: null,
+      COPILOT_PROVIDER_WIRE_API: protocol === 'openai-responses' ? 'responses' : null, COPILOT_PROVIDER_WIRE_MODEL: null,
       COPILOT_PROVIDER_MODEL_ID: null, COPILOT_PROVIDER_AZURE_API_VERSION: null,
       COPILOT_PROVIDER_MAX_PROMPT_TOKENS: null, COPILOT_PROVIDER_MAX_OUTPUT_TOKENS: null,
     });
     const requirements = PLUGIN_MANIFEST.contributes.agents?.[0]?.providerRequirements;
     expect(requirements).toMatchObject({
-      acceptsProtocols: ['openai-chat', 'anthropic'], required: { streaming: true, toolRoundTrips: true },
+      acceptsProtocols: ['openai-chat', 'anthropic', 'openai-responses'], required: { streaming: true, toolRoundTrips: true },
       credentialSupport: { supportsNoAuth: true }, materialization: 'spawnEnv',
       applyPolicy: 'restart_session', supportsFreeformModelIds: true,
     });
@@ -74,6 +75,7 @@ describe('Copilot plugin manifest', () => {
 
   it.each([
     ['openai-chat', 'authorization', 'bearer', 'COPILOT_PROVIDER_BEARER_TOKEN'],
+    ['openai-responses', 'authorization', 'bearer', 'COPILOT_PROVIDER_BEARER_TOKEN'],
     ['anthropic', 'authorization', 'bearer', 'COPILOT_PROVIDER_BEARER_TOKEN'],
     ['anthropic', 'x-api-key', 'raw', 'COPILOT_PROVIDER_API_KEY'],
   ] as const)('materializes %s %s credentials only through their selected native transport', async (protocol, name, format, variable) => {
@@ -88,12 +90,13 @@ describe('Copilot plugin manifest', () => {
     await expect(adapter.materialize({ ...input, binding: { ...input.binding, runtimeCredentialTransport: transport } })).rejects.toThrow();
   });
 
-  it('refuses unsupported public headers instead of silently dropping them', async () => {
+  it('sends the connection its public headers, as the custom Anthropic form always states one', async () => {
     const adapter = await registeredProviderAdapter();
-    const input = bindingInput(adapter, 'openai-chat');
-    await expect(adapter.materialize({ ...input, binding: { ...input.binding,
-      endpoint: { ...input.binding.endpoint, publicHeaders: { 'x-required-route': 'route' } },
-    } })).rejects.toThrow();
+    const input = bindingInput(adapter, 'anthropic');
+    const output = await adapter.materialize({ ...input, binding: { ...input.binding,
+      endpoint: { ...input.binding.endpoint, publicHeaders: { 'anthropic-version': '2023-06-01', 'x-required-route': 'route' } },
+    } });
+    expect(output.env.find(row => row.name === 'COPILOT_PROVIDER_HEADERS')?.value).toBe('anthropic-version: 2023-06-01\nx-required-route: route');
   });
 
   it('projects only the observed current model controls through the declared ACP process', async () => {

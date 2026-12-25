@@ -57,6 +57,37 @@ describe('registered FX Provider binding', () => {
       expect(result.env.filter(row => row.value?.includes('selected-fixture-key')).map(row => row.name)).toEqual(kind === 'none' ? [] : ['HAPPIER_FX_PROVIDER_API_KEY']);
     } finally { await activation.dispose(); }
   });
+  it.each([
+    ['openai-responses', 'authorization', 'bearer', 'openai-responses', 'https://provider.example/v1'],
+    ['anthropic', 'authorization', 'bearer', 'anthropic-messages', 'https://provider.example/v1'],
+    ['anthropic', 'x-api-key', 'raw', 'anthropic-messages', 'https://provider.example'],
+  ] as const)('uses a %s connection with its key in %s', async (protocol, name, format, fxProtocol, normalizedUrl) => {
+    const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
+    try {
+      const adapter = activation.registration('agents', 'fx')?.providerBinding;
+      if (!adapter) throw new Error('FX Provider adapter missing');
+      const base = input(adapter);
+      const transport = { id: 'fx-key', protocols: [protocol], uses: ['runtime'] as const, destination: { kind: 'httpHeader' as const, name, format } };
+      const requirements = FX_PLUGIN.manifest.contributes.agents[0]!.providerRequirements!;
+      expect(requirements.acceptsProtocols).toEqual(['openai-chat', 'openai-responses', 'anthropic']);
+      expect(requirements.credentialSupport.apiKeyTransports).toContainEqual({ protocol, destination: { kind: 'httpHeader', names: [name], formats: [format] } });
+      const model = { id: 'model', name: 'Model', capabilities: { reasoningControls: 'supported' as const },
+        modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const, currentValue: 'high', options: [{ value: 'high', name: 'High' }] }] };
+      const result = await adapter.materialize({ ...base,
+        binding: { ...base.binding, contributionKey: null, selection: { connectionId: 'pc_fx', model: projectProviderModelReasoningForAgent(model, requirements, protocol) },
+          // The custom Anthropic form states the API version, which FX sends itself.
+          endpoint: { endpointTemplateId: 'custom', normalizedUrl, protocol, publicHeaders: protocol === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {} }, runtimeCredentialTransport: transport },
+        credential: { kind: 'apiKey', transport, value: 'selected-fixture-key' } });
+      if (result.kind !== 'configFile') throw new Error('Expected private config');
+      const settings = JSON.parse(result.files.find(file => file.relativePath === '.fx/settings.json')!.utf8);
+      expect(settings.providers.happier).toEqual({ protocol: fxProtocol, base_url: 'https://provider.example/v1',
+        ...(name === 'x-api-key' ? { auth: { type: 'none' }, headers: { 'x-api-key': { env: 'HAPPIER_FX_PROVIDER_API_KEY' } } }
+          : { auth: { type: 'bearer', env: 'HAPPIER_FX_PROVIDER_API_KEY' } }), tool_choice_mode: 'omit',
+        model_metadata: { model: { reasoning_efforts: { high: protocol === 'anthropic' ? { output_config: { effort: 'high' } } : { reasoning: { effort: 'high' } } } } } });
+      expect(JSON.stringify(result.files)).not.toContain('selected-fixture-key');
+      expect(result.env.filter(row => row.value?.includes('selected-fixture-key')).map(row => row.name)).toEqual(['HAPPIER_FX_PROVIDER_API_KEY']);
+    } finally { await activation.dispose(); }
+  });
   it('carries the selected model Provider effort levels into FX settings so FX offers its native effort control', async () => {
     const activation = await createPluginTestkit({ manifest: FX_PLUGIN.manifest, module: { activate: FX_PLUGIN.activate } });
     try {
@@ -236,6 +267,7 @@ describe('registered FX Provider binding', () => {
       const unsupported: AgentProviderBindingMaterializeInput[] = [
         { ...base, credential: { kind: 'none' as const } },
         { ...base, binding: { ...base.binding, endpoint: { ...base.binding.endpoint, protocol: 'openai-responses' } } },
+        { ...base, binding: { ...base.binding, contributionKey: null, endpoint: { ...base.binding.endpoint, protocol: 'gemini', publicHeaders: {} } } },
         { ...base, binding: { ...base.binding, contributionKey: null, endpoint: { ...base.binding.endpoint, normalizedUrl: 'https://custom.example/v1', publicHeaders: { 'X-Project': 'custom' } } } },
         { ...base, binding: { ...base.binding, endpoint: { ...base.binding.endpoint, publicHeaders: { 'X-Project': 'custom' } } } },
         { ...base, credential: { kind: 'apiKey', transport: base.binding.runtimeCredentialTransport!, value: '' } },

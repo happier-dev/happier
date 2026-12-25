@@ -4,18 +4,19 @@ import { isOpenAIResponsesBearerDestinationV1, projectAnthropicNativeBasePath, r
 export const COPILOT_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   'COPILOT_PROVIDERS_CONFIG',
   'COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_TYPE', 'COPILOT_MODEL',
-  'COPILOT_PROVIDER_API_KEY', 'COPILOT_PROVIDER_BEARER_TOKEN',
-  'COPILOT_PROVIDER_WIRE_API', 'COPILOT_PROVIDER_WIRE_MODEL', 'COPILOT_PROVIDER_MODEL_ID',
+  'COPILOT_PROVIDER_API_KEY', 'COPILOT_PROVIDER_BEARER_TOKEN', 'COPILOT_PROVIDER_API_KEY_COMMAND',
+  'COPILOT_PROVIDER_HEADERS', 'COPILOT_PROVIDER_TRANSPORT', 'COPILOT_PROVIDER_VISION', 'COPILOT_PROVIDER_WIRE_API', 'COPILOT_PROVIDER_WIRE_MODEL', 'COPILOT_PROVIDER_MODEL_ID',
   'COPILOT_PROVIDER_AZURE_API_VERSION', 'COPILOT_PROVIDER_MAX_PROMPT_TOKENS', 'COPILOT_PROVIDER_MAX_OUTPUT_TOKENS',
 ] as const);
 
 /** Native BYOK environment shared by Provider and selected-account launch. */
 export function buildCopilotProviderEnvironment(input: Readonly<{
-  protocol: 'openai-chat' | 'anthropic'; baseUrl: string; modelId: string;
+  protocol: 'openai-chat' | 'openai-responses' | 'anthropic'; baseUrl: string; modelId: string;
   credential?: Readonly<{ kind: 'bearer' | 'api-key'; value: string }>;
 }>): Record<string, string> {
   return { COPILOT_PROVIDER_BASE_URL: input.baseUrl,
     COPILOT_PROVIDER_TYPE: input.protocol === 'anthropic' ? 'anthropic' : 'openai',
+    ...(input.protocol === 'openai-responses' ? { COPILOT_PROVIDER_WIRE_API: 'responses' } : {}),
     COPILOT_MODEL: input.modelId,
     ...(input.credential ? { [input.credential.kind === 'bearer' ? 'COPILOT_PROVIDER_BEARER_TOKEN' : 'COPILOT_PROVIDER_API_KEY']: input.credential.value } : {}),
   };
@@ -23,13 +24,12 @@ export function buildCopilotProviderEnvironment(input: Readonly<{
 
 async function materialize(input: AgentProviderBindingMaterializeInput) {
   const protocol = input.binding.endpoint.protocol;
-  if (input.prepared.materialization !== 'spawnEnv' || (protocol !== 'openai-chat' && protocol !== 'anthropic')) {
-    throw new Error('Copilot Provider binding requires OpenAI Chat or Anthropic and a spawn environment');
-  }
-  // The open protocol vocabulary (`string & {}`) does not narrow by comparison; restate the admitted pair.
-  const copilotProtocol = protocol === 'anthropic' ? 'anthropic' as const : 'openai-chat' as const;
-  if (Object.keys(input.binding.endpoint.publicHeaders).length) {
-    throw new Error('Copilot Provider binding cannot preserve custom public headers');
+  // The open protocol vocabulary (`string & {}`) does not narrow by comparison; restate the admitted kinds.
+  const copilotProtocol = protocol === 'anthropic' ? 'anthropic' as const
+    : protocol === 'openai-responses' ? 'openai-responses' as const
+      : protocol === 'openai-chat' ? 'openai-chat' as const : null;
+  if (input.prepared.materialization !== 'spawnEnv' || !copilotProtocol) {
+    throw new Error('Copilot Provider binding requires OpenAI Chat, OpenAI Responses or Anthropic and a spawn environment');
   }
   let selectedCredential: Parameters<typeof buildCopilotProviderEnvironment>[0]['credential'];
   if (input.credential.kind === 'none') {
@@ -55,9 +55,11 @@ async function materialize(input: AgentProviderBindingMaterializeInput) {
     }
   }
   const { normalizedUrl } = input.binding.endpoint;
-  const values = buildCopilotProviderEnvironment({ protocol: copilotProtocol,
+  const headers = Object.entries(input.binding.endpoint.publicHeaders).map(([name, value]) => `${name}: ${value}`);
+  const values: Record<string, string> = { ...buildCopilotProviderEnvironment({ protocol: copilotProtocol,
     baseUrl: protocol === 'anthropic' ? projectAnthropicNativeBasePath(normalizedUrl) : normalizedUrl,
-    modelId: input.binding.selection.model.id, ...(selectedCredential ? { credential: selectedCredential } : {}) });
+    modelId: input.binding.selection.model.id, ...(selectedCredential ? { credential: selectedCredential } : {}) }),
+    ...(headers.length ? { COPILOT_PROVIDER_HEADERS: headers.join('\n') } : {}) };
   return { v: 1 as const, kind: 'spawnEnv' as const,
     env: COPILOT_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: values[name] ?? null, source: 'provider' as const })) };
 }

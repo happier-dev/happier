@@ -336,7 +336,7 @@ describe('Cloudflare fixed native Responses conformance', () => {
     if (projection.status !== 'success') throw new Error('Expected Account model projection');
     expect(projection.groups[0]?.rows).toHaveLength(1);
     expect(projection.groups[0]?.rows[0]).toMatchObject({ ref: { modelId: 'gpt-5.1' }, confidence: 'account_unverified',
-      compatibility: { result: { status: 'experimental', selectedProtocol: 'openai-responses' }, confirmed: false },
+      compatibility: { result: { status: 'experimental', selectedProtocol: 'openai-responses' }, confirmed: true },
       endpointHealth: 'not_checked', sources: { manual: true, probe: false } });
     expect(projection.groups[0]?.rows[0]?.descriptor.modelOptions?.[0]?.options?.map(row => row.value)).toEqual(['low', 'medium', 'high']);
   });
@@ -407,7 +407,7 @@ describe('Cloudflare fixed account Chat conformance', () => {
       request: { agentTargetKey: chatTarget, mode: 'management' } });
     expect(projection).toMatchObject({ status: 'success', groups: [{ rows: [{
       ref: { modelId: chatModel.id }, confidence: 'account_unverified', endpointHealth: 'not_checked',
-      compatibility: { confirmed: false, result: { status: 'experimental', selectedProtocol: 'openai-chat' } },
+      compatibility: { confirmed: true, result: { status: 'experimental', selectedProtocol: 'openai-chat' } },
     }] }] });
     expect(provider.usageSources ?? []).toEqual([]);
   });

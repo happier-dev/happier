@@ -40,8 +40,9 @@ export function projectAgentProviderBrokerApplications(input: Readonly<{
     const managedRuntime = provider.definition.managedRuntime;
     const endpointIds = managedRuntime?.endpointTemplateIds
       ?? projectProviderRequestAuthBrokerPurposes(provider).flatMap(family => family.endpointTemplateIds ?? []);
-    return provider.definition.endpointTemplates.flatMap(endpoint => {
-      if (!input.acceptedProtocols.includes(endpoint.protocol)) return [];
+    // The Agent's own order decides, as for a personal connection: launch takes the first application that fits.
+    return input.acceptedProtocols.flatMap(protocol => provider.definition.endpointTemplates.flatMap(endpoint => {
+      if (endpoint.protocol !== protocol) return [];
       const directCandidate = !managedRuntime && provider.definition.credential?.transports.some(transport =>
         transport.uses.includes('runtime') && transport.protocols.includes(endpoint.protocol)
         && transport.destination.kind === 'httpHeader' && !transport.additionalCredentials?.length);
@@ -52,7 +53,7 @@ export function projectAgentProviderBrokerApplications(input: Readonly<{
         endpointTemplateId: endpoint.id,
         protocol: endpoint.protocol,
       }];
-    });
+    }));
   });
 }
 

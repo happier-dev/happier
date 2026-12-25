@@ -412,8 +412,10 @@ within the session directory. The 0.0.14 conversation reader remains available
 for history written in the earlier layout.
 
 In 0.3 development, FX Provider bindings also use a private
-`HOME/.fx/settings.json` to select an `openai-chat-completions` endpoint and model.
-Bearer credentials use a child-only environment key; credential-free endpoints
+`HOME/.fx/settings.json` to select an endpoint and model under FX's name for its
+kind: `openai-chat-completions`, `openai-responses` or `anthropic-messages`.
+Bearer credentials use a child-only environment key; an Anthropic `x-api-key` is
+a header that names the same variable. Credential-free endpoints
 remain credential-free. Native settings and shared session state follow
 `FX_STATE_SHARING`, and custom routing headers are unsupported. In 0.3 development,
 Session-bound Provider launches retain a real native HOME across Stop and resume.
@@ -439,7 +441,8 @@ sharing created the directory before config projection. FX ignores an unsafe
 profile directory and can report `UnknownConfiguredProvider`.
 
 In unreleased 0.3 development, the Grok Provider adapter writes the selected
-OpenAI Chat endpoint and model to a private native `config.toml`. Grok Build
+endpoint, model and public headers to a private native `config.toml`; Responses
+and Anthropic endpoints add `api_backend` (`responses`, `messages`). Grok Build
 1.0.100 reads per-model endpoints and credential references from that file.
 Its `GROK_CONFIG` environment overlay drops those fields. The host supplies
 the bearer in the child environment under the key referenced by the model,
@@ -696,9 +699,9 @@ bills third-party inference through Unified Billing; it does not promise the
 native endpoints' stored-BYOK behavior. These
 families have distinct endpoint/auth/model contracts, so an ordinary address
 override cannot switch between them. FX cannot preserve these custom routing
-headers, and Gemini's protocol requirement remains. Copilot's current native controls cannot preserve
-the required custom routing/privacy/billing headers; its Responses candidate
-is not offered.
+headers, and Gemini's protocol requirement remains. Copilot and Grok carry the account
+endpoint's public headers; neither sends a key in `cf-aig-authorization`, so the
+native gateway endpoints are not offered for them.
 
 **Cloudflare AI Gateway (Account)** applies that account endpoint, routing
 header and Workers AI Read bearer contract to OpenAI Responses and Anthropic
@@ -1946,14 +1949,16 @@ Providers declare the protocols their endpoints speak. Agents declare accepted p
 
 The additional 0.3 development adapters use that same owner: Gemini CLI accepts
 Gemini wire endpoints, Kilo accepts its declared native drivers,
-Copilot CLI accepts Chat Completions and Anthropic, and Pi and Oh My Pi accept
+Copilot CLI, FX and Grok accept Chat Completions, Responses and Anthropic, and Pi and Oh My Pi accept
 credentialed OpenAI Responses. Droid's native custom-model settings configure
 inference after Factory authentication. Standalone Provider connections are
 unavailable for Droid.
-Qwen Code binds credentialed OpenAI Chat and OpenAI Responses endpoints through a
+Qwen Code binds credentialed OpenAI Chat, OpenAI Responses and Anthropic endpoints through a
 private `QWEN_CODE_SYSTEM_SETTINGS_PATH` file and selects the model at ACP launch.
 The admitted wire protocol determines the native ACP model selector. Qwen Code
-uses the `openai-responses` suffix for Responses, including brokered Team sources.
+uses the `openai-responses` suffix for Responses, including brokered Team sources,
+and `anthropic` for Anthropic. Qwen and Grok send an Anthropic key as a bearer,
+so `x-api-key` connections are not offered for them.
 The Qwen launcher replaces the binding's ambient settings-path unset with
 the private path, which the host carries into the selected native process.
 The credential stays in the child environment. The ACP OpenAI auth-required

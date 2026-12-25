@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { FX_PERMISSION_MODE_MAPPING } from './agent/acp/permissionModes.js';
@@ -28,9 +29,10 @@ export const FX_PLUGIN = definePlugin({
       description: { key: 'profiles.aiBackend.fxSubtitleExperimental', fallback: 'FX coding agent (experimental)' },
       runtime: { kind: 'custom', permissionModeMapping: FX_PERMISSION_MODE_MAPPING, readOnlyPermissionModeConfigOptionId: 'mode' },
       providerRequirements: {
-        acceptsProtocols: ['openai-chat'], required: { streaming: true, toolRoundTrips: true },
+        acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'], required: { streaming: true, toolRoundTrips: true },
         credentialSupport: { supportsNoAuth: true, apiKeyTransports: [
           { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+          OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1),
         ] },
         authIsolation: { suppressConnectedServiceIds: [FX_CODEX_SERVICE.localId], ownedEnvKeys: [...FX_PROVIDER_OWNED_ENV_KEYS] },
         materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true, supportsReasoningEffort: true,

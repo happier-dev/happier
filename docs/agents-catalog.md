@@ -508,8 +508,9 @@ Chat retains its arbitrary validated secret-header support. OpenCode
 tool-result continuation with the exact `openai/gpt-4.1` wire id, account bearer
 token, gateway-id and three public policies. This is native feasibility for
 that configuration; vendor/model capabilities and other Agents stay unverified.
-Copilot's current binding has no
-Responses protocol or custom policy-header support; FX and Gemini retain their
+Copilot carries public
+headers in `COPILOT_PROVIDER_HEADERS` and Grok in `extra_headers`, but both send
+their key only in the headers their own drivers know. FX and Gemini retain their
 own existing restrictions. See [Cloudflare Provider contracts](providers.md#cloudflare-ai-gateway-03-development).
 
 ### Session skills (0.3 development)

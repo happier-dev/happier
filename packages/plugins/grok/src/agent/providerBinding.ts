@@ -1,4 +1,5 @@
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAnthropicNativeBasePath } from '@happier-dev/plugin-sdk/providers';
 
 export const GROK_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_GROK_PROVIDER_API_KEY';
 export const GROK_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
@@ -9,11 +10,14 @@ export const GROK_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   'GROK_CODE_XAI_API_KEY',
 ] as const);
 
+/** Grok's own names for the kinds of connection its custom models speak; Chat is its default and stays unnamed. */
+const GROK_API_BACKENDS: Readonly<Record<string, string | null>> = { 'openai-chat': null, 'openai-responses': 'responses', anthropic: 'messages' };
+
 function validateCredential(input: AgentProviderBindingMaterializeInput): string {
   if (input.credential.kind !== 'apiKey') throw new Error('Grok Provider binding requires an API key');
   const { transport, value } = input.credential;
   if (!value || JSON.stringify(transport) !== JSON.stringify(input.binding.runtimeCredentialTransport)
-    || !transport.protocols.includes('openai-chat') || !transport.uses.includes('runtime')
+    || !transport.protocols.includes(input.binding.endpoint.protocol) || !transport.uses.includes('runtime')
     || transport.destination.kind !== 'httpHeader'
     || transport.destination.name.toLowerCase() !== 'authorization'
     || transport.destination.format !== 'bearer') {
@@ -27,12 +31,14 @@ export const GROK_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
   adapterVersion: 1,
   prepare: () => ({ v: 1 as const, materialization: 'configFile' as const }),
   materialize(input: AgentProviderBindingMaterializeInput) {
-    if (input.prepared.materialization !== 'configFile' || input.binding.endpoint.protocol !== 'openai-chat') {
-      throw new Error('Grok Provider binding requires an OpenAI Chat endpoint and native config file');
+    const { protocol, normalizedUrl } = input.binding.endpoint;
+    const apiBackend = Object.hasOwn(GROK_API_BACKENDS, protocol) ? GROK_API_BACKENDS[protocol] : undefined;
+    if (input.prepared.materialization !== 'configFile' || apiBackend === undefined) {
+      throw new Error('Grok Provider binding requires an OpenAI Chat, OpenAI Responses or Anthropic endpoint and native config file');
     }
-    if (Object.keys(input.binding.endpoint.publicHeaders).length > 0) {
-      throw new Error('Grok Provider binding cannot preserve custom public headers');
-    }
+    // Grok adds /messages to an Anthropic address itself, not /v1.
+    const baseUrl = protocol === 'anthropic' ? `${projectAnthropicNativeBasePath(normalizedUrl).replace(/\/$/u, '')}/v1` : normalizedUrl;
+    const headers = Object.entries(input.binding.endpoint.publicHeaders).map(([name, value]) => `${JSON.stringify(name)} = ${JSON.stringify(value)}`);
     const secret = validateCredential(input);
     const modelId = JSON.stringify(input.binding.selection.model.id);
     // Grok's environment overlay drops per-model endpoints and credential references.
@@ -43,8 +49,10 @@ export const GROK_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
       '',
       `[model.${modelId}]`,
       `model = ${modelId}`,
-      `base_url = ${JSON.stringify(input.binding.endpoint.normalizedUrl)}`,
+      `base_url = ${JSON.stringify(baseUrl)}`,
+      ...(apiBackend ? [`api_backend = "${apiBackend}"`] : []),
       `env_key = "${GROK_PROVIDER_SECRET_ENV_KEY}"`,
+      ...(headers.length ? [`extra_headers = { ${headers.join(', ')} }`] : []),
       '',
       '[auth]',
       'preferred_method = "api_key"',

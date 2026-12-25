@@ -1,6 +1,7 @@
 import { GROK_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { XAI_DEVICE_SCOPES, xaiConnectedAccountRuntime } from './connectedAccounts/runtime.js';
 
@@ -100,9 +101,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           materializationKinds: ['files', 'environment'], credentialKinds: ['oauth', 'token'] }],
         runtime: { kind: 'custom' },
         providerRequirements: {
-          acceptsProtocols: ['openai-chat'],
+          acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
-          credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }] },
+          credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
+            { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+            // Grok sends a model's key as a bearer only, so an Anthropic connection that wants it in x-api-key is not offered.
+            OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1.authToken,
+          ] },
           authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...GROK_PROVIDER_OWNED_ENV_KEYS] },
           materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },

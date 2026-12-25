@@ -1,5 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -51,13 +51,14 @@ export const COPILOT_PLUGIN = definePlugin({
           credentialKinds: [...declaration.credentialKinds], materializationKinds: [...declaration.materializationKinds],
         })),
         providerRequirements: {
-          acceptsProtocols: ['openai-chat', 'anthropic'],
+          acceptsProtocols: ['openai-chat', 'anthropic', 'openai-responses'],
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
             apiKeyTransports: [
               { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
               ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1),
+              OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
             ],
           },
           authIsolation: {

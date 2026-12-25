@@ -1,6 +1,7 @@
 import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { QWEN_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
 import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
@@ -44,11 +45,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           readOnlyPermissionModeConfigOptionId: 'mode',
         },
         providerRequirements: {
-          acceptsProtocols: ['openai-chat', 'openai-responses'],
+          acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+            // Qwen sends an Anthropic key as a bearer everywhere but at Anthropic itself, so a connection that wants it in x-api-key is not offered.
+            ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1.authToken,
           ] },
           authIsolation: {
             suppressConnectedServiceIds: QWEN_ACCOUNT_SOURCES.map(({ service }) => buildQualifiedPluginContributionKey(service)),

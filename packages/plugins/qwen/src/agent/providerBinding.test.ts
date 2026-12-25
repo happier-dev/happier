@@ -3,7 +3,7 @@ import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput 
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST, activate } from '../manifest.js';
-import { QWEN_PROVIDER_SECRET_ENV_KEY, qwenProviderLaunchArgs } from './providerBinding.js';
+import { projectQwenProviderRefusal, QWEN_PROVIDER_SECRET_ENV_KEY, qwenProviderLaunchArgs, qwenProviderModelControls } from './providerBinding.js';
 
 function input(adapter: AgentProviderBindingAdapter, protocol: 'openai-chat' | 'openai-responses' = 'openai-chat'): AgentProviderBindingMaterializeInput {
   const transport = { id: 'qwen-runtime-key', protocols: [protocol], uses: ['runtime'],
@@ -33,6 +33,36 @@ describe('registered Qwen Provider binding', () => {
           ...(wireApi ? { wireApi } : {}), generationConfig: { customHeaders: { 'X-Project': 'Happier' } } }] },
         security: { auth: { selectedType: 'openai' } }, model: { name: 'qwen-custom', baseUrl: 'https://provider.example/v1' } });
       expect(Object.fromEntries(result.env.map(row => [row.name, row.value]))).toEqual({ HAPPIER_QWEN_PROVIDER_API_KEY: 'fixture-selected-secret', QWEN_CODE_SYSTEM_SETTINGS_PATH: null });
+    } finally { await activation.dispose(); }
+  });
+
+  it('uses an Anthropic connection as Qwen signs in to one', async () => {
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = activation.registration('agents', 'qwen')?.providerBinding;
+      if (!adapter) throw new Error('Qwen must register its Provider binding adapter');
+      const requirements = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+      expect(requirements.acceptsProtocols).toEqual(['openai-chat', 'openai-responses', 'anthropic']);
+      // Qwen sends the key as a bearer to every address but Anthropic's own.
+      expect(requirements.credentialSupport.apiKeyTransports.filter(row => row.protocol === 'anthropic')).toEqual([
+        { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }]);
+      const base = input(adapter);
+      const transport = { ...base.binding.runtimeCredentialTransport!, protocols: ['anthropic' as const] };
+      const result = await adapter.materialize({ ...base, credential: { kind: 'apiKey', transport, value: 'fixture-selected-secret' },
+        binding: { ...base.binding, runtimeCredentialTransport: transport, endpoint: { ...base.binding.endpoint, protocol: 'anthropic' } } });
+      if (result.kind !== 'configFile') throw new Error('Expected Qwen settings file');
+      expect(JSON.parse(result.files[0]!.utf8)).toEqual({ $version: 4,
+        // Qwen adds /v1/messages itself.
+        modelProviders: { anthropic: [{ id: 'qwen-custom', envKey: 'HAPPIER_QWEN_PROVIDER_API_KEY', baseUrl: 'https://provider.example',
+          generationConfig: { customHeaders: { 'X-Project': 'Happier' } } }] },
+        security: { auth: { selectedType: 'anthropic' } }, model: { name: 'qwen-custom', baseUrl: 'https://provider.example' } });
+      const binding = { connectionId: 'pc_qwen', model: base.binding.selection.model,
+        upstream: { protocol: 'anthropic', normalizedUrl: 'https://provider.example/v1', credential: 'apiKey' },
+        materialization: { v: 1, kind: 'configFile', rootPath: '/private/provider', relativePaths: ['settings.json'] } } as const;
+      expect(qwenProviderLaunchArgs(binding)).toEqual(['--auth-type', 'anthropic', '--model', 'qwen-custom']);
+      expect(qwenProviderModelControls(binding).resolveModelUpdate?.({ modelId: 'qwen-custom' } as never)).toEqual({ modelId: 'qwen-custom(anthropic)' });
+      expect(projectQwenProviderRefusal({ kind: 'request_error', code: -32602,
+        message: "Invalid params: Model 'gone' not found for authType 'anthropic'" } as never)).toMatchObject({ code: 'acp_configuration_update_failed' });
     } finally { await activation.dispose(); }
   });
 

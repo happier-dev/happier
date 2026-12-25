@@ -127,18 +127,18 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
 }
 
 it.each([
-  ['openai', 'codex', 'openai-responses', 'https://api.openai.com/v1'],
-  ['openai', 'grok', 'openai-chat', 'https://api.openai.com/v1'],
-  ['openrouter', 'codex', 'openai-responses', 'https://openrouter.ai/api/v1'],
-  ['openrouter', 'claude', 'anthropic', 'https://openrouter.ai/api'],
-] as const)('offers a shared %s key to %s and starts it on %s', async (providerId, agentId, protocol, normalizedUrl) => {
+  ['openai', 'codex', ['openai-responses'], 'https://api.openai.com/v1'],
+  ['openai', 'grok', ['openai-chat', 'openai-responses'], 'https://api.openai.com/v1'],
+  ['openrouter', 'codex', ['openai-responses'], 'https://openrouter.ai/api/v1'],
+  ['openrouter', 'claude', ['anthropic'], 'https://openrouter.ai/api'],
+] as const)('offers a shared %s key to %s on %j and starts it on the first', async (providerId, agentId, protocols, normalizedUrl) => {
   const share = await shareConnection(providerId);
   const rows = await share.offer(agentId, 'direct');
   const brokered = await share.offer(agentId, 'brokered');
-  expect(brokered.map(row => row.application.protocol)).toEqual([protocol]);
-  expect(rows).toEqual([expect.objectContaining({ availability: 'available', application: expect.objectContaining({ protocol }) })]);
+  expect(brokered.map(row => row.application.protocol)).toEqual(protocols);
+  expect(rows).toEqual(protocols.map(protocol => expect.objectContaining({ availability: 'available', application: expect.objectContaining({ protocol }) })));
   const opened = await share.start(agentId, rows);
-  expect(opened?.providerBinding.upstream).toEqual({ protocol, normalizedUrl, credential: 'apiKey' });
+  expect(opened?.providerBinding.upstream).toEqual({ protocol: protocols[0], normalizedUrl, credential: 'apiKey' });
   await opened?.cleanup();
 });
 
@@ -154,7 +154,7 @@ it('keeps an address that needs a second key with its owner', async () => {
   const { material } = partial.publish();
   if (material.kind !== 'provider_api_key') throw new Error('Expected a shared Provider key');
   expect(material.runtimeBinding.endpoints.map(endpoint => endpoint.protocol)).toEqual(['openai-responses']);
-  expect(await partial.offer('grok', 'direct')).toEqual([]);
+  expect((await partial.offer('grok', 'direct')).map(row => row.application.protocol)).toEqual(['openai-responses']);
   // A choice for an address the member did not receive never falls back to a shared one.
   await expect(partial.start('grok', await complete.offer('grok', 'direct'))).rejects.toThrow('team_credential_provider_selection_changed');
 });

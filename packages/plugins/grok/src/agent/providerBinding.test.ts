@@ -75,15 +75,43 @@ describe('registered Grok Provider binding', () => {
     } finally { await activation.dispose(); }
   });
 
-  it('rejects keyless and public-header bindings before launch', async () => {
+  it.each([
+    ['openai-responses', 'https://provider.example/v1', 'responses'],
+    ['anthropic', 'https://provider.example', 'messages'],
+  ] as const)('uses a %s connection through the native backend of its kind', async (protocol, normalizedUrl, backend) => {
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = activation.registration('agents', 'grok')?.providerBinding;
+      if (!adapter) throw new Error('Grok must register its Provider binding adapter');
+      const requirements = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+      expect(requirements.acceptsProtocols).toEqual(['openai-chat', 'openai-responses', 'anthropic']);
+      // Grok has no way to send a model's key in x-api-key.
+      expect(requirements.credentialSupport.apiKeyTransports.filter(row => row.protocol === protocol)).toEqual([
+        { protocol, destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }]);
+      const base = input(adapter);
+      const transport = { ...base.binding.runtimeCredentialTransport!, protocols: [protocol] };
+      const selected = { ...base, binding: { ...base.binding, runtimeCredentialTransport: transport,
+        endpoint: { ...base.binding.endpoint, protocol, normalizedUrl } }, credential: { kind: 'apiKey' as const, transport, value: 'fixture-secret' } };
+      const result = await adapter.materialize(selected);
+      if (result.kind !== 'configFile') throw new Error('Expected native config');
+      expect(result.files[0]!.utf8).toContain(`base_url = "https://provider.example/v1"\napi_backend = "${backend}"\nenv_key = "HAPPIER_GROK_PROVIDER_API_KEY"`);
+      expect(result.files[0]!.utf8).not.toContain('fixture-secret');
+      await expect(Promise.resolve().then(() => adapter.materialize({ ...selected, binding: { ...selected.binding,
+        endpoint: { ...selected.binding.endpoint, protocol: 'gemini' } } }))).rejects.toThrow();
+    } finally { await activation.dispose(); }
+  });
+
+  it('rejects a keyless binding before launch and sends the connection its public headers', async () => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const adapter = activation.registration('agents', 'grok')?.providerBinding;
       if (!adapter) throw new Error('Grok must register its Provider binding adapter');
       await expect(Promise.resolve().then(() => adapter.materialize(input(adapter, 'none')))).rejects.toThrow(/API key/u);
       const base = input(adapter);
-      await expect(Promise.resolve().then(() => adapter.materialize({ ...base, binding: { ...base.binding,
-        endpoint: { ...base.binding.endpoint, publicHeaders: { 'X-Project': 'Happier' } } } }))).rejects.toThrow(/custom public headers/u);
+      const result = await adapter.materialize({ ...base, binding: { ...base.binding,
+        endpoint: { ...base.binding.endpoint, publicHeaders: { 'anthropic-version': '2023-06-01', 'x-project': 'Happier "one"' } } } });
+      if (result.kind !== 'configFile') throw new Error('Expected native config');
+      expect(result.files[0]!.utf8).toContain('extra_headers = { "anthropic-version" = "2023-06-01", "x-project" = "Happier \\"one\\"" }');
     } finally { await activation.dispose(); }
   });
 });

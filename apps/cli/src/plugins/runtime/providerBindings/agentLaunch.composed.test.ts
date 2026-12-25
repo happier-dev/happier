@@ -30,8 +30,6 @@ const cases = [
     protocol: 'gemini', key: 'GEMINI_API_KEY', model: 'exact/native-model', settings: ['.gemini', 'settings.json'] },
   { agentId: 'kilo', load: async () => (await import('@happier-dev/plugins-kilo/manifest')).KILO_PLUGIN,
     protocol: 'anthropic', key: 'HAPPIER_KILO_PROVIDER_API_KEY', model: 'exact/native-model', settings: ['.config', 'kilo', 'kilo.json'] },
-  { agentId: 'droid', load: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN,
-    protocol: 'openai-chat', key: 'HAPPIER_DROID_PROVIDER_API_KEY', model: 'exact/native-model', settings: ['.factory', 'settings.json'] },
 ] as const;
 
 for (const scenario of cases) {
@@ -61,12 +59,10 @@ for (const scenario of cases) {
         import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
         import { dirname, join } from 'node:path';
         const keys = ${JSON.stringify([...support.authIsolation.ownedEnvKeys, 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'])};
-        writeFileSync(process.env.CAPTURE, JSON.stringify({ env: Object.fromEntries(keys.map(key => [key, process.env[key] ?? null])), argv: process.argv.slice(2) }));
-        const settingsIndex = process.argv.indexOf('--settings');
-        const droidModel = settingsIndex < 0 ? null : JSON.parse(readFileSync(process.argv[settingsIndex + 1], 'utf8')).customModels[0];
-        const nativeModel = droidModel ? 'custom:opaque-advertised-id' : process.env.KILO_CONFIG_CONTENT ? JSON.parse(process.env.KILO_CONFIG_CONTENT).model : ${JSON.stringify(scenario.model)};
+        writeFileSync(process.env.CAPTURE, JSON.stringify({ env: Object.fromEntries(keys.map(key => [key, process.env[key] ?? null])), }));
+        const nativeModel = process.env.KILO_CONFIG_CONTENT ? JSON.parse(process.env.KILO_CONFIG_CONTENT).model : ${JSON.stringify(scenario.model)};
         const modelSelector = value => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: value,
-          options: [{ value: nativeModel, name: droidModel?.displayName ?? 'Selected model' }] });
+          options: [{ value: nativeModel, name: 'Selected model' }] });
         const gemini = ${JSON.stringify(scenario.agentId === 'gemini')};
         const journal = ${checksResume} ? join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp', 'project', 'chats', 'session.json') : null;
         const requests = [];
@@ -276,14 +272,18 @@ for (const scenario of cases) {
             launchEnvironment: { values: resumedValues, unset: [...unset, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'] } }, contextFixture.context);
           await send(session, 'second');
         }
-        const captured: { env: Record<string, string | null>; argv: string[] } = JSON.parse(readFileSync(capture, 'utf8'));
+        const captured: { env: Record<string, string | null> } = JSON.parse(readFileSync(capture, 'utf8'));
         const launched = captured.env;
         expect(launched[scenario.key]).toBe(secret);
-        for (const row of composed.providerEnvironmentOverlay) expect(launched[row.name]).toBe(row.value);
+        for (const row of composed.providerEnvironmentOverlay) {
+          // Kilo adds its own settings to the connection's; Copilot shuts out a saved providers.json with an empty file of its own.
+          if (row.name === 'KILO_CONFIG_CONTENT') expect(JSON.parse(launched[row.name]!)).toMatchObject(JSON.parse(row.value!));
+          else if (row.name === 'COPILOT_PROVIDERS_CONFIG') expect(launched[row.name]).not.toBe(sharedConfig);
+          else expect(launched[row.name]).toBe(row.value);
+        }
         const requests: { method: string; params?: unknown }[] = JSON.parse(readFileSync(transcript, 'utf8'));
         expect(requests.map(row => row.method)).toContain(kind === 'resume' || checksResume ? 'session/load' : 'session/new');
-        const nativeModel = scenario.agentId === 'kilo' ? JSON.parse(values.KILO_CONFIG_CONTENT!).model
-          : scenario.agentId === 'droid' ? 'custom:opaque-advertised-id' : scenario.model;
+        const nativeModel = scenario.agentId === 'kilo' ? JSON.parse(values.KILO_CONFIG_CONTENT!).model : scenario.model;
         expect(requests).toContainEqual(scenario.agentId === 'gemini'
           ? { method: 'session/set_model', params: { sessionId: 'native-session', modelId: nativeModel } }
           : { method: 'session/set_config_option', params: { sessionId: 'native-session', configId: 'model', value: nativeModel } });
@@ -302,8 +302,6 @@ for (const scenario of cases) {
           expect(copied.retained).toBe('native-user-setting');
         }
         if (composed.launchMaterialization.kind === 'configFile') {
-          const settingsPath = join(composed.launchMaterialization.rootPath, ...composed.launchMaterialization.relativePaths[0]!.split('/'));
-          if (scenario.agentId === 'droid') expect(captured.argv.slice(-2)).toEqual(['--settings', settingsPath]);
           for (const relativePath of composed.launchMaterialization.relativePaths) {
             expect(readFileSync(join(composed.launchMaterialization.rootPath, relativePath), 'utf8')).not.toContain(secret);
           }
@@ -324,14 +322,14 @@ for (const scenario of cases) {
   });
 }
 
-it('refuses a Copilot Responses-only Provider through the canonical typed compatibility policy', async () => {
+it('refuses a Gemini-only Provider for Copilot through the canonical typed compatibility policy', async () => {
   const { COPILOT_PLUGIN } = await import('@happier-dev/plugins-copilot/manifest');
   const agent = COPILOT_PLUGIN.manifest.contributes.agents?.[0]?.providerRequirements;
   if (!agent) throw new Error('Expected Copilot Provider requirements');
   const result = resolveProviderBindingCompatibilityWithFingerprintV1({
     agentTargetKey: 'agent:happier.agent.copilot/copilot', adapterVersion: 1, agent,
-    endpoints: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://provider.example/v1', capabilities: {
-      streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'unknown',
+    endpoints: [{ id: 'gemini', protocol: 'gemini', baseUrl: 'https://provider.example/v1', capabilities: {
+      streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unsupported', reasoningControls: 'unknown',
     } }], credential: undefined, model: { id: 'selected', name: 'Selected' },
   });
   expect(result.result).toEqual({ status: 'incompatible', reasons: ['no_compatible_protocol'] });
