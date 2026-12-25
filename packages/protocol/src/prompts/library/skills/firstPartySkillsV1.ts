@@ -62,6 +62,11 @@ runtime and interval. Report what finished, what health evidence was observed,
 and any remaining warning or unavailable check. Do not claim success solely
 because deployment execution returned without an exception.
 
+When asked whether a release made things worse, compare it with the release before
+through \`happier.telemetry/actions/capture/regressions/compare\`: visits and signups with
+measure \`events\`, and errors when the app reports them. An \`inconclusive\` result is
+missing evidence, not a clean release.
+
 ## Diagnose a failed deployment
 
 Start with the failed receipt and its environment. Separate control-plane

@@ -4,9 +4,11 @@ import {
   DATABASE_ACTION_IDS_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
   DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1,
   DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+  TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from './actionIdsDatabaseV1.js';
 import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 import { databaseActionMetadata, readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
+import { rankToolCatalogSearchV1 } from '../tools/toolCatalogSearchV1.js';
 import {
   pluginActionConfirmationDependsOnInput, pluginActionDeclarationRequiresConfirmationForInput,
   pluginActionRequiresPresentUserIntent,
@@ -16,6 +18,20 @@ it('reviews the connection name without exposing its Saved Secret reference', ()
   expect(databaseActionMetadata[DATABASE_TARGETS_CONNECT_ACTION_ID_V1].confirmation?.inputFields)
     .toMatchObject([{ path: 'label', title: { fallback: 'Connection name' } }]);
 });
+
+it.each(['did this release make it worse', 'did the last deploy make signups worse', 'compare errors before and after a release'])(
+  'lets an Agent find the release comparison by asking "%s"', query => {
+    const candidates = [
+      // Every release Action of a forge matches "release" in its id and title.
+      { id: 'forge/actions/releases/draft-edit', title: 'Save changes to this release draft', description: 'Edit this release before it is published.' },
+      ...DATABASE_ACTION_IDS_V1.map(id => {
+        const { title, description } = databaseActionMetadata[id];
+        return { id, title: typeof title === 'string' ? title : title.fallback, description: typeof description === 'string' ? description : '' };
+      }),
+    ];
+    const [first] = rankToolCatalogSearchV1(candidates, query, ({ id, title, description }) => ({ id, title, searchText: `${title} ${description}` }));
+    expect(first?.id).toBe(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+  });
 
 describe('the question before a database change', () => {
   const readFacts = (actionId: typeof DATABASE_EDITS_APPLY_ACTION_ID_V1 | typeof DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: unknown) => {
