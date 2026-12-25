@@ -1476,7 +1476,7 @@ export function WorkflowRunInputs(
     [props.fields],
   );
   const pick = props.pickAgentParticipant ?? participantPicker.pick;
-  const pickAgentParticipant: typeof pick = (request) => pick({ ...request,
+  const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request,
     needsNewAgent: fields.some((field) => field.needsNewAgent && field.definition.name === request.field) });
   const requests = fields.map(({ definition }) => ({
     field: workflowInputToFieldHint(definition, resolveWorkflowInputCopy),

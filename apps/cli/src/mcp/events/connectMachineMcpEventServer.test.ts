@@ -183,13 +183,13 @@ describe('Machine MCP event source custody', () => {
             expect(new Set(authorizations)).toEqual(new Set(['Bearer fixture-private-credential']));
             const next = [{ name: 'release.finished', delivery: ['poll' as const] }];
             catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, description: 'Releases', updatedAt: 5 })) };
-            await connected!.transport.publishCatalogObservation!(next);
+            await connected!.transport.publishCatalogObservation!(next, new AbortController().signal);
             expect(JSON.stringify(written)).toContain('release.finished');
             // A list read from an earlier address says nothing about the new one.
             written.length = 0;
             catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, updatedAt: 6,
                 remote: { ...server.remote!, url: 'https://moved.example.test/mcp' } })) };
-            await connected!.transport.publishCatalogObservation!(next);
+            await connected!.transport.publishCatalogObservation!(next, new AbortController().signal);
             expect(written).toEqual([]);
         } finally {
             await connected?.close();
