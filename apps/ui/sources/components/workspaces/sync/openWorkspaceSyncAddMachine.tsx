@@ -28,7 +28,7 @@ import {
     type WorkspaceSyncRelationshipSummary,
 } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { useWorkspaceSyncRelationshipSummaries } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
-import { presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import {
     buildWorkspaceContentPolicy,
     parseSessionHandoffIgnoredIncludeGlobs,
@@ -70,11 +70,7 @@ type AddMachineProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 const modes: readonly WorkspaceSyncPersistentModeV1[] = ['keep_synced', 'mirror_exactly', 'keep_both_in_sync'];
-const modeTitle = (mode: WorkspaceSyncPersistentModeV1) => t(
-    mode === 'mirror_exactly' ? 'workspaceSync.addMachine.exactReplica'
-        : mode === 'keep_both_in_sync' ? 'workspaceSync.addMachine.editableCopy'
-            : 'workspaceSync.addMachine.replica',
-);
+const modeTitle = (mode: WorkspaceSyncPersistentModeV1) => t(resolveWorkspaceSyncModeTranslationKey(mode) ?? 'workspaceSync.mode.keepSynced');
 const emptyPaths = [] as const;
 const ignoreClose = () => {};
 

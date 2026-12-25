@@ -16134,9 +16134,6 @@ const enWorkspaceSync = {
   title: 'Workspace sync',
   availableOn: 'Available on',
   addMachine: {
-    replica: 'Replica',
-    exactReplica: 'Exact replica',
-    editableCopy: 'Editable copy',
     thisMachine: 'This machine',
     machineHint: 'Where this workspace is kept in sync.',
     folderSetup: 'Folder setup',
