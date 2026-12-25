@@ -398,6 +398,17 @@ describe('ActionOperationLedgerView', () => {
         expect(onOpenOperation).not.toHaveBeenCalled();
     });
 
+    it('says of a stopped operation that it was cancelled, among the recent ones', async () => {
+        const stopped = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'stopped', revision: 2,
+            actionId: 'session.spawn_new', state: 'cancelled', scope: { accountId: 'account', machineId: 'machine' },
+            title: 'Create session', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported' });
+        const screen = await renderScreen(<ActionOperationLedgerView operations={[{
+            serverId: homeA, snapshot: stopped, observation: 'available', isUnavailableProjection: false }]} onOpenOperation={() => {}} />);
+        expect(screen.findByTestId('inbox.section.operations.recent')).not.toBeNull();
+        expect(screen.findByTestId('inbox.section.operations.needsAttention')).toBeNull();
+        expect(screen.getTextContent()).toContain('Cancelled');
+    });
+
     it('keeps terminal and reconnecting status words out of visible ledger copy', async () => {
         const screen = await renderScreen(
             <ActionOperationLedgerView

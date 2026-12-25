@@ -109,7 +109,7 @@ describe('action operation inbox presentation', () => {
             settledAt: 2_000,
             error: { errorCode: 'handler_failed', error: 'Deployment failed' },
         }))).toBe('needsAttention');
-        expect(classifyActionOperationSection(operation({ state: 'cancelled', settledAt: 2_000 }))).toBe('needsAttention');
+        expect(classifyActionOperationSection(operation({ state: 'cancelled', settledAt: 2_000 }))).toBe('recent');
         expect(classifyActionOperationSection(operation({ state: 'succeeded', settledAt: 2_000 }))).toBe('recent');
 
         expect(resolveActionOperationStatus(operation(), 'reconnecting')).toEqual({

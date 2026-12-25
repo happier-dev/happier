@@ -190,7 +190,7 @@ describe('Inbox Machine reachability data', () => {
                 actionOperationStore.reset();
                 actionOperationStore.mergeSnapshots({ serverId, snapshots: [reboot(machine.id, 'older-active'),
                     { ...reboot(machine.id, 'newer-succeeded'), state: 'succeeded', createdAt: 2, settledAt: 3 }] });
-                actionOperationStore.dismissRecentSucceeded();
+                actionOperationStore.dismissRecent();
             });
             expect(hook.getCurrent()).toEqual([expect.objectContaining({ reachability: 'unreachable', expectedDuring: null,
                 operation: expect.objectContaining({ snapshot: expect.objectContaining({ operationId: 'newer-succeeded' }) }) })]);

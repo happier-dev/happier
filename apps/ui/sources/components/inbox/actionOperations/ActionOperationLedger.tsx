@@ -156,7 +156,8 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         : operationTitle);
     const subtitleText = canReview && !heldSetup
         ? joinHappierFacts(statusLabel, sourceTitle)
-        : runCard?.line ?? joinHappierFacts(deploymentPlace, sourceTitle);
+        // Among the recent rows only a stopped one says how it ended.
+        : runCard?.line ?? joinHappierFacts(snapshot.state === 'cancelled' ? statusLabel : null, deploymentPlace, sourceTitle);
     const openOperation = () => props.onOpenOperation(props.operation);
     const failureReason = snapshot.state === 'failed' ? presentFailure(snapshot)?.reason : undefined;
     const detailText = runCard ? '' : joinHappierFacts(...(inboxPresentation
@@ -442,7 +443,7 @@ export const ActionOperationLedger = React.memo(function ActionOperationLedger(p
             onOpenOperation={openActionOperation}
             onCancelOperation={stopOperation}
             onDismissOperation={dismissActionOperation}
-            onClearRecent={actionOperationStore.dismissRecentSucceeded}
+            onClearRecent={actionOperationStore.dismissRecent}
         />
     );
 });

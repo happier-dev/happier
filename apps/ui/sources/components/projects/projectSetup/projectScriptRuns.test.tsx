@@ -450,7 +450,7 @@ describe('Scripts canonical operation subscriptions', () => {
                 domainRef: { kind: 'projectCommand', purpose: 'script', serverId, machineId: 'source-machine',
                     workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: workspace,
                     script: { name: 'build', source: { kind: 'command', command: 'build' } }, terminalId: 'retained-terminal' } }] });
-            actionOperationStore.dismissRecentSucceeded();
+            actionOperationStore.dismissRecent();
             const { createActionOperationSelectors } = await import('@/sync/domains/actionOperations/actionOperationSelectors');
             const selectors = createActionOperationSelectors();
             expect(selectors.selectAll(actionOperationStore.getSnapshot())).toEqual([]);
@@ -583,7 +583,7 @@ describe('Scripts canonical operation subscriptions', () => {
             const terminal: ActionOperationSnapshotV1 = { ...snapshot, revision: 2, state: 'succeeded', startedAt: 110, settledAt: 150,
                 domainRef: { ...snapshot.domainRef, kind: 'projectCommand', purpose: 'script', terminalId: 'terminal',
                     serverId: 'execution-home', machineId: 'execution-machine', workspaceRefId: 'execution-workspace', cwd: '/execution' } };
-            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [terminal] }); actionOperationStore.dismissRecentSucceeded(); });
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [terminal] }); actionOperationStore.dismissRecent(); });
             expect(hook.getCurrent()?.snapshot.state).toBe('succeeded');
             const { TokenStorage } = await import('@/auth/storage/tokenStorage');
             const nextCredentials = { token: createAccountTokenForTests('next-account', { currentAccount: true }) };

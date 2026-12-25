@@ -221,7 +221,7 @@ describe('action operation store', () => {
         const success = operation({ operationId: 'followup', requestId: 'request-followup', state: 'succeeded', settledAt: 200 });
         merge(store, [success]);
         store.markFollowUpNeedsAttention({ serverId: SERVER_ID, accountId: 'account-a', requestId: 'request-followup', message: 'Setup needs attention' });
-        expect(store.dismissRecentSucceeded()).toBe(false);
+        expect(store.dismissRecent()).toBe(false);
         const replay = createActionOperationStore();
         merge(replay, [success]);
         expect(createActionOperationSelectors().selectAll(replay.getSnapshot())).toHaveLength(1);
@@ -249,7 +249,7 @@ describe('action operation store', () => {
         const first = createActionOperationStore();
         const success = operation({ state: 'succeeded', settledAt: 200 });
         merge(first, [success]);
-        first.dismissRecentSucceeded();
+        first.dismissRecent();
         const reconciled = createActionOperationStore();
         reconciled.reconcileMachineProjection({ serverId: SERVER_ID, accountId: 'account-a', machineId: 'machine-a',
             snapshots: [], knownOperationKeys: new Set() });
@@ -278,7 +278,7 @@ describe('action operation store', () => {
         const active = operation({ operationId: 'unavailable-active', state: 'running' });
         const store = createActionOperationStore();
         merge(store, [success, active]);
-        store.dismissRecentSucceeded();
+        store.dismissRecent();
         store.reconcileMachineProjection({ serverId: SERVER_ID, accountId: 'account-a', machineId: 'machine-a',
             snapshots: [success], knownOperationKeys: new Set([actionOperationAddressKey(operationAddress(active.operationId))]) });
         store.dismissUnavailable(operationAddress(active.operationId));
@@ -412,7 +412,7 @@ describe('action operation store', () => {
         expect(read(query)?.snapshot.operationId).toBe('external-active');
         expect(read({ ...query, accountId: null })).toBeNull();
         merge(store, [{ ...script, revision: 2, state: 'failed', startedAt: 100, settledAt: 150, error: { errorCode: 'project_setup_step_failed', error: 'Setup failed' } }]);
-        expect(store.dismissRecentSucceeded()).toBe(true);
+        expect(store.dismissRecent()).toBe(true);
         expect(selectors.selectAll(store.getSnapshot()).some(item => item.snapshot.operationId === 'last')).toBe(false);
         const selected = read(query);
         expect(selected?.snapshot.operationId).toBe('last');
@@ -449,7 +449,7 @@ describe('action operation store', () => {
                 domainRef: { ...attachment, purpose: 'setup', script: undefined } },
         ]);
         store.mergeSnapshots({ serverId: 'other-home', snapshots: [{ ...named, operationId: 'other-home', settledAt: 999 }] });
-        store.dismissRecentSucceeded();
+        store.dismissRecent();
         const query = { accountId: 'account-a', workspace };
         const selected = selectors.selectLatestProjectScript(store.getSnapshot(), query);
         expect(selected?.snapshot.operationId).toBe(latestKind);
@@ -885,12 +885,12 @@ describe('action operation store', () => {
             operation({ operationId: 'failed', revision: 2, state: 'failed', startedAt: 110, settledAt: 150, error: { errorCode: 'failed', error: 'Failed' } }),
         ]);
 
-        expect(store.dismissRecentSucceeded()).toBe(true);
+        expect(store.dismissRecent()).toBe(true);
 
         expect(selectors.selectAll(store.getSnapshot()).map((row) => row.snapshot.operationId))
             .toEqual(['active', 'failed']);
         expect(store.getSnapshot().operationsByKey.has(actionOperationAddressKey(operationAddress('success')))).toBe(true);
-        expect(store.dismissRecentSucceeded()).toBe(false);
+        expect(store.dismissRecent()).toBe(false);
     });
 
     it('overlays UI follow-up attention on daemon success without changing its canonical lifecycle', () => {
@@ -990,7 +990,7 @@ describe('action operation store', () => {
         expect(selectors.selectInbox(store.getSnapshot()).map(({ operation: entry }) => entry.snapshot.operationId))
             .not.toContain('routine-active');
 
-        expect(store.dismissRecentSucceeded()).toBe(true);
+        expect(store.dismissRecent()).toBe(true);
         store.markTerminalSeen(operationAddress('setup'), 175);
         const seenBeforeLateFollowUp = store.getSnapshot().seenAtByOperationKey;
         store.markFollowUpNeedsAttention({
@@ -1010,6 +1010,31 @@ describe('action operation store', () => {
         expect(selectors.selectInbox(store.getSnapshot())).toEqual([]);
     });
 
+    it.each(['failed', 'cancelled', 'succeeded'] as const)('leaves a Run that %s to its own row, with or without setup steps', state => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const run = operation({ operationId: 'run', actionId: 'execution.run.start', state: 'running', startedAt: 110,
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: SERVER_ID, machineId: 'machine-a', workspaceRefId: 'checkout', cwd: '/repo' } });
+        merge(store, [run]);
+        expect(selectors.selectActivitySummary(store.getSnapshot())).toEqual({ activeCount: 1, hasAttention: true });
+        merge(store, [{ ...run, revision: 2, state, settledAt: 150, ...(state === 'failed' ? { error: { errorCode: 'failed', error: 'Failed' } } : {}) }]);
+        expect(selectors.selectAll(store.getSnapshot())).toEqual([]);
+        expect(selectors.selectInbox(store.getSnapshot())).toEqual([]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(0);
+        expect(selectors.selectActivitySummary(store.getSnapshot())).toEqual({ activeCount: 0, hasAttention: false });
+    });
+
+    it('asks nothing of a person about an operation that was stopped, and clears it with the recent ones', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        merge(store, [operation({ operationId: 'stopped', state: 'cancelled', settledAt: 150 })]);
+        store.markAllTerminalSeen(200);
+        expect(selectors.selectActivitySummary(store.getSnapshot())).toEqual({ activeCount: 0, hasAttention: false });
+        expect(selectors.selectAll(store.getSnapshot())).toHaveLength(1);
+        expect(store.dismissRecent()).toBe(true);
+        expect(selectors.selectAll(store.getSnapshot())).toEqual([]);
+    });
+
     it.each(['failed', 'cancelled'] as const)('keeps a seen %s row reachable in Activity until it is dismissed', state => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();
@@ -1022,10 +1047,13 @@ describe('action operation store', () => {
         const before = selectors.selectActivitySummary(store.getSnapshot());
         expect(before).toEqual({ activeCount: 0, hasAttention: true });
         store.markAllTerminalSeen(200);
-        expect(selectors.selectActivitySummary(store.getSnapshot())).toBe(before);
+        // Nobody has to look at what they stopped; it stays among the recent ones.
+        expect(selectors.selectActivitySummary(store.getSnapshot())).toEqual({ activeCount: 0, hasAttention: state === 'failed' });
+        expect(selectors.selectAll(store.getSnapshot()).map(row => row.snapshot.operationId)).toContain('attention');
         expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(0);
 
         expect(store.dismissOperation(operationAddress('attention'))).toBe(true);
+        expect(selectors.selectAll(store.getSnapshot()).map(row => row.snapshot.operationId)).not.toContain('attention');
         expect(selectors.selectActivitySummary(store.getSnapshot())).toEqual({ activeCount: 0, hasAttention: false });
     });
 

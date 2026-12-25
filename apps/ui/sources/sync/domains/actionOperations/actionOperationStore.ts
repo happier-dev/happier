@@ -111,7 +111,7 @@ export type ActionOperationStore = Readonly<{
     setOperationDisplayTitle(address: ActionOperationAddress, title: string): void;
     markTerminalSeen(address: ActionOperationAddress, seenAt?: number, options?: Readonly<{ bindOnTerminal?: true }>): boolean;
     markAllTerminalSeen(seenAt?: number): boolean;
-    dismissRecentSucceeded(): boolean;
+    dismissRecent(): boolean;
     dismissUnavailable(address: ActionOperationAddress): boolean;
     dismissOperation(address: ActionOperationAddress): boolean;
     markFollowUpNeedsAttention(input: Readonly<{
@@ -679,11 +679,11 @@ export function createActionOperationStore(): ActionOperationStore {
             publish(Object.freeze({ ...state, seenAtByOperationKey }));
             return true;
         },
-        dismissRecentSucceeded() {
+        dismissRecent() {
             const dismissedRecentOperationKeys = new Set(state.dismissedRecentOperationKeys);
             let changed = false;
             for (const [key, operation] of state.operationsByKey) {
-                if (operation.snapshot.state !== 'succeeded' || dismissedRecentOperationKeys.has(key)) continue;
+                if ((operation.snapshot.state !== 'succeeded' && operation.snapshot.state !== 'cancelled') || dismissedRecentOperationKeys.has(key)) continue;
                 const requestId = operation.snapshot.requestId;
                 if (requestId && state.followUpAttentionByRequestKey.has(actionOperationRequestAddressKey({
                     serverId: operation.serverId, accountId: operation.snapshot.scope.accountId, requestId,

@@ -79,7 +79,8 @@ export function classifyActionOperationSection(
     if (!isActionOperationTerminal(snapshot.state)) {
         return resolveActionOperationObservation(snapshot, observation) === 'unavailable' ? 'needsAttention' : 'inProgress';
     }
-    return snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'needsAttention' : 'recent';
+    // A stopped operation did what its person asked for.
+    return snapshot.state === 'failed' ? 'needsAttention' : 'recent';
 }
 
 export type InboxActionOperationEntry = Readonly<{
@@ -251,6 +252,9 @@ function shouldIncludeOperation(
     key: string,
     operation: QualifiedActionOperation,
 ): boolean {
+    // A Run with setup steps is an operation here only until it ends. How it ended is told by the Run itself, as for every Run.
+    if (operation.snapshot.actionId === 'execution.run.start' && operation.snapshot.domainRef?.kind === 'projectCommand'
+        && isActionOperationTerminal(operation.snapshot.state)) return false;
     return !(
         (isActionOperationTerminal(operation.snapshot.state)
             && state.dismissedRecentOperationKeys.has(key)

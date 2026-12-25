@@ -62,7 +62,7 @@ describe('action operation observation runtime', () => {
         const success = operation({ state: 'succeeded', settledAt: 2000 });
         const first = createActionOperationStore();
         first.mergeSnapshots({ serverId, snapshots: [success] });
-        first.dismissRecentSucceeded();
+        first.dismissRecent();
         actionOperationStore.reset();
         storage.setState({ profileScope: { serverId, accountId: scope.accountId }, machines: {},
             machineListByServerId: { [serverId]: null }, machineListStatusByServerId: { [serverId]: 'loading' } });

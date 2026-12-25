@@ -244,7 +244,7 @@ const ActionOperationActivityDetails = React.memo(function ActionOperationActivi
             onDismissOperation={(operation) => actionOperationStore.dismissOperation(
                 actionOperationAddress(operation.serverId, operation.snapshot.operationId),
             )}
-            onClearRecent={actionOperationStore.dismissRecentSucceeded}
+            onClearRecent={actionOperationStore.dismissRecent}
         />
     );
 });
