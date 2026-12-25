@@ -366,6 +366,7 @@ type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
     run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array;
+        /** The switch refuses before it asks anything. */ refusesFirst?: true;
         /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
         alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
@@ -416,13 +417,13 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                         return 'reviewed';
                     }, { timeout: 15000 }),
                 ]);
-                expect(outcome, JSON.stringify({ migrations })).toBe('reviewed');
+                expect(outcome, JSON.stringify({ migrations })).toBe(options?.refusesFirst ? 'settled' : 'reviewed');
                 const review = show.mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
                 options?.inspectReview?.(review?.[0].chrome?.subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
             } finally {
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
             }
-            expect(approval.presented).toEqual(['review']);
+            expect(approval.presented).toEqual(options?.refusesFirst ? [] : ['review']);
         }, alert, screen);
     } finally {
         await screen.unmount();
@@ -806,7 +807,7 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
     }, 'linked-device', undefined, secret);
 });
 
-it('sends a sign-in without the Account key to the restore step before asking for a recovery key', async () => {
+it('sends a sign-in without the Account key to the restore step before it asks anything', async () => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async toggle => { await toggle(false); });
         // The same person signs in on another device, which a plain Account gives no key.
@@ -814,7 +815,7 @@ it('sends a sign-in without the Account key to the restore step before asking fo
         await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: fixture.scope.serverId }, signedIn);
         await withEncryptionSettings({ ...fixture, credentials: signedIn }, async (toggle, alert) => {
             const recoveryOpened = vi.fn();
-            await toggle(true, { closeRecovery: recoveryOpened });
+            await toggle(true, { closeRecovery: recoveryOpened, refusesFirst: true });
             expect(recoveryOpened).not.toHaveBeenCalled();
             expect(alert).toHaveBeenCalledWith('settingsAccount.restoreRequiredTitle', 'settingsAccount.restoreRequiredBody', expect.anything());
             expect(migrations).toEqual([200]);

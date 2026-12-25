@@ -120,6 +120,37 @@ export const AccountEncryptionModeConversionFailureSchema = z.object({
     status: z.optional(z.number()),
 });
 
+/** Plain currentness omits a rotated recipient; the Home's retained proof refusal names it before a person is asked for a different key. */
+function readRetainedRecipient(request: ServerFetch, signal?: AbortSignal) {
+    return requestAccountPqEnrollmentAtHome(
+        async (path, init, consume) => consume(await request(path, init, { retry: 'none' })),
+        { operation: 'prepare_pq_enrollment' }, signal,
+    ).catch((error: unknown) => {
+        if (error instanceof AccountPqEnrollmentConflictError) {
+            throw new HappyError(t('settingsAccount.rotatedE2eeReenableUnavailable'), false, { code: error.code, status: 409 });
+        }
+        throw error;
+    });
+}
+
+/**
+ * Turning encryption on needs the Account's key. A sign-in that holds none, on an Account that has one, can't keep it on the
+ * device either: only restoring the Account brings it. That is said before the person is asked anything about the switch.
+ */
+export async function refuseEncryptionWithoutAccountKey({ credentials, currentness, request, signal }: Readonly<{
+    credentials: AuthCredentials;
+    currentness: Pick<Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>, 'mode' | 'signingKeyFingerprint' | 'contentKeyFingerprint'>;
+    request: ServerFetch;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const { mode, signingKeyFingerprint, contentKeyFingerprint } = currentness;
+    if (mode !== 'plain') return;
+    const halfRegistered = (signingKeyFingerprint === null) !== (contentKeyFingerprint === null);
+    if (!halfRegistered && (signingKeyFingerprint === null || !isTokenOnlyAuthCredentials(credentials))) return;
+    if (!halfRegistered) await readRetainedRecipient(request, signal);
+    throw accountEncryptionRestoreRequired();
+}
+
 /** One whole-Account conversion owner shared by Settings and Agent Actions. */
 export async function convertAccountEncryptionMode(params: Readonly<{
     credentials: AuthCredentials;
@@ -229,16 +260,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         );
         const accountSecurity = await fetchAccountSecurity(homeRequest, params.signal);
         requireCurrentScope();
-        let retainedRecipientPreparation: ReturnType<typeof requestAccountPqEnrollmentAtHome> | undefined;
-        const prepareRetainedRecipient = () => retainedRecipientPreparation ??= requestAccountPqEnrollmentAtHome(
-            async (path, init, consume) => consume(await homeRequest(path, init, { retry: 'none' })),
-            { operation: 'prepare_pq_enrollment' }, params.signal,
-        ).catch((error: unknown) => {
-            if (error instanceof AccountPqEnrollmentConflictError) {
-                throw new HappyError(t('settingsAccount.rotatedE2eeReenableUnavailable'), false, { code: error.code, status: 409 });
-            }
-            throw error;
-        });
+        let retainedRecipientPreparation: ReturnType<typeof readRetainedRecipient> | undefined;
+        const prepareRetainedRecipient = () => retainedRecipientPreparation ??= readRetainedRecipient(homeRequest, params.signal);
         const prepareKey = async () => {
             const expectedSigningKeyFingerprint = currentness.signingKeyFingerprint;
             const expectedContentKeyFingerprint = currentness.contentKeyFingerprint;
@@ -249,12 +272,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 if (!(error instanceof HappyError) || error.code !== 'restore_required'
                     || !expectedSigningKeyFingerprint || !expectedContentKeyFingerprint) throw error;
                 requireCurrentScope();
-                // Plain currentness omits the rotated recipient. The Home's retained proof
-                // refusal can distinguish rotation before we ask for a different key.
                 await prepareRetainedRecipient();
                 requireCurrentScope();
-                // This sign-in holds no key that could stay on the device; restoring the Account brings it.
-                if (isTokenOnlyAuthCredentials(credentials)) throw error;
                 const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
                 try {
                     requireCurrentScope();
@@ -265,6 +284,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 }
             }
         };
+        if (nextMode === 'e2ee') await refuseEncryptionWithoutAccountKey({ credentials, currentness, request: homeRequest, signal: params.signal });
+        requireCurrentScope();
         const preparedE2eeKey = nextMode === 'e2ee' ? await prepareKey() : null;
         temporaryRecoverySecret = preparedE2eeKey?.seed;
         requireCurrentScope();

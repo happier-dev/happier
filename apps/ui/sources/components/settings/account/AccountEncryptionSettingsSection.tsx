@@ -448,7 +448,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             }
                                             const genericFailure = `${t('settingsAccount.encryptionUpdateFailed')} ${t('errors.tryAgain')}`;
                                             if (e instanceof HappyError) {
-                                                if (nextMode === 'e2ee' && e.status === 400) {
+                                                if (nextMode === 'e2ee') {
                                                     if (
                                                         e.code === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.restore_required
                                                     ) {

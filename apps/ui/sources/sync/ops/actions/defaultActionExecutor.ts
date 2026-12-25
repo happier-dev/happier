@@ -98,7 +98,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
-import { AccountEncryptionModeChangedError, convertAccountEncryptionMode } from '@/sync/ops/account/convertAccountEncryptionMode';
+import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey } from '@/sync/ops/account/convertAccountEncryptionMode';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -2250,6 +2250,16 @@ function deferActionPort<T>(create: () => T): () => T {
         }
       }
       if (actionId === 'settings.invoke' && accountContext && readAccountEncryptionConversionTargetV1(input) === 'e2ee') {
+        accountContext.assertCurrent();
+        const { credentials, request } = accountContext;
+        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request, signal: context.signal });
+        accountContext.assertCurrent();
+        try {
+          await refuseEncryptionWithoutAccountKey({ credentials, currentness, request, signal: context.signal });
+        } catch (error) {
+          if (!(error instanceof HappyError) || !error.code) throw error;
+          return { ok: false, errorCode: error.code, error: error.message };
+        }
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
         if (snapshot.status === 'ready' && !canChangeAccountEncryptionModeOnHome({ snapshot, settings: readAccountSettingsSnapshot(), mode: 'e2ee' })) {
           return { ...defaultPreview, accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE };
