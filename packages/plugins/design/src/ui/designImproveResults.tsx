@@ -171,8 +171,9 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
                 : say('plugins.design.ui.roundOfImproving', 'Round {round} of {max} · Improving…', { round, max }), onStop,
         } } : {}) };
     }
-    const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled'
-        ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: drawn + 1 }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
+    // Putting a Run away after a round failed doesn't make the failure the person's.
+    const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled' && !failed
+        ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: Math.min(drawn + 1, max) }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
         : failed ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'), detail: failed.reviewFailed
             ? engines.judge ? say('plugins.design.ui.roundCouldntBeReviewedBy', 'round {round} couldn’t be reviewed by {judge}', { round: failed.round, judge: engines.judge })
                 : say('plugins.design.ui.roundCouldntBeReviewed', 'round {round} couldn’t be reviewed', { round: failed.round }) : say('plugins.design.ui.roundCouldntBeDrawn', 'round {round} couldn’t be drawn', { round: failed.round }) }

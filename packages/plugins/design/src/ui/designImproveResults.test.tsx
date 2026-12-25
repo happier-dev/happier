@@ -40,15 +40,15 @@ const CODEX = 'agent:happier.agent.codex/codex';
 const CLAUDE = 'agent:happier.agent.claude/claude';
 
 /** A finished Keep improving run, as `workflow.run.get` returns it. */
-function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, interrupted?: boolean) {
+function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded') {
     return WorkflowRunGetResultV1Schema.parse({
         run: {
             id: runId, sourceArtifactId: null, ownerAccountId: 'account-a', visibleTeamId: null,
-            origin: { kind: 'direct', originSessionId: session.sessionId }, state: interrupted ? 'interrupted' : 'succeeded', revision: 2, machineId: 'machine-a',
+            origin: { kind: 'direct', originSessionId: session.sessionId }, state, revision: 2, machineId: 'machine-a',
             workflowCustodyState: 'settled', originDeliveryAckRevision: null,
             availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: false, disabledReasons: [] },
             attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
-            createdAt: at, updatedAt: at, finishedAt: interrupted ? null : at,
+            createdAt: at, updatedAt: at, finishedAt: state === 'interrupted' ? null : at,
         },
         callerAccess: { canEdit: true },
         definition: DESIGN_PANEL_WORKFLOW.definition, authoredDefinition: DESIGN_PANEL_WORKFLOW.definition,
@@ -121,13 +121,15 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
     /** The Run waits for attention instead of finishing. */
     interrupted?: boolean;
+    /** The person stopped the Run. */
+    cancelled?: boolean;
 }> = {}) {
     const home = await createDesignMixFixture({ targetSession: session });
     onTestFinished(home.dispose);
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
-    const headlines = ['Team, the obvious choice', 'Team, plainly the better plan'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
+    const headlines = ['Team, the obvious choice', 'Team, plainly the better plan', 'Team, and why'].slice(0, options.laterBest ? 2 : options.rounds ?? 1);
     const later = { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion + 2 };
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
@@ -160,7 +162,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
         const dispose = mountDesignPanelWidget({
             element, signal: lifetime.signal, session, launchInput: widget.input,
             async executeAction(id: string, value: JsonValue) {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.interrupted);
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded');
                 if (id === 'workflow.run.wait') return new Promise(() => {});
                 if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'action.options.resolve') {
@@ -261,6 +263,20 @@ it('says Keep improving stopped once a round failed, also while its Run still wa
     await act(async () => tabs().at(-1)!.click());
     await vi.waitFor(() => expect(element.textContent).toContain('The selected model does not accept image attachments.'));
     expect(element.textContent).not.toMatch(/Round \d of 3 · Improving/);
+});
+
+it('still says a round failed after the person puts its waiting Run away', async () => {
+    const { element, tabs } = await mountImprovement([], { cancelled: true,
+        failedRound: { code: 'browser_media_unavailable', message: 'The selected model does not accept image attachments.' } });
+    await vi.waitFor(() => expect(element.textContent).toContain('round 2 couldn’t be drawn'));
+    expect(element.textContent).not.toContain('You stopped');
+    await act(async () => tabs().at(-1)!.click());
+    await vi.waitFor(() => expect(element.textContent).toContain('The selected model does not accept image attachments.'));
+});
+
+it('names no round past the last one when the person stops after it', async () => {
+    const { element } = await mountImprovement([], { cancelled: true, rounds: 3 });
+    await vi.waitFor(() => expect(element.textContent).toContain('You stopped Keep improving during round 3'));
 });
 
 it('keeps the owner’s refusal when the rejected round can no longer be saved on the best revision', async () => {
