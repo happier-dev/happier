@@ -18,6 +18,7 @@
     }
   },
   "files": [
+    "assets",
     "dist",
     "resources",
     "THIRD_PARTY_NOTICES.md",

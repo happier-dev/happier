@@ -12,6 +12,7 @@ export const ROBOREV_PLUGIN = definePlugin({
   version: '0.0.0',
   displayName: 'roborev',
   description: { key: 'bundledPlugins.reviewPanels.description', fallback: 'Native single and panel code reviews on the selected Machine.' },
+  brand: { iconResourceId: 'brand-icon' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{ id: 'roborev-workspace', capability: 'filesystem',
     reason: 'Review the admitted workspace with the native reviewer.', scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
@@ -29,7 +30,8 @@ export const ROBOREV_PLUGIN = definePlugin({
     }),
   }, factory: createRoborevRuntime } },
   executionRunProfiles: { review: createRoborevReviewExecutionProfile() },
-  resources: { 'review-prompt-resource': { kind: 'prompt', path: './resources/review-prompt.md', contentType: 'text/markdown' } },
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    'review-prompt-resource': { kind: 'prompt', path: './resources/review-prompt.md', contentType: 'text/markdown' } },
   promptAssets: { 'review-prompt': { kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'roborev' } } },
   managedDependencies: {
     'review-executable': {

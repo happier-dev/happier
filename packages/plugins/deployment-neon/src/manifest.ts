@@ -14,6 +14,7 @@ export const plugin = definePlugin({
   id: 'happier.deploy.neon',
   version: '0.0.0',
   displayName: { key: 'bundledPlugins.deploymentNeon.name', fallback: 'Neon deployments' },
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [
@@ -45,7 +46,8 @@ export const plugin = definePlugin({
   } },
   actions: dataActions,
   inputTypes: dataInputTypes,
-  resources: { ...dataInputResources, 'projects-list-resource': resource('projects-list-read'), 'provision-options-resource': resource('provision-options-read'),
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    ...dataInputResources, 'projects-list-resource': resource('projects-list-read'), 'provision-options-resource': resource('provision-options-read'),
     'branches-list-resource': resource('branches-list-read') },
   deploymentTargets: { database: { role: 'data', title: 'Neon', icon: 'server-outline', targetKind: 'neon',
     targetSchema: targetSchema.jsonSchema, linkSchema: targetSchema.jsonSchema, nativeSelectorSchema,

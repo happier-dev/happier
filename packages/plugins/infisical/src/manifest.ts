@@ -4,6 +4,8 @@ import { acquireInfisicalSecret, ADDRESS_SETTING, CLIENT_ID_SETTING, CLIENT_SECR
 export const INFISICAL_PLUGIN = definePlugin({
     id: 'happier.secret-source.infisical', version: '0.0.0', displayName: 'Infisical',
     description: { key: 'bundledPlugins.infisical.description', fallback: 'Link and use Saved Secret fields, store new ones and test the connection to Infisical, hosted or on your own server.' },
+    brand: { iconResourceId: 'brand-icon', monochrome: true },
+    resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     // The server is whatever address the person saves below, so there is no fixed host to declare.
     hostAccess: { required: [], optional: [] },

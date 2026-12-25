@@ -10,14 +10,12 @@ import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundl
 import { lightTheme } from '@/theme';
 
 /**
- * These draw the letter of their name: brands whose artwork we don't have yet, and features of ours without a page, tab
+ * These draw the letter of their name: brands whose artwork we may not use, and features of ours without a page, tab
  * or widget that names an icon. A new plugin brings a mark or an icon instead of a line here.
  */
 const LETTER_MARKS = [
-  // Brands
-  'happier.deploy.neon', 'happier.klipy', 'happier.language.typescript', 'happier.machine.superserve',
-  'happier.review.clawpatch', 'happier.review.roborev', 'happier.secret-source.infisical',
-  'happier.secret-source.onepassword', 'happier.secret-source.vault', 'happier.seo.dataforseo',
+  // Brands whose rules ask for permission first or rule this use out
+  'happier.klipy', 'happier.language.typescript', 'happier.secret-source.onepassword', 'happier.secret-source.vault',
   // Ours
   'happier.analytics-views', 'happier.app-context', 'happier.backup.destinations', 'happier.bot.templates',
   'happier.deployment.templates', 'happier.devcontainer', 'happier.document-previews', 'happier.language.markdown',

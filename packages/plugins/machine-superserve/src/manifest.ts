@@ -53,6 +53,7 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
   resources: {
+    'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
     'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
     'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
@@ -68,6 +69,7 @@ export const PLUGIN = definePlugin({
   },
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineSuperserve.name', fallback: 'Superserve Machines' } satisfies PluginLocalizedStringV2,
   description: { key: 'plugin.machineSuperserve.description', fallback: 'Create and manage Superserve sandboxes as ordinary Happier Machines.' },
+  brand: { iconResourceId: 'brand-icon' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage the selected Superserve sandbox.',

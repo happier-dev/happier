@@ -12,6 +12,8 @@ export const plugin = definePlugin({
     version: '0.0.0',
     displayName: 'DataForSEO',
     description: { key: 'bundledPlugins.seoDataforseo.description', fallback: 'Read keyword metrics, search results and backlinks with your DataForSEO credentials.' },
+    brand: { iconResourceId: 'brand-icon' },
+    resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     hostAccess: { required: [
