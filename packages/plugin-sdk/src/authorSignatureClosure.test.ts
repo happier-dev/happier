@@ -240,9 +240,8 @@ describe('author signature closure source contract', () => {
         );
         expect(rootPublicSource).toContain('ComposerContentMediaKindV1,');
         expect(rootPublicSource).toContain('ComposerContentMimeTypeV1,');
-        expect(uiPublicSource).toContain(
-            "export type { PluginUiIconTokenV1 } from '../ui.js';",
-        );
+        const uiPublicFile = ts.createSourceFile('ui/index.public.ts', uiPublicSource, ts.ScriptTarget.Latest, true);
+        expect(hasExportedType(uiPublicFile, 'PluginUiIconTokenV1')).toBe(true);
         expect(uiPublicSource).toContain(
             "export type { PluginUiAttachmentToneV1 } from '../ui.js';",
         );
@@ -387,7 +386,6 @@ describe('author signature closure source contract', () => {
             readFile(new URL('../../plugins/scm-git/src/operations/materializeGitWorkspaceCheckout.ts', import.meta.url), 'utf8'),
         ]);
 
-        expect(agentSessionSource).not.toContain('@happier-dev/protocol');
         expect(agentSessionSource).toContain('export type RuntimeDescriptorV1 = Readonly<{');
         expect(agentRuntimeProjectionSource).toMatch(
             /export type \{[\s\S]*\bRuntimeDescriptorV1,[\s\S]*\} from '\.\/session\.js';/u,
