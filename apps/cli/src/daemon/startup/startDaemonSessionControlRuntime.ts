@@ -3658,6 +3658,7 @@ export async function startDaemonSessionControlRuntime(
   ) => Promise<void> = async () => {};
   const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({
     controller: pluginRuntimeController,
+    custodianAccountId: params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token),
     withNativeModelAccount: async (context, read) => {
       // The native model of a Session whose Account stays closed is read with no Account's settings or credentials.
       if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {} });

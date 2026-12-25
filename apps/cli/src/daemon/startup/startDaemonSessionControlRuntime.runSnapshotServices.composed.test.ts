@@ -1,7 +1,13 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { realpath, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { Duplex } from 'node:stream';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 
@@ -10,6 +16,9 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
+import { spawnSessionHolderChild, type SessionHolderTarget } from '@/subprocess/supervision/sessionHolder';
 import { preflightDeepSecReviewScope } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/scopePreflight';
 import {
   AgentRuntimeDaemonServiceRequestV1Schema,
@@ -106,6 +115,83 @@ it('serves live checkout facts to an attached finite Review Run requested by an 
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
   }
 });
+
+const holderPath = resolveSessionHolderExecutablePath();
+const helperPath = resolveProcessCustodySupportExecutable('linux');
+it.skipIf(process.platform !== 'linux' || !holderPath || !helperPath).each(['workspace', 'controller'] as const)(
+  'reads the files of a Session on another computer there for its Runs (Agent in the %s)', async (agent) => {
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined,
+      undefined, { additionalPluginIds: ['happier.scm.backend.git'] });
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'run-guest-')));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const guestRoot = join(directory, 'project');
+    // The Session's folder on this computer has a change of its own, which is never the reviewed one.
+    for (const [root, changed] of [[h.cwd, 'here.txt'], [guestRoot, 'there.txt']] as const) {
+      const git = (...args: string[]) => runScmExecutable(root, 'git', args);
+      if (root === guestRoot) runScmExecutable(directory, 'git', ['init', 'project']);
+      else git('init');
+      git('config', 'user.name', 'Review Test');
+      git('config', 'user.email', 'review@example.test');
+      git('commit', '--allow-empty', '-m', 'base');
+      await writeFile(join(root, changed), 'changed\n');
+    }
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    const openChannel = (argv: readonly string[]) => {
+      const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
+      return Duplex.from({ readable: child.stdout, writable: child.stdin });
+    };
+    const target = { id: 'managed:guest', lifetime: lifetime.signal, holderPath: holderPath!, helperPath: helperPath!,
+      socketDirectory: directory, openChannel,
+      exec: (command: string) => new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'ignore'] });
+        let stdout = '';
+        child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+        child.once('error', reject);
+        child.once('close', status => resolve({ status: status ?? 1, stdout, stderr: '' }));
+      }) } satisfies SessionHolderTarget & Record<string, unknown>;
+    if (agent === 'workspace') {
+      const primarySocketPath = join(directory, 'h.sock');
+      const held = spawnSessionHolderChild({ executablePath: holderPath!, socketPath: primarySocketPath,
+        command: 'sleep', args: ['600'], cwd: guestRoot, target });
+      onTestFinished(() => held.terminateGroup({ graceMs: 100 }));
+      await new Promise<void>((resolve, reject) => { held.once('spawn', () => resolve()); held.once('error', reject); });
+      registerSessionTargetWorkspace({ sessionId: h.sessionId, lifetime: lifetime.signal, primarySocketPath, target,
+        workspace: { hostRoot: h.cwd, targetRoot: guestRoot } });
+    } else {
+      const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'guest-checkout', managedId: 'guest',
+        controller: { machineId: 'machine', installationId: 'installation' }, rootPath: guestRoot } as const;
+      registerManagedWorkspaceTarget({ workspace, requesterAccountId: h.requester.bootstrap.attribution.accountId, target });
+      h.tracked.happySessionMetadataFromLocalWebhook = { path: h.cwd, host: 'machine', homeDir: directory,
+        happyHomeDir: directory, happyLibDir: directory, happyToolsDir: directory,
+        sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({ v: 1,
+          sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'controller-agent' }),
+          recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: h.cwd } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+            configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+            terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+            inPlaceWorkspace: { ...workspace, agent: 'controller' } } }) };
+    }
+    const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+      nativeRequester: { kind: 'isolated', requester: h.requester.bootstrap.attribution, separationRequired: true } });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing real Run snapshot');
+    const snapshotId = acquired.result.snapshotId;
+    try {
+      const reply = await h.dispatch({ kind: 'execution_run.review_scm_scope.resolve_v1', cwd: h.cwd, intentInput: {} }, snapshotId);
+      expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true,
+        result: { scope: { status: 'supported', selectedPaths: ['there.txt'] } } });
+      if (agent === 'controller') {
+        // Its folder can't be reached: say so. The computer the Agent runs on is no replacement.
+        lifetime.abort();
+        await expect(h.dispatch({ kind: 'execution_run.review_scm_scope.resolve_v1', cwd: h.cwd, intentInput: {} }, snapshotId))
+          .resolves.toMatchObject({ ok: false, error: { code: 'workspace_target_unavailable' } });
+      }
+    } finally {
+      await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+    }
+  }, 60_000);
 
 it('binds retained Discussion subscriptions to the admitted Session Turn or isolated Run requester', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

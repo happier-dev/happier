@@ -16,6 +16,10 @@ import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { loadScmCommitMessageContext } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import { captureScmComparisonCommitTarget } from '@/scm/comparisons/captureScmComparison';
 import { type ProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -48,8 +52,23 @@ type Held = Readonly<{ context: Context;
     preparation?: Promise<RunnerPreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
 }>;
 
+/** Where the Session's files are: this computer, or the workspace its placement names. A lost workspace refuses. */
+function selectSessionWorkspaceSource(tracked: TrackedSession, custodianAccountId?: string | null): Promise<WorkspaceSource> {
+  const inPlace = readSessionCreationCorrespondence(tracked.happySessionMetadataFromLocalWebhook)?.recipe.inPlaceWorkspace;
+  if (inPlace?.agent === 'controller') {
+    const { agent: _agent, ...workspace } = inPlace;
+    const requesterAccountId = (tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1)?.accountId
+      ?? custodianAccountId;
+    return selectWorkspaceSource({ workspace, ...(requesterAccountId ? { requesterAccountId } : {}) }, resolveSessionTargetWorkspace);
+  }
+  return selectWorkspaceSource({ sessionId: tracked.happySessionId }, resolveSessionTargetWorkspace,
+    async () => ({ requiresManagedTarget: tracked.spawnOptions?.managedTargetPlacement !== undefined }));
+}
+
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */
 export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?: PluginReloadController;
+  /** The Account of a Session that names no other requester. */
+  custodianAccountId?: string | null;
   resolveProviderPreparation?(request: ExecutionRunProviderLaunchRequest, context: Context): Promise<RunnerExecutionRunProviderPreparation | null>;
   withNativeModelAccount?<T>(context: Context, read: (account: Pick<Parameters<typeof readNativeExecutionRunOfferedModel>[0],
     'accountSettings' | 'promptCredentials' | 'preflightDependencies'>) => Promise<T>): Promise<T>;
@@ -259,15 +278,19 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         context.signal?.throwIfAborted();
         // The control server supplies the tracked Session's invocation context.
         // Match against that directory (or its physical spelling), and only give SCM the tracked path.
-        const cwd = context.invocationContext.cwd;
+        const sessionCwd = context.invocationContext.cwd;
         const requestedCwd = operation.kind === 'execution_run.commit_message_context.resolve_v1'
           ? operation.workingDirectory : operation.cwd;
-        if (!canonicalAbsolutePathsEqual(cwd, requestedCwd)) {
-          const physicalCwd = await realpath(cwd).catch(() => null);
+        if (!canonicalAbsolutePathsEqual(sessionCwd, requestedCwd)) {
+          const physicalCwd = await realpath(sessionCwd).catch(() => null);
           if (!physicalCwd || !canonicalAbsolutePathsEqual(physicalCwd, requestedCwd)) return unavailable();
         }
+        const source = await selectSessionWorkspaceSource(context.trackedSession, input.custodianAccountId);
+        // An Agent that stays on this computer has a private folder here; its Session's files are the workspace's.
+        const cwd = source.kind === 'target' && source.rootPath && getPathRemainderWithinBase(sessionCwd, source.rootPath) === null
+          ? source.rootPath : sessionCwd;
         const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry });
-        const result = operation.kind === 'execution_run.review_scm_scope.resolve_v1'
+        const result = await runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
           ? { kind: 'execution_run.review_scm_scope' as const,
             scope: await resolveReviewScmScope({ cwd, intentInput: operation.intentInput, registry }) }
           : operation.kind === 'execution_run.commit_message_context.resolve_v1'
@@ -275,7 +298,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
               context: await loadScmCommitMessageContext({ ...operation, workingDirectory: cwd, registry }).then(context => context.ok
                 ? { ...context, diffsByPath: [...context.diffsByPath] } : context) }
             : { kind: 'execution_run.scm_commit_target' as const,
-              capture: await captureScmComparisonCommitTarget({ cwd, registry }) };
+              capture: await captureScmComparisonCommitTarget({ cwd, registry }) });
         context.signal?.throwIfAborted();
         if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
         return { ok: true as const, result };
