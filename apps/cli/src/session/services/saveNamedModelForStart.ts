@@ -6,6 +6,7 @@ import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/
 import type { SessionModelRef, SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 import { createSessionModelIntentCandidate } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -15,7 +16,8 @@ type WriteTarget = Omit<Parameters<typeof updateSessionMetadataWithRetry>[0], 'u
 
 /**
  * A stopped Session starts on its saved model, whoever wakes it. A message that names another model
- * therefore saves it first, as picking it in the stopped Session does. Null when nothing had to change.
+ * therefore saves it first, as picking it in the stopped Session does. Null when nothing had to change, and for
+ * a Session still in the 0.2 layout: that can't be saved while stopped, so the started Session switches with the message.
  */
 export async function saveNamedModelForStart(input: Readonly<{
   target: WriteTarget;
@@ -28,6 +30,7 @@ export async function saveNamedModelForStart(input: Readonly<{
   undo: () => Promise<void>;
 }> | null> {
   const { target, metadata, named } = input;
+  if (readSessionMetadataLayoutVersion(target.rawSession.metadataLayoutVersion) === 0) return null;
   const before = readSessionModelSelectionV2FromMetadata(metadata)?.ref
     ?? resolveModelSelectionIntentFromSessionMetadata(metadata, named.agentTargetKey)?.selection ?? null;
   if (isDeepStrictEqual(before, named)) return null;

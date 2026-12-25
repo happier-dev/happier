@@ -94,6 +94,26 @@ it.each([
   expect(binding?.resourceId).toBe(resourceId);
 });
 
+it('still delivers a message that names a model to a stopped Session from 0.2', async () => {
+  const bodies: unknown[] = [];
+  post.mockImplementation(async (_url: string, body: unknown) => {
+    bodies.push(body);
+    return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+  });
+  stopOn(native('saved'));
+  raw = { ...raw, metadataLayoutVersion: 0, ownerMetadata: null, ownerMetadataVersion: 0, metadata: JSON.stringify({ flavor: 'claude',
+    machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+    modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: native('saved') } }) };
+  const starts: unknown[] = [];
+  expect(await send(own('works'), async options => {
+    starts.push(options.modelSelection?.ref);
+    return { type: 'success', sessionId };
+  })).toMatchObject({ ok: true });
+  expect(starts).toHaveLength(1);
+  // The model travels with the message, and the started Session switches to it.
+  expect(JSON.stringify(bodies)).toContain('works');
+});
+
 it('leaves the saved model alone when the start on the named one is refused', async () => {
   stopOn(team('works'));
   binding = { resourceId: 'shared' };
