@@ -2011,7 +2011,7 @@ const ACCOUNT_SCM_AND_FILES_CATALOG_DEFINITIONS = {
     scmCommitStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['atomic', 'git_staging']), 'atomic', 'source control'), trackAccountEnum),
     scmGitRepoPreferredBackend: withAccountSettingAnalytics(accountPreference(z.enum(['git', 'sapling']), 'git', 'source control'), trackAccountEnum),
     scmGitRepoPreferredBackendQualifiedId: withAccountSettingAnalytics(accountPreference(z.nullable(ScmBackendQualifiedIdSchema), null, 'source control'), trackAccountEnum),
-    scmRemoteConfirmPolicy: withAccountSettingAnalytics(accountPreference(z.enum(['always', 'pull_only', 'push_only', 'never']), 'always', 'source control'), trackAccountEnum),
+    scmRemoteConfirmPolicy: withAccountSettingAnalytics(accountPreference(z.enum(['always', 'pull_only', 'push_only', 'never']), 'never', 'source control'), trackAccountEnum),
     scmPushRejectPolicy: withAccountSettingAnalytics(accountPreference(z.enum(['prompt_fetch', 'auto_fetch', 'manual']), 'prompt_fetch', 'source control'), trackAccountEnum),
     scmUncommittedChangesStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['ask', 'always_bring', 'always_stash']), 'ask', 'source control'), trackAccountEnum),
     scmDefaultDiffModeByBackend: withAccountSettingAnalytics(accountPreference(z._default(z.record(accountBoundedString(256), z.enum(['included', 'pending', 'both'])), {}), {}, 'source control', 32 * 1024), {

@@ -452,7 +452,9 @@ describe('settings', () => {
             const parsed = settingsParse({} as any);
             expect((parsed as any).scmGitRepoPreferredBackend).toBe('git');
             expect(parsed.scmGitRepoPreferredBackendQualifiedId).toBeNull();
-            expect((parsed as any).scmRemoteConfirmPolicy).toBe('always');
+            expect((parsed as any).scmRemoteConfirmPolicy).toBe('never');
+            // A stored choice stays.
+            expect(settingsParse({ scmRemoteConfirmPolicy: 'always' }).scmRemoteConfirmPolicy).toBe('always');
             expect((parsed as any).scmPushRejectPolicy).toBe('prompt_fetch');
             expect((parsed as any).scmDefaultDiffModeByBackend).toEqual({});
             expect((parsed as any).scmReviewMaxFiles).toBe(25);

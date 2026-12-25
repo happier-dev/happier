@@ -21,6 +21,7 @@ const order: string[] = [];
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { storage } = await import('@/sync/domains/state/storage');
+const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -94,6 +95,13 @@ describe('SCM write confirmation from the app', () => {
   // single confirmation (the UI default of the remote Actions), never a second dialog in a caller.
   it.each(['pull', 'push'] as const)('%s with scmRemoteConfirmPolicy never and the default Action policy opens no dialog', async (kind) => {
     setRemoteConfirmPolicy('never');
+    await runRemote(kind);
+    expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['pull', 'push'] as const)('%s asks nothing when the person never chose a policy: the press is the decision', async (kind) => {
+    storage.getState().applySettingsLocal({ scmRemoteConfirmPolicy: settingsParse({}).scmRemoteConfirmPolicy });
     await runRemote(kind);
     expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();

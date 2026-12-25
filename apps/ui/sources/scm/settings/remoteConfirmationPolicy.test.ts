@@ -30,10 +30,10 @@ describe('remoteConfirmationPolicy', () => {
         expect(setRemoteConfirmationForKind(policy, kind, enabled)).toBe(expected);
     });
 
-    it('falls back to always for unknown stored values', () => {
+    it('reads an unknown stored value as no choice, like the setting itself', () => {
         const policy = 'legacy_value' as ScmRemoteConfirmPolicy;
 
-        expect(shouldConfirmRemoteOperation(policy, 'pull')).toBe(true);
-        expect(setRemoteConfirmationForKind(policy, 'push', false)).toBe('pull_only');
+        expect(shouldConfirmRemoteOperation(policy, 'pull')).toBe(false);
+        expect(setRemoteConfirmationForKind(policy, 'push', true)).toBe('push_only');
     });
 });

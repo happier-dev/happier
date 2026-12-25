@@ -54,7 +54,8 @@ export function normalizeScmRemoteConfirmPolicy(value: unknown): ScmRemoteConfir
     ) {
         return value;
     }
-    return 'always';
+    // No choice: pressing Pull or Push is the decision.
+    return 'never';
 }
 
 export function shouldConfirmRemoteOperation(
