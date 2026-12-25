@@ -7866,7 +7866,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         readTelemetryCollectorEndpoint: () => deploymentTelemetry?.readEndpoint() ?? null,
         ...(deploymentTelemetry ? {
-            readTelemetryCollectorStartupFailure: deploymentTelemetry.readStartupFailure,
+            resolveTelemetryCollectorEndpoint: deploymentTelemetry.resolveEndpoint,
             acquireTelemetryCollectorDomainEndpoint: deploymentTelemetry.acquireDomainEndpoint,
         } : {}),
         readHealthAlertSource: automationAssembly.readHealthAlertSource,

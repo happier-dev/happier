@@ -395,12 +395,17 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                     if (!route.viaHost) return route.endpoint;
                                     readEndpoint = () => route.endpoint;
                                     preserveHttpOrigin = true;
-                                }
-                                const endpoint = readEndpoint?.();
-                                if (!endpoint) {
-                                    const startupFailure = retainedLease.registry.readTelemetryCollectorStartupFailure?.();
-                                    if (startupFailure) return refuse(startupFailure);
-                                    return refuse('collector_unreachable', {
+                                } else {
+                                    let endpoint: string | null | undefined;
+                                    try {
+                                        endpoint = await retainedLease.registry.resolveTelemetryCollectorEndpoint?.(signal);
+                                    } catch (error) {
+                                        signal.throwIfAborted();
+                                        const cause = projectActionFailureCauseV1(error, 'deployment.telemetry.collector.startup', { allowUnknownErrorCode: true });
+                                        return refuse(cause.errorCode === 'daemon_database_quota_exceeded' ? cause.errorCode : 'collector_unreachable',
+                                            undefined, cause);
+                                    }
+                                    if (!endpoint) return refuse('collector_unreachable', {
                                         reason: 'receiver_unavailable', nextActions: ['enable_telemetry_role'],
                                     });
                                 }

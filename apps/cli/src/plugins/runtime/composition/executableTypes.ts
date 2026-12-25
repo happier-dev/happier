@@ -90,7 +90,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     withManagedDataEndpoint?: import('@/deployments/targets/createDeploymentDatabasesServiceForHost').WithManagedDataEndpointForHost;
     /** Same local production collector; reading never acquires a receiver or assignments. */
     readTelemetryCollectorEndpoint?: () => string | null;
-    readTelemetryCollectorStartupFailure?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['readStartupFailure'];
+    resolveTelemetryCollectorEndpoint?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['resolveEndpoint'];
     acquireTelemetryCollectorDomainEndpoint?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['acquireDomainEndpoint'];
     /** Same installed observer's runtime-only current Domain edge facts. */
     currentDomainEdgeObservation?: CurrentDomainEdgeObservation;

@@ -1,3 +1,5 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
 import { DeploymentTelemetryAssignmentsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -40,19 +42,38 @@ export interface DeploymentTelemetryHostOptions {
 export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOptions): Readonly<{
     bind(signal: AbortSignal): DeploymentTelemetryServiceV1;
     readEndpoint(): string | null;
-    readStartupFailure(): 'daemon_database_quota_exceeded' | null;
+    resolveEndpoint(signal: AbortSignal): Promise<string | null>;
     acquireDomainEndpoint(input: CollectorDomainNative & Readonly<{ networkId: string }>): ReturnType<ReturnType<typeof createCollectorDomainBridges>['acquire']>;
     restoreDomainEndpoints(): Promise<void>;
     closeDomainEndpoints(): Promise<void>;
 }> {
     let readEndpoint: (() => string | null) | null = null;
-    let startupFailure: ReturnType<ReturnType<typeof createDeploymentTelemetryHost>['readStartupFailure']> = null;
+    let startupFailure: Parameters<NonNullable<DeploymentTelemetryServiceV1['reportReceiverStartupFailure']>>[0] = null;
+    let collector: { signal: AbortSignal; refresh(): Promise<void>; launchRead?: Promise<void> } | undefined;
     const domains = createCollectorDomainBridges({ machineId: options.machineId, readEndpoint: () => readEndpoint?.() ?? null,
         readInstalledCaddy: options.readInstalledCollectorCaddy });
     const path = `/v1/deployments/machines/${encodeURIComponent(options.machineId)}/telemetry-assignments`;
     return {
         readEndpoint: () => readEndpoint?.() ?? null,
-        readStartupFailure: () => startupFailure,
+        async resolveEndpoint(signal) {
+            signal.throwIfAborted();
+            const endpoint = readEndpoint?.();
+            const active = collector;
+            if (endpoint) return endpoint;
+            if (active) {
+                // Launch can arrive before the Machine change for the saved assignment.
+                // Reconcile on the active runner's queue and use its published endpoint.
+                const refresh = active.launchRead ??= active.refresh().finally(() => { delete active.launchRead; });
+                try {
+                    await raceWithAbort(refresh, AbortSignal.any([signal, active.signal]));
+                } catch (error) {
+                    signal.throwIfAborted();
+                    if (!active.signal.aborted) throw error;
+                }
+            }
+            if (startupFailure) throw new PluginError({ code: startupFailure });
+            return readEndpoint?.() ?? null;
+        },
         acquireDomainEndpoint: domains.acquire,
         restoreDomainEndpoints: domains.restore,
         closeDomainEndpoints: domains.close,
@@ -100,11 +121,17 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                 },
                 subscribeAssignmentsChanged(refresh) {
                     signal.throwIfAborted();
-                    return retain(options.subscribeMachineChanges(machineId => {
+                    const active = { signal, refresh };
+                    const unsubscribe = options.subscribeMachineChanges(machineId => {
                         if (machineId === null || machineId === options.machineId) {
                             void refresh().catch(options.onRefreshError);
                         }
-                    }));
+                    });
+                    collector = active;
+                    return retain(() => {
+                        if (collector === active) collector = undefined;
+                        unsubscribe();
+                    });
                 },
                 ...(options.databaseBindings && { databaseBindings: {
                     read: (environmentId, requestSignal) => options.databaseBindings!.read(environmentId, AbortSignal.any([signal, requestSignal])),

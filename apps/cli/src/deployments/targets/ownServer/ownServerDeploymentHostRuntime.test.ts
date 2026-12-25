@@ -112,7 +112,8 @@ function physicalOwnerSourceRequester() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused', 'moved to a local Domain', 'capture storage full'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
+it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused', 'moved to a local Domain', 'capture storage full',
+    'receiver starting', 'receiver startup failed'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
     const receiver = createServer((_request, response) => response.end('collector'));
     context.onTestFinished(() => new Promise<void>(resolve => receiver.close(() => resolve())));
     receiver.listen(0, '127.0.0.1');
@@ -122,6 +123,10 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
     let receiverEndpoint = `http://127.0.0.1:${address.port}`;
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const reported = Promise.withResolvers<void>();
+    const subscribed = Promise.withResolvers<void>();
+    const starting = Promise.withResolvers<void>();
+    const finishStartup = Promise.withResolvers<void>();
+    const startsOnAssignment = bridgeState === 'receiver starting' || bridgeState === 'receiver startup failed';
     const plugin = definePlugin({ id: 'fixture.telemetry', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
         backgroundServices: [{ declaration: { id: 'collector', title: 'Collector' }, runner: async context => {
             if (bridgeState === 'capture storage full') {
@@ -129,11 +134,29 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
                 reported.resolve();
                 throw new Error('Collector startup failed');
             }
-            const remove = context.services.deploymentTelemetry!.exposeEndpoint(() => receiverEndpoint);
+            const telemetry = context.services.deploymentTelemetry;
+            let remove: (() => void) | undefined;
+            let unsubscribe: (() => void) | undefined;
+            if (startsOnAssignment) {
+                unsubscribe = telemetry.subscribeAssignmentsChanged(async () => {
+                    starting.resolve();
+                    await finishStartup.promise;
+                    if (bridgeState === 'receiver startup failed') {
+                        throw Object.assign(new Error('Fixture private receiver output'), { code: 'EADDRINUSE' });
+                    }
+                    remove = telemetry.exposeEndpoint(() => receiverEndpoint);
+                });
+                subscribed.resolve();
+            } else {
+                remove = telemetry.exposeEndpoint(() => receiverEndpoint);
+            }
             try { await new Promise<void>(resolve => {
                 if (context.signal.aborted) resolve();
                 else context.signal.addEventListener('abort', () => resolve(), { once: true });
-            }); } finally { remove(); }
+            }); } finally {
+                unsubscribe?.();
+                remove?.();
+            }
         } }],
     });
     const mounted = await runWithServerHttpBaseUrl(collectorHome.url, () => createAuthoredAdmittedPluginRuntimeFixture({
@@ -191,7 +214,23 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
             expect(JSON.stringify(projected)).not.toContain('Fixture private Docker output');
             return;
         }
-        const endpoint = await acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' });
+        if (startsOnAssignment) await subscribed.promise;
+        const resolution = acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' });
+        if (startsOnAssignment) {
+            await Promise.race([starting.promise, resolution]);
+            finishStartup.resolve();
+            if (bridgeState === 'receiver startup failed') {
+                const error = await resolution.catch((error: unknown) => error);
+                const projected = projectDeploymentException(error);
+                expect(projected).toMatchObject({
+                    errorCode: 'collector_unreachable',
+                    failureCause: { errorCode: 'EADDRINUSE' },
+                });
+                expect(JSON.stringify(projected)).not.toContain('Fixture private receiver output');
+                return;
+            }
+        }
+        const endpoint = await resolution;
         expect(typeof endpoint).toBe('string');
         const route = new URL(String(endpoint));
         expect(route.hostname).toMatch(/^happier-relay-/u);
