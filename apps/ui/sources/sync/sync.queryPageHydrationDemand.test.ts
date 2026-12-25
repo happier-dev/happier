@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -43,7 +44,11 @@ async function openHomeWithSidecarlessRows() {
         request: createCompactSessionListFetchBoundary(async (input, init) => {
             const path = new URL(String(input), 'https://query-page-demand.test').pathname;
             const body = typeof init?.body === 'string' ? init.body : '';
-            if (path === '/v2/sessions/read-batch') readBatches.push(JSON.parse(body).sessionIds);
+            if (path === '/v2/sessions/read-batch') {
+                // An owner's older row asks only for the owner's own facts, to know whether it belongs in the list at all.
+                const ownerFactsOnly = new Headers(init?.headers).get('accept') === SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE;
+                if (!ownerFactsOnly) readBatches.push(JSON.parse(body).sessionIds);
+            }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());

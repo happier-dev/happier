@@ -126,9 +126,11 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
             await sync.refreshSessions({ awaitSessionListHydration: true });
             if (hasTranscriptDemand) {
                 expect(publications[0], 'first full Session published for the rail pin').toMatchObject({
-                    id: sessionId, encryptedContentAvailability: 'ready', historicalContentReadOnly: true,
+                    id: sessionId, encryptedContentAvailability: 'ready',
                     ownerMetadataView: { path: ownerPath }, metadata: { summary: { text: retainedTitle } },
                 });
+                // The owner's App replaces the older key copy itself, so their own Session stays writable.
+                expect(publications[0]?.historicalContentReadOnly).toBeUndefined();
             } else {
                 expect(publications[0], 'a pin alone does not demand retained Session content').toMatchObject({
                     id: sessionId, encryptedContentAvailability: 'encrypted_access_needs_repair', metadata: null,
@@ -351,6 +353,13 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         // already has a last-known organization snapshot.
         pinsAvailable = true;
         const { sync } = await import('./sync');
+        if (!fullReadsAvailable) {
+            // Opening the Home starts its own list read; a refresh asked for meanwhile would be replaced by it.
+            await vi.waitFor(() => {
+                expect(ordinaryListReads).toBeGreaterThan(0);
+                expect(sync.readOrdinarySessionListLifecycle().fetchInFlight).toBe(false);
+            }, { timeout: 10_000 });
+        }
         if (membership === 'unlisted-batch-unavailable') {
             await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
             expect(storage.getState().concurrentSessionListCacheByServerId[serverId]?.listObservation?.phase).toBe('ready');
@@ -364,7 +373,8 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
             await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
             expect(storage.getState().sessionListRowsByServerId[serverId].ordinary).toMatchObject({ id: 'ordinary' });
-            expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toMatchObject({ metadataUnavailable: true });
+            // The page's own display names the row, so a failed full read leaves it readable.
+            expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toMatchObject({ metadataUnavailable: false });
             expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'next-page', hasNext: true });
             await sync.fetchMoreSessions();
             expect(storage.getState().sessionListRowsByServerId[serverId]['next-page']).toMatchObject({ id: 'next-page' });

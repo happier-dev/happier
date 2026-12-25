@@ -44,6 +44,9 @@ describe('Sync exact socket Artifact repair', () => {
             const value = row[field];
             Object.defineProperty(row, field, { configurable: true, enumerable: true, get() { counts[field]++; return value; } });
         }
+        // Take the Home's own first load now, before anything shows an inventory; only the pushed row is left to read.
+        sync.requestArtifactInventoryRead();
+        await fixture.settleInventory();
         const release = sync.observeArtifactInventory(scope, 'inboxOpen');
         try {
             expect(isArtifactInventoryLoaded(storage.getState(), 'inboxOpen')).toBe(false);
