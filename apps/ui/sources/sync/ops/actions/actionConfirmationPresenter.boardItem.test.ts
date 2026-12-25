@@ -52,6 +52,6 @@ describe('confirming the deletion of a Board item', () => {
         const serverId = await homes.addHome({ name: 'Board', serverUrl: 'https://board-press.example.test', accountId: 'alice' });
         const present = createActionConfirmationPresenter({ serverId, accountId: 'alice', assertCurrent: () => {} } as Parameters<typeof createActionConfirmationPresenter>[0]);
         await present({ actionId: 'session.stop', input: { sessionId }, context: { surface: 'ui', serverId, contentFromAnotherPerson: true } } as Parameters<typeof present>[0]);
-        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain(t('actionConfirmation.buttonFromAnotherPerson'));
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('This button comes from another person.');
     });
 });

@@ -323,7 +323,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
         if (!presentation) return { status: 'unavailable', code: 'plugin_action_generation_retired' };
         const { title, confirmLabel, destructive } = presentation;
         const message = input.fromAnotherPerson
-            ? [t('actionConfirmation.buttonFromAnotherPerson'), presentation.message].join('\n\n') : presentation.message;
+            ? [t('actionConfirmations.buttonFromAnotherPerson'), presentation.message].join('\n\n') : presentation.message;
         const outcome = await interactions.confirm({
             kind: 'confirmation',
             title,
