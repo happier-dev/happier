@@ -1023,6 +1023,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/browser/recording/reverseCaptureV1',
     '@happier-dev/protocol/browser/recording/v1',
     '@happier-dev/protocol/browser/session/index',
+    '@happier-dev/protocol/browser/session/surfaceId',
     '@happier-dev/protocol/browser/session/v1',
     '@happier-dev/protocol/browser/sidecar/chromiumForTesting',
     '@happier-dev/protocol/browser/sidecar/index',
