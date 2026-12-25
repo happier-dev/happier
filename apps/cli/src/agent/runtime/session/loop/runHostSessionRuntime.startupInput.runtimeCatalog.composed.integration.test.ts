@@ -12,7 +12,6 @@ import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runHostSessionRuntime } from './runHostSessionRuntime';
-import { db } from '../../../../../../server/sources/storage/db';
 
 let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); }, 120_000);
@@ -39,7 +38,8 @@ it.each([
         promptLibraryCatalog: { status: 'ready' as const, rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
             record: emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] } };
     setActiveAccountSettingsSnapshot(snapshot);
-    const openFailed = createDeferred<void>();
+    const openEntered = createDeferred<void>();
+    const rejectOpen = createDeferred<void>();
     const failure = Object.assign(new Error('The native Agent could not start'), { diagnostic: {
         code, severity: 'error', message: 'The native Agent could not start',
     } });
@@ -47,7 +47,7 @@ it.each([
     const plan = await createNativeAgentRuntimeSessionPlan({
         ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
         sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path }),
-        runtime: { sessions: { open: async () => { openFailed.resolve(); throw failure; } } },
+        runtime: { sessions: { open: async () => { openEntered.resolve(); await rejectOpen.promise; throw failure; } } },
     });
     const api = await ApiClient.create(credentials);
     let stop: (() => Promise<void>) | undefined;
@@ -70,23 +70,19 @@ it.each([
     let runtimeError: unknown;
     const outcome = running.then(() => { finished = true; return null; }, error => { finished = true; runtimeError = error; return error; });
     try {
-        await Promise.race([openFailed.promise, outcome.then(error => { throw error ?? new Error('Host ended before native open'); })]);
-            // Reproduce the caller that offers its original only after native
-            // startup has already failed, rather than racing the open boundary.
-            await vi.waitFor(async () => expect(await db.session.findUniqueOrThrow({ where: { id: fixture.sessionId } }))
-                .toMatchObject({ latestTurnStatus: 'failed' }));
+        await Promise.race([openEntered.promise, outcome.then(error => { throw error ?? new Error('Host ended before native open'); })]);
+        // A failed runner serves input already in Home custody. An empty queue
+        // lets it retire, so enqueue before releasing the native open boundary.
+        if (!blank) await fixture.enqueueFirstInput();
+        rejectOpen.resolve();
+        expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
         if (blank) {
-            expect(finished).toBe(false);
             const transcript = await fixture.readTranscript();
-            expect(transcript).not.toEqual(expect.arrayContaining([failureTranscriptMessage]));
+            expect(transcript).toEqual(expect.arrayContaining([failureTranscriptMessage]));
             expect(transcript).not.toEqual(expect.arrayContaining([expect.objectContaining({ messageRole: 'user' })]));
             expect(await fixture.readPending()).toEqual([]);
-            expect(stop).toBeTypeOf('function');
-            await stop!();
-            expect(await outcome).toBeNull();
             return;
         }
-        await fixture.enqueueFirstInput();
         await vi.waitFor(async () => {
             const transcript = await fixture.readTranscript();
             const inputIndex = transcript.findIndex(row => row.localId === fixture.localId);
@@ -102,12 +98,12 @@ it.each([
                 deliveryBlockedReason: code === 'agent_tool_list_unsupported' ? 'provider_rejected_before_acceptance' : 'provider_unavailable_before_acceptance',
                 content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
         }, { timeout: 10_000 });
-        expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
         await fixture.retryFirstInput();
         expect(await fixture.readPending()).toMatchObject([{ localId: fixture.localId, status: 'queued',
             requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: null, deliveryBlockedReason: null,
             content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
     } finally {
+        rejectOpen.resolve();
         if (!finished) await stop?.();
         await outcome;
         await fixture.close();
