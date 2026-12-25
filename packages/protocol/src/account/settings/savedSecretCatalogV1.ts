@@ -127,6 +127,24 @@ export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type SavedSecretCatalogEntryV1 = Readonly<z.infer<typeof SavedSecretCatalogEntryV1Schema>>;
 
+/**
+ * Names for new secrets that a product step names by itself (a connected account's key takes its field's title), so
+ * a second one can be told from the first: "Factory API key", "Factory API key 2". A name a person typed stays theirs.
+ */
+export function nameNewSavedSecretsV1<T extends Readonly<{ displayName: string }>>(
+  secrets: readonly T[], entries: readonly Readonly<{ name?: string | null }>[],
+): readonly T[] {
+  const taken = new Set(entries.flatMap(entry => entry.name ? [entry.name] : []));
+  return secrets.map(secret => {
+    let displayName = secret.displayName;
+    for (let number = 2; taken.has(displayName); number += 1) {
+      displayName = `${secret.displayName.slice(0, 100 - ` ${number}`.length)} ${number}`;
+    }
+    taken.add(displayName);
+    return { ...secret, displayName };
+  });
+}
+
 /** Value-free revision identity shared by catalog pickers and admitted consumers. */
 export function formatSavedSecretCatalogFingerprintV1(input: Readonly<{
   ref: string;

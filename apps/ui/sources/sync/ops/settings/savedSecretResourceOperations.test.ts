@@ -3590,6 +3590,7 @@ describe('Saved Secret operations through their real Account and Action owners',
 
     it('promotes an admitted Connected Account key through its captured Home without asking for a second approval', async () => {
         const account = await openAccount('plain', { ask: true });
+        account.materialRow('first-connected-key', 'plain', { t: 'plain', v: { v: 1, name: 'Cloud key', kind: 'apiKey', value: 'first-cloud-key' } }, 1);
         const resourceId = 'admitted-connected-key';
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         account.setEffect((_path, body) => {
@@ -3610,7 +3611,10 @@ describe('Saved Secret operations through their real Account and Action owners',
                 }),
             });
             expect(result).toEqual({ status: 'applied', credential: { success: true, credentialRevision, configurationRevision: null } });
-            expect(account.writes.filter(write => write.path.endsWith('/promote'))).toHaveLength(1);
+            const promotions = account.writes.filter(write => write.path.endsWith('/promote'));
+            expect(promotions).toHaveLength(1);
+            // The product names this key, not the person: a second one doesn't take the first one's name.
+            expect(promotions[0]!.body).toMatchObject({ displayName: 'Cloud key 2', storedContent: { v: { name: 'Cloud key 2' } } });
             context.assertCurrent();
         } finally { context.dispose(); }
     });
