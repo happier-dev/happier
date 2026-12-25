@@ -72,6 +72,7 @@ import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApproval
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DeploymentEnvironmentApprovalFields, readDeploymentRequestEnvironmentId } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
+import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/store/home/governance/homeSettingsSnapshots';
@@ -187,6 +188,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
         <DiscussionReplyApprovalFields request={props.request} serverId={props.serverId ?? null}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </DiscussionReplyApprovalFields>
+    );
+    // Which findings go to the Agent is what the person decides, so it also leads a folded card.
+    if (props.request?.actionId === 'review.apply' && props.request.status === 'open') return (
+        <ReviewApplyApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </ReviewApplyApprovalFields>
     );
     if (props.request?.actionId === 'machines.guard.sessionCeiling.set' && (props.anatomy === 'page' || detailsOpen)) return (
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>

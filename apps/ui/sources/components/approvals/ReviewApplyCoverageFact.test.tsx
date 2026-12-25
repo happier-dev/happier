@@ -7,11 +7,15 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
+import { describeApprovalActionFields } from './approvalFieldValues';
 
 // Navigation and authenticated HTTP are the boundaries; the Review detail reader and reviewer projection stay real.
 vi.mock(
@@ -27,6 +31,7 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
+await loadSyncSingletonForTests();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const reviewId = 'fix-review';
@@ -139,6 +144,35 @@ beforeEach(async () => {
   });
   storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
   storage.setState({ settingsScope: { serverId, accountId: 'alice' } });
+});
+
+const answerComments = (items: readonly Record<string, unknown>[]) => homes.answer(serverId, 'GET /v1/reviews/comments', { body: {
+  items: items.map(item => storePlainReviewCommentFixture(buildReviewCommentFixture({ reviewId, accountId: 'alice', ...item } as never))),
+  cursor: null,
+} });
+const finding = (id: string, title: string, over: Record<string, unknown>) => ({ id, findingId: id,
+  findingIdentity: id.charCodeAt(0).toString(16).repeat(32), reviewTriageStatus: 'accept',
+  finding: { id, title, summary: title, severity: 'low', category: 'style', filePath: `src/${id}.ts`, startLine: 4 }, ...over });
+
+it.each(['page', 'card'] as const)('names the accepted findings a Fix would apply on the %s', async (anatomy) => {
+  answerReview('completed');
+  storeRound();
+  answerComments([
+    finding('a', 'Rename the helper', {}),
+    finding('b', 'Not chosen yet', { reviewTriageStatus: undefined }),
+    finding('c', 'Fixed already', { state: 'resolved' }),
+  ]);
+  const actionArgs = { sessionId: 'session-1', reviewId };
+  const request = { actionId: 'review.apply' as const, actionArgs, preview: null, status: 'open' as const };
+  const screen = await renderScreen(<ActionApprovalFieldsCard anatomy={anatomy} request={request} serverId={serverId}
+    presentation={describeApprovalActionFields(request)} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Rename the helper'));
+    expect(screen.getTextContent()).toContain('src/a.ts:4');
+    expect(screen.getTextContent()).toContain(t('runPage.review.findings'));
+    expect(screen.getTextContent()).not.toContain('Not chosen yet');
+    expect(screen.getTextContent()).not.toContain('Fixed already');
+  } finally { await screen.unmount(); }
 });
 
 function facts() {
