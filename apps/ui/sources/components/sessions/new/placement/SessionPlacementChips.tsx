@@ -398,6 +398,7 @@ export function SessionPlacementChips(
           open: open === 'machine',
           onOpenChange: (next) => setOpen(next ? 'machine' : null),
           renderPopoverContent: (context) => renderPlacementContent(machinePopover, context),
+          popoverSize: 'large',
           testID: 'agent-input-machine-chip',
         }} />}
         {props.part === 'machine' ? null : <SelectionListFilterChip filter={{
@@ -410,6 +411,7 @@ export function SessionPlacementChips(
           open: open === 'folder',
           onOpenChange: (next) => setOpen(next ? 'folder' : null),
           renderPopoverContent: (context) => renderPlacementContent(pathPopover, context),
+          popoverSize: 'large',
           testID: 'agent-input-path-chip',
         }} />}
         {props.part === 'machine' ? null : props.trailing}
@@ -579,6 +581,7 @@ export function SessionMachineField(props: Readonly<{
         open,
         onOpenChange: setOpen,
         renderPopoverContent: (context) => renderPlacementContent(machinePopover, context),
+        popoverSize: 'large',
         ...(props.testID === undefined ? {} : { testID: props.testID }),
       }} />
     );

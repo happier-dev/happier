@@ -14,6 +14,7 @@ import {
 } from '@/components/machines/summary/MachineSummaryStrip';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
+import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -39,6 +40,7 @@ import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/s
  * offer builder: one, two or four sources of hours, one of two without hours left, an encrypted Account, and a person
  * who has no computer yet. `cloud-team|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, no source has hours
  * left, the first read, and a failed one.
+ * `schedule`: a schedule's "Triggers run on" chips, whose Machine list names two people's computers, one of them Restricted.
  */
 const SERVER_NAME = 'Personal Home';
 const SECOND_SERVER_NAME = 'Team Home';
@@ -106,7 +108,16 @@ const SHARED = [
   } as Partial<Machine>),
 ];
 const MACHINES = [...OWN, ...SHARED];
-for (const row of MACHINES)
+const adasMachine = (id: string, name: string, accessClass: 'full' | 'restricted') => machine(id, name, 'linux', 'online', {
+  isShared: true, accessClass,
+  access: { custodian: { accountId: 'account-ada', displayName: 'Ada Lindqvist' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+} as Partial<Machine>);
+const SCHEDULE_MACHINES = [
+  machine('workstation', 'workstation-berlin', 'linux', 'offline'),
+  adasMachine('ada-build', 'build-server-02', 'restricted'),
+  adasMachine('ada-workstation', 'workstation-berlin', 'full'),
+];
+for (const row of [...MACHINES, ...SCHEDULE_MACHINES])
   publishMachineActivity(
     row,
     { active: row.active, activeAt: row.activeAt },
@@ -153,6 +164,17 @@ const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudCompute
   'cloud-all-none': { sizes: ['small'], sources: [own(0), team('fathom', 'Fathom', 0)] },
   'cloud-first': { sizes: ['small'], sources: [own(30)] },
 };
+
+/** The place of a schedule as its window shows it (`TriggerRunsOnRow`, `value`), on this specimen's machines. */
+function ScheduleRunsOnSpecimen() {
+  return (
+    <View style={styles.schedule} testID="machine-picker-specimen">
+      <WorkflowProjectTargetControl purpose="trigger" presentation="value" testIDPrefix="machine-picker-specimen"
+        target={{ machineId: 'ada-workstation', directory: '/home/ada/projects/storefront' }}
+        machineName="workstation-berlin" machines={SCHEDULE_MACHINES} onChange={noop} />
+    </View>
+  );
+}
 
 export function MachinePickerStatesSpecimen(
   props: Readonly<{ scene: string }>,
@@ -267,6 +289,7 @@ export function MachinePickerStatesSpecimen(
     });
   }, [props.scene, serverId]);
   const selected = props.scene === 'cloud-first' ? null : MACHINES[0]!;
+  if (props.scene === 'schedule') return <ScheduleRunsOnSpecimen />;
   return (
     <View style={styles.stage}>
       <View
@@ -307,6 +330,11 @@ const styles = StyleSheet.create((theme) => ({
   stage: {
     flex: 1,
     alignItems: 'center',
+    padding: theme.space.s16,
+    backgroundColor: theme.colors.surface.base,
+  },
+  schedule: {
+    flex: 1,
     padding: theme.space.s16,
     backgroundColor: theme.colors.surface.base,
   },
