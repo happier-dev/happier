@@ -259,7 +259,7 @@ describe('CLI machine terminal Action', () => {
     expect(await executor.execute('code.restart', { machineId: 'machine', rootPath: '/project', serverId: 'typescript' }, context))
       .toEqual({ ok: true, result: { status: 'ok' }, automationNotices: unavailableAutomationNotices });
     expect(await executor.execute('code.hover.get', input, context))
-      .toEqual({ ok: true, result: { status: 'unavailable', reason: 'update_required' } });
+      .toEqual({ ok: true, result: { status: 'unavailable', reason: 'target_unavailable' } });
     expect(requests).toEqual([
       { method: `machine:${RPC_METHODS.DAEMON_LSP_QUERY}`, params: { rootPath: '/project', path: 'src/a.ts',
         kind: 'hover', text: 'disk', position: { line: 1, symbol: 'needle', occurrence: 2 } } },
