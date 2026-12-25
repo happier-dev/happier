@@ -240,4 +240,11 @@ describe('readPiProviderFailureDiagnostic', () => {
       piRetryable: false,
     });
   });
+
+  it('gives the person only the first line of what the provider said, for a refused and a failed turn', () => {
+    const errorMessage = `400 ${JSON.stringify({ error: { message: 'The request is empty.\nSecond line of the vendor.' } })}`;
+    const causes = [readPiProviderFailureDiagnostic({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage } }),
+      readPiPromptRejectionDiagnostic(errorMessage)].map(diagnostic => diagnostic?.failureCause);
+    expect(causes).toMatchObject([{ providerErrorMessage: 'The request is empty.' }, { providerErrorMessage: 'The request is empty.' }]);
+  });
 });

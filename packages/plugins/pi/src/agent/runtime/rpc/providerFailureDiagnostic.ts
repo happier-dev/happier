@@ -108,12 +108,11 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function sanitizeText(value: unknown): string | null {
+function sanitizeText(value: unknown, firstLineOnly = false): string | null {
   if (typeof value !== 'string') return null;
-  const sanitized = trimBugReportTextToMaxBytes(
-    redactBugReportSensitiveText(value).replace(PI_PROVIDER_TOKEN_PATTERN, '[redacted-provider-token]'),
-    500,
-  ).replace(/\s+/gu, ' ').trim();
+  const redacted = redactBugReportSensitiveText(value).replace(PI_PROVIDER_TOKEN_PATTERN, '[redacted-provider-token]').trim();
+  const sanitized = trimBugReportTextToMaxBytes(firstLineOnly ? redacted.split(/[\r\n]/u, 1)[0]! : redacted, 500)
+    .replace(/\s+/gu, ' ').trim();
   return sanitized || null;
 }
 
@@ -171,6 +170,8 @@ function readProviderFailureFields(
 ): Readonly<{
   code: string | null;
   message: string | null;
+  /** The first line of `message`, for the person. */
+  reason: string | null;
   parsed: Readonly<Record<string, unknown>> | null;
   httpStatus: number | null;
   signInRenewalRefused: boolean;
@@ -188,6 +189,17 @@ function readProviderFailureFields(
   const vendorFacts = readProviderErrorDiagnosticFacts(parsed);
   const nestedError = isRecord(record.error) ? record.error : null;
   const nestedData = isRecord(record.data) ? record.data : null;
+  const text = [
+    parsedError?.message,
+    parsedError?.errorMessage,
+    parsed?.message,
+    nestedError?.message,
+    nestedError?.errorMessage,
+    nestedData?.message,
+    record.detail,
+    typeof record.error === 'string' ? record.error : null,
+    raw,
+  ].find(value => sanitizeText(value) !== null);
   return Object.freeze({
     signInRenewalRefused,
     code: signInRenewalRefused ? 'provider_endpoint_auth_required' : [
@@ -200,17 +212,8 @@ function readProviderFailureFields(
       nestedError?.code,
       nestedData?.code,
     ].map(normalizeCode).find((value): value is string => value !== null) ?? null,
-    message: [
-      parsedError?.message,
-      parsedError?.errorMessage,
-      parsed?.message,
-      nestedError?.message,
-      nestedError?.errorMessage,
-      nestedData?.message,
-      record.detail,
-      typeof record.error === 'string' ? record.error : null,
-      raw,
-    ].map(sanitizeText).find((value): value is string => value !== null) ?? null,
+    message: sanitizeText(text),
+    reason: sanitizeText(text, true),
     parsed,
     httpStatus: (raw ? readLeadingHttpStatus(raw) : null)
       ?? vendorFacts.httpStatus ?? null,
@@ -236,7 +239,7 @@ function projectDecodedProviderFailureCause(
   const cause = projectProviderSessionFailureCause(evidence, phase, { ...fields, retryable })
     ?? projectSessionRuntimeFailureCause(evidence, phase, 'agent.turn');
   // A sign-in failure has its own line.
-  return cause && fields.message && cause.phase !== 'authentication' ? { ...cause, providerErrorMessage: fields.message } : cause;
+  return cause && fields.reason && cause.phase !== 'authentication' ? { ...cause, providerErrorMessage: fields.reason } : cause;
 }
 
 export function readPiProviderFailureDiagnostic(
