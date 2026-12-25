@@ -41,6 +41,7 @@ import { readAccountSettingsForScope } from '@/sync/domains/state/accountSetting
 import { readProjectRepositoryIdentityV1, type ProjectScmContextSnapshotV1, type ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { storage, useActiveServerAccountScopeLifetime, useSessionProjectScmSummarySnapshot } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
@@ -157,6 +158,19 @@ function resolvedTarget(target: PluginSurfaceTarget): PluginSurfaceTargetResolut
     return Object.freeze({ resolved: true as const, target: Object.freeze(target) });
 }
 
+/** A plugin's `checkout` is a folder on a computer; a Project on a server gives the Project and its source only. */
+export function readPluginProjectTarget(project: ProjectSurfaceTargetV1): PluginProjectTarget {
+    if (isPluginProjectTarget(project)) return project;
+    const { checkout: _serverFolder, ...target } = project;
+    return target;
+}
+
+type PluginProjectTarget = Extract<PluginSurfaceTarget, { kind: 'project' }>;
+
+function isPluginProjectTarget(project: ProjectSurfaceTargetV1): project is PluginProjectTarget {
+    return !project.checkout || !isManagedWorkspaceRefV2(project.checkout);
+}
+
 function unresolvedTarget(
     reason: PluginSurfaceTargetUnavailableReason,
 ): PluginSurfaceTargetResolution {
@@ -198,11 +212,13 @@ export function resolvePluginSurfaceTarget(
             const target = facts.session ?? { kind: 'session' as const, sessionId, ...(agentId ? { agentId } : {}),
                 ...(repository ? { repository } : {}), ...(currentBranch ? { branch: currentBranch } : {}), ...(headOid ? { headOid } : {}) };
             const installationId = readId(facts.installationId);
-            return resolvedTarget({ ...target, ...(facts.project ? { project: facts.project } : {}), ...(installationId ? { installationId } : {}) });
+            return resolvedTarget({ ...target, ...(facts.project ? { project: readPluginProjectTarget(facts.project) } : {}), ...(installationId ? { installationId } : {}) });
         }
         case 'project': {
             return facts.project && readId(facts.project.projectKey)
-                ? resolvedTarget(readId(facts.installationId) ? { ...facts.project, installationId: readId(facts.installationId) } : facts.project)
+                ? resolvedTarget(readId(facts.installationId)
+                    ? { ...readPluginProjectTarget(facts.project), installationId: readId(facts.installationId) }
+                    : readPluginProjectTarget(facts.project))
                 : unresolvedTarget('project_target_identity_unavailable');
         }
         case 'browser': {
@@ -230,7 +246,7 @@ export function resolvePluginSurfaceTarget(
                 : unresolvedTarget('deployment_environment_target_identity_unavailable');
         case 'services':
             return resolvedTarget({ kind: 'services',
-                ...(facts.project ? { project: facts.project } : {}),
+                ...(facts.project ? { project: readPluginProjectTarget(facts.project) } : {}),
                 ...(readId(facts.installationId) ? { installationId: readId(facts.installationId) } : {}),
             });
         case 'app':

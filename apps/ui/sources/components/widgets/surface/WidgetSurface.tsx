@@ -34,7 +34,7 @@ import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { PublicProfileWidgetSurface } from '@/components/settings/account/publicProfile/PublicProfileWidgetSurface';
 import { useProjectContext } from '@/components/projects/useProjectContext';
 import { t } from '@/text';
-import { usePluginSessionSurfaceTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { readPluginProjectTarget, usePluginSessionSurfaceTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -183,13 +183,14 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
             : { kind: 'account', accountId: props.scope.accountId, othersCanWrite });
     const checkout = props.resolution.target.kind === 'workspace' ? props.resolution.target.checkout : null;
     const projectContext = useProjectContext({ serverId: props.scope.serverId, projectRef: checkout, activeCheckout: checkout });
+    const projectTarget = React.useMemo(() => projectContext.target ? readPluginProjectTarget(projectContext.target) : null, [projectContext.target]);
     const sessionTarget = usePluginSessionSurfaceTarget({ serverId: props.scope.serverId, sessionId, authority: props.resolution.runtime.accountLifetime });
     const network = React.useMemo(() => props.instance.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(props.definition),
         [props.instance.networkOverride, props.definition]);
     const requestedCapabilities = React.useMemo(() => network === undefined ? props.body.requestedCapabilities : {
         ...props.body.requestedCapabilities, network: network.network, networkOrigins: network.networkOrigins,
     }, [props.body.requestedCapabilities, network]);
-    if (!runtime || !props.isCurrent() || (checkout && !projectContext.target)) return <UnavailableInstalledWidget
+    if (!runtime || !props.isCurrent() || (checkout && !projectTarget)) return <UnavailableInstalledWidget
         unresolved={{ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     // A saved definition mounts once its writers fact is known, so its first request is classified.
     if (savedDefinition && props.definitionOthersCanWrite === undefined) return <UnavailableInstalledWidget
@@ -198,7 +199,7 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
         approvalSubject={`widget:${props.definition.id}:${props.instance.id}`} source={props.body.source}
         requestedCapabilities={requestedCapabilities} input={props.resolution.input}
         target={props.resolution.target.kind === 'workspace'
-            ? projectContext.target!
+            ? projectTarget!
             : props.resolution.target.kind === 'session'
                 ? sessionTarget ?? { kind: 'session', sessionId: props.resolution.target.sessionId }
                 : { kind: 'app' }} runtime={runtime}

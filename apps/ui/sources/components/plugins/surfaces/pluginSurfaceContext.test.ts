@@ -6,7 +6,7 @@ import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/plugin
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { storage } from '@/sync/domains/state/storage';
 
-import { createPluginSurfaceContext, getPluginSurfaceTargetAuthorityKey, resolvePluginSurfaceTarget, usePluginSurfaceEnvironment, usePluginSurfacePreferredAgent } from './pluginSurfaceContext';
+import { createPluginSurfaceContext, getPluginSurfaceTargetAuthorityKey, readPluginProjectTarget, resolvePluginSurfaceTarget, usePluginSurfaceEnvironment, usePluginSurfacePreferredAgent } from './pluginSurfaceContext';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { readLastUsedBackendSelection, rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
@@ -166,14 +166,34 @@ describe('createPluginSurfaceContext', () => {
             { targetKind: 'session' as const, sessionId: 'session', session: { kind: 'session' as const, sessionId: 'session' }, project, installationId: 'installation' },
         ]) {
             const resolution = resolvePluginSurfaceTarget(facts);
-            const target = facts.targetKind === 'project' ? { ...project, installationId: 'installation' }
-                : { ...facts.session, project, installationId: 'installation' };
+            const target = facts.targetKind === 'project' ? { ...readPluginProjectTarget(project), installationId: 'installation' }
+                : { ...facts.session, project: readPluginProjectTarget(project), installationId: 'installation' };
             expect(resolution).toEqual({ resolved: true, target });
             const fixture = createPluginSurfaceContextFixture();
             const published = createPluginSurfaceContext({ mount: fixture.mount, target,
                 accountEncryptionMode: fixture.accountEncryptionMode, environment: { ...fixture, columnVisible: false }, translations: fixture.translations });
             expect(PluginUiHostApiSurfaceContextV1Schema.parse(published).target).toEqual(target);
         }
+    });
+
+    it('opens a plugin page of a Project on a server with the Project and its source, and no folder on a computer', () => {
+        const source = { id: 'source', revision: 1, name: 'Site', owner: { kind: 'account' as const, accountId: 'owner' },
+            audience: [], createdByAccountId: 'owner' };
+        const folder = WorkspaceRefV1Schema.parse({ v: 2, kind: 'managed', id: 'server-folder', serverId: 'home', managedId: 'server',
+            controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/srv/site', createdAtMs: 0,
+            projectKey: 'project', source: { sourceId: 'source', revision: 1 } });
+        const project = readProjectWidgetAreaContextV1({ serverId: 'home', activeCheckout: folder,
+            source: { serverId: 'home', source } }).target;
+        // The App's own Project pages keep the folder.
+        expect(project?.checkout).toEqual(folder);
+        const resolved = resolvePluginSurfaceTarget({ targetKind: 'project', project });
+        if (!resolved.resolved) throw new Error('A Project on a server must resolve');
+        const fixture = createPluginSurfaceContextFixture();
+        const published = createPluginSurfaceContext({ mount: fixture.mount, target: resolved.target,
+            accountEncryptionMode: fixture.accountEncryptionMode, environment: { ...fixture, columnVisible: false }, translations: fixture.translations });
+        const target = PluginUiHostApiSurfaceContextV1Schema.parse(published).target;
+        expect(target).toMatchObject({ kind: 'project', projectKey: project?.projectKey, source: { serverId: 'home', source: { id: 'source' } } });
+        expect(target).not.toHaveProperty('checkout');
     });
 
     it('carries the canonical checkout into a Services target and retires it when the checkout changes', () => {
@@ -212,7 +232,7 @@ describe('createPluginSurfaceContext', () => {
         expect(checkout.repositoryIdentity).not.toHaveProperty('futurePrivateFact');
         const anotherCheckout = readProjectWidgetAreaContextV1({ serverId: 'home', activeCheckout: { ...checkout, id: 'another-checkout', rootPath: '/other' } }, read);
         expect(anotherCheckout.target).not.toBe(read.target);
-        expect(getPluginSurfaceTargetAuthorityKey(anotherCheckout.target!)).toBe(getPluginSurfaceTargetAuthorityKey(read.target!));
+        expect(getPluginSurfaceTargetAuthorityKey(readPluginProjectTarget(anotherCheckout.target!))).toBe(getPluginSurfaceTargetAuthorityKey(resolution.target));
         expect(resolvePluginSurfaceTarget({ targetKind: 'project', project: null })).toEqual({ resolved: false, reason: 'project_target_identity_unavailable' });
     });
     it('freezes host-owned surface facts while fresh changed publications leave previous content intact', () => {

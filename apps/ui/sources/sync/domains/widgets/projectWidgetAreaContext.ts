@@ -1,4 +1,4 @@
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { composeWidgetGroupContextV1, type WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -12,7 +12,9 @@ import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readProjectSourceLink } from '@/sync/domains/workspaces/projectSourceLink';
 
-export type ProjectSurfaceTargetV1 = Extract<PluginUiHostApiSurfaceTargetV1, { kind: 'project' }>;
+/** The App's own Project target. Its folder may also be on a server, which a plugin page isn't given. */
+export type ProjectSurfaceTargetV1 = Omit<Extract<PluginUiHostApiSurfaceTargetV1, { kind: 'project' }>, 'checkout'>
+    & Readonly<{ checkout?: WorkspaceRefV1 }>;
 
 export type ProjectScmContextSnapshotV1 = Pick<ScmWorkingSnapshot, 'hostingProvider'> & Partial<Pick<ScmWorkingSnapshot, 'branch'>>;
 type RepositoryInput =
@@ -43,6 +45,12 @@ export type ProjectWidgetAreaContextV1 = Readonly<{
 
 function reconcileCheckout(previous: WorkspaceRefV1 | undefined, value: WorkspaceRefV1): WorkspaceRefV1 {
     return previous?.id === value.id ? retainDeep(previous, value) : value;
+}
+
+function readCheckoutSlotValue(checkout: WorkspaceRefV1) {
+    if (!isManagedWorkspaceRefV2(checkout)) return checkout;
+    const { machineId: _noMachine, ...folder } = checkout;
+    return folder;
 }
 
 function reconcileSource(previous: ProjectSourceV1 | undefined, value: ProjectSourceV1): ProjectSourceV1 {
@@ -106,7 +114,7 @@ export function readProjectWidgetAreaContextV1(input: ProjectWidgetAreaContextIn
     const qualifiedSource = source ? baseline?.target?.source === source && oldProject !== undefined
         ? oldProject : { serverId, ...source.source } : undefined;
     const projectSlot = qualifiedSource === old?.project?.[0] && old?.project ? old.project : qualifiedSource ? [qualifiedSource] : [];
-    const checkoutSlot = checkout === old?.checkout?.[0] && old?.checkout ? old.checkout : checkout ? [checkout] : [];
+    const checkoutSlot = checkout === baseline?.target?.checkout && old?.checkout ? old.checkout : checkout ? [readCheckoutSlotValue(checkout)] : [];
     const projectsSlot = baseline && projectIdentity === baseline.projectIdentity ? old!.projects! : projectIdentity
         ? composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: { kind: 'project', projectId: projectIdentity.projectKey } }).projects! : [];
     const providedContext = old && old.project === projectSlot && old.checkout === checkoutSlot && old.projects === projectsSlot

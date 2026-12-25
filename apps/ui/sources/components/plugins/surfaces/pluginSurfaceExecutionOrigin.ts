@@ -19,6 +19,7 @@ import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginCand
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
 import { readSelectedPluginUiResourceCapability } from '@/sync/domains/plugins/ui/resourceCapability';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readRequiredPluginSurfaceHostMethods } from './boundPluginSurfaceController';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -157,7 +158,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
-    surfaceTarget?: PluginUiHostApiSurfaceTargetV1 | null;
+    surfaceTarget?: PluginUiHostApiSurfaceTargetV1 | ProjectSurfaceTargetV1 | null;
     sections?: readonly string[];
 }>) {
     const presented = useLayoutPresentationActive();

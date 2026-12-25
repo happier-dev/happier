@@ -6,7 +6,7 @@ type ProjectTarget = Extract<PluginUiHostApiSurfaceTargetV1, { kind: 'project' }
 
 /** Facts are projected only from the canonical admitted Project target. */
 export function createPluginUiProjectPolicyEvaluationContext(context: PluginUiPolicyEvaluationContextInput,
-    target: ProjectTarget | null, previous?: PluginUiPolicyEvaluationContext): PluginUiPolicyEvaluationContext {
+    target: Pick<ProjectTarget, 'projectKey' | 'repository'> | null, previous?: PluginUiPolicyEvaluationContext): PluginUiPolicyEvaluationContext {
     const prior = previous?.data as Readonly<{ project?: Readonly<{ exists: boolean; id?: string; repository?: Readonly<{ kind: string }> }> }> | undefined;
     const sameProject = prior?.project?.exists === (target !== null) && prior.project.id === target?.projectKey
         && prior.project.repository?.kind === target?.repository?.kind;
