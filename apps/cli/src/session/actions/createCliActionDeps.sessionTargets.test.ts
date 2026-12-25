@@ -16,7 +16,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture, createSessionRuntimeManagedSubtreeRecordFixture, createCompactSessionListRowFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionNotificationContextFixture, createSessionRecordFixture, createSessionRuntimeManagedSubtreeRecordFixture, createCompactSessionListRowFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionRuntimeManagedSubtreeListResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SESSION_LIST_PAGE_MAX_LIMIT, SessionListQueryV1Schema, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -32,11 +32,13 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { createRestrictedCurrentSessionListActionDependency } from './sessionListActionDependency';
+import { createRestrictedCurrentSessionListActionDependency, createSessionListActionDeps } from './sessionListActionDependency';
 import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { resolveActionCurrentSessionScopeFailure } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
@@ -105,7 +107,7 @@ describe('CLI Session target composition', () => {
       serverId: context.serverId, serverHttpBaseUrl: home,
       getCurrentSessionMetadata: () => ({ machineId: 'machine', path: '/repo' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
-    }, { sessionList });
+    }, { sessionList, sessionRead: createSessionListActionDeps({ credentials, serverId: context.serverId, serverHttpBaseUrl: home }).sessionRead });
     const executor = createSessionAccountActionExecutor({ base: harness.executor, hasSessionReader: true, client: {
       sessionId, getServerBinding: () => ({ serverId: context.serverId, serverUrl: home }), updateMetadata() {},
       rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
@@ -676,6 +678,8 @@ describe('CLI Session target composition', () => {
     let exactReads = 0;
     const replacement = { ...session, id: managerId, active: true };
     get.mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/v1/machines/machine-selected')) return { status: 200, data: { machine: createPlainPublishedMachineFixture({
+        id: 'machine-selected', kind: 'persistent', active: true }) } };
       if (String(url).endsWith(`/v2/sessions/${sessionId}`)) {
         exactReads++;
         return exactReads === 1 ? { status: 200, data: { session: { ...session, active: true } } }
@@ -754,9 +758,9 @@ describe('CLI Session target composition', () => {
         serverIdentityId: context.serverId, runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } }));
     expect(written, JSON.stringify(replay)).toEqual([]);
     expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true });
-    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ result: {
-      status: 'rejected', code: 'session_input_target_unavailable',
-    } });
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({
+      ok: false, errorCode: 'session_input_target_unavailable',
+    });
   });
 
   it.each(['session.status.get', 'session.open'] as const)('retains the admitted exact Session through the real %s reader', async actionId => {
@@ -987,7 +991,8 @@ describe('CLI Session target composition', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout', results: ids.map(id => ({
           target: { serverId: 'srv_target_home', sessionId: id }, result: { ok: true, result: { session: { id } } },
         })) } });
-        expect(leafReads).toEqual(ids);
+        // Each Session is read for its computer first, so known placements run in parallel, and then for its own answer.
+        expect(leafReads).toEqual([...ids, ...ids]);
         expect(patchedSessionIds).toEqual(ids);
       } else {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
@@ -1015,7 +1020,7 @@ describe('CLI Session target composition', () => {
           return { status: 200, data: createCompactSessionListQueryResponseFixture({ sessions: [child],
             nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }) };
         });
-        const receiver = createActionExecutor(deps);
+        const receiver = createActionExecutor({ ...deps, actionAutomations: createEmptyActionAutomationPort('account-1') });
         const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home });
         let wrongMachine = false;
         const tokenId = '123e4567-e89b-42d3-a456-426614174000';
@@ -1036,6 +1041,11 @@ describe('CLI Session target composition', () => {
           if (String(url).endsWith('/v1/machines')) return new Response(JSON.stringify([
             { id: 'machine-selected', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null },
           ]), { status: 200 });
+          if (String(url).endsWith('/v1/account/encryption/currentness')) {
+            const { data } = await createAccountEncryptionCurrentnessRequestFixture({ ...credentials, encryption: secret
+              ? { type: 'dataKey', publicKey: nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, machineKey: material.machineKey } : null })();
+            return new Response(JSON.stringify(data), { status: 200 });
+          }
           if (String(url).endsWith('/encryption-access')) return new Response(JSON.stringify({
             v: 1, accountId: pins.accountId, tokenId, encryptionAccess,
           }), { status: 200 });
@@ -1059,12 +1069,15 @@ describe('CLI Session target composition', () => {
             executionAuthorization: admitted.authorization, verifyExecutionAuthorization: async () => true,
             principal: { accountId: pins.accountId, principalId: 'principal-1', credentialId: tokenId,
               grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' },
-            resolveEncryption: async () => ({ serverIdentityId: pins.serverIdentityId, material }),
+            currentAccountId: pins.accountId,
+            resolveEncryption: async () => ({ serverIdentityId: pins.serverIdentityId, material,
+              ...(credentials.encryption ? { accountContentEncryption: credentials.encryption } : {}) }),
             resolveTarget,
             executor: receiver,
           });
           if (wrongMachine && result.kind === 'invalid_request') {
-            return new Response(JSON.stringify({ error: result.errorCode }), { status: 400 });
+            return new Response(JSON.stringify({ error: 'invalid_request', code: result.errorCode,
+              ...('requestId' in result ? { requestId: result.requestId } : {}) }), { status: 400 });
           }
           expect(result.kind).toBe('response');
           if (result.kind !== 'response') throw new Error('Expected an admitted Action response');
@@ -1111,7 +1124,7 @@ describe('CLI Session target composition', () => {
         expect(self, JSON.stringify(self)).toMatchObject({ ok: true, result: { session: { id: childId } } });
         wrongMachine = true;
         await expect(root.execute('session.status.get', { sessionId: { selector: 'matching', filter }, live: false }, { surface: 'cli' }))
-          .rejects.toThrow();
+          .resolves.toMatchObject({ ok: false, errorCode: mode === 'plain' ? 'invalid_envelope' : 'invalid_encrypted_envelope' });
       } finally { await currentnessChannel.close(); }
     });
   });

@@ -184,7 +184,7 @@ export function createCliSessionActionTransport(
     });
     let resolved: Awaited<ReturnType<typeof read>>;
     try {
-      resolved = await (caller ? withProjectHome(read) : read());
+      resolved = await withProjectHome(read);
     } catch (error) {
       signal?.throwIfAborted();
       // Home's typed refusal of the signed read reaches the caller unchanged.
