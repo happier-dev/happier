@@ -250,12 +250,18 @@ describe('SecretsSettingsScreen shared feature decision', () => {
 
     it('preserves Home-managed custody with confirmation when rotating or renaming a plain secret on an E2EE Account', async () => {
         const { page, account } = await render({ mode: 'e2ee', plaintextStorageEnabled: true }, 'plain');
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue({ confirmed: false, checked: false });
+        // The question names both storage forms and prefers neither.
+        let choice = t('common.cancel');
+        const ask = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
+            const chosen = buttons?.find(button => button.text === choice);
+            if (!chosen) throw new Error(`No choice named ${choice}`);
+            await chosen.onPress?.();
+        });
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
-        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(ask).toHaveBeenCalledTimes(1);
         expect(account.updates).toEqual([]);
 
-        confirm.mockResolvedValue({ confirmed: true, checked: true });
+        choice = t('secretsSettings.keepHomeManaged');
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(1));
         expect(account.updates[0]).toEqual(expect.objectContaining({

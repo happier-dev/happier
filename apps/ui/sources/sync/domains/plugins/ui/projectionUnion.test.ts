@@ -102,8 +102,12 @@ it.each(['bundled_first_party', 'development'] as const)('keeps a bundled page u
     const pluginId = 'acme.page-texts';
     const id = `surfacePlacement:${pluginId}:page`;
     const entry = placementEntry({ pluginId, localId: 'page', container: 'appPage' });
-    const { occurrenceId: _occurrence, executionOrigin: _origin, ...declared } = entry;
-    const declaration = normalizePluginInstalledUiDeclarations({ [id]: declared }, 'web',
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+        displayName: 'Page', runtime: { apiVersion: 1 }, contributes: { ui: {
+            renderers: [{ id: 'inspector', kind: 'declarative', root: { kind: 'text', text: 'Page' } }],
+            views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, title: 'Page', renderer: 'inspector' }],
+        } } });
+    const declaration = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), 'web',
         { id: pluginId, displayName: 'Page', enabled: true, source: { kind: 'bundled', locator: `app-bundle:${pluginId}` } });
     const machineId = 'older-machine';
     const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: 'srv_test', sourceRef: { machineId, pluginId,

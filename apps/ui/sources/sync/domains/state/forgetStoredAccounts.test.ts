@@ -34,7 +34,7 @@ async function openDevice(os: 'web' | 'ios') {
         }, scope);
         await attachments.writeAttachmentDraftRecord('session', scope, [{ id: 'file', source: file, status: 'pending' }]);
         storage.set(workflowKey(scope), '{}');
-        pins.pinWorkflowOutput(scope, 'workflow', { occurrencePath: [], output: 'a result' });
+        pins.pinWorkflowOutput(scope, 'workflow', { occurrencePath: { blockId: 'step', scope: [] }, output: 'a result' });
     }
     storage.set('local-settings', '{}');
     return {

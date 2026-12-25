@@ -337,7 +337,7 @@ beforeEach(async () => {
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://composer.test', generation: 0 });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'composer-account' };
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'composer-home' } }, features: {
-        voice: { enabled: true, agent: { enabled: true }, happierVoice: { enabled: false } },
+        voice: { enabled: true, happierVoice: { enabled: false } },
         machines: { enabled: true, liveStream: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: true } } },
     } });
     features.capabilities.machines.liveStream.serverRouted = { disabledReason: null,

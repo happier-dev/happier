@@ -1,6 +1,6 @@
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
@@ -41,7 +41,7 @@ describe('provider error presentation', () => {
     });
 
     it('says the Home cannot be reached when it did not answer, instead of asking to review the settings', () => {
-        const cause = (errorCode: string) => ({ phase: 'providers.connections.save', errorCode, errorClass: 'Error', httpStatus: null });
+        const cause = (errorCode: string): ActionFailureCauseV1 => ({ phase: 'providers.connections.save', errorCode, errorClass: 'Error', httpStatus: null });
         for (const error of [
             createProviderErrorV1('provider_catalog_unavailable', { failureCause: cause('server_unreachable') }),
             createProviderErrorV1('provider_catalog_unavailable', { failureCause: cause('unreachable') }),
@@ -61,7 +61,7 @@ describe('provider error presentation', () => {
     });
 
     it('names an unresolvable host from the typed probe cause, and keeps the generic sentence otherwise', () => {
-        const cause = (errorCode: string) => ({ phase: 'providers.probe.resolve_host', errorCode, errorClass: 'Error', httpStatus: null });
+        const cause = (errorCode: string): ActionFailureCauseV1 => ({ phase: 'providers.probe.resolve_host', errorCode, errorClass: 'Error', httpStatus: null });
         const unreachable = createProviderErrorV1('provider_endpoint_unreachable');
         expect(presentProviderError({ ...unreachable, failureCause: cause('ENOTFOUND') }).descriptionKey)
             .toBe('settingsProviders.errors.hostNotFoundDescription');

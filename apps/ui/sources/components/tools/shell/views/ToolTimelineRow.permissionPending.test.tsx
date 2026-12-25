@@ -201,7 +201,7 @@ describe('ToolTimelineRow (permission pending)', () => {
             const shown = await render();
             expect(shown).toHaveLength(1);
             expect(shown[0]?.props.numberOfLines).toBeUndefined();
-            settings.permissionPromptSurface = 'composer';
+            settings = { ...settings, permissionPromptSurface: 'composer' };
             expect(await render()).toHaveLength(0);
         } finally {
             detailLevel = 'summary';

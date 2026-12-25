@@ -53,7 +53,7 @@ import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixture
  * column reads. Only HTTP, Socket.IO and the device credential store are replaced;
  * the Action parser, store, loader, applied Home lifetime and Account wake are real.
  */
-const listRuns = vi.fn<(input: { operation: string; request: { attention?: string; projection?: 'membership'; limit?: number } }) => Promise<unknown>>();
+const listRuns = vi.fn<(input: { operation: string; request: { attention?: string; projection?: 'membership'; limit?: number; runIds?: readonly string[] } }) => Promise<unknown>>();
 const listAutomationRuns = vi.fn<() => Promise<unknown>>();
 let workflowsEnabled = true;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -261,7 +261,7 @@ describe('useInboxSummary workflow source', () => {
         const held = createWorkflowRunSummaryFixture({ id: 'run-held', ownerAccountId: 'account-a', state: 'running', revision: 1,
             attentionRequired: true, failureUnseen: false, invocationAttentionRequired: true });
         let runs = [held, failed('run-failed')];
-        listRuns.mockImplementation(async input => ({ runs: input.request.runIds ? runs.filter(run => input.request.runIds.includes(run.id)) : runs,
+        listRuns.mockImplementation(async input => ({ runs: input.request.runIds ? runs.filter(run => input.request.runIds?.includes(run.id)) : runs,
             acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }));
 
         await renderSummary();

@@ -48,7 +48,7 @@ const { useNewSessionPreflightModelsState } = await import('@/components/session
 const { NewSessionEngineOptionDetail } = await import('@/components/sessions/new/components/NewSessionEngineOptionDetail');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-const SignedOutAuth = ({ children }: React.PropsWithChildren) => React.createElement(InjectedAuthProvider, { credentials: null }, children);
+const SignedOutAuth = ({ children }: React.PropsWithChildren) => React.createElement(InjectedAuthProvider, { credentials: null, children });
 const baseline = storage.getState();
 let serverId: string;
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -538,7 +538,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     const initialPickerProps: { binding: ConnectedServiceBindingsV2 | null } = { binding: connectedServices };
     const { useNewSessionAgentPickerEngineSelectionState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentPickerEngineSelectionState');
     const selection = { selectedBackendEntry: entry, selectedBackendTargetKey: key, setBackendTarget: () => {},
-      modelMode: 'default' as const, setModelMode: () => {}, acpSessionModeId: null, setAcpSessionModeId: () => {},
+      modelMode: 'default' as const, modelSelectionIsExplicit: false, setModelMode: () => {}, acpSessionModeId: null, setAcpSessionModeId: () => {},
       sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: () => {} };
     const picker = await renderHook((props: { binding: ConnectedServiceBindingsV2 | null }) => useNewSessionAgentPickerControls({
       ...selection, engineSelectionState: useNewSessionAgentPickerEngineSelectionState(selection),

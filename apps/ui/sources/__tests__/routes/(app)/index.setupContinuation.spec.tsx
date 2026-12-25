@@ -472,7 +472,7 @@ describe('/ (welcome) setup continuation', () => {
             publicKeyB64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
             serverUrl: HOME_A_URL,
             serverIdentityId: HOME_A_ID,
-            pairing: { v: 3, secretB64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'), createdAtMs, expiresAtMs: createdAtMs + 60_000 },
+            pairing: { secretB64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'), createdAtMs, expiresAtMs: createdAtMs + 60_000 },
         });
         expect(pendingTerminal.getPendingTerminalConnect()).not.toBeNull();
         routeParamsState.value = { id: 'session-1' };

@@ -62,7 +62,7 @@ afterEach(async () => {
     storage.setState(previousState);
 });
 
-function runsBoard(startedBy: readonly ('you' | 'agents' | 'triggers')[] = []) {
+function runsBoard(startedBy: readonly ('you' | 'other_account' | 'agents' | 'triggers')[] = []) {
     return { ...createWorkBoardV1({ id: 'board-runs', name: 'Runs' }), source: { picked: [],
         filter: normalizeSessionListFilterV1({ show: ['runs'], startedBy, homeServerIds: homes.mountedServerIds }),
     } };

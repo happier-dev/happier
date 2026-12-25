@@ -248,13 +248,13 @@ describe('SessionAccessEditor', () => {
         expect(screen.findByTestId('session-access-browse:group')).not.toBeNull();
 
         // One outage fails several directories: its one Retry asks all of them again.
-        intent.retryDirectory.mockClear();
+        vi.mocked(intent.retryDirectory).mockClear();
         await screen.update(<SessionAccessEditor model={model({ revision: 3, directory: { sections: [people, failed('group', true), failed('team', true)] } })}
             actions={intent} presentation="compact" />);
         await flushHookEffects({ runOnlyPendingTimers: true });
         expect(screen.findByTestId('session-access-directory-retry:group')).toBeNull();
         await screen.pressByTestIdAsync('session-access-directory-retry:team');
-        expect(intent.retryDirectory.mock.calls.map(([kind]) => kind).sort()).toEqual(['group', 'team']);
+        expect(vi.mocked(intent.retryDirectory).mock.calls.map(([kind]) => kind).sort()).toEqual(['group', 'team']);
     });
     it('says under a Team row which sign-in it needs and offers the way there instead of Add', async () => {
         vi.useFakeTimers();

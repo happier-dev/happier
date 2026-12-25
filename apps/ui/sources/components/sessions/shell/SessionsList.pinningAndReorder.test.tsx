@@ -795,7 +795,7 @@ describe('SessionsList pinning + per-group ordering', () => {
         });
 
         await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
-            serverId: exactHome, serverUrl: serverId, input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: connection.credentials.token,
+            serverId: exactHome, serverUrl: serverId, input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: connection!.credentials.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey('srv_home_url', 'sess_a')]).toEqual({

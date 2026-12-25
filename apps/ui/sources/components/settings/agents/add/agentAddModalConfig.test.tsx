@@ -361,7 +361,7 @@ describe('the Adding details', () => {
         installingNow: true,
         offline: false,
       }),
-    ).toEqual({ phase: 'failed', message: presentAgentInstallJobFailure({ code: 'download_failed', message: 'Connection reset' }).body });
+    ).toEqual({ phase: 'failed', message: presentAgentInstallJobFailure({ kind: 'failed', stepId: 'download', code: 'download_failed', message: 'Connection reset' }).body });
     expect(
       presentAgentInstallProgress({
         job: job([], {

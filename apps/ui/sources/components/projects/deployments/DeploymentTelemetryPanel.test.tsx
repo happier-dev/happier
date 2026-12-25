@@ -2379,7 +2379,7 @@ describe('Environment Telemetry capability views', () => {
         ?.props.datum.subtitle ?? '');
       // Worth at API prices: $0.0018 of gpt-5-mini and $0.001 of embeddings, said once as the card's lead (D2).
       const prefix = 'project-deployments.telemetry.llm.costFacts';
-      const costText = screen.findHostByTestId(`${prefix}.frame`)!.findAll(node => node.type === 'Text')
+      const costText = screen.findHostByTestId(`${prefix}.frame`)!.findAll(node => String(node.type) === 'Text')
         .flatMap(node => [node.props.children].flat().filter((child): child is string => typeof child === 'string'));
       expect(costText.join(' ').match(/\$0\.0028/g)).toHaveLength(1);
       expect(costText.join(' ')).not.toContain('Value at current API prices');
@@ -2886,7 +2886,9 @@ describe('Environment Telemetry capability views', () => {
           && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);
         expect(failures, 'selecting the serving repeat uses the persisted receipt sources').toEqual([]);
         expect(screen.findByTestId(`${testId}.impact-line`)).not.toBeNull();
-        expect(screen.getTextContent()).toContain(`${previous.id} → ${receipt.id}`);
+        // Releases are told apart by when they went out.
+        const wentOut = (at: number) => new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(at);
+        expect(screen.getTextContent()).toContain(`${wentOut(now - 600_000)} → ${wentOut(now - 45_000)}`);
         expect(screen.findByTestId(`${testId}.events.row.subscribe`)).not.toBeNull();
         expect(screen.findByTestId(`${testId}.pages.row./checkout`)).not.toBeNull();
         const chrome = screen.findByTestId(`${testId}.devices.row.Chrome`);

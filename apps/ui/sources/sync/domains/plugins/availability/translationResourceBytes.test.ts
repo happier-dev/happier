@@ -234,7 +234,7 @@ describe('translation packaged Resource byte sources', () => {
         const installed = reader.readAccountUiProjection();
         if (!installed) throw new Error('Expected the Account declaration projection');
         const union = createInstalledPluginUiProjectionPublication().publish([installed], machine ? { ...EMPTY_PLUGIN_UI_PROJECTION,
-            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName, enabled: true, ...machine,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Fixture', enabled: true, ...machine,
                 source: { kind: 'bundled', locator: '@happier-dev/plugins-fixture' } } } } : EMPTY_PLUGIN_UI_PROJECTION);
         if (!union) throw new Error('Expected the AppShell declaration union');
         const localizedBytes = new TextEncoder().encode('{"review.title":"Deployment-Prüfung"}');

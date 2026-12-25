@@ -62,6 +62,7 @@ describe('ordinary authoring adapters', () => {
         const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
         const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
         const { readNewSessionAttachmentDrafts, subscribeNewSessionAttachmentDraftRemoval } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
+        const { describeAttachmentUploadSource } = await import('@/components/sessions/attachments/uploadAttachmentDraftsToSession');
         const { resolveNewSessionDraftAttachmentFlowId } = await import('@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId');
         const scope = { serverId, accountId: 'account-a' };
         const existing = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: 'session-x' } });
@@ -94,7 +95,7 @@ describe('ordinary authoring adapters', () => {
             // Saved files leave memory until a composer opens the draft and loads them again.
             const flowId = resolveNewSessionDraftAttachmentFlowId(outcome.draftId);
             const release = subscribeNewSessionAttachmentDraftRemoval(flowId, () => {});
-            try { await waitForHomeGovernance(() => expect(readNewSessionAttachmentDrafts(flowId).map(draft => draft.source.name)).toEqual(['capture.png', 'Window text.txt'])); }
+            try { await waitForHomeGovernance(() => expect(readNewSessionAttachmentDrafts(flowId).map(draft => describeAttachmentUploadSource(draft.source).name)).toEqual(['capture.png', 'Window text.txt'])); }
             finally { release(); }
             expect(existing.read().document).toEqual(before);
         } finally { await hook.unmount(); }

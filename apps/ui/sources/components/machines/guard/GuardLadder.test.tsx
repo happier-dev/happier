@@ -32,7 +32,7 @@ it('says that a candidate is idle in the person\u2019s language, not in the daem
     try {
         const ladder: MachineGuardLadderV1 = {
             steps: [{ rung: 'browsers', enabled: true, status: 'next', freesAboutBytes: 1024,
-                candidates: [{ ref: 'browser', kind: 'browser', label: 'Vorschau', qualifier: 'idle', sessionId: null, footprintBytes: 1024 }] }],
+                candidates: [{ ref: 'browser', kind: 'browser', label: 'Vorschau', qualifier: 'idle', footprintBytes: 1024 }] }],
             excluded: [],
             summary: { candidatesBytes: 1024, inUseBytes: 4096, workingBytes: 0, workingSessions: 0, notHappiersBytes: 0, leftAloneSessions: 0 },
         };

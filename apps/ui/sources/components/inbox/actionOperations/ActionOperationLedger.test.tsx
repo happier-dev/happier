@@ -85,7 +85,7 @@ describe('ActionOperationLedgerView', () => {
             installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'External', enabled: true, source: { kind: 'path', locator: '/fixture' } } },
             familiesById: {} }), 'web');
         const projection = { ...base, installedPackagesById: { [pluginId]: { ...base.installedPackagesById[pluginId]!,
-            actionPresentationsById: { save: { title: { key: 'common.save', fallback: 'Save' } } } } } } as PluginUiProjectionModel;
+            actionPresentationsById: { save: { title: { key: 'common.save', fallback: 'Save' }, dangerLevel: 'safe' } } } } } as PluginUiProjectionModel;
         const row = (operationId: string, actionId: string, title: string) => ({
             serverId: homeA, observation: 'available' as const, isUnavailableProjection: false,
             snapshot: ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 1, actionId, state: 'succeeded',

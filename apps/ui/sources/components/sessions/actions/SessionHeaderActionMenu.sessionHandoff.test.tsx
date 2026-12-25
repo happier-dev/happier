@@ -112,6 +112,7 @@ const storageState = vi.hoisted(() => ({
   current: {
     settings: { voice: null as any } as any,
     sessions: {} as Record<string, any>,
+    sessionCloudTranscriptObservations: {},
     sessionMessages: {} as Record<string, any>,
     sessionListRowsByServerId: {} as Record<string, Record<string, any>>,
     ordinarySessionListMembershipByServerId: {} as Record<string, readonly string[]>,

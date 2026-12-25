@@ -9,6 +9,7 @@ import { useScmDiffExpandedKeys } from './useScmDiffExpandedKeys';
 
 const largeReviewKeys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'] as const;
 const noViewableIndices: readonly number[] = [];
+const noKeysYet: readonly string[] = [];
 const scrolledViewableIndices: readonly number[] = [3];
 
 const savedFolds: readonly string[] = ['b', 'later'];
@@ -66,7 +67,7 @@ describe('useScmDiffExpandedKeys', () => {
         const hook = await renderHook((props: { allKeys: readonly string[] }) => useScmDiffExpandedKeys({
             allKeys: props.allKeys, viewableIndices: noViewableIndices, tooLarge: false, aheadCount: 1, behindCount: 1,
             resetKey: 'returned', initialCollapsedKeys: savedFolds, onCollapsedKeysChange,
-        }), { initialProps: { allKeys: [] } });
+        }), { initialProps: { allKeys: noKeysYet } });
         await hook.rerender({ allKeys: ['a', 'b'] });
         await flushHookEffects({ cycles: 1, turns: 1 });
         expect(Array.from(hook.getCurrent().expandedKeys)).toEqual(['a']);
