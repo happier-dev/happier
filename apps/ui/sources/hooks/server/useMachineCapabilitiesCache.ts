@@ -8,6 +8,7 @@ import type { CapabilitiesDetectRequest, CapabilitiesDetectResponse, CapabilityD
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { parseToken } from '@/utils/auth/parseToken';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -152,16 +153,17 @@ function evictCacheKeyIfSupersededAndUnused(cacheKey: string): void {
 }
 
 /**
- * A Home holds one Account at a time, so when that Account leaves, every answer read through the Home goes with it.
+ * A Home holds one Account at a time, so when that Account leaves, every answer read through the Home goes with it,
+ * except those its successor has already read: the notice can arrive after the new Account's first check.
  * One reader's ended lifetime is not that: other readers of the same Account keep their entries.
  */
-function retireDepartedAccountCacheEntries(serverId: string): void {
+function retireDepartedAccountCacheEntries(serverId: string, successorAccountId: string | null): void {
     const serverMatches = (entryServerId: string | null): boolean => entryServerId !== null
         && (entryServerId === serverId || areServerProfileIdentifiersEquivalent(entryServerId, serverId));
     const deletedCacheKeys = new Set<string>();
     for (const cacheKey of [...cache.keys()]) {
         const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
-        if (!serverMatches(parsed[1])) continue;
+        if (!serverMatches(parsed[1]) || (successorAccountId !== null && parsed[4] === successorAccountId)) continue;
         deletedCacheKeys.add(cacheKey);
         cache.delete(cacheKey);
         supersededCacheKeys.delete(cacheKey);
@@ -174,7 +176,7 @@ function retireDepartedAccountCacheEntries(serverId: string): void {
             continue;
         }
         const parsed = JSON.parse(latestKey) as [string | null, string, string, string | null];
-        if (!serverMatches(parsed[0])) continue;
+        if (!serverMatches(parsed[0]) || (successorAccountId !== null && parsed[3] === successorAccountId)) continue;
         latestKeyByCapability.delete(latestKey);
         const set = latestKeysByCacheKey.get(targetCacheKey);
         set?.delete(latestKey);
@@ -186,7 +188,13 @@ subscribeHomeCredentialChange((event, { accountLeft }) => {
     if (!accountLeft) return;
     const serverId = normalizeServerId(event.serverId);
     if (!serverId) return;
-    retireDepartedAccountCacheEntries(serverId);
+    let successorAccountId: string | null = null;
+    try {
+        successorAccountId = event.credentials ? parseToken(event.credentials.token) : null;
+    } catch {
+        // A sign-in that names no Account keeps nothing.
+    }
+    retireDepartedAccountCacheEntries(serverId, successorAccountId);
 });
 
 function toLatestKey(machineId: string, serverId: string | null | undefined, capabilityId: string, accountId?: string | null): string {
