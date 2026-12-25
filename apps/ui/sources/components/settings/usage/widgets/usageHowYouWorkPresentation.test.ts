@@ -175,6 +175,8 @@ describe('How you work presentation', () => {
       '5',
       '6',
     ]);
+    // The caller names every hour; the grid drops those that would touch.
+    expect(grid.columns.every((column) => column.label !== '')).toBe(true);
     expect(grid.cells).toHaveLength(7 * 8);
     expect(grid.cells.find((cell) => cell.id === '2:23')?.value).toBe(4);
     expect(grid.cells.find((cell) => cell.id === '3:3')?.value).toBe(2);

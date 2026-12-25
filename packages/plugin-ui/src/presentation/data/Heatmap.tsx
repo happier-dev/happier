@@ -56,19 +56,19 @@ export function resolveFirstFullyVisibleColumn(visibleLeft: number, stride: numb
 /**
  * Which labelled columns of an axis keep their label. A label is one line centred on its column and may
  * overflow the slot, but never lands on its neighbour: when columns are closer than the labels are wide,
- * the axis thins to every n-th labelled column. An unknown stride (before layout) keeps every label.
+ * the axis thins to every n-th labelled column, so what stays is evenly spaced although "11 PM" is wider than
+ * "1 AM". An unknown stride (before layout) keeps every label.
  */
 export function resolveVisibleAxisLabels(input: Readonly<{ labels: readonly string[]; stride: number; characterWidth: number }>): ReadonlySet<number> {
-  const visible = new Set<number>();
-  let previous: { index: number; width: number } | null = null;
-  for (const [index, label] of input.labels.entries()) {
-    if (!label) continue;
-    const width = label.length * input.characterWidth;
-    const clear = previous === null || input.stride <= 0
-      || (index - previous.index) * input.stride >= (previous.width + width) / 2 + AXIS_LABEL_MIN_GAP_PX;
-    if (clear) { visible.add(index); previous = { index, width }; }
+  const labelled = input.labels.flatMap((label, index) => label ? [{ index, width: label.length * input.characterWidth }] : []);
+  for (let every = 1; ; every += 1) {
+    const kept = every === 1 ? labelled : labelled.filter((_, position) => position % every === 0);
+    const clear = input.stride <= 0 || kept.every((entry, position) => {
+      const previous = kept[position - 1];
+      return !previous || (entry.index - previous.index) * input.stride >= (previous.width + entry.width) / 2 + AXIS_LABEL_MIN_GAP_PX;
+    });
+    if (clear) return new Set(kept.map((entry) => entry.index));
   }
-  return visible;
 }
 
 /**

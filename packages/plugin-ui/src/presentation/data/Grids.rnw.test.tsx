@@ -213,6 +213,9 @@ describe('resolveVisibleAxisLabels', () => {
   it('thins to every n-th labelled column once slots are narrower than the labels', () => {
     // Labels every column, 8 px apart, ~14 px wide each: only every third label can be read.
     expect([...resolveVisibleAxisLabels({ labels: labels(12, 1), stride: 8, characterWidth: 6.6 })]).toEqual([0, 3, 6, 9]);
+    // Ten night hours on a phone: "11 PM" needs two columns and "1 AM" one; a mixed axis reads every second hour.
+    const night = ['10 PM', '11 PM', '12 AM', '1 AM', '2 AM', '3 AM', '4 AM', '5 AM', '6 AM', '7 AM'];
+    expect([...resolveVisibleAxisLabels({ labels: night, stride: 33, characterWidth: 6.05 })]).toEqual([0, 2, 4, 6, 8]);
   });
   it('keeps everything while the width is unknown', () => {
     expect(resolveVisibleAxisLabels({ labels: labels(12, 1), stride: 0, characterWidth: 6.6 }).size).toBe(12);
