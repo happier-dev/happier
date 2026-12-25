@@ -460,11 +460,12 @@ export const ActionOperationRuntime = React.memo(function ActionOperationRuntime
     }, [accountId, coordinator, scopes, serverId]);
 
     React.useEffect(() => {
-        if (!accountId || !serverId || sharedMachineIds.length === 0) return;
+        // A lost connection ends the held reads; each new connection starts them again.
+        if (!accountId || !serverId || socket.status !== 'connected' || sharedMachineIds.length === 0) return;
         const follower = followSharedMachineActionOperations({ scope: { serverId, accountId },
             sharedMachineIds: new Set(sharedMachineIds) });
         return () => follower.dispose();
-    }, [accountId, serverId, sharedMachineIdsKey]);
+    }, [accountId, serverId, sharedMachineIdsKey, socket.status]);
 
     React.useEffect(() => {
         if (!accountId || !serverId || !isMachineListSettled) return;

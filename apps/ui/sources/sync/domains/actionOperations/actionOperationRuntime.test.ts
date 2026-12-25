@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act, createMachineFixture, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 import { ActionOperationSnapshotV1Schema, MachineServiceRowV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 import { ACTION_OPERATION_RPC_METHODS_V2, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
@@ -232,6 +233,40 @@ describe('action operation observation runtime', () => {
             actionOperationStore.reset();
         }
     });
+    it("follows a request on another person's Machine again after the connection was lost and came back", async () => {
+        const { actionOperationStore } = await import('./actionOperationStore');
+        const previous = storage.getState();
+        const serverId = getActiveServerSnapshot().serverId;
+        const machine = createMachineFixture({ id: scope.machineId, activeAt: Date.now(), isShared: true });
+        const lost = createDeferred<never>();
+        const held = createDeferred<never>();
+        const reads: unknown[] = [];
+        const running = operation({ state: 'running', startedAt: 1_000 });
+        transport.call.mockReset();
+        transport.call.mockImplementation(({ method, payload }: { method: string; payload: unknown }) => {
+            if (method !== ACTION_OPERATION_RPC_METHODS_V2.get) return Promise.resolve({ items: [running], nextCursor: null });
+            reads.push(payload);
+            return reads.length === 1 ? lost.promise : held.promise;
+        });
+        actionOperationStore.reset();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId: scope.accountId }, machines: { [machine.id]: machine },
+            machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' }, socketStatus: 'connected' });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [running] });
+        const screen = await renderScreen(React.createElement(ActionOperationRuntime));
+        try {
+            await flushHookEffects();
+            expect(reads).toHaveLength(1);
+            await act(async () => { storage.setState({ socketStatus: 'disconnected' }); lost.reject(new Error('connection lost')); });
+            await flushHookEffects();
+            await act(async () => storage.setState({ socketStatus: 'connected' }));
+            await flushHookEffects();
+            expect(reads).toHaveLength(2);
+        } finally {
+            await screen.unmount(); storage.setState(previous, true); actionOperationStore.reset(); transport.call.mockReset();
+        }
+    });
+
     it('does not commit its mounted runtime when visible Machine details change without membership changes', async () => {
         const previous = storage.getState();
         const serverId = getActiveServerSnapshot().serverId;
