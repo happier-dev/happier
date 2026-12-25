@@ -61,6 +61,13 @@ export type SessionAccessAuthentication = Readonly<{
     externalActionExecutionAuthorized?: true;
 }>;
 
+/** Whether an Embed's visitor, or a token with its own models or permission modes, asks through this Account. Their messages carry the same mark. */
+export function asksWithLimitedAccess({ sentByEmbedVisitor, apiTokenGrant, callerInputConstraints }:
+    Pick<SessionAccessAuthentication, 'sentByEmbedVisitor' | 'apiTokenGrant' | 'callerInputConstraints'>): boolean {
+    const rules = callerInputConstraints ?? apiTokenGrant;
+    return sentByEmbedVisitor !== undefined || (rules?.models ?? null) !== null || (rules?.permissionModes ?? null) !== null;
+}
+
 /**
  * Whether the signed Session request comes from a turn of its own Account. The host decided whose turn it is
  * (`createTurnRequester`). Without an attribution it is the Account's own; one that names nobody, or another person, isn't.

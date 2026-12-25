@@ -4,8 +4,9 @@ import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyn
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { accountApiTokenCanonicalBytesSchema } from '../auth/accountApiTokenCredentialV1.js';
+import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
+import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
@@ -85,6 +86,8 @@ export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiT
 /** A limited token's own proof: what the owner lets it do, the Session key it holds, and its signature on all of it. */
 const LimitedApiTokenProofSchema = lazyZodSchema(() => z.strictObject({
   binding: EmbedSessionRecipientBindingV2StringSchema,
+  /** Only on a token made by another token: what its maker signed about it. `binding` is then about the maker. */
+  child: z.optional(ApiTokenChildStatementStringV1Schema),
   sessionDataKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
   signedAt: z.iso.datetime(),
   signature: accountApiTokenCanonicalBytesSchema(64, 'base64url'),
@@ -506,8 +509,9 @@ export function openExternalActionRequestV2(params: Readonly<{
 
 /**
  * Opens a limited API token's call and checks its own evidence: the owner's statement for exactly this token, end date,
- * this computer, the rules Home applies, and the token's signature on everything it sealed. The Actions, targets and
- * other rules are then enforced by the ordinary grant evaluation, on this input.
+ * this computer, the rules Home applies, and the token's signature on everything it sealed. A token made by another
+ * token also brings its maker's statement; the owner's is then about the maker, and must still allow the token's rules.
+ * The Actions, targets and other rules are then enforced by the ordinary grant evaluation, on this input.
  */
 export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof openExternalActionRequestV2>[0], 'material' | 'binding' | 'admitLimitedApiToken'> & Readonly<{
   binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
@@ -516,41 +520,57 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
   computer: Readonly<{ machineId: string; installationId: string }>;
   homeGrant: ApiTokenGrantV1;
   nowMs: number;
-}>): Readonly<{ request: OpenedExternalActionRequestV2; recipientPublicKey: string; sessionDataKey?: Uint8Array }> | 'rules_changed' | null {
-  let admitted: Readonly<{ recipientPublicKey: string; sessionDataKey?: Uint8Array }> | undefined;
-  let rulesChanged = false;
+}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
+  let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array }> | undefined;
+  let rulesChanged: 'rules_changed' | 'maker_rules_changed' | undefined;
   const { binding, computer } = params;
+  const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
   const request = openExternalActionRequestV2({ ...params, material: { type: 'contentRoot', contentRoot: params.invocationKey },
     admitLimitedApiToken: (proof, signedBytes) => {
+      const makerTokenId = proof.child === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(proof.child)?.parentTokenId;
+      if (proof.child !== undefined && makerTokenId === undefined) return false;
       const allowed = verifyEmbedSessionRecipientBindingV2({ binding: proof.binding, contentRoot: params.contentRoot,
-        expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: binding.credentialId } });
-      if (!allowed || (allowed.expiresAt !== null && Date.parse(allowed.expiresAt) <= params.nowMs)
+        expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: makerTokenId ?? binding.credentialId } });
+      const child = allowed && proof.child !== undefined
+        ? verifyApiTokenChildStatementV1({ statement: proof.child, tokenId: binding.credentialId, parent: allowed }) : undefined;
+      if (!allowed || child === null || ended(allowed.expiresAt) || (child && ended(child.expiresAt))
         || !allowed.computers.some(entry => entry.machineId === computer.machineId && entry.installationId === computer.installationId)
         || (binding.target.kind === 'machine' && binding.target.machineId !== computer.machineId)
         || !verifyEd25519Signature(signedBytes(), decodeBase64(proof.signature, 'base64url'),
-          decodeBase64(allowed.proofPublicKey, 'base64url'))) return false;
-      rulesChanged = !isSameApiTokenGrantV1(allowed.grant, params.homeGrant);
+          decodeBase64((child ?? allowed).proofPublicKey, 'base64url'))) return false;
+      if (child) {
+        if (!isSameApiTokenGrantV1(withApiTokenApprovalSettingsV1(child.grant), params.homeGrant)
+          || !isApiTokenChildGrantWithinOwnersV1(child.grant, allowed.grant, computer.machineId)) rulesChanged = 'maker_rules_changed';
+      } else if (!isSameApiTokenGrantV1(allowed.grant, params.homeGrant)) rulesChanged = 'rules_changed';
       if (rulesChanged) return false;
-      admitted = { recipientPublicKey: allowed.recipientPublicKey,
+      admitted = { ...(child?.recipientPublicKey ? { recipientTokenId: child.tokenId, recipientPublicKey: child.recipientPublicKey }
+        : { recipientTokenId: allowed.tokenId, recipientPublicKey: allowed.recipientPublicKey }),
         ...(proof.sessionDataKey ? { sessionDataKey: decodeBase64(proof.sessionDataKey, 'base64url') } : {}) };
       return true;
     } });
-  return rulesChanged ? 'rules_changed' : request && admitted ? { request, ...admitted } : null;
+  return rulesChanged ?? (request && admitted ? { request, ...admitted } : null);
 }
+
+/** Who receives the key of a Session this call starts: the calling token, or the Embed that made it. */
+export type LimitedApiTokenRecipientV1 = Readonly<{ recipientTokenId: string; recipientPublicKey: string }>;
 
 /** The caller's half: one fresh key, sealed to the computers from the owner's statement. */
 export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeof sealExternalActionRequestV2>[0],
   'material' | 'writePolicy' | 'binding' | 'limitedApiToken' | 'invocationKeys'> & Readonly<{
   binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
   recipientBinding: string;
+  /** What the maker signed, for a token made by another token. `recipientBinding` is then about the maker. */
+  childStatement?: string;
   permissionPublicKey: string;
   proofSecretKey: Uint8Array;
   sessionDataKey?: Uint8Array;
   nowMs: number;
 }>): Promise<Readonly<{ envelope: ExternalActionRequestEnvelopeV2; material: ExternalActionEncryptionMaterialV2 }> | null> {
-  const { binding, randomBytes } = params;
+  const { binding, randomBytes, childStatement } = params;
+  const stated = childStatement === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(childStatement);
+  if (stated === null) return null;
   const allowed = verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionPublicKey: params.permissionPublicKey,
-    expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: binding.credentialId } });
+    expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: stated?.parentTokenId ?? binding.credentialId } });
   const { target } = binding;
   // A Session doesn't say which computer runs it, so any of the owner's listed computers can open its request.
   const computers = allowed?.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId) ?? [];
@@ -567,7 +587,7 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   const material = { type: 'contentRoot' as const, contentRoot: invocationKey };
   return { material, envelope: sealExternalActionRequestV2({ ...params, material, invocationKeys,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
-    limitedApiToken: { binding: params.recipientBinding, signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
+    limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
       ...(params.sessionDataKey ? { sessionDataKey: encodeBase64(params.sessionDataKey, 'base64url') } : {}) } }) };
 }
 

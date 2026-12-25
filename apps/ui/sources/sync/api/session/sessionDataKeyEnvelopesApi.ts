@@ -24,7 +24,7 @@ import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTok
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
-import { renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { isEmbedStatementV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -123,16 +123,17 @@ export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machi
 type StoredEmbed = SessionDataKeyEnvelopeDuePageV1['embeds'][number];
 type ProvenEmbed = Readonly<{ recipientPublicKey: string; targets: EmbedSessionTargetsV1 }>;
 
-/** What the owner's own proof says about an Embed or limited token. A limited token is given only the Sessions its owner named. */
+/** What the owner's own proof says about an Embed or limited token. A limited token is given only the Sessions its owner named, an Embed also those on its computers. */
 function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Array; homeId: string; accountId: string }>): ProvenEmbed | null {
     const { contentRoot, homeId, accountId } = owner;
     const stated = verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
-    if (stated) return { recipientPublicKey: stated.recipientPublicKey, targets: { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
+    if (stated) return { recipientPublicKey: stated.recipientPublicKey,
+        targets: isEmbedStatementV2(stated) ? stated.grant.targets : { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
     return verifyEmbedSessionRecipientBindingV1({ binding: embed.binding, contentRoot, expected: { ...embed, homeId, accountId } }) ? embed : null;
 }
 
-/** A limited token's statement lists the owner's computers. It is signed again when they changed, with the rules it already has. */
-async function renewLimitedTokenComputers(bound: BoundEnvelopeAuthority, embeds: readonly StoredEmbed[],
+/** A statement lists the owner's computers. It is signed again when they changed, with the rules it already has. */
+async function renewStatedComputers(bound: BoundEnvelopeAuthority, embeds: readonly StoredEmbed[],
     owner: Readonly<{ contentRoot: Uint8Array; homeId: string }>): Promise<void> {
     const { authority, guard } = bound;
     const { accountId } = authority.scope;
@@ -203,7 +204,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                         const proven = owner && proveEmbed(embed, { ...owner, accountId: authority.scope.accountId });
                         return proven ? [[embed.embedTokenId, proven] as const] : [];
                     }));
-                    if (owner) await renewLimitedTokenComputers(bound, page.embeds, owner);
+                    if (owner) await renewStatedComputers(bound, page.embeds, owner);
                     check();
                     if (page.items.length === 0) { cursor = page.nextCursor; continue; }
                     const sessionIds = [...new Set(page.items.map(item => item.sessionId))];

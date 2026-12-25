@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokenSelfV1Schema} from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokenSelfV1Schema} from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionCreationKeyV1Schema} from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc';
 import type { EmbeddedNewSessionDraft } from '@/components/sessions/shell/embedded/embeddedSessionTarget';
+import { signApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { openLimitedApiTokenRequestV1, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { getRandomBytes } from '@/platform/cryptoRandom.node';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import '@/sync/ops/actions/defaultActionExecutor';
@@ -184,6 +195,67 @@ describe('frame credential authority', () => {
             }, { attemptId: 'unknown-create' })).rejects.toMatchObject({ code: 'session_create_pending', retryable: true });
             expect(runtime.getSnapshot()).toMatchObject({ phase: 'ready', credential: { token: 'child' } });
             expect(spawns).toBe(1);
+        } finally { runtime.dispose(); }
+    });
+
+    it('starts a chat on an encrypted Account with what the Embed signed for this visitor', async () => {
+        const parentTokenId = '00000000-0000-4000-8000-000000000002';
+        const self = AccountApiTokenSelfV1Schema.parse({ ...newChatSelf(), accountEncryptionMode: 'e2ee', parentTokenId });
+        const [contentRoot, embedSecret, secret] = [21, 22, 23].map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
+        const computer = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
+        const recipient = { homeId: 'srv_home', accountId: self.accountId, machineId: 'bound-machine', installationId: 'installation' };
+        const publicKeyOf = (value: Uint8Array) => encodeBase64(deriveApiTokenProofKeyPairV1(value).publicKey, 'base64url');
+        const computerKey = encodeBase64(computer.publicKey, 'base64url');
+        const ownerStatement = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, homeId: 'srv_home', accountId: self.accountId, tokenId: parentTokenId,
+            recipientPublicKey: computerKey, proofPublicKey: publicKeyOf(embedSecret), grant: withApiTokenApprovalSettingsV1({ ...self.grant, targets: null }), expiresAt: null,
+            computers: [{ machineId: 'bound-machine', installationId: 'installation', installationXWingPublicKey: computerKey }] } });
+        const statement = signApiTokenChildStatementV1({ parentProofSecretKey: deriveApiTokenProofKeyPairV1(embedSecret).secretKey, payload: { v: 1,
+            homeId: 'srv_home', accountId: self.accountId, parentTokenId, tokenId: self.credentialId, proofPublicKey: publicKeyOf(secret),
+            grant: self.grant, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+        const opened: unknown[] = [];
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return Response.json(self);
+            if (path === ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1) return Response.json({ v: 1, accountId: self.accountId, tokenId: parentTokenId,
+                encryptionAccess: { v: 3, serverIdentityId: 'srv_home', contentPublicKey: encodeBase64(new Uint8Array(32).fill(25), 'base64'),
+                    embedSessionRecipientPublicKey: computerKey, embedSessionRecipientBinding: ownerStatement } });
+            // The owner's computer opens the call and answers under its key.
+            const actionId = path.slice('/v1/actions/'.length);
+            const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(String(init?.body)));
+            const binding = { serverIdentityId: 'srv_home', accountId: self.accountId, credentialId: self.credentialId, actionId,
+                requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: 'bound-machine' } };
+            const invocationKey = await openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.invocationKeys![0]!.encryptedKey, 'base64'),
+                installationXWing: computer, scope: { purpose: 'external-action-request', requestId: envelope.requestId }, recipient });
+            const call = openLimitedApiTokenRequestV1({ envelope, binding, invocationKey: invocationKey!, contentRoot,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, computer: recipient,
+                homeGrant: withApiTokenApprovalSettingsV1(self.grant), nowMs: Date.now() });
+            opened.push(call);
+            return Response.json(prepareExternalActionResponseV2({ binding, request: envelope, material: { type: 'contentRoot', contentRoot: invocationKey! },
+                executedMachineId: 'bound-machine', randomBytes: getRandomBytes, execution: { ok: true, result: actionId === 'session.spawn_new'
+                    ? { type: 'success', disposition: 'created', sessionId: 'created', executionTarget: { serverId: 'srv_home', machineId: 'bound-machine' },
+                        organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }
+                    : { actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: null, options: [] } } }).response);
+        });
+        const encryption = await createEmbedEncryption();
+        const runtime = createEmbedSessionRuntime({ encryption, endpointUrl });
+        const requests: unknown[] = [];
+        runtime.attachBridge({ requestCredential: async request => {
+            requests.push(request);
+            throw Object.assign(new Error('credential_rejected'), { code: 'credential_rejected' });
+        }, sessionCreated: () => {} });
+        try {
+            await runtime.initialize({ parentOrigin: 'https://allowed.example', credential: { token: 'child',
+                expiresAt: new Date(Date.now() + 900_000).toISOString(), proof: { statement, permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot),
+                    secret: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: secret,
+                        recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: getRandomBytes }), 'base64') } } });
+            expect(runtime.getSnapshot()).toMatchObject({ phase: 'ready', creationConfig: { machineId: 'bound-machine' } });
+            // The host refuses the exchange here; the start itself is what this case shows.
+            await expect(runtime.createSession({ creationKey: SessionCreationKeyV1Schema.parse('encrypted-create'),
+                executionTarget: { serverId: endpointUrl, machineId: 'bound-machine' }, directory: { kind: 'managed' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            }, { attemptId: 'encrypted-create' })).rejects.toThrow('credential_rejected');
+            expect(requests).toEqual([expect.objectContaining({ reason: 'created', createdByTokenId: self.credentialId, sessionId: 'created' })]);
+            expect(opened).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ recipientTokenId: parentTokenId, recipientPublicKey: computerKey })));
         } finally { runtime.dispose(); }
     });
 

@@ -462,9 +462,9 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
         accountId: input.actorAccountId, serverIdentityId: input.serverIdentityId,
         ...(input.cursor ? { fromTokenId: input.cursor.embedTokenId } : {}),
     });
-    if (parents.size === 0) return { candidates: [], nextCursor: null, limitedTokens: [] };
-    // Each pass lets the owner's client add a computer that appeared since the token was made.
-    const limitedTokens = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.limitedToken);
+    if (parents.size === 0) return { candidates: [], nextCursor: null, stated: [] };
+    // Each pass lets the owner's client add a computer that appeared since the token or Embed was made.
+    const stated = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.startsSessions);
     const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
     const select = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
@@ -510,7 +510,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     const access = await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.actorAccountId, capability: 'manageAccess', authentication: input.authentication,
     }, [...accessRows.values()]);
-    return { candidates: candidates.filter(candidate => access.get(candidate.sessionId)?.status === 'allowed'), nextCursor, limitedTokens };
+    return { candidates: candidates.filter(candidate => access.get(candidate.sessionId)?.status === 'allowed'), nextCursor, stated };
 }
 
 /** Recover work from current grants even when the previous change cursor has expired. */
@@ -528,12 +528,12 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
         return { direct, embeds };
     });
     if (!snapshot.embeds) return snapshot.direct;
-    const { candidates, nextCursor, limitedTokens } = snapshot.embeds;
+    const { candidates, nextCursor, stated } = snapshot.embeds;
     const machineScoped = [...new Set(candidates.flatMap(candidate => !candidate.limitedToken && candidate.grant.targets?.machines.length
         ? [candidate.sessionId] : []))];
     const machines = machineScoped.length ? await input.resolveCurrentSessionMachines?.(machineScoped) : undefined;
     const items: SessionDataKeyEnvelopeDuePageV1['items'] = [...snapshot.direct.items];
-    const embeds = new Map<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>(limitedTokens.map(
+    const embeds = new Map<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>(stated.map(
         ([embedTokenId, { recipientPublicKey, binding, grant }]) => [embedTokenId, { embedTokenId, recipientPublicKey, binding, targets: grant.targets }]));
     for (const { sessionId, embedTokenId, recipientPublicKey, binding, grant } of candidates) {
         if (admitsEmbedEnvelopeDelivery(grant, sessionId, machines?.get(sessionId))) {
@@ -692,8 +692,8 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
                 serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
             });
-            if (input.fromOwnMachine && parent?.limitedToken !== true) return { ok: false, error: 'forbidden' };
-            if (parent?.recipientPublicKey !== recipientPublicKey
+            if (input.fromOwnMachine && parent?.startsSessions !== true) return { ok: false, error: 'forbidden' };
+            if (!parent || (parent.recipientPublicKey === null ? !input.fromOwnMachine : parent.recipientPublicKey !== recipientPublicKey)
                 || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
                 return { ok: false, error: 'recipient_changed' };
             }

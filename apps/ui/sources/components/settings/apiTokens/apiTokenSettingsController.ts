@@ -2,6 +2,7 @@ import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutpu
 import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
+import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { isApiTokenStatementCurrentV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 
 import {
@@ -749,6 +750,7 @@ export function createApiTokenSettingsController(
             // encrypted, so a lost response can be reconciled against the same
             // Account's list without adopting a server-returned row.
             const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
+            const stated = grant && draft.embedConfig ? withApiTokenApprovalSettingsV1(grant) : limited;
             const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
             const attempt = {
                 cancelled: false,
@@ -778,8 +780,7 @@ export function createApiTokenSettingsController(
                     prepared = await withEncryptionContext(lifetime, pending.signal, async (context, request) => ({
                         account: { serverIdentityId: context.serverIdentityId, accountId: context.accountId },
                         ...await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
-                            ...(draft.embedConfig ? { embed: { targets: grant?.targets ?? null } } : {}),
-                            ...(limited ? { limited: { grant: limited, expiresAt, request } } : {}), signal: pending.signal }),
+                            ...(stated ? { limited: { grant: stated, expiresAt, request } } : {}), signal: pending.signal }),
                     }));
                     if (activeRequest === pending) activeRequest = null;
                 }

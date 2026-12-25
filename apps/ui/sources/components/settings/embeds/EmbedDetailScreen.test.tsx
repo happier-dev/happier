@@ -227,7 +227,7 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
     }, 180_000);
     it.each([
         { given: 'an own cloud computer', offered: true },
-        { given: 'an encrypted Account', mode: 'e2ee' as const, offered: false },
+        { given: 'an encrypted Account', mode: 'e2ee' as const, offered: true },
         { given: 'an own computer that is not in the cloud', machine: { managedMachineRef: null }, offered: false },
         { given: 'a cloud computer of somebody else', machine: { isShared: true }, offered: false },
     ])('offers visitors to start the computer only where a message can start one: $given', async ({ mode, machine, offered }) => {

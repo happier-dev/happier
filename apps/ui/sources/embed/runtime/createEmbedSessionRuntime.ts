@@ -16,6 +16,7 @@ import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/clien
 import { randomUUID } from '@/platform/randomUUID';
 import { buildEmbedSessionSpawnInput } from './buildEmbedSessionSpawnInput';
 import { EmbedSessionCreationFailure } from './creationFailure';
+import type { ApiTokenActionProof } from '@/sync/ops/actions/apiTokenActionProof';
 
 // Browser/Node timers represent delays as signed 32-bit milliseconds, not credential TTLs.
 const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
@@ -50,7 +51,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
     navigate?: (sessionId: string | null) => void;
 }>) {
     type Intent = { sessionId: string | null; key: number; draftId?: string; createdByTokenId?: string };
-    type Scope = { intent: Intent; controller: AbortController; request: ServerFetch; self: AccountApiTokenSelfV1; token: string };
+    type Scope = { intent: Intent; controller: AbortController; request: ServerFetch; self: AccountApiTokenSelfV1; token: string; proof?: ApiTokenActionProof };
     let snapshot: EmbedSessionRuntimeSnapshot = {
         phase: 'loading', requestedSessionId: null, displayedSessionId: null,
         presentationTargetKind: 'new', presentationTargetKey: 0, creationConfig: null,
@@ -123,10 +124,17 @@ export function createEmbedSessionRuntime(input: Readonly<{
             if (!current(target)) { controller.abort(); return; }
             const expiry = Math.min(Date.parse(credential.expiresAt), self.expiresAt === null ? Infinity : Date.parse(self.expiresAt));
             if (expiry <= Date.now()) throw new Error('credential_rejected');
-            if (self.accountEncryptionMode === 'plain' && credential.sessionKey !== undefined) {
+            if (self.accountEncryptionMode === 'plain' && (credential.sessionKey !== undefined || credential.proof !== undefined)) {
                 throw new Error('credential_rejected');
             }
-            admittedScope = { intent: target, controller, request, self, token: credential.token };
+            let proof: ApiTokenActionProof | undefined;
+            if (credential.proof) {
+                const { statement, permissionPublicKey } = credential.proof;
+                const secret = input.encryption.openSecret(credential.proof.secret);
+                if (!secret) throw new Error('credential_rejected');
+                proof = { secret, statement, permissionPublicKey, accountId: self.accountId, tokenId: self.credentialId };
+            }
+            admittedScope = { intent: target, controller, request, self, token: credential.token, ...(proof ? { proof } : {}) };
             // Keep the incumbent live while the host responds and origin/key admission runs.
             // Only a validated replacement may retire its requests; sync.create owns socket swap.
             clearTimer();
@@ -143,7 +151,8 @@ export function createEmbedSessionRuntime(input: Readonly<{
                 const agentTarget = parseBackendTargetKeyV2(binding.agentTargetKey);
                 if (!agentTarget || agentTarget.kind !== 'agent') throw new Error('create_not_granted');
                 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                const executor = createDefaultActionExecutor({ apiTokenAction: { request, target: { kind: 'machine', machineId: binding.machineId } } });
+                const executor = createDefaultActionExecutor({ apiTokenAction: { request, target: { kind: 'machine', machineId: binding.machineId },
+                    ...(proof ? { proof } : {}) } });
                 const resolved = await executor.execute('action.options.resolve', {
                     actionId: 'session.spawn_new', fieldPath: 'modelSelection',
                     draftInput: { agentTarget, executionTarget: { machineId: binding.machineId } },
@@ -341,7 +350,8 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     const request = createCredentialRequest(admitted.token, controller,
                         () => !disposed && !controller.signal.aborted,
                         () => current(target) && scope === admitted);
-                    const executor = createDefaultActionExecutor({ apiTokenAction: { request, target: { kind: 'machine', machineId: payload.executionTarget.machineId } } });
+                    const executor = createDefaultActionExecutor({ apiTokenAction: { request, target: { kind: 'machine', machineId: payload.executionTarget.machineId },
+                        ...(admitted.proof ? { proof: admitted.proof } : {}) } });
                     const { executeSessionSpawnNewAction } = await import('@/sync/ops/actions/sessionSpawnNewAction');
                     if (!current(target) || scope !== admitted) throw new Error('credential_unavailable');
                     const action = await executeSessionSpawnNewAction(payload, { surface: 'ui', serverId: input.endpointUrl,

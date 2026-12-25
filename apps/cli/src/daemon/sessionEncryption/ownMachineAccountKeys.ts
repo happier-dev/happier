@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -291,7 +291,10 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
   const opened = openLimitedApiTokenRequestV1({ envelope, invocationKey, contentRoot, homeGrant: binding.grant, nowMs: Date.now(),
     binding: { serverIdentityId, accountId, credentialId, actionId, requestId, target },
     computer: { machineId, installationId: installation.installationId }, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
-  if (opened === 'rules_changed') return { refusal: apiTokenEncryptionAccessRequired(API_TOKEN_RULES_CHANGED_REFUSAL), invocationKey };
+  if (opened === 'rules_changed' || opened === 'maker_rules_changed') {
+    return { refusal: apiTokenEncryptionAccessRequired(opened === 'rules_changed'
+      ? API_TOKEN_RULES_CHANGED_REFUSAL : API_TOKEN_MAKER_RULES_CHANGED_REFUSAL), invocationKey };
+  }
   if (!opened) return null;
   if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey };
   const ownSessionKey = opened.sessionDataKey ? await own.readOwnSessionDataKey?.(target.sessionId, input.signal) : null;

@@ -1625,9 +1625,12 @@ secret. Home serves the opaque copy for the admitted Session and Embed parent,
 regardless of the key format of the owner's copy. An in-scope layout-1 Session
 owned by the Embed's Account returns `session_key_pending` while delivery is outstanding.
 
-On an encrypted Account, `embed.createSession` and `embed.listSessions` return
-`client_required`. Start the Session in Happier, then allow it for the Embed.
-Model and permission selectors stay in Happier.
+On an encrypted Account, an Embed starts Sessions with the statement its owner signed
+([Limited API tokens on an encrypted Account](encryption.md#limited-api-tokens-on-an-encrypted-account)).
+An Embed made before that statement existed returns `client_required`: create a new one.
+`embed.listSessions` returns `client_required` too, because a list opens the title of
+every Session with the Account's keys, which an Embed never has. For an existing Session,
+model and permission selectors stay in Happier.
 
 Delivery requires the owner's proof. When the owner creates an Embed key or changes
 its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
@@ -1648,8 +1651,13 @@ backend holding the Embed's `hapc` can open the Sessions delivered to it. The
 host page supplies the recipient public key to the credential endpoint. Allow
 only Sessions whose content you trust the dashboard backend and page code to access.
 Revocation stops future credential access; it cannot erase keys or plaintext
-already disclosed. An in-frame E2EE new-chat request returns
-`session_key_not_transferable` before the SDK issues a child credential.
+already disclosed.
+
+For a new chat in the frame, the SDK returns `proof` in place of `sessionKey`: a secret
+sealed to the frame's key, what the Embed signed about this visitor, and the public key
+that checks the owner's statement. The frame seals and signs its start with them. The
+computer gives the new Session's key to the Embed, whose backend passes it on when it
+exchanges the credential.
 
 ## Guest Artifact review in 0.3 development
 

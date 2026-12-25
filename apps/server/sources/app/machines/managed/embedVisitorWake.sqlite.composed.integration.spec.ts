@@ -88,10 +88,10 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         expect(child.statusCode, child.body).toBe(200);
         const visitor: string = child.json().token;
         const person = await auth.createToken(owner.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user' });
-        const send = async (credential: string) => {
+        const send = async (credential: string, resumeWhenAvailable = true) => {
             const localId = randomUUID();
             const response = await home.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`, headers: { ...HEADERS, authorization: `Bearer ${credential}` },
-                payload: { localId, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true,
+                payload: { localId, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable,
                     content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Hello?' } } } } });
             expect(response.statusCode, response.body).toBe(200);
             return localId;
@@ -154,6 +154,32 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         const stored = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: chat.session.id, localId } } });
         for (const reader of [undefined, { nativeAdmission: true as const }]) expect(projectSessionInputAdmissionReceipt(stored.inputAdmissionReceipt, reader)
             .inputAdmissionReceipt).toEqual(expect.not.objectContaining({ embedVisitorMayStartComputer: expect.anything() }));
+        await chat.home.close();
+    });
+
+    it('starts nothing when a visitor or a limited token asks for the owner\'s waiting message', async () => {
+        const chat = await open({ mayStart: true });
+        const localId = await chat.send(chat.person, false);
+        const limited = await auth.createApiToken({ accountId: chat.owner.id, tokenId: randomUUID(),
+            grant: { ...chat.parent.grant, permissionModes: ['default'] }, label: await preparePlainAccountApiTokenLabel(chat.owner.id, 'Limited script') });
+        for (const credential of [chat.visitor, limited.token]) {
+            await chat.press(credential, localId);
+            // Another action rewrites the message first; that asks for no start either.
+            await chat.press(credential, localId, { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+            await chat.press(credential, localId, { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true });
+            expect.soft(await chat.startsByItself()).toBe('nothing waits');
+        }
+        await chat.press(chat.person, localId);
+        expect(await chat.startsByItself()).toBe(true);
+        await chat.home.close();
+    });
+
+    it('starts an idle chat when a token limited only to Sessions and Actions asks for its own waiting message', async () => {
+        const chat = await open({ mayStart: true });
+        const localId = await chat.send(chat.parent.token, false);
+        expect(await chat.startsByItself()).toBe('nothing waits');
+        await chat.press(chat.parent.token, localId);
+        expect(await chat.startsByItself()).toBe(true);
         await chat.home.close();
     });
 

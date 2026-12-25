@@ -5,6 +5,8 @@ import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensur
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
+import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
+import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
@@ -82,7 +84,7 @@ import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
-import { isSameApiTokenGrantV1, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { isApiTokenStatementCurrentV2, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -626,9 +628,9 @@ function admitsApiTokenEncryptionAccess(
 }
 
 /**
- * An Embed carries the owner's sealed proof. A limited token carries the owner's readable statement, which its computer
- * compares with the rules Home applies. Home can't check either signature, but it refuses a statement that no computer
- * would accept for this row.
+ * An Embed or limited token carries the owner's readable statement, which its computer compares with the rules Home
+ * applies. An older Embed carries a sealed proof of its targets. Home can't check either, but it refuses a statement
+ * that no computer would accept for this row.
  */
 function matchesApiTokenRecipientBinding(binding: string | undefined, row: Readonly<{
     serverIdentityId: string; accountId: string; tokenId: string; recipientPublicKey: string;
@@ -636,11 +638,11 @@ function matchesApiTokenRecipientBinding(binding: string | undefined, row: Reado
 }>): boolean {
     if (binding === undefined) return false;
     const stated = readUnverifiedEmbedSessionRecipientBindingV2(binding);
-    if (row.embedConfig !== null) return stated === null;
-    return stated !== null && stated.homeId === row.serverIdentityId && stated.accountId === row.accountId
+    if (stated === null) return row.embedConfig !== null;
+    return stated.homeId === row.serverIdentityId && stated.accountId === row.accountId
         && stated.tokenId === row.tokenId && stated.recipientPublicKey === row.recipientPublicKey
         && (stated.expiresAt === null ? null : Date.parse(stated.expiresAt)) === (row.expiresAt?.getTime() ?? null)
-        && isSameApiTokenGrantV1(stated.grant, row.grant);
+        && isApiTokenStatementCurrentV2({ ...row, embedSessionRecipient: { binding } });
 }
 
 /** The own key of an Embed or limited token for current Sessions, and its owner's proof. */
@@ -699,9 +701,13 @@ type CreateApiTokenParams = Readonly<{
     | Readonly<{ label?: never; oauthDefaultLabel: string }>
 );
 
-type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string; binding: string;
+type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; binding: string;
+    /** Null for a token made by a limited token: its address stands in what its maker signed, which its owner's computer checks. */
+    recipientPublicKey: string | null;
     /** A limited token, not an Embed: it holds only the Sessions it started or that its owner named. */
-    limitedToken: boolean }>;
+    limitedToken: boolean;
+    /** The owner's statement lets it start Sessions, so the computer that started one may deliver its key. */
+    startsSessions: boolean }>;
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
@@ -2041,7 +2047,7 @@ class AuthModule {
     }
 
     async projectEmbedChildLabelRecipientInTx(tx: Tx, principal: VerifiedApiTokenPrincipal) {
-        if (!isApiTokenChildMintRoot(principal) || !principal.embedConfig) {
+        if (!isApiTokenChildMintRoot(principal)) {
             throw new ApiTokenOperationError("credential_scope_denied");
         }
         const recipients = await readCurrentAccountResourceRecipientsInTx(tx, [principal.accountId]);
@@ -2054,6 +2060,7 @@ class AuthModule {
         principal: VerifiedApiTokenPrincipal;
         tokenId: string; label: PrivateLabelStoredV1; expiresAt: Date; grant: ApiTokenGrantV1;
         requireCreatedByChildTokenId?: string;
+        sessionKeys?: AccountApiTokenChildCreateRequestV1["sessionKeys"];
         resolveSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
     }>): Promise<CreatedApiToken> {
         if (!isApiTokenChildMintRoot(params.principal)) throw new ApiTokenOperationError("api_token_child_forbidden");
@@ -2061,6 +2068,7 @@ class AuthModule {
             label: params.label, expiresAt: params.expiresAt, grant: params.grant }, new Date(), {
             parentTokenId: params.principal.credentialId,
             requireCreatedByChildTokenId: params.requireCreatedByChildTokenId,
+            sessionKeys: params.sessionKeys,
             resolveSessionMachines: params.resolveSessionMachines,
         });
     }
@@ -2068,6 +2076,7 @@ class AuthModule {
     private async mintApiToken(params: CreateApiTokenParams, nowInput: Date, child?: Readonly<{
         parentTokenId: string;
         requireCreatedByChildTokenId?: string;
+        sessionKeys?: AccountApiTokenChildCreateRequestV1["sessionKeys"];
         resolveSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
     }>): Promise<CreatedApiToken> {
         const accountId = params.accountId.trim();
@@ -2259,6 +2268,10 @@ class AuthModule {
                     if (count !== uniqueTargetSessions.length) throw new ApiTokenOperationError("api_token_child_invalid");
                 }
                 embedConfig = readApiTokenEmbedConfig(parent.embedConfig);
+                // An Embed's child gets its Session key through the frame.
+                if (child.sessionKeys?.some(({ sessionId }) => embedConfig !== null || !grant.targets?.sessions.includes(sessionId))) {
+                    throw new ApiTokenOperationError("api_token_child_invalid");
+                }
             }
             if (encryption) {
                 if (child) throw new ApiTokenOperationError("api_token_child_invalid");
@@ -2313,6 +2326,9 @@ class AuthModule {
                     authenticationEvidence: true,
                 },
             });
+            for (const { sessionId, encryptedDataKey } of child?.sessionKeys ?? []) {
+                await writeSessionEmbedRecipientEnvelopeInTx(tx, { sessionId, embedTokenId: tokenId, encryptedDataKey: privacyKit.decodeBase64(encryptedDataKey) });
+            }
             if (!child) await markApiTokensChangedInTx(tx, accountId);
             return {
                 row,
@@ -2456,12 +2472,12 @@ class AuthModule {
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
-            // An Embed's proof names the targets, a limited token's every rule, so changing those needs a new one.
+            // An older Embed's proof names the targets, a statement every rule, so changing those needs a new one.
             // This Home can't check it. A saved profile's new rules arrive without one, and the token then waits for its owner.
             const storedAccess = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
             const recipientAccess = storedAccess.success && storedAccess.data.v === 3 ? storedAccess.data : null;
             const storedEmbedConfig = readApiTokenEmbedConfig(row.embedConfig);
-            const provesChange = grant !== undefined && (storedEmbedConfig === null
+            const provesChange = grant !== undefined && (readUnverifiedEmbedSessionRecipientBindingV2(recipientAccess?.embedSessionRecipientBinding)
                 ? grantChanged && profileUpdate === undefined : !isDeepStrictEqual(grant.targets, storedGrant.targets));
             const binding = params.embedSessionRecipientBinding;
             if (binding === undefined ? recipientAccess?.embedSessionRecipientBinding !== undefined && provesChange
@@ -2564,7 +2580,8 @@ class AuthModule {
                 || !admitsApiTokenEncryptionAccess(access.data, grant.data, embedConfig)
                 || !matchesApiTokenClassicalEncryptionBinding(contentPublicKey, access.data, input.serverIdentityId)) continue;
             parents.set(row.id, { grant: grant.data, recipientPublicKey: access.data.embedSessionRecipientPublicKey,
-                binding: access.data.embedSessionRecipientBinding, limitedToken: embedConfig === null });
+                binding: access.data.embedSessionRecipientBinding, limitedToken: embedConfig === null,
+                startsSessions: access.data.embedSessionRecipientBinding.startsWith('v2.') });
         }
         return parents;
     }
@@ -2573,7 +2590,16 @@ class AuthModule {
     async readApiTokenEmbedParentRecipientInTx(tx: Tx, input: Readonly<{
         accountId: string; tokenId: string; serverIdentityId: string;
     }>): Promise<ApiTokenEmbedParentRecipient | null> {
-        return (await this.readApiTokenEmbedParentRecipientsInTx(tx, input)).get(input.tokenId) ?? null;
+        const own = (await this.readApiTokenEmbedParentRecipientsInTx(tx, input)).get(input.tokenId);
+        if (own) return own;
+        const child = await tx.accountApiToken.findFirst({
+            where: { id: input.tokenId, accountId: input.accountId, parentTokenId: { not: null }, expiresAt: { gt: new Date() } },
+            select: { parentTokenId: true, accessGrant: true },
+        });
+        const maker = child?.parentTokenId
+            ? (await this.readApiTokenEmbedParentRecipientsInTx(tx, { ...input, tokenId: child.parentTokenId })).get(child.parentTokenId) : undefined;
+        return child && maker?.limitedToken && maker.startsSessions
+            ? { ...maker, grant: readApiTokenGrant(child.accessGrant), recipientPublicKey: null } : null;
     }
 
     /** Selects only the credential authenticated by the request; never admits or repairs keys. */
@@ -2587,7 +2613,14 @@ class AuthModule {
                 } } },
             });
             if (!row || !isActiveHomeAccountStatus(row.Account.status) || (row.expiresAt && row.expiresAt <= new Date())) throw new ApiTokenOperationError("invalid_token");
-            if (row.parentTokenId !== null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
+            if (row.parentTokenId !== null) {
+                // A token made by another one proves itself with its maker's statement and with what the maker signed.
+                const maker = await this.readApiTokenEmbedParentRecipientInTx(tx, { accountId: principal.accountId, tokenId: row.parentTokenId, serverIdentityId });
+                const contentPublicKey = readApiTokenAccountContentBinding(row.Account);
+                if (!maker?.startsSessions || !maker.recipientPublicKey || !contentPublicKey) throw new ApiTokenOperationError("api_token_encryption_unavailable");
+                return { v: 1 as const, accountId: principal.accountId, tokenId: row.parentTokenId, encryptionAccess: { v: 3 as const, serverIdentityId,
+                    contentPublicKey, embedSessionRecipientPublicKey: maker.recipientPublicKey, embedSessionRecipientBinding: maker.binding } };
+            }
             if (row.encryptionAccess == null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
             const parsed = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
             if (parsed.success && !admitsApiTokenEncryptionAccess(

@@ -1007,8 +1007,11 @@ describe('activatePendingInactiveSession', () => {
     { given: 'a cloud computer whose Session its person stopped', author: 'guest', metadata: personStop, wake: cloudWake, starts: false },
     { given: 'a Session its person stopped, as its owner asked', author: 'guest', askedByOwner: true, metadata: personStop, starts: true },
     { given: 'a Session its person stopped', author: 'owner', metadata: personStop, starts: true },
+    { given: 'a Session its person stopped', author: 'owner', limited: true, metadata: personStop, starts: false },
+    { given: 'a Session its person stopped, as its owner asked', author: 'owner', limited: true, askedByOwner: true, metadata: personStop, starts: true },
+    { given: 'a Session that ended by itself', author: 'owner', limited: true, metadata: {}, starts: true },
     { given: 'a Session that ended by itself', author: 'owner', metadata: {}, starts: true },
-  ])('starts $given for a message of the $author: $starts', async ({ author, metadata, wake, starts, askedByOwner }) => {
+  ])('starts $given for a message of the $author: $starts', async ({ author, metadata, wake, starts, askedByOwner, limited }) => {
     const session = createSession(false);
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...session,
       metadata: JSON.stringify({ ...JSON.parse(session.metadata), ...metadata }),
@@ -1016,7 +1019,7 @@ describe('activatePendingInactiveSession', () => {
         sessionId: 'session-1', machineId: 'machine-1', installationId: 'installation' } } });
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
     vi.mocked(readPendingQueueV2ActivationCandidateFromServer).mockResolvedValue({ status: 'eligible', authorAccountId: author, content: null,
-      requestedAction: { v: 1, kind: 'enqueue' }, startAskedByOwner: askedByOwner === true });
+      requestedAction: { v: 1, kind: 'enqueue' }, startAskedByOwner: askedByOwner === true, sentWithLimitedAccess: limited === true });
     const spawnSessionForInternalResume = vi.fn(async (): Promise<SpawnSessionResult> => ({ type: 'success', sessionId: 'session-1' }));
     const activation = { credentials: tokenOnlyCredentials, machineId: 'machine-1', sessionId: 'session-1',
       requestId: 'pending-after-ui-death', pendingVersion: 9, spawnSessionForInternalResume };

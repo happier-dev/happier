@@ -2,7 +2,7 @@ import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import type { HappierApiTokens } from '../connect.js';
-import { EMBED_ENCRYPTED_ACCOUNT_REFUSAL, type EmbedSessionRecipient } from '../clientCredential.js';
+import type { EmbedSessionRecipient, SignChildToken } from '../clientCredential.js';
 import { HappierTransportError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
 import type { HappierMachineSessions, HappierSessionListInput, HappierSessions } from './sessions.js';
@@ -45,12 +45,11 @@ type EmbedParams = Readonly<{
   readSession: (sessionId: string, signal?: AbortSignal, embedRecipient?: boolean) => Promise<unknown>;
   requireSessionId: (sessionId: string) => string;
   getEmbedSessionRecipient?: (signal?: AbortSignal) => Promise<EmbedSessionRecipient | null>;
+  /** Present when the owner signed what this Embed may do. An Embed made before that can't start chats on an encrypted Account. */
+  signChildToken?: SignChildToken;
 }>;
 
-/** Starting or listing Sessions acts in the owner's name, which an Embed can't prove on an encrypted Account. */
-function refuseOnEncryptedAccount(accountMode: 'plain' | 'e2ee'): void {
-  if (accountMode === 'e2ee') throw new HappierTransportError(EMBED_ENCRYPTED_ACCOUNT_REFUSAL, { code: 'client_required' });
-}
+const NEW_EMBED_REQUIRED = 'This Embed can’t start chats on an encrypted Account. Create a new Embed to start chats here.';
 
 function refuse(code: string): never {
   throw new HappierTransportError(`The embed operation was refused: ${code}.`, { code });
@@ -85,7 +84,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
     async createSession(input = {}, options) {
       const { grant, accountMode } = await readParent(options);
       if (grant.create === null) refuse('create_not_granted');
-      refuseOnEncryptedAccount(accountMode);
+      if (accountMode === 'e2ee' && !params.signChildToken) throw new HappierTransportError(NEW_EMBED_REQUIRED, { code: 'client_required' });
       const [
         { isApiTokenGrantCreationMachineCoveredV1, isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
         permissionModes,
@@ -121,7 +120,9 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       const folderId = input.folderId === undefined ? config.organization.folderId : input.folderId;
       const tagIds = input.tagIds === undefined ? config.organization.tagIds : [...input.tagIds];
       if (!folderId && tagIds.length === 0) refuse('listing_filter_required');
-      refuseOnEncryptedAccount(accountMode);
+      // A listing opens every Session's title with the Account's keys, which an Embed never has.
+      if (accountMode === 'e2ee') throw new HappierTransportError(
+        'An Embed can’t list Sessions on an encrypted Account. Keep the ids of the Sessions it starts.', { code: 'client_required' });
       const { folderId: _folderId, tagIds: _tagIds, ...query } = input;
       return params.sessions.list({ ...query, folderIds: folderId ? [folderId] : [], tagIds },
         options);
@@ -149,10 +150,8 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         if (grant.create === null || !isApiTokenGrantCreationMachineCoveredV1(grant)) refuse('create_not_granted');
         if (!config.newChat?.enabled) refuse('new_chat_disabled');
         if (input.requireCreatedBy !== undefined) throw new TypeError('requireCreatedBy requires sessionId');
-        if (accountMode === 'e2ee') {
-          throw new HappierTransportError('New encrypted chats cannot start inside Embed. Open an existing Session instead.', {
-            code: 'session_key_not_transferable',
-          });
+        if (accountMode === 'e2ee' && !params.signChildToken) {
+          throw new HappierTransportError(NEW_EMBED_REQUIRED, { code: 'session_key_not_transferable' });
         }
         childGrant = { ...grant, actions: { families: [], ids: ['session.spawn_new'] }, approve: false,
           targets: { sessions: [], machines: [grant.create.machineId] } };
@@ -168,10 +167,28 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
         accountEncryptionMode: accountMode,
       });
+      const ephemeralSecrets: Uint8Array[] = [];
+      const randomBytes = (length: number) => {
+        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(length));
+        ephemeralSecrets.push(bytes);
+        return bytes;
+      };
       try {
       if (minted.apiToken.expiresAt === null) refuse('invalid_api_token_output');
       const credential = { token: minted.token, expiresAt: minted.apiToken.expiresAt, tokenId: minted.apiToken.tokenId };
-      if (sessionId === undefined) return credential;
+      const sealToFrame = async (dataKey: Uint8Array) => {
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
+      };
+      if (sessionId === undefined) {
+        if (accountMode === 'plain') return credential;
+        // The frame proves its start with this. The Embed itself receives the key of the Session it starts.
+        const { secret, statement, permissionPublicKey } = await params.signChildToken!({ tokenId: credential.tokenId, grant: childGrant,
+          expiresAt: credential.expiresAt, receivesSessionKeys: false });
+        ephemeralSecrets.push(secret);
+        return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
+          proof: { secret: await sealToFrame(secret), statement, permissionPublicKey } }), tokenId: credential.tokenId };
+      }
       const [{ V2SessionByIdResponseSchema }, rawSession] = await Promise.all([
         import('@happier-dev/protocol/sessions/control/contract'),
         params.readSession(sessionId, options?.signal, accountMode === 'e2ee'),
@@ -199,18 +216,10 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       const [
         { openEmbedSessionDataKey, createSessionContentEncryption },
         { readSessionKeyBoundSharedMetadataV1 },
-        { sealEncryptedDataKeyEnvelopeV1 },
       ] = await Promise.all([
         import('../live/openSessionDataKey.js'),
         import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
-        import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
       ]);
-      const ephemeralSecrets: Uint8Array[] = [];
-      const randomBytes = (length: number) => {
-        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(length));
-        ephemeralSecrets.push(bytes);
-        return bytes;
-      };
       let dataKey: Uint8Array | undefined;
       try {
         dataKey = await openEmbedSessionDataKey(session.dataEncryptionKey, { ...recipient, sessionId }, options?.signal);
@@ -219,14 +228,12 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         if (!readSessionKeyBoundSharedMetadataV1({ metadataLayoutVersion: session.metadataLayoutVersion, decryptedMetadata })) {
           refuse('session_key_not_transferable');
         }
-        const sessionKey = encodeBase64(
-          sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
+        const sessionKey = await sealToFrame(dataKey);
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
           sessionKey }),
           tokenId: credential.tokenId };
       } finally {
         dataKey?.fill(0);
-        for (const secret of ephemeralSecrets) secret.fill(0);
       }
       } catch (error) {
         // A refused handoff must not leave an unreturned child active. Cleanup is
@@ -246,6 +253,8 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
           });
         }
         throw error;
+      } finally {
+        for (const secret of ephemeralSecrets) secret.fill(0);
       }
     },
   };

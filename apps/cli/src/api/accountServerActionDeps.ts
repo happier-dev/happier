@@ -617,9 +617,9 @@ export function createAccountServerActionDeps(input: Readonly<{
     const parsed = AccountApiTokensListActionOutputV1Schema.safeParse(listed);
     const embed = parsed.success ? parsed.data.tokens.find(token => token.tokenId === tokenId) : undefined;
     if (!embed?.embedSessionRecipient) return undefined;
-    if (!embed.embedConfig) {
-      // A limited token's statement names all its rules and the person's own computers.
-      const [{ renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
+    if (!embed.embedConfig || embed.embedSessionRecipient.binding?.startsWith('v2.')) {
+      // The statement of a limited token or Embed names all its rules and the person's own computers.
+      const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
         { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
         import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
         import('@happier-dev/protocol/machines/machineReadBatchV1')]);
@@ -641,11 +641,12 @@ export function createAccountServerActionDeps(input: Readonly<{
       const expected = { homeId: serverIdentityId, accountId, tokenId };
       // Choosing a profile changes only its part of what the person signed before.
       const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
-      const changed = chosen ?? (stated && profileUpdate ? { ...stated.grant, approvalProfile: profileUpdate.binding } : undefined);
+      const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
       const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId =>
         (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
       // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
-      return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected }) }
+      return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
+        ...(chosen ? { editedFrom: embed } : {}) }) }
         : undefined;
     }
     return { ...(chosen ? { grant: chosen } : {}), embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({

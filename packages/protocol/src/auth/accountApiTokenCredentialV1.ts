@@ -9,6 +9,7 @@ export const API_TOKEN_ENCRYPTED_CONTENT_REFUSAL = 'This API token can’t read 
 export const API_TOKEN_PRESENT_USER_REFUSAL = 'This API token can’t complete this request, so use the signed-in Happier app.';
 export const API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL = 'This API token can’t work with an encrypted Account. Create a new token in Happier.';
 export const API_TOKEN_RULES_CHANGED_REFUSAL = 'What this API token may do has changed. Open the token in Happier and save it again.';
+export const API_TOKEN_MAKER_RULES_CHANGED_REFUSAL = 'This API token was made by another one, and what that one may do has changed. Make a new token with it.';
 export const API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL = 'This API token doesn’t include that computer. Open the token in Happier and save it again.';
 export const API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL = 'This API token can open only the sessions it started or that were chosen for it. To add this one, open the token in Happier and choose Edit access.';
 
@@ -51,6 +52,8 @@ export function accountApiTokenCanonicalBytesSchema(length: number, variant: Bas
 export const ApiTokenHomeIdentitySchema = lazyZodSchema(() => z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)));
 export const ApiTokenContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(32, 'base64');
 export const ApiTokenXWingContentPublicKeySchema = accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64url');
+/** What a maker signed about a token it made (`apiTokenChildStatementV1.ts`). */
+export const ApiTokenChildStatementStringV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^c1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/u)));
 export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   bearer: AccountApiTokenBearerV1Schema.check(z.refine((value) => {
     const parsed = parseAccountApiTokenBearerV1(value);
@@ -63,6 +66,8 @@ export const AccountApiTokenCredentialV1Schema = lazyZodSchema(() => z.strictObj
   accountXWingPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
   /** Only a limited token has it: checks what the owner signed about this token. */
   permissionPublicKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
+  /** Only a token made by a limited token has it: what its maker signed about it. */
+  childStatement: z.optional(ApiTokenChildStatementStringV1Schema),
 }));
 export type AccountApiTokenCredentialV1 = z.infer<typeof AccountApiTokenCredentialV1Schema>;
 

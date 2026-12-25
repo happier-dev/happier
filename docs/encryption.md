@@ -248,6 +248,22 @@ profile's new rules without a new statement, so the token's calls are refused un
 the person opens the token and saves it again, or applies the profile again from the
 App or CLI.
 
+An Embed has the same statement. Its rules carry `followsApprovalSettings`, because
+nobody picked an Embed's Actions one by one and the approval settings still ask. Embeds
+made before this version keep version 1 of the record, which signs no rules. They show
+Sessions, but can't start one.
+
+**A token made by another token.** The person signs nothing for it. Its maker does, with
+its own proof key: which token it is, what it may do, until when, and the new token's
+public keys (`packages/protocol/src/auth/apiTokenChildStatementV1.ts`). The new token's
+calls carry both statements. The computer checks the person's statement, then the
+maker's, then the call, all in `openLimitedApiTokenRequestV1`. The new rules can't go
+beyond the maker's. There is one level: a token made this way can't make another. When
+the Home applies other rules than the maker signed, the call is refused, and the answer
+is to make a new token. An Embed makes one for each visitor. The visitor's page receives
+the secret sealed to its own key, and the Embed receives the key of a chat the visitor
+starts. A script's own new token receives its keys itself.
+
 **The token's proof.** The Home sees the first part of a token on every call, so
 nothing may be derived from that part. The second part (`wrappingSecret`) is never
 sent. A signing key derived from it signs each call: Home, Account, token, Action,
@@ -304,8 +320,9 @@ Not covered:
   for [key envelopes](#key-ownership).
 - After the person replaces the recovery key, every statement ends. Create new
   limited tokens.
-- Reviews, deploys, Embeds that start Sessions and child tokens keep their earlier
-  refusal.
+- A token that makes another one, or an Embed, vouches that a Session it names runs on
+  this computer. The caller must still hold that Session's key.
+- Reviews, deploys and a list of an Embed's Sessions keep their earlier refusal.
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 

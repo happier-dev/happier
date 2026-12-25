@@ -1,5 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -207,9 +208,8 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                         serverIdentityId: account.serverIdentityId,
                                         accountId: account.accountId,
                                         tokenId: newTokenId,
-                                        ...(token.embedConfig ? { embed: { targets: token.grant?.targets ?? null } }
-                                            : token.embedSessionRecipient && token.grant ? { limited: { grant: token.grant, expiresAt: token.expiresAt,
-                                                request: account.request } } : {}),
+                                        ...(token.embedSessionRecipient && token.grant ? { limited: { expiresAt: token.expiresAt, request: account.request,
+                                            grant: token.embedConfig ? withApiTokenApprovalSettingsV1(token.grant) : token.grant } } : {}),
                                         signal: context.signal,
                                     });
                                 } catch {

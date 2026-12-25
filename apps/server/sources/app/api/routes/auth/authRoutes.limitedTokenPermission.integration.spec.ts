@@ -4,7 +4,7 @@ import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
-    ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
     AccountApiTokensCreateActionOutputV1Schema,
 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -29,6 +29,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { EmbedConfigV1Schema, type EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import { createSessionContentEncryption } from '../../../../../../../packages/sdk/src/live/openSessionDataKey.js';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
 import { registerSessionDataKeyEnvelopeRoutes } from '../session/registerSessionDataKeyEnvelopeRoutes';
@@ -77,7 +78,7 @@ describe('limited API token on an encrypted Account (integration)', () => {
         const state = (grant: ApiTokenGrantV1, change: Partial<EmbedSessionRecipientBindingV2> = {}) => signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
             v: 2, homeId, accountId, tokenId, recipientPublicKey: encodeBase64(recipient.publicKey, 'base64url'),
             proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'), grant, expiresAt: null, computers: [], ...change } });
-        const create = async (grant: ApiTokenGrantV1, binding: string | undefined) => post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, grant,
+        const create = async (grant: ApiTokenGrantV1, binding: string | undefined, embedConfig?: EmbedConfigV1) => post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, grant, ...(embedConfig ? { embedConfig } : {}),
             label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Limited'),
             encryption: { access: { v: 3, serverIdentityId: homeId, contentPublicKey: encodeBase64(retiredContent.publicKey, 'base64'),
                 embedSessionRecipientPublicKey: encodeBase64(recipient.publicKey, 'base64url'), ...(binding ? { embedSessionRecipientBinding: binding } : {}) } } });
@@ -114,6 +115,86 @@ describe('limited API token on an encrypted Account (integration)', () => {
             expect((await renew(f.state(grant, { computers }))).statusCode, 'older rules never come back').toBe(409);
             const renewed = f.state(wider, { computers });
             expect((await renew(renewed)).json()).toMatchObject({ apiToken: { grant: wider, embedSessionRecipient: { binding: renewed } } });
+        } finally { await f.app.close(); }
+    });
+
+    it('stores the statement of an Embed with the mark the Home adds to its calls, and takes a Session key from the computer that started it', async () => {
+        const f = await fixture();
+        try {
+            const started = await f.createSession();
+            const terminal = await auth.createToken(f.accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+            const machineId = randomUUID();
+            await db.machine.create({ data: { id: machineId, accountId: f.accountId, metadata: '{}', signInId: (await auth.verifyToken(terminal))!.signIn!.id } });
+            const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null });
+            const grant: ApiTokenGrantV1 = { ...grantFor([]), actions: { families: [], ids: ['session.spawn_new', 'session.transcript.get'] },
+                targets: { sessions: [], machines: [machineId] } };
+            const marked = (rules: ApiTokenGrantV1) => f.state({ ...rules, followsApprovalSettings: true });
+            expect((await f.create(grant, f.state(grant), embedConfig)).json(), 'its computer would refuse every call').toEqual({ error: 'embed_session_binding_required' });
+            const created = await f.create(grant, marked(grant), embedConfig);
+            expect(created.statusCode, created.body).toBe(200);
+            const update = (rules: ApiTokenGrantV1, extra: object = {}) => f.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId: f.tokenId, grant: rules, ...extra });
+            const narrower = { ...grant, permissionModes: ['default' as const] };
+            expect((await update(narrower)).statusCode, 'every rule is signed, not only the targets').toBe(409);
+            expect((await update(narrower, { embedSessionRecipientBinding: marked(narrower) })).statusCode).toBe(200);
+
+            const recipientPublicKey = encodeBase64(f.recipient.publicKey, 'base64url');
+            const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({ embedTokenId: f.tokenId, recipientPublicKey,
+                serverIdentityId: f.homeId, accountId: f.accountId, sessionId: started.id, sessionDataKey: started.dataKey, randomBytes });
+            const delivered = await f.app.inject({ method: 'PATCH', url: `/v2/sessions/${started.id}/data-key/envelopes`, headers: bearer(terminal),
+                payload: { delivery: { kind: 'embed', embedTokenId: f.tokenId, recipientPublicKey }, encryptedDataKey } });
+            expect(delivered.statusCode, delivered.body).toBe(200);
+
+            // Its visitor gets a key through the page, never from the Home.
+            const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            const visitorId = randomUUID();
+            const visitor = { tokenId: visitorId, label: await prepareCurrentE2eeAccountApiTokenLabel(f.accountId, visitorId, 'Visitor'),
+                expiresAt: new Date(Date.now() + 900_000).toISOString(), grant: { ...narrower, targets: { sessions: [], machines: [machineId] } } };
+            const mint = (extra: object) => f.app.inject({ method: 'POST', url: ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, headers: bearer(token), payload: { ...visitor, ...extra } });
+            expect((await mint({ sessionKeys: [{ sessionId: started.id, encryptedDataKey }] })).json()).toEqual({ error: 'api_token_child_invalid' });
+            const made = AccountApiTokensCreateActionOutputV1Schema.parse((await mint({})).json());
+            expect((await f.app.inject({ method: 'GET', url: `/v2/sessions/${started.id}`,
+                headers: { ...bearer(made.token), ...contentHeaders, [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' } })).statusCode).toBe(403);
+        } finally { await f.app.close(); }
+    });
+
+    it('serves a token made by a limited token its maker\'s statement, and keeps the keys sealed to it', async () => {
+        const f = await fixture();
+        try {
+            const [named, other, started] = [await f.createSession(), await f.createSession(), await f.createSession()];
+            const terminal = await auth.createToken(f.accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+            const machineId = randomUUID();
+            await db.machine.create({ data: { id: machineId, accountId: f.accountId, metadata: '{}', signInId: (await auth.verifyToken(terminal))!.signIn!.id } });
+            const grant: ApiTokenGrantV1 = { ...grantFor([named.id]), actions: { families: [], ids: ['session.spawn_new', 'session.transcript.get'] },
+                targets: { sessions: [named.id], machines: [machineId] } };
+            const binding = f.state(grant);
+            const { token } = AccountApiTokensCreateActionOutputV1Schema.parse((await f.create(grant, binding)).json());
+            const [childId, childKey] = [randomUUID(), await createApiTokenEmbedSessionRecipientV1(randomBytes(32))];
+            const recipientPublicKey = encodeBase64(childKey.publicKey, 'base64url');
+            const sealFor = async (session: { id: string; dataKey: Uint8Array }) => (await sealSessionEmbedRecipientEnvelopeV1({ embedTokenId: childId,
+                recipientPublicKey, serverIdentityId: f.homeId, accountId: f.accountId, sessionId: session.id, sessionDataKey: session.dataKey, randomBytes })).encryptedDataKey;
+            const label = await prepareCurrentE2eeAccountApiTokenLabel(f.accountId, childId, 'Job');
+            const mint = async (session: { id: string; dataKey: Uint8Array }) => f.app.inject({ method: 'POST', url: ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
+                headers: bearer(token), payload: { tokenId: childId, label, expiresAt: new Date(Date.now() + 900_000).toISOString(), grant,
+                    sessionKeys: [{ sessionId: session.id, encryptedDataKey: await sealFor(session) }] } });
+            expect((await mint(other)).json(), 'its rules don\'t name that Session').toEqual({ error: 'api_token_child_invalid' });
+            const made = await mint(named);
+            expect(made.statusCode, made.body).toBe(200);
+            const child = AccountApiTokensCreateActionOutputV1Schema.parse(made.json());
+            const access = await f.app.inject({ method: 'POST', url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, headers: bearer(child.token), payload: {} });
+            expect(access.json()).toMatchObject({ tokenId: f.tokenId, encryptionAccess: { v: 3, embedSessionRecipientBinding: binding } });
+
+            const deliver = async (credential: string) => f.app.inject({ method: 'PATCH', url: `/v2/sessions/${started.id}/data-key/envelopes`, headers: bearer(credential),
+                payload: { delivery: { kind: 'embed', embedTokenId: childId, recipientPublicKey }, encryptedDataKey: await sealFor(started) } });
+            expect((await deliver(f.signed)).statusCode, 'only the computer read what the maker signed').toBe(409);
+            const delivered = await deliver(terminal);
+            expect(delivered.statusCode, delivered.body).toBe(200);
+            const read = await f.app.inject({ method: 'GET', url: `/v2/sessions/${named.id}`,
+                headers: { ...bearer(child.token), ...contentHeaders, [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' } });
+            const opened = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(read.json().session.dataEncryptionKey), recipient: childKey, purpose: 'session',
+                kem: await loadXWingDraft11(), context: createSessionEmbedRecipientContextV1({ serverIdentityId: f.homeId, accountId: f.accountId,
+                    sessionId: named.id, tokenId: childId }) });
+            expect(Buffer.from(opened!)).toEqual(named.dataKey);
         } finally { await f.app.close(); }
     });
 

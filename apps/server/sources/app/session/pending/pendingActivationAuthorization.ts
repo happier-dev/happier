@@ -208,8 +208,8 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     for (let index = 0; index < groups.length; index += 1) {
         if (!currentFlags[index]) continue;
         const group = groups[index]!;
-        // After a start that failed only a person goes on: an encrypted chat, for one, needs its owner to resume it.
-        const reason = input.forEmbedVisitor && group.failed && !session.active ? 'waits_for_person' as const
+        // After a start that failed, or without one on its way, only a person goes on: a chat its owner stopped, for one.
+        const reason = input.forEmbedVisitor && (group.failed || !activation) && !session.active ? 'waits_for_person' as const
             : await readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: session.accountId,
                 machineId: group.target.machineId, homeId: group.target.homeId, resumeRequested: group.resumeRequested,
                 startRefused: session.pendingActivationFailureCode !== null,
@@ -302,6 +302,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     resumeWhenAvailable?: boolean;
     /** The Session's owner asks for this start themselves. It then starts the computer even for an Embed visitor's message. */
     askedByOwner?: boolean;
+    /** An Embed's visitor, or a token with its own models or permission modes, asks through the owner's Account for a message that may be somebody else's. */
+    askedWithLimitedAccess?: boolean;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
     admittedInTransaction?: Readonly<{
         pending: Prisma.SessionPendingMessageGetPayload<{ select: typeof ACTIVATION_ELIGIBILITY_SELECT }>;
@@ -362,6 +364,9 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     if (params.currentAccess.level === 'owner' && session.accountId !== params.currentAccess.accountId) return undefined;
     const ownerAdmission = readPendingSessionInputAdmission({ sessionId: params.sessionId, accountId: session.accountId, pending: eligible });
     if (!ownerAdmission) return undefined;
+    // They ask only for a message sent that way. The owner's own message would end the owner's stop.
+    if (params.askedWithLimitedAccess && params.currentAccess.level === 'owner'
+        && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.callerInputConstraints) return undefined;
     const admittedTarget = ownerAdmission.admittedTarget;
     // Authorize once: the admitting transaction already decided this exact target.
     if (admittedTarget && !params.admittedInTransaction
@@ -407,8 +412,10 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
     const sender: InputStartSender = ownerAdmission.sentByEmbedVisitor && params.askedByOwner
         ? { sentByEmbedVisitor: true, embedVisitorMayStartComputer: 'any' } : ownerAdmission;
-    // The owner's computer checks what stopped the Session before it starts it for a guest's message, unless the owner asks.
-    const guestReceipt = inputAdmissionReceipt.issuer === 'authenticatedAccount' && inputAdmissionReceipt.actorAccountId !== session.accountId
+    // The owner's computer checks what stopped the Session before it starts it for a message of a guest, an Embed's visitor
+    // or a token with its own models or permission modes, unless the owner asks.
+    const guestReceipt = inputAdmissionReceipt.issuer === 'authenticatedAccount' && (inputAdmissionReceipt.actorAccountId !== session.accountId
+        || inputAdmissionReceipt.sentByEmbedVisitor || inputAdmissionReceipt.callerInputConstraints)
         ? inputAdmissionReceipt : undefined;
     const ownerAsks = params.askedByOwner === true ? true as const : undefined;
     if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks) await params.tx.sessionPendingMessage.update({

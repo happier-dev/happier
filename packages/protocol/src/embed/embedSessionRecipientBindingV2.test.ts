@@ -4,6 +4,8 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import {
   deriveApiTokenPermissionPublicKeyV1,
+  isApiTokenStatementCurrentV2,
+  readChosenApiTokenGrantV2,
   renewEmbedSessionRecipientBindingV2,
   signEmbedSessionRecipientBindingV2,
   verifyEmbedSessionRecipientBindingV2,
@@ -61,6 +63,21 @@ describe('limited token permission', () => {
       .toEqual({ ...payload, grant, computers: [laptop, computers[0]] });
     expect(renewEmbedSessionRecipientBindingV2({ binding, expected: { ...expected, tokenId: 'b3c8a1de-5b2f-4c61-9a53-0f3de6a6c002' }, contentRoot, computers })).toBeNull();
     expect(renewEmbedSessionRecipientBindingV2({ binding, expected, contentRoot: new Uint8Array(32).fill(42), computers })).toBeNull();
+  });
+
+  it('keeps the mark of an Embed when its rules change, and continues only from rules its owner signed', () => {
+    const chosen = payload.grant;
+    const embed = signEmbedSessionRecipientBindingV2({ payload: { ...payload, grant: { ...chosen, followsApprovalSettings: true } }, contentRoot });
+    const row = (grant: typeof chosen) => ({ grant, embedConfig: { v: 1 }, embedSessionRecipient: { binding: embed } });
+    expect(isApiTokenStatementCurrentV2(row(chosen))).toBe(true);
+    expect(isApiTokenStatementCurrentV2({ ...row(chosen), embedConfig: null }), 'an ordinary token never has the mark').toBe(false);
+    const grant = { ...chosen, permissionModes: null };
+    const renew = (shown: typeof chosen) => renewEmbedSessionRecipientBindingV2({ binding: embed, expected, contentRoot,
+      computers: payload.computers, grant, editedFrom: row(shown) });
+    const stated = verifyEmbedSessionRecipientBindingV2({ binding: renew(chosen), expected, contentRoot })!;
+    expect(stated.grant).toEqual({ ...grant, followsApprovalSettings: true });
+    expect(readChosenApiTokenGrantV2(stated)).toEqual(grant);
+    expect(renew({ ...chosen, actions: null }), 'the Home shows wider rules').toBeNull();
   });
 
   it('refuses another Account secret, and a signature made for another label', () => {

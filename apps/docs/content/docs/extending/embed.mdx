@@ -64,8 +64,7 @@ settings come first: if you turned off **Start it for new messages and runs**, o
 first before it starts, it doesn't start by itself. Only your own computers start this way, never a Team's or
 another person's.
 
-You see the switch when you have a cloud computer that the embed's chats can run on. It isn't available on an
-account with end-to-end encryption, where you resume an idle chat yourself.
+You see the switch when you have a cloud computer that the embed's chats can run on.
 
 The host package's `mountHappierSession` and React `HappierSession` surface accept
 the Happier UI URL, a Session id and a `getCredential` callback. That callback
@@ -75,11 +74,12 @@ iframe URL or persistent browser storage.
 
 `getCredential` receives the frame's `embedPublicKey`, an optional `sessionId`
 and a refresh `reason`. Your backend returns `token`, `expiresAt` and, for an
-encrypted Session, the sealed `sessionKey`. Keep the SDK result's
+encrypted Session, the sealed `sessionKey`. For a new chat on an account with end-to-end
+encryption it returns `proof` as well. Pass both on unchanged. Keep the SDK result's
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
-For a new chat on a Plain Account, omit the Session ID when creation is granted
+For a new chat, omit the Session ID when creation is granted
 and the saved new-chat choice is enabled. First Send creates on the bound computer and Agent
 in a managed directory with the chosen folder/tags. The host receives
 `onSessionCreated`; that notification is a fact, not authorization. Your backend
@@ -98,10 +98,12 @@ retry. `embed.listSessions` uses the configured folder/tag filter unless you pas
 explicit overrides (tags match ANY) and refuses an empty resolved filter; your
 app still filters what each user may see.
 
-On an account with end-to-end encryption, `embed.createSession` and
-`embed.listSessions` are refused with `client_required`. Start the Session in
-Happier, then allow it for the embed. Your backend passes that Session's ID to
-`embed.createCredential`.
+On an account with end-to-end encryption, your backend and your visitors can start
+Sessions in 0.3 development builds. When you create the embed, your Happier app signs what
+it may do, and your computer checks that on every start. An embed made before this shows
+the Sessions you allow, but can't start one: create a new embed.
+`embed.listSessions` is refused with `client_required` on such an account. Keep the IDs of the
+Sessions your embed starts.
 
 ## Allowed sites and dashboard framing
 
@@ -155,9 +157,8 @@ After you replace your recovery key, the embed needs a new key before it can ope
 more encrypted Sessions. Choose **Create a new key** on its settings page.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
-metadata return `session_key_not_transferable`. Encrypted New chat returns the
-same result before child issuance. Open an existing Session to continue an
-encrypted conversation. Missing backend content access returns
+metadata return `session_key_not_transferable`. A new chat returns the same result
+when the embed was made before embeds could start encrypted chats. Missing backend content access returns
 `encryption_credential_required`.
 
 Revoking the parent ends future access and cascades to children. It cannot recall
@@ -208,8 +209,8 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
 | `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
 | `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
-| `client_required` | On an account with end-to-end encryption, start the Session in Happier, then allow it for the embed. |
-| `session_key_not_transferable` | Choose a compatible existing Session with a standalone key. |
+| `client_required` | On an account with end-to-end encryption, create a new embed to start chats. Keep the IDs of its Sessions instead of listing them. |
+| `session_key_not_transferable` | For a new chat, create a new embed. Otherwise choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |
 

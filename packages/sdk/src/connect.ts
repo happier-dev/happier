@@ -202,7 +202,7 @@ async function getChildTokenCreateInputSchema() {
       loadAccountApiTokens(),
     ]);
     childTokenCreateInputSchema = z.extend(
-      z.omit(AccountApiTokenChildCreateRequestV1Schema, { tokenId: true, label: true }),
+      z.omit(AccountApiTokenChildCreateRequestV1Schema, { tokenId: true, label: true, sessionKeys: true }),
       { label: AccountApiTokenLabelV1Schema },
     );
   }
@@ -476,7 +476,7 @@ export type HappierMachineExecutionRuns = HappierExecutionRuns<HappierMachineAct
 export type HappierApiTokens = Readonly<{
   /** `label` is plaintext; the SDK seals it for the new token in the Account's current mode. */
   createChild: (
-    input: Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>,
+    input: Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label' | 'sessionKeys'> & Readonly<{ label: string }>,
     options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<AccountApiTokensCreateActionOutputV1>;
   revokeChild: (
@@ -855,10 +855,14 @@ function createClient(
       loadPrivateLabelV1Module(),
       getChildTokenCreateInputSchema(),
     ]);
-    const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
+    const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label' | 'sessionKeys'> & Readonly<{ label: string }>;
     const tokenId = globalThis.crypto.randomUUID();
     const binding = accountApiTokenLabelBindingV1(tokenId);
-    const accountEncryptionMode = options?.accountEncryptionMode ?? (await apiTokens.self(options)).accountEncryptionMode;
+    const self = options?.accountEncryptionMode === undefined ? await apiTokens.self(options)
+      : { accountEncryptionMode: options.accountEncryptionMode, embedConfig: undefined };
+    const { accountEncryptionMode } = self;
+    // An Embed's children are its visitors. It makes them through `embed.createCredential`, which signs what they need.
+    const signChild = accountEncryptionMode === 'e2ee' && self.embedConfig === null ? credential.encryption?.signChildToken : undefined;
     let label: ReturnType<typeof sealPrivateLabelV1>;
     if (accountEncryptionMode === 'plain') {
       const { admitReportedAccountMode, PLAIN_ACCOUNT_KEYS_HELD_REFUSAL, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
@@ -869,20 +873,20 @@ function createClient(
       const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
         code: 'private_label_unavailable',
       });
-      // Only the Embed path can carry the already-read parent mode. It asks Home
-      // for a purpose-specific public recipient and receives no Account secrets.
-      if (options?.accountEncryptionMode === undefined) throw unavailable();
+      // The Embed path carries the already-read parent mode; an ordinary token must be able to sign for its child.
+      // Both ask Home for a purpose-specific public recipient and receive no Account secrets.
+      if (options?.accountEncryptionMode === undefined && !signChild) throw unavailable();
       const {
         ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1,
         AccountApiTokenSelfResponseV1Schema,
       } = await loadAccountApiTokens();
-      const self = AccountApiTokenSelfResponseV1Schema.safeParse(await requestApiToken(
+      const labelSelf = AccountApiTokenSelfResponseV1Schema.safeParse(await requestApiToken(
         `${ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1}?recipient=${ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1}`,
-        'GET', undefined, options.signal,
+        'GET', undefined, options?.signal,
       ));
-      if (!self.success) throw invalidApiTokenOutput();
-      if (!('childLabelRecipient' in self.data)) throw unavailable();
-      const { accountId, childLabelRecipient } = self.data;
+      if (!labelSelf.success) throw invalidApiTokenOutput();
+      if (!('childLabelRecipient' in labelSelf.data)) throw unavailable();
+      const { accountId, childLabelRecipient } = labelSelf.data;
       const [{ decodeBase64 }, { sealAccountRecipientDataKey }] = await Promise.all([
         import('@happier-dev/protocol/crypto/base64'),
         import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
@@ -909,11 +913,52 @@ function createClient(
         dataKey.fill(0);
       }
     }
-    const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
-      ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
-    ));
-    if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
-    return result.data;
+    const create = async (sessionKeys?: AccountApiTokenChildCreateRequestV1['sessionKeys']) => {
+      const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
+        ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId, ...(sessionKeys?.length ? { sessionKeys } : {}) }, options?.signal,
+      ));
+      if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
+      return result.data;
+    };
+    if (!signChild) return await create();
+    // The new token carries its own secret and what this one signed, so its calls can be proven like this one's.
+    const { grant, expiresAt } = parsedInput;
+    const signed = await signChild({ tokenId, grant, expiresAt, receivesSessionKeys: true });
+    try {
+      const created = await create(await sealNamedSessionKeys(tokenId, signed.recipientPublicKey!, grant, options?.signal));
+      const [{ formatAccountApiTokenCredentialV1 }, { encodeBase64 }] = await Promise.all([
+        loadAccountApiTokens(), import('@happier-dev/protocol/crypto/base64'),
+      ]);
+      const { serverIdentityId, accountId, contentPublicKey } = credential.encryption!.pins;
+      return { ...created, token: formatAccountApiTokenCredentialV1({ bearer: created.token,
+        wrappingSecret: encodeBase64(signed.secret, 'base64url'), serverIdentityId, accountId, contentPublicKey,
+        permissionPublicKey: signed.permissionPublicKey, childStatement: signed.statement }) };
+    } finally {
+      signed.secret.fill(0);
+    }
+  };
+  /** Hands the child the key of each encrypted Session its rules name and let it read. */
+  const sealNamedSessionKeys = async (embedTokenId: string, recipientPublicKey: string,
+    grant: AccountApiTokenChildCreateRequestV1['grant'], signal?: AbortSignal) => {
+    const [{ evaluateApiTokenGrantV1 }, { sealSessionEmbedRecipientEnvelopeV1 }] = await Promise.all([
+      loadApiTokenGrantModule(),
+      import('@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1'),
+    ]);
+    const { serverIdentityId, accountId } = credential.encryption!.pins;
+    const sessionKeys: NonNullable<AccountApiTokenChildCreateRequestV1['sessionKeys']> = [];
+    for (const sessionId of new Set(grant.targets?.sessions)) {
+      if (!evaluateApiTokenGrantV1({ grant, actionId: 'session.transcript.get', target: { kind: 'session', sessionId } }).ok) continue;
+      const sessionDataKey = await readLimitedTokenSessionKey(sessionId, signal);
+      if (!sessionDataKey) continue;
+      try {
+        const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({ embedTokenId, recipientPublicKey, serverIdentityId, accountId, sessionId,
+          sessionDataKey, randomBytes: length => globalThis.crypto.getRandomValues(new Uint8Array(length)) });
+        sessionKeys.push({ sessionId, encryptedDataKey });
+      } finally {
+        sessionDataKey.fill(0);
+      }
+    }
+    return sessionKeys;
   };
   const apiTokens = Object.freeze({
     async createChild(input, options) {
@@ -1209,7 +1254,7 @@ function createClient(
             encryption.getLimitedTokenCaller(() => readEncryptionAccess(allowAfterClose)),
             ensureActionSpec(),
             loadExternalActionEncryption(),
-            address.kind === 'session' ? readLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose) : undefined,
+            address.kind === 'session' ? requireLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose) : undefined,
             projectSpawnAdmission(),
           ]);
           const { proofSecretKey, ...statement } = caller;
@@ -1640,8 +1685,8 @@ function createClient(
       return parseMachineListResponse(response);
     },
   });
-  /** The copy sealed to this limited token, for a Session it started or was given. */
-  const readLimitedTokenSessionKey = async (sessionId: string, signal?: AbortSignal, allowAfterClose = false): Promise<Uint8Array> => {
+  /** The copy sealed to this limited token, for a Session it started or was given. A plain Session has none. */
+  const readLimitedTokenSessionKey = async (sessionId: string, signal?: AbortSignal, allowAfterClose = false): Promise<Uint8Array | null> => {
     const [{ openEmbedSessionDataKey }, { V2SessionByIdResponseSchema }, recipient, value] = await Promise.all([
       loadOpenSessionDataKeyModule(),
       import('@happier-dev/protocol/sessions/control/contract'),
@@ -1652,7 +1697,14 @@ function createClient(
     if (!recipient || !parsed.success || parsed.data.session.id !== sessionId) {
       throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
     }
-    return openEmbedSessionDataKey(parsed.data.session.dataEncryptionKey, { ...recipient, sessionId }, signal);
+    const { encryptionMode, dataEncryptionKey } = parsed.data.session;
+    if (encryptionMode === 'plain' && dataEncryptionKey === null) return null;
+    return openEmbedSessionDataKey(dataEncryptionKey, { ...recipient, sessionId }, signal);
+  };
+  const requireLimitedTokenSessionKey = async (...input: Parameters<typeof readLimitedTokenSessionKey>): Promise<Uint8Array> => {
+    const key = await readLimitedTokenSessionKey(...input);
+    if (!key) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
+    return key;
   };
   const createLiveSession = (liveExecute: ActionExecute, targetForSession: (sessionId: string) => ActionTarget) =>
     (sessionId: string, options?: HappierSessionLiveOptions) => {
@@ -1679,7 +1731,7 @@ function createClient(
           if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
           if (credential.encryption.getLimitedTokenCaller) {
             const [{ createSessionContentEncryption }, key] = await Promise.all([
-              loadOpenSessionDataKeyModule(), readLimitedTokenSessionKey(id, signal),
+              loadOpenSessionDataKeyModule(), requireLimitedTokenSessionKey(id, signal),
             ]);
             return { context: { mode: 'e2ee', encryption: createSessionContentEncryption(key) }, dispose: () => key.fill(0) };
           }
@@ -1787,6 +1839,7 @@ function createClient(
     embedInstancePromise ??= loadEmbedModule().then(({ createEmbed }) => createEmbed({
       apiTokens,
       createChildToken,
+      signChildToken: encryption?.signChildToken,
       machineSessions: (machineId) => machine(machineId).sessions,
       sessions,
       requireSessionId,

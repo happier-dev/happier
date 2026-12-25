@@ -1,6 +1,6 @@
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokenSummaryV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListActionInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensReapplyProfileHttpInputV1, type AccountApiTokensReapplyProfileHttpOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { resealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
-import { isApiTokenStatementCurrentV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { isApiTokenStatementCurrentV2, readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { resolveOwnApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -292,7 +292,7 @@ export async function createCurrentAccountApiTokenEncryptedContentProof(
         createRemoteAssistantConsentProofV1({ accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId }));
 }
 
-type EmbedKeyFacts = Pick<AccountApiTokenSummaryV1, 'tokenId' | 'grant' | 'embedSessionRecipient'>;
+type EmbedKeyFacts = Pick<AccountApiTokenSummaryV1, 'tokenId' | 'grant' | 'embedSessionRecipient'> & Partial<Pick<AccountApiTokenSummaryV1, 'embedConfig'>>;
 
 /** Whether this Account still proves the Embed's key and scope, so its App keeps delivering Session keys to it. */
 export async function isCurrentAccountEmbedSessionRecipientProven(
@@ -301,9 +301,12 @@ export async function isCurrentAccountEmbedSessionRecipientProven(
 ): Promise<boolean> {
     const recipient = embed.embedSessionRecipient;
     if (!recipient?.binding) return false;
-    return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId, accountId }) =>
-        verifyEmbedSessionRecipientBindingV1({ binding: recipient.binding, contentRoot, expected: { homeId: serverIdentityId,
-            accountId, embedTokenId: embed.tokenId, recipientPublicKey: recipient.publicKey, targets: embed.grant.targets } }));
+    return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId: homeId, accountId }) => {
+        const stated = verifyEmbedSessionRecipientBindingV2({ binding: recipient.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.tokenId } });
+        if (stated) return stated.recipientPublicKey === recipient.publicKey && isApiTokenStatementCurrentV2(embed);
+        return verifyEmbedSessionRecipientBindingV1({ binding: recipient.binding, contentRoot, expected: { homeId,
+            accountId, embedTokenId: embed.tokenId, recipientPublicKey: recipient.publicKey, targets: embed.grant.targets } });
+    });
 }
 
 /** The rules with an approval profile's part taken from the person's own opened profile. */
@@ -329,11 +332,11 @@ export async function readCurrentAccountApiTokenOwnGrant(
     if (!binding) return null;
     return await withCurrentAccountContentRoot(options, async ({ contentRoot, serverIdentityId: homeId, accountId, scope, signal }) => {
         const stated = verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected: { homeId, accountId, tokenId: token.tokenId } });
-        return stated && await resolveOwnGrant(stated.grant, scope, signal);
+        return stated && await resolveOwnGrant(readChosenApiTokenGrantV2(stated), scope, signal);
     });
 }
 
-/** Prove an Embed's changed targets or a limited token's rules, or drop a proof this Account can no longer renew. */
+/** Prove changed rules, or an older Embed's changed targets, or drop a proof this Account can no longer renew. */
 async function prepareEmbedSessionRecipientBinding(
     { tokenId, grant: chosen, profileUpdate }: AccountApiTokensUpdateHttpInputV1,
     options?: CurrentAccountApiTokensOptionsV1,
@@ -346,16 +349,17 @@ async function prepareEmbedSessionRecipientBinding(
         ...(options?.accountContext ? { lifetime: options.accountContext.accountLifetime } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
     }, async ({ contentRoot, serverIdentityId: homeId, accountId, scope, request, signal }) => {
-        if (embed.embedConfig) return { grant: chosen, embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({
+        if (embed.embedConfig && !recipient.binding?.startsWith('v2.')) return { grant: chosen, embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({
             recipient, current: { homeId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
             targets: (chosen ?? embed.grant).targets, contentRoot, randomBytes: getRandomBytes,
         }) };
         const expected = { homeId, accountId, tokenId };
         // Choosing a profile changes only its part of what the person signed before.
         const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding: recipient.binding, contentRoot, expected });
-        const changed = chosen ?? (stated && profileUpdate ? { ...stated.grant, approvalProfile: profileUpdate.binding } : unavailable());
+        const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : unavailable());
         const grant = await resolveOwnGrant(changed, scope, signal);
         return { grant, embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding: recipient.binding, expected, contentRoot, grant,
+            ...(chosen ? { editedFrom: embed } : {}),
             computers: await readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal }) }) };
     });
 }
@@ -374,7 +378,7 @@ export async function updateCurrentAccountApiToken(
         request.grant === undefined ? undefined : deliverToProvenEmbed,
     );
     const result = await send(input);
-    // An Embed whose targets change or a limited token whose rules change is refused without a new proof. The Home stores
+    // An Embed or limited token whose rules change is refused without a new proof. The Home stores
     // an approval profile's new rules without one, so that proof follows. Every other update stays one request.
     if (!input.grant && !input.profileUpdate || ('errorCode' in result
         ? result.errorCode !== EMBED_SESSION_BINDING_REQUIRED_ERROR : isApiTokenStatementCurrentV2(result.apiToken))) return result;

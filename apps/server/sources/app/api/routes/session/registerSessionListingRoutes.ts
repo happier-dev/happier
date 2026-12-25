@@ -1885,7 +1885,8 @@ export function registerSessionListingRoutes(app: Fastify) {
         }
         if (request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] === '1') {
             const principal = request.apiTokenPrincipal;
-            if (!principal || principal.parentTokenId !== null || !isApiTokenGrantRestrictedV1(principal.grant)) {
+            // A visitor's credential gets its Session key through the frame.
+            if (!principal || (principal.parentTokenId !== null && principal.embedConfig !== null) || !isApiTokenGrantRestrictedV1(principal.grant)) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
             }
             const result = await captureReadSnapshot(async tx => {

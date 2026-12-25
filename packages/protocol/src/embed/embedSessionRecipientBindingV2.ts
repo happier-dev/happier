@@ -1,4 +1,5 @@
-import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
+import { ApiTokenGrantReadV1Schema, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import { withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
 import { accountApiTokenCanonicalBytesSchema, ApiTokenHomeIdentitySchema, ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from '../auth/accountApiTokenCredentialV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -10,7 +11,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { EmbedSessionRecipientBindingV2StringSchema } from './embedSessionRecipientBindingV1.js';
 
 /**
- * Version 2 of the owner's binding, for a limited API token that starts work.
+ * Version 2 of the owner's binding, for a limited API token or an Embed that starts work.
  *
  * It states everything the owner lets the token do, the token's public keys and the owner's
  * computers. Version 1 is a sealed digest, which only the Account can check. The token's caller
@@ -97,9 +98,19 @@ export function verifyEmbedSessionRecipientBindingV2(input: Readonly<{
     && stated.tokenId === input.expected.tokenId ? stated : null;
 }
 
+/** An Embed's statement repeats the mark Home adds to each of its calls; the person never chose it. */
+export const isEmbedStatementV2 = ({ grant }: Pick<EmbedSessionRecipientBindingV2, 'grant'>): boolean => grant.followsApprovalSettings === true;
+
+/** The rules as the person chose them. */
+export function readChosenApiTokenGrantV2({ grant }: Pick<EmbedSessionRecipientBindingV2, 'grant'>): EmbedSessionRecipientBindingV2['grant'] {
+  const { followsApprovalSettings: _mark, ...chosen } = grant;
+  return chosen;
+}
+
 /**
  * The owner's statement after a change to the rules or to the owner's computers. It continues from the current one;
- * without that the token keeps none and a new token is needed.
+ * without that the token keeps none and a new token is needed. An Embed is edited from the row Home shows, so there
+ * `editedFrom` must still say what the owner signed.
  */
 export function renewEmbedSessionRecipientBindingV2(input: Readonly<{
   binding: unknown;
@@ -107,10 +118,15 @@ export function renewEmbedSessionRecipientBindingV2(input: Readonly<{
   contentRoot: Uint8Array;
   computers: EmbedSessionRecipientBindingV2['computers'];
   grant?: EmbedSessionRecipientBindingV2['grant'];
+  editedFrom?: Parameters<typeof isApiTokenStatementCurrentV2>[0];
 }>): string | null {
   const stated = verifyEmbedSessionRecipientBindingV2(input);
-  return stated && signEmbedSessionRecipientBindingV2({ contentRoot: input.contentRoot,
-    payload: { ...stated, computers: input.computers, ...(input.grant ? { grant: input.grant } : {}) } });
+  if (!stated) return null;
+  const embed = isEmbedStatementV2(stated);
+  if (embed && input.editedFrom && !isApiTokenStatementCurrentV2(input.editedFrom)) return null;
+  const grant = input.grant && (embed ? withApiTokenApprovalSettingsV1(input.grant) : input.grant);
+  return signEmbedSessionRecipientBindingV2({ contentRoot: input.contentRoot,
+    payload: { ...stated, computers: input.computers, ...(grant ? { grant } : {}) } });
 }
 
 /** The computer decides with the owner's rules, so Home's must be the same ones. */
@@ -118,8 +134,9 @@ export function isSameApiTokenGrantV1(left: unknown, right: unknown): boolean {
   return createCanonicalJsonSigningInput(left) === createCanonicalJsonSigningInput(right);
 }
 
-/** Whether a limited token's statement says the rules Home applies. Another one makes every call fail until its owner renews it. */
-export function isApiTokenStatementCurrentV2(token: Readonly<{ grant: unknown; embedSessionRecipient?: Readonly<{ binding?: string }> }>): boolean {
+/** Whether a statement says the rules Home applies. Another one makes every call fail until its owner renews it. */
+export function isApiTokenStatementCurrentV2(token: Readonly<{ grant: ApiTokenGrantV1; embedConfig?: unknown;
+  embedSessionRecipient?: Readonly<{ binding?: string }> }>): boolean {
   const stated = readUnverifiedEmbedSessionRecipientBindingV2(token.embedSessionRecipient?.binding);
-  return stated === null || isSameApiTokenGrantV1(stated.grant, token.grant);
+  return stated === null || isSameApiTokenGrantV1(stated.grant, token.embedConfig ? withApiTokenApprovalSettingsV1(token.grant) : token.grant);
 }

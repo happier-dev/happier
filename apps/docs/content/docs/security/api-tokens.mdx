@@ -40,7 +40,7 @@ separately from your signed-in sessions.
    for it (see [Limited tokens on an encrypted Account](#limited-tokens-on-an-encrypted-account)).
    For other encrypted content, use a full-access token with Encryption access or
    the signed-in Happier app. An Embed key receives only the keys of the Sessions
-   you allow for it.
+   you allow for it and of those it starts.
    To run Actions on your own Machine on an encrypted Account, use the Happier SDK
    with a limited token or a full token that has Encryption access, or sign in
    through Connect. On someone else's Machine, a token of an encrypted Account
@@ -184,7 +184,11 @@ approvals work as before.
 - The token can't start a Session under a managing Session or in a discussion.
 - The token can start Workflows you saved. It can't run a Workflow whose steps it sends
   itself.
-- Reviews and Embeds that start Sessions aren't included yet.
+- The token can make a child token with `client.apiTokens.createChild`. The token signs
+  what the child may do, so you aren't asked again. Pass on the whole returned token: it
+  holds the child's own secret and opens the Sessions its grant names and those it starts.
+  If you change the first token, its children end; make new ones.
+- Reviews aren't included yet.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself. A token
@@ -337,7 +341,8 @@ origin to issue a browser credential with only the session and website access
 that page needs. The child expiry is required, must be in the future and cannot
 exceed the parent's expiry. There is no fixed maximum lifetime.
 
-A child can only narrow its parent's grant. It has no Account content-access
+A child can only narrow its parent's grant. On an encrypted Account, only a limited
+token created in this version can make one. It has no Account content-access
 material, cannot create another child and cannot manage root tokens. Use
 `client.apiTokens.self()` to inspect its non-secret grant, expiry and parent;
 `client.apiTokens.revokeChild(tokenId)` revokes a child owned by that parent.

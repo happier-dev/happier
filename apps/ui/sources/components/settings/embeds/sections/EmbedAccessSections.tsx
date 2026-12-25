@@ -8,7 +8,6 @@ import {
     summarizeApiTokenGrantTargets,
 } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { useApiTokenGrantNames } from '@/components/settings/apiTokens/grant/useApiTokenGrantCatalogs';
-import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -86,18 +85,17 @@ export const EmbedTargetsSection = React.memo(function EmbedTargetsSection(props
 
 /**
  * Whether a visitor's message could start a computer here: the Embed sends, and its chats can run on one of the
- * person's own cloud computers. An encrypted chat needs its owner to resume it, so there the choice is not offered.
+ * person's own cloud computers.
  */
 function useCanVisitorsStartComputer(draft: EmbedDraft): boolean {
     const machines = useActiveMachineFacts(draft.access.send);
-    const encryptionMode = useAccountEncryptionMode({ enabled: draft.access.send });
     if (!draft.access.send) return false;
     // A choice already made stays visible, so it can be taken back.
     if (draft.config.visitorsMayStartComputer) return true;
     const targets = draft.access.targets ?? null;
     // Chosen chats can run on any computer; chosen computers are exactly those.
     const reach = targets === null || targets.sessions.length > 0 ? null : targets.machines;
-    return encryptionMode === 'plain' && machines.some(machine => Boolean(machine.managedMachineRef) && !machine.isShared
+    return machines.some(machine => Boolean(machine.managedMachineRef) && !machine.isShared
         && !machine.revokedAt && (reach === null || reach.includes(machine.id)));
 }
 

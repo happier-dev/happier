@@ -1,6 +1,7 @@
-import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import type { ProtectedActionMaterial } from './machines.js';
 import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -17,10 +18,27 @@ export type EmbedSessionRecipient = Readonly<{
 
 /** What a limited token needs to seal and sign a call: the owner's current statement and its own signing key. */
 export type LimitedApiTokenCaller = Readonly<{
+  /** Its own statement, or its maker's when another token made it. */
   recipientBinding: string;
+  childStatement?: string;
   permissionPublicKey: string;
   proofSecretKey: Uint8Array;
 }>;
+
+/** A token made by this one, before the Home knows it. The caller clears `secret` after handing it over. */
+export type SignedChildToken = Readonly<{
+  secret: Uint8Array;
+  statement: string;
+  permissionPublicKey: string;
+  recipientPublicKey?: string;
+}>;
+export type SignChildToken = (child: Readonly<{
+  tokenId: string;
+  grant: ApiTokenGrantV1;
+  expiresAt: string;
+  /** Without it the maker receives the key of each Session the new token starts, as an Embed does. */
+  receivesSessionKeys: boolean;
+}>) => Promise<SignedChildToken>;
 
 /** An ordinary encrypted credential opens Account content. An Embed's opens only the Session keys sealed to it. */
 type OpenedCredential =
@@ -49,7 +67,7 @@ export function createClientCredential(token: string) {
   const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
-  const { accountXWingPublicKey, permissionPublicKey } = parsed;
+  const { accountXWingPublicKey, permissionPublicKey, childStatement } = parsed;
   let credential: OpenedCredential | undefined;
   let initialization: Promise<OpenedCredential> | undefined;
   /**
@@ -73,6 +91,18 @@ export function createClientCredential(token: string) {
     if (credential) return Promise.resolve(credential);
     initialization ??= (async () => {
       try {
+        if (childStatement !== undefined) {
+          // Its address stands in what its maker signed, so there is nothing to read from the Home.
+          const { createApiTokenEmbedSessionRecipientV1: createRecipient } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+          if (disposed) throw new HappierClientClosedError();
+          const recipient = await createRecipient(wrappingSecret);
+          if (disposed) {
+            recipient.secretKey.fill(0);
+            throw new HappierClientClosedError();
+          }
+          credential = { kind: 'embed', recipient: { recipient, serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, tokenId: pins.tokenId } };
+          return credential;
+        }
         const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 }, rawResponse] = await Promise.all([
           import('@happier-dev/protocol/auth/accountApiTokens'),
           import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
@@ -147,8 +177,40 @@ export function createClientCredential(token: string) {
       const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(rawResponse);
       const access = response.success ? response.data.encryptionAccess : undefined;
       const recipientBinding = access?.v === 3 ? access.embedSessionRecipientBinding : undefined;
-      if (recipientBinding === undefined) throw new HappierTransportError(API_TOKEN_RULES_CHANGED_REFUSAL, { code: 'client_required' });
-      return { recipientBinding, permissionPublicKey, proofSecretKey: deriveApiTokenProofKeyPairV1(wrappingSecret).secretKey };
+      if (recipientBinding === undefined) throw new HappierTransportError(childStatement === undefined ? API_TOKEN_RULES_CHANGED_REFUSAL : API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, { code: 'client_required' });
+      return { recipientBinding, ...(childStatement === undefined ? {} : { childStatement }), permissionPublicKey,
+        proofSecretKey: deriveApiTokenProofKeyPairV1(wrappingSecret).secretKey };
+    };
+  /** Only a token its owner made can sign for another one. */
+  const signChildToken: SignChildToken | undefined = permissionPublicKey === undefined || childStatement !== undefined ? undefined
+    : async ({ tokenId, grant, expiresAt, receivesSessionKeys }) => {
+      const [{ createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 }, { signApiTokenChildStatementV1 }] = await Promise.all([
+        import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
+        import('@happier-dev/protocol/auth/apiTokenChildStatementV1'),
+      ]);
+      if (disposed) throw new HappierClientClosedError();
+      const secret = globalThis.crypto.getRandomValues(new Uint8Array(32));
+      const own = deriveApiTokenProofKeyPairV1(wrappingSecret);
+      const child = deriveApiTokenProofKeyPairV1(secret);
+      try {
+        let recipientPublicKey: string | undefined;
+        if (receivesSessionKeys) {
+          const recipient = await createApiTokenEmbedSessionRecipientV1(secret);
+          recipient.secretKey.fill(0);
+          recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+        }
+        const statement = signApiTokenChildStatementV1({ parentProofSecretKey: own.secretKey, payload: {
+          v: 1, homeId: pins.serverIdentityId, accountId: pins.accountId, parentTokenId: pins.tokenId, tokenId, grant, expiresAt,
+          proofPublicKey: encodeBase64(child.publicKey, 'base64url'), ...(recipientPublicKey ? { recipientPublicKey } : {}),
+        } });
+        return { secret, statement, permissionPublicKey, ...(recipientPublicKey ? { recipientPublicKey } : {}) };
+      } catch (error) {
+        secret.fill(0);
+        throw error;
+      } finally {
+        own.secretKey.fill(0);
+        child.secretKey.fill(0);
+      }
     };
   const getMachineMaterial = (
     machineId: string,
@@ -203,7 +265,7 @@ export function createClientCredential(token: string) {
   };
   return {
     bearer,
-    encryption: { pins, getMaterial, getEmbedSessionRecipient, getLimitedTokenCaller, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
+    encryption: { pins, getMaterial, getEmbedSessionRecipient, getLimitedTokenCaller, signChildToken, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
       /** The v2 wrapping secret is eligible only inside a request sealed under this Account's current root. */
       apiTokenContentAccess: (usesCurrentAccountFrame: boolean) => {
         if (disposed) throw new HappierClientClosedError();

@@ -16,6 +16,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
+import { DEFAULT_EMBED_DRAFT } from '@/components/settings/embeds/embedDraft';
 import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 
@@ -172,12 +174,14 @@ describe('trusted token UI encryption lifecycle', () => {
         controller.retire();
     }, 180_000);
 
-    it('gives a limited token its own key and the signed statement of what it may do', async () => {
+    it.each([false, true])('gives a limited token or Embed its own key and the signed statement of what it may do (Embed: %s)', async embed => {
         const { controller, requests, scope } = await harness({ mode: 'e2ee' });
         await controller.refreshEncryptionAvailability();
         expect(controller.getState().encryptionAvailability).toBe('ready');
-        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] }, permissionModes: ['default' as const] };
-        controller.setCreateDraft({ label: 'Script', expiryPreset: '90d', access: 'limited', grant });
+        const { config: embedConfig, access: embedAccess } = DEFAULT_EMBED_DRAFT;
+        const grant = embed ? buildEmbedParentGrantV1({ ...embedAccess, sites: ['https://embed.example'], targets: { sessions: ['chosen'], machines: [] } }, embedConfig)
+            : { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new' as const] }, permissionModes: ['default' as const] };
+        controller.setCreateDraft({ label: 'Script', expiryPreset: '90d', access: 'limited', grant, ...(embed ? { embedConfig, encryptionAccess: true } : {}) });
 
         await controller.createToken();
 
@@ -188,7 +192,8 @@ describe('trusted token UI encryption lifecycle', () => {
         expect(credential).toMatchObject({ accountId: scope.accountId, permissionPublicKey: expect.any(String), wrappingSecret: expect.any(String) });
         expect(verifyEmbedSessionRecipientBindingV2({ binding: access.embedSessionRecipientBinding, permissionPublicKey: credential!.permissionPublicKey!,
             expected: { homeId: access.serverIdentityId, accountId: scope.accountId, tokenId: String(body!.tokenId) } }))
-            .toMatchObject({ grant, expiresAt: body!.expiresAt, computers: [] });
+            .toMatchObject({ grant: embed ? { ...grant, followsApprovalSettings: true } : grant, expiresAt: body!.expiresAt, computers: [] });
+        expect(body!.grant).toEqual(grant);
         // What the Home receives doesn't hold the token's own secret.
         expect(JSON.stringify(body)).not.toContain(credential!.wrappingSecret);
         controller.retire();

@@ -267,7 +267,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     expect(deliveries).toHaveLength(3);
 });
 
-it('keeps a limited token on its named Sessions, the current computers and the rules its person saved', async () => {
+it.each([false, true])('keeps a limited token on its named Sessions and an Embed on its computers, with the current computers and the rules its person saved (Embed: %s)', async embed => {
     const [{ Encryption }, { updateCurrentAccountApiToken }] = await Promise.all([import('./encryption/encryption'), import('./api/account/apiTokens')]);
     const serverIdentityId = 'srv_limited_token_fixture';
     const tokenId = '8746a868-aaa3-4f91-bb19-ebf18fa36392';
@@ -280,8 +280,9 @@ it('keeps a limited token on its named Sessions, the current computers and the r
     const laptop = await createOwnMachineRowFixture({ ...expected, contentRoot, machineId: 'laptop', fill: 61 });
     const added = await createOwnMachineRowFixture({ ...expected, contentRoot, machineId: 'added-later', fill: 62 });
     const computer = ({ id: machineId, installationId, installationXWingPublicKey }: typeof laptop) => ({ machineId, installationId, installationXWingPublicKey });
+    const stated = (grant: typeof storedGrant) => embed ? { ...grant, followsApprovalSettings: true as const } : grant;
     let stored = { grant: storedGrant, binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected,
-        recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), grant: storedGrant, expiresAt: null,
+        recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), grant: stated(storedGrant), expiresAt: null,
         computers: [computer(laptop)] } }) };
     const writer = await Encryption.create(secret);
     const createDetail = async (sessionId: string, fill: number) => {
@@ -291,14 +292,14 @@ it('keeps a limited token on its named Sessions, the current computers and the r
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1 }),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
+                ownerMetadata: { v: 1, sessionId, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })) } });
     };
     const sessions = new Map([['chosen', await createDetail('chosen', 31)], ['same-computer', await createDetail('same-computer', 32)]]);
     const readToken = () => ({
         tokenId, grant: stored.grant, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
-        embedConfig: null, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        embedConfig: embed ? DEFAULT_EMBED_DRAFT.config : null, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
         parentTokenId: null, activeChildCount: 0, hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
         embedSessionRecipient: { publicKey, binding: stored.binding },
     });
@@ -344,20 +345,21 @@ it('keeps a limited token on its named Sessions, the current computers and the r
     await syncRuntime.resumeSync('changes-catch-up');
     started = true;
     await syncRuntime.resumeSync('socket-reconnect');
-    await waitForHomeGovernance(() => expect(deliveries).toEqual(['chosen']));
+    const delivered = embed ? ['chosen', 'same-computer'] : ['chosen'];
+    await waitForHomeGovernance(() => expect([...deliveries].sort()).toEqual(delivered));
     await waitForHomeGovernance(() => expect(updates).toEqual([{ tokenId, embedSessionRecipientBinding: stored.binding }]));
     const read = () => verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot });
-    expect(read()).toMatchObject({ grant: storedGrant, computers: [computer(added), computer(laptop)] });
+    expect(read()).toMatchObject({ grant: stated(storedGrant), computers: [computer(added), computer(laptop)] });
     await flushHookEffects({ cycles: 20, turns: 5 });
-    // Another Session on the same computer isn't handed out, and unchanged computers write nothing.
+    // Another Session on the same computer isn't handed out to a limited token, and unchanged computers write nothing.
     await syncRuntime.resumeSync('socket-reconnect');
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries).toEqual(['chosen']);
+    expect([...deliveries].sort()).toEqual(delivered);
     expect(updates).toHaveLength(1);
 
     const grant = { ...storedGrant, targets: { sessions: [], machines: ['laptop'] }, permissionModes: ['default' as const, 'plan' as const] };
     await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
-    expect(read()).toMatchObject({ grant, computers: [computer(laptop)] });
+    expect(read()).toMatchObject({ grant: stated(grant), computers: [computer(laptop)] });
 });
 
 it('renews the proof for a changed Embed scope, then runs the due pass without waiting for a reconnect', async () => {

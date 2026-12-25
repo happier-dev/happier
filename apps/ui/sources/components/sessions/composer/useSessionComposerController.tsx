@@ -8363,7 +8363,7 @@ export function useSessionComposerController({
                         let homeKeepsMessage = false;
                         const ensureReadyForComposerSend = async () => {
                             if (isEmbedWindowContext() && outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown') {
-                                // Only its owner's own proof resumes an encrypted chat, so a visitor's message goes straight to Home's queue.
+                                // The owner's computer starts an encrypted chat from the waiting message, so a visitor's message goes straight to Home's queue.
                                 homeKeepsMessage = session.encryptionMode !== 'plain';
                                 if (!homeKeepsMessage) {
                                     const resumed = await handleResumeSession({ onWaitsForPerson: () => { homeKeepsMessage = true; } });

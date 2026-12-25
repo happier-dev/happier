@@ -46,7 +46,7 @@ import {
     type SessionAccessProjectionRow,
     type EffectiveSessionAccess,
 } from "@/app/session/access/sessionAccess";
-import { readEmbedVisitorSender, type EmbedVisitorSender, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { asksWithLimitedAccess, readEmbedVisitorSender, type EmbedVisitorSender, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -2024,7 +2024,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                                 sessionId, accountIds: [senderAccountId] })).get(senderAccountId);
                             if (!senderAccess) continue;
                             activationTarget = await armPendingActivationAuthorizationInTx({ tx, sessionId,
-                                requestId: queued.localId, currentAccess: senderAccess, resumeWhenAvailable: true });
+                                requestId: queued.localId, currentAccess: senderAccess, resumeWhenAvailable: true,
+                                askedWithLimitedAccess: admission.kind === 'account' && asksWithLimitedAccess(admission.authentication) });
                             if (activationTarget) break;
                         }
                     }
@@ -3650,9 +3651,10 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 requestedAction: requested,
                 resumeWhenAvailable: params.resumeWhenAvailable,
             });
-            // A visitor's token has the owner's access, and a computer that releases a reset asks for nobody.
+            // A visitor, or a token with its own models or permission modes, has the owner's access, and a computer that releases a reset asks for nobody.
+            const askedWithLimitedAccess = asksWithLimitedAccess(params.authentication);
             const askedByOwner = activationAccess.status === "allowed" && activationAccess.access.level === "owner"
-                && !params.authentication.sentByEmbedVisitor && !params.automaticResetReleaseTarget;
+                && !askedWithLimitedAccess && !params.automaticResetReleaseTarget;
             const resetTarget = requested.kind === "reset_start" || params.automaticResetReleaseTarget
                 ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
                     params.automaticResetReleaseTarget ? undefined : actorUserId)
@@ -3687,7 +3689,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         sessionId,
                         requestId: localId,
                         currentAccess: activationAccess.access,
-                        askedByOwner,
+                        askedByOwner, askedWithLimitedAccess,
                         ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                     })
                     : undefined;
@@ -3741,7 +3743,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     sessionId,
                     requestId: localId,
                     currentAccess: activationAccess.access,
-                    askedByOwner,
+                    askedByOwner, askedWithLimitedAccess,
                     ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                 })
                 : undefined;
@@ -5332,7 +5334,8 @@ export async function sendPendingDeliveryAsNew(params: {
             // Sending it again is the person's own request: a stopped Session starts for it, as for Deliver and resume.
             const activationTarget = targetExecutionRunId === null && !session.active ? await armPendingActivationAuthorizationInTx({
                 tx, sessionId, requestId: newLocalId, currentAccess: accessDecision.access, resumeWhenAvailable: true,
-                askedByOwner: accessDecision.access.level === "owner" && !params.authentication.sentByEmbedVisitor,
+                askedByOwner: accessDecision.access.level === "owner" && !asksWithLimitedAccess(params.authentication),
+                askedWithLimitedAccess: asksWithLimitedAccess(params.authentication),
             }) : undefined;
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                 tx,

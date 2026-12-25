@@ -8,6 +8,9 @@ import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema 
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
 import { AccountApiTokenBearerV1Schema, ApiTokenContentPublicKeySchema, ApiTokenHomeIdentitySchema, ApiTokenXWingContentPublicKeySchema,
   ApiTokenUuidV4Schema, accountApiTokenCanonicalBytesSchema } from './accountApiTokenCredentialV1.js';
@@ -212,6 +215,10 @@ export const AccountApiTokenChildCreateRequestV1Schema = lazyZodSchema(() => z.s
   expiresAt: AccountApiTokenInstantV1Schema,
   grant: ApiTokenGrantV1Schema,
   requireCreatedByChildTokenId: z.optional(AccountApiTokenIdV1Schema),
+  /** On an encrypted Account: the keys of the Sessions the grant names, sealed to the new token by its maker. */
+  sessionKeys: z.optional(z.array(z.strictObject({
+    sessionId: asProtocolZod(SessionIdSchema), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
+  }))),
 }));
 export type AccountApiTokenChildCreateRequestV1 = z.infer<typeof AccountApiTokenChildCreateRequestV1Schema>;
 export const AccountApiTokenChildRevokeRequestV1Schema = lazyZodSchema(() => z.strictObject({ tokenId: AccountApiTokenIdV1Schema }));
@@ -235,7 +242,6 @@ const AccountApiTokenEmbedChildLabelSelfV1Schema = lazyZodSchema(() => z.strictO
   ...AccountApiTokenSelfV1Schema.shape,
   accountEncryptionMode: z.literal('e2ee'),
   parentTokenId: z.null(),
-  embedConfig: EmbedConfigV1Schema,
   childLabelRecipient: z.strictObject({
     publicKey: accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64'),
     bindingFingerprint: ContentPublicKeyFingerprintSchema,

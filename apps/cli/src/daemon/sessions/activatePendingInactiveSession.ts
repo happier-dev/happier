@@ -334,8 +334,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (isExternalSessionTakeoverRequiredV1(metadata)) return await holdWithoutStart();
   const ownerAccountId = finalAuthorization.admittedTarget?.accountId ?? readAccountIdFromToken(params.credentials.token);
   const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
-  // The owner's message or press ends a Stop, a guest's message doesn't: it stays queued and asks for no start any more.
-  if (guestAccountId && !pendingCandidate.startAskedByOwner && !mayGuestMessageStartSession(metadata, finalAuthorization)) {
+  // The owner's message or press ends a Stop. A message of a guest, an Embed's visitor or a token with its own models or
+  // permission modes doesn't: it stays queued and asks for no start any more.
+  if (!pendingCandidate.startAskedByOwner && (guestAccountId ? !mayGuestMessageStartSession(metadata, finalAuthorization)
+    : pendingCandidate.sentWithLimitedAccess && !isSessionFreeOfStop(metadata))) {
     return await holdWithoutStart();
   }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];
@@ -444,12 +446,16 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   return await rejectTerminal(reason, outcome.failure, spawnErrorCode, runtimeReason);
 }
 
+function isSessionFreeOfStop(metadata: Record<string, unknown>): boolean {
+  return resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible';
+}
+
 /**
  * Somebody the owner lets steer starts a Session only when nobody stopped it: Happier put it to sleep here, or its cloud
  * computer woke for this message.
  */
 function mayGuestMessageStartSession(metadata: Record<string, unknown>, authorization: PendingActivationAuthorizationV1): boolean {
-  if (resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) !== 'eligible') return false;
+  if (!isSessionFreeOfStop(metadata)) return false;
   if (authorization.managedWakeTargetV1) return true;
   const guard = SessionGuardStateV1StoredSchema.safeParse(metadata.sessionGuardStateV1).data;
   // The stop's record settles after the runner is gone, so a requested one counts too.

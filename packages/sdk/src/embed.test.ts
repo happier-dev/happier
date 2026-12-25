@@ -36,7 +36,8 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { verifyApiTokenChildStatementV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createSessionEmbedRecipientContextV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { createSessionContentEncryption } from './live/openSessionDataKey.js';
@@ -218,10 +219,10 @@ describe('SDK embed helpers', () => {
       return json({ ...self, accountEncryptionMode: 'e2ee', grant: { ...grant, create } });
     }));
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
-    const refusal = { code: 'client_required', message: expect.stringContaining('Start the Session in Happier') };
     try {
-      await expect(client.embed.listSessions()).rejects.toMatchObject(refusal);
-      await expect(client.embed.createSession()).rejects.toMatchObject(refusal);
+      await expect(client.embed.listSessions()).rejects.toMatchObject({ code: 'client_required', message: expect.stringContaining('list Sessions') });
+      // Its owner signed nothing about this Embed.
+      await expect(client.embed.createSession()).rejects.toMatchObject({ code: 'client_required', message: expect.stringContaining('Create a new Embed') });
       create = null;
       await expect(client.embed.createSession()).rejects.toMatchObject({ code: 'create_not_granted' });
       expect(new Set(paths)).toEqual(new Set(['/v1/auth/api-tokens/self']));
@@ -345,6 +346,25 @@ describe('SDK embed helpers', () => {
       expect(outcome).toBe('session_key_not_transferable');
       expect(mint).not.toHaveBeenCalled();
     } finally { await client.close(); }
+
+    // An Embed whose owner signed what it may do signs for its visitor. Only the visitor's page opens the secret.
+    const [wrappingSecret, frameSeed] = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(23)];
+    const key = (fill: number) => new Uint8Array(32).fill(fill);
+    const signing = connect({ endpoint: 'https://happier.example', token: formatAccountApiTokenCredentialV1({ bearer: TOKEN,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId: 'srv_embed', accountId: self.accountId,
+      contentPublicKey: encodeBase64(key(6), 'base64'), permissionPublicKey: encodeBase64(key(5), 'base64url') }) });
+    try {
+      const issued = await signing.embed.createCredential({ embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(frameSeed), 'base64url'), expiresInSeconds: 900 });
+      const { proof, ...rest } = projectEmbedCredentialV1(issued);
+      expect(rest).toEqual({ token: issued.token, expiresAt: issued.expiresAt });
+      expect(proof!.permissionPublicKey).toBe(encodeBase64(key(5), 'base64url'));
+      const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(proof!.secret, 'base64'), recipientSecretKeyOrSeed: frameSeed })!;
+      const minted = JSON.parse(String(mint.mock.calls[0]![0].body)) as { grant: unknown; expiresAt: string };
+      const stated = verifyApiTokenChildStatementV1({ statement: proof!.statement, tokenId: issued.tokenId, parent: { homeId: 'srv_embed',
+        accountId: self.accountId, tokenId: TOKEN_ID, proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') } });
+      expect(stated).toEqual({ v: 1, homeId: 'srv_embed', accountId: self.accountId, parentTokenId: TOKEN_ID, tokenId: issued.tokenId,
+        proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(secret).publicKey, 'base64url'), grant: minted.grant, expiresAt: minted.expiresAt });
+    } finally { await signing.close(); }
   });
 
   it('mints a plain Home Session credential for an encrypted Account without bootstrapping its key', async () => {

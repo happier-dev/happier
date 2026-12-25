@@ -73,8 +73,9 @@ owners. Creation keeps the incumbent request identity across retries. Folder/tag
 listing uses saved organization unless explicit folder/tag overrides are supplied,
 and requires a resolved filter; tags match ANY. A host must still apply its own
 per-user visibility rules to the results. On an encrypted Account,
-`embed.createSession` and `embed.listSessions` return `client_required`. Start the
-Session in Happier, then allow it for the Embed.
+`embed.createSession` works for an Embed whose owner signed its rules; an older one
+returns `client_required` and needs a new Embed. `embed.listSessions` always returns
+`client_required` there, so the host keeps the ids of the Sessions it starts.
 
 ## Frame and bridge boundary
 
@@ -177,9 +178,12 @@ Revocation ends future credential access and cascades to
 children; it cannot recall keys or content already disclosed.
 
 Plain in-frame new-chat creation sends the preserved draft after the Session
-credential exchange completes. An E2EE new-chat credential request returns
-`session_key_not_transferable` before child issuance. Open an existing Session
-in the Embed to continue an encrypted conversation.
+credential exchange completes. On an encrypted Account the new-chat credential also
+carries `proof`, which the frame uses to seal and sign its start
+(`apps/ui/sources/sync/ops/actions/apiTokenActionProof.ts`). The visitor's browser can
+read ids, public keys and the Embed's rules in it. It holds nothing that opens a Session
+until the backend exchanges the credential. An Embed without its owner's statement returns
+`session_key_not_transferable` before child issuance.
 See [Encryption and data encoding](encryption-sharing.md#embed-key-handoff-development).
 
 The runner webhook acknowledges physical launch, not native Agent Session open.
@@ -206,9 +210,11 @@ the optional Account Team credential catalog is not discovered in the frame.
 Native resume identity stays in private owner metadata. Its absence from a scoped
 frame means eligibility is unknown, not that the Agent cannot restore context.
 New Embeds configured with **Send messages** also receive the explicit
-`session.open` grant. On a Plain Account, the first message can resume a chat
+`session.open` grant. The first message can resume a chat
 that went idle, within the same Session scope. A chat someone deliberately
-stopped stays stopped until a signed-in person resumes it. A read-only Embed
+stopped stays stopped until a signed-in person resumes it. The Session's computer
+decides that for a waiting message too: a visitor's message counts as somebody
+else's there until the owner asks for the start. A read-only Embed
 has no Open grant. Existing grants are retained, and Send alone still grants
 message submission only.
 
@@ -237,16 +243,16 @@ A visitor's request that would need a start is answered at once with `waits_for_
 puts the message in Home's queue. A new chat's first message has no Session that could keep it, so there the
 request still waits for the owner's Ask, or is refused on a computer that Home runs. A visitor reading the
 queue gets one hold reason, `waits_for_person`, only while the computer is stopped and their message may not
-start it, or after a start failed. The frame then says that nobody can answer right now and that the message
+start it, after a start failed, or when no start is on its way because
+somebody stopped the chat. The frame then says that nobody can answer right now and that the message
 waits. It never names a computer, provider or price, and shows none of the wake's stages. The text goes with the reason.
 
 On an encrypted Account, an awake chat receives input through the Session's
 encrypted message channel. The frame holds only the allowed Session key.
-Resuming an encrypted chat requires the owner's signed authorization for
-starting work from a limited credential. Until that is available, a
-signed-in person resumes the chat; the frame puts a visitor's message in Home's queue
-without asking for a resume. The switch above isn't offered on an encrypted Account,
-because starting the computer alone wouldn't answer anybody. The owner's app uses its private metadata
+For an idle encrypted chat the frame puts the visitor's message in Home's queue
+without asking for a resume. The Session's own computer opens the waiting message and
+starts the chat under the rule for every waiting message
+([encryption](encryption.md)); it needs no statement for that. The owner's app uses its private metadata
 to detect unsupported continuations. API-token Action transport preserves
 validated HTTP refusal codes, including `invalid_token` after revocation.
 

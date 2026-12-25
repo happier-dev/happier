@@ -193,7 +193,7 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
-  [requesterLimitedTokenRecipient]?: string;
+  [requesterLimitedTokenRecipient]?: Readonly<{ tokenId: string; recipientPublicKey: string }>;
 };
 
 const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
@@ -360,11 +360,9 @@ export function readRequesterApiTokenExactSessionMaterial(
     ? { sessionId, material: { mode: 'e2ee', dataEncryptionKey }, proof: 'stored_metadata' } : undefined;
 }
 
-/** A proven limited token and the key it receives copies of its Sessions' keys under. */
+/** Set only for a proven limited token: who receives copies of its Sessions' keys, itself or the Embed that made it. */
 export function readProvenLimitedApiToken(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
-  const recipientPublicKey = (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterLimitedTokenRecipient];
-  return authorization && 'credentialId' in authorization.binding && recipientPublicKey
-    ? { tokenId: authorization.binding.credentialId, recipientPublicKey } : undefined;
+  return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterLimitedTokenRecipient];
 }
 
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
@@ -556,8 +554,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     if (options?.limitedToken) {
-      const { recipientPublicKey } = options.limitedToken;
-      Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipientPublicKey : undefined, enumerable: false });
+      const { recipientTokenId: tokenId, recipientPublicKey } = options.limitedToken;
+      const recipient = Object.freeze({ tokenId, recipientPublicKey });
+      Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipient : undefined, enumerable: false });
     }
     if (options?.exactSessionKey) {
       exactSessionKey = options.exactSessionKey.slice();

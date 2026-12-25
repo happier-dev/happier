@@ -1,4 +1,6 @@
-import { encodeBase64 } from '@/encryption/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -6,6 +8,8 @@ import { Encryption } from '@/sync/encryption/encryption';
 export type EmbedEncryption = Readonly<{
     embedPublicKey: string;
     encryption: Encryption;
+    /** Opens a secret the host's backend sealed to this frame. */
+    openSecret: (envelope: string) => Uint8Array | null;
     dispose: () => void;
 }>;
 
@@ -26,6 +30,7 @@ export async function createEmbedEncryption(): Promise<EmbedEncryption> {
     return {
         embedPublicKey: encodeBase64(keyPair.publicKey, 'base64url'),
         encryption,
+        openSecret: envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope, 'base64'), recipientSecretKeyOrSeed: keyPair.privateKey }),
         dispose() {
             keyPair.privateKey.fill(0);
             keyPair.publicKey.fill(0);

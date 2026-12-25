@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { AccountApiTokenSummaryV1Schema, SESSION_EMBED_KEY_PENDING_ERROR } from '../auth/accountApiTokens.js';
+import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -44,6 +45,12 @@ export const EmbedCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   token: z.string().check(z.minLength(1)),
   expiresAt: z.string().check(z.iso.datetime({ offset: true })),
   sessionKey: zMini.optional(EmbedSessionKeyV1Schema),
+  /** For a new chat on an encrypted Account: lets the frame prove its calls. The secret is sealed to the frame's key. */
+  proof: z.optional(z.strictObject({
+    secret: EmbedSessionKeyV1Schema,
+    statement: ApiTokenChildStatementStringV1Schema,
+    permissionPublicKey: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
+  })),
 }));
 export type EmbedCredentialV1 = z.infer<typeof EmbedCredentialV1Schema>;
 
@@ -62,6 +69,7 @@ export function projectEmbedCredentialV1(value: unknown): EmbedCredentialV1 {
     token: parsed.token,
     expiresAt: parsed.expiresAt,
     ...(parsed.sessionKey === undefined ? {} : { sessionKey: parsed.sessionKey }),
+    ...(parsed.proof === undefined ? {} : { proof: parsed.proof }),
   };
 }
 
