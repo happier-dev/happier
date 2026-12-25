@@ -170,6 +170,8 @@ describe('registerHappierMcpBuiltInTools', () => {
       },
       approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
       isApprovalExecutionOriginCurrent: async () => true,
+      // This host holds the waiting call, so the decision is made here.
+      admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
       externalUrlOpen: async ({ url }) => { effects.push({ url }); return { status: 'opened' }; },
       connectedServiceAction: async ({ input }) => { effects.push(input); return output; },
     });

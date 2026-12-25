@@ -342,7 +342,9 @@ it.each(['native_refusal', 'raw_rpc', 'raw_rpc_text', 'requester_home', 'request
     ? { nativeErrorReason: 'timeout', httpStatus: null }
     : { phase: 'rpc.admission.caller_input_authorization', errorClass: 'UnknownThrownValue', errorCode, httpStatus: null };
   expect(effects).toBe(0);
-  expect(notices.mock.calls.flat().join(' '), output).toContain('approval');
+  // --yes decides here, so the terminal doesn't send the person to the app.
+  if (json) expect(notices.mock.calls.flat().join(' '), output).toContain('approval');
+  else expect(notices.mock.calls.flat().join(' '), output).not.toContain('approve in the app');
   const effect = requesterHome ? {} : { effectAttempted: false };
   expect(createdArtifactIds).toHaveLength(1);
   const artifactId = createdArtifactIds[0]!;
