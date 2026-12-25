@@ -32,7 +32,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import { HappyError } from '@/utils/errors/errors';
 
 const PAGEVIEW = '$pageview';
-/** A speed measurement the script sends by itself; it has its own card and is no event a person named. */
+/** A speed measurement the script sends by itself; Growth shows it under Speed; nobody named it as an event. */
 const WEB_VITAL = '$web_vital';
 const ROWS = productAnalyticsBreakdownLimit - 1;
 type ProductImpactMetric = Extract<ProductDeployImpact, { kind: 'compared' }>['metrics'][number];
