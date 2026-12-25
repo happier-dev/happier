@@ -10,6 +10,8 @@ vi.mock('./deviceLocales', () => ({
 
 describe('text/i18n device locale resolution', () => {
     it('caches the resolved device language instead of reading device locales for every translation', async () => {
+        // The shared test setup has loaded the text with the real device locales.
+        vi.resetModules();
         const { t, tLoose } = await import('./i18n');
 
         expect(t('tabs.inbox')).toBe('Inbox');
