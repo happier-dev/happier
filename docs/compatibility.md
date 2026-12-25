@@ -10422,9 +10422,11 @@ envelopes or a mixed-version all-component upgrade.
 
 In current 0.3 development, the shared Protocol host enum accepts `herdr_core`
 and `agent_manager` for `sessionTerminalHost` and `sessionTerminalHostByMachineId`. Both settings use
-the existing precedence and tmux-field projection. The 0.2 development PR's
-`sessionExtendedTerminalHost` and `sessionExtendedTerminalHostByMachineId`
-fields were outside the released predecessor baseline and need no 0.3 migration.
+the existing precedence and tmux-field projection. Released 0.2.28 stored these
+two hosts in `sessionExtendedTerminalHost` and
+`sessionExtendedTerminalHostByMachineId`. The one-time Settings upgrade moves
+them into the two settings above, in 0.2's own order: another host or tmux
+chosen there wins.
 The 0.3 spawn request and its typed `terminal_host_unavailable` result use the
 same host values across the app, CLI, and SDK. Selecting either host requires
 0.3 components that understand these values.

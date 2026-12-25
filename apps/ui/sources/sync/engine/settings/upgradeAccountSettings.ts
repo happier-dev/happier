@@ -157,6 +157,25 @@ function readOldNotificationSettings(raw: Record<string, unknown>) {
     return Object.entries(read).every(([key, value]) => !Object.hasOwn(stored, key) || stored[key] === value) ? read : null;
 }
 
+const isNewerTerminalHost = (value: unknown) => value === 'herdr_core' || value === 'agent_manager';
+
+/** 0.2.28 kept these two hosts beside its other terminal choices; 0.3 has one place. A choice already made there wins. */
+function carryNewerTerminalHosts(raw: Record<string, unknown>): Record<string, unknown> {
+    const next = { ...raw };
+    if (isNewerTerminalHost(raw.sessionExtendedTerminalHost)) {
+        // 0.2 used it only below its other two choices.
+        if ((raw.sessionTerminalHost ?? 'legacy') === 'legacy' && raw.sessionUseTmux !== true) next.sessionTerminalHost = raw.sessionExtendedTerminalHost;
+        delete next.sessionExtendedTerminalHost;
+    }
+    const machines = Object.entries(ownRecord(raw.sessionExtendedTerminalHostByMachineId) ?? {});
+    if (machines.length && machines.every(([, host]) => isNewerTerminalHost(host))) {
+        // A computer set to tmux keeps it: that choice is read before this map in both versions.
+        next.sessionTerminalHostByMachineId = { ...Object.fromEntries(machines), ...ownRecord(raw.sessionTerminalHostByMachineId) };
+        delete next.sessionExtendedTerminalHostByMachineId;
+    }
+    return next;
+}
+
 function removeNotificationSourceChannels(raw: Record<string, unknown>, removed: ReadonlySet<string>): Record<string, unknown> {
     const next = { ...raw };
     const remaining = readRetainedSourceMembers(raw, 'notification').filter(channel => !removed.has(String(ownRecord(channel)?.id)));
@@ -280,7 +299,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         return { status: 'unchanged' as const };
     };
     if (!openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
-        && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach) return unchanged();
+        && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach
+        && sameStrictJsonValue(carryNewerTerminalHosts(raw), raw)) return unchanged();
     const captured = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     let unanswered = false;
     const context = { ...captured, request: async (path: string, init?: RequestInit, options?: Parameters<typeof captured.request>[2]) => {
@@ -754,6 +774,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                 else if (oldNotifications) delete next.notificationsSettingsV1;
             } else if (Array.isArray(raw.notificationChannelsV1)) next = removeNotificationSourceChannels(next, retiredIds);
         }
+        next = carryNewerTerminalHosts(next);
         if (!savedSecrets.length && !mutations.length && !Object.keys(catalogMutations).length
             && !notificationChannelMutation && !machineDriveReach && sameStrictJsonValue(next, raw)) return unchanged();
 

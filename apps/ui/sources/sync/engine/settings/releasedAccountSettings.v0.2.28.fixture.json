@@ -118,7 +118,8 @@
   "compactSessionViewMinimal": false,
   "composerSurfaceStyle": "standard",
   "connectedServicesAccountStatusByAgentIdV1": {
-    "chosen": true
+    "agy": true,
+    "gemini": false
   },
   "connectedServicesAccountUsageReadsByServiceIdV1": {
     "chosen": true
@@ -795,7 +796,7 @@
   },
   "sessionExtendedTerminalHost": "herdr_core",
   "sessionExtendedTerminalHostByMachineId": {
-    "chosen": "chosen"
+    "laptop": "herdr_core"
   },
   "sessionFolderViewModeV1": "tree",
   "sessionHandoffDefaultsV1": {

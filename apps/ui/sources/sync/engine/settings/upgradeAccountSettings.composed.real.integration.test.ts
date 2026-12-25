@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { resolveTerminalHost } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { deriveSavedSecretImportResourceIdV1, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -144,6 +145,8 @@ const movedByUpgrade: Readonly<Record<string, Json>> = {
     acpCatalogSettingsV1: {}, connectedServicesDefaultAuthByAgentIdV1: {}, connectedServicesAdditionalDefaultAuthByAgentIdV1: {}, notificationChannelsV1: {},
     mcpServersSettingsV1: { mcpServersStrictMode: true },
     notificationsSettingsV1: { notificationsSettingsV1: { readyIncludeMessageText: true } },
+    sessionExtendedTerminalHost: {}, sessionExtendedTerminalHostByMachineId: {},
+    sessionTerminalHostByMachineId: { sessionTerminalHostByMachineId: { ...releasedSettings.sessionTerminalHostByMachineId, laptop: 'herdr_core' } },
     sessionAgentSpawnPolicyV1: { sessionAgentSpawnPolicyV1: { allowCustomDirectory: false, allowModelOverride: false, allowEnvironmentVariables: false, permissionCeiling: 'default' } },
 };
 const addedByUpgrade = ['mcpServersStrictMode', 'attentionDeliveryPolicyV1', 'voiceSettingsV1'];
@@ -179,7 +182,7 @@ const noLongerUsed: readonly string[] = [
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'newSessionDefaultCheckoutModeV1', 'piNativeTerminalEnabled',
-    'sessionExtendedTerminalHost', 'sessionExtendedTerminalHostByMachineId', 'sessionListAgentActivityCountEnabled', 'sessionListGroupGitWorktreesV1'].sort();
+    'sessionListAgentActivityCountEnabled', 'sessionListGroupGitWorktreesV1'].sort();
 /** Limits its server, but not in a way any version can read. */
 const unreadableRule = { id: 'broken-rule', serverId: 'ruled-mcp', target: 7 };
 const unopenable = { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: Buffer.from(new Uint8Array(60).fill(7)).toString('base64') } };
@@ -458,6 +461,26 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const choices = { ...readChoices(raw), foregroundBehavior: 'off' };
         expect(channels).toEqual([push.id]);
         expect([readChoices(current), readChoices(storage.getState().settings)]).toEqual([choices, choices]);
+    }, timeout);
+
+    it('keeps the terminal host of the Account and of each computer', async () => {
+        const plain = { useTmux: false, sessionName: '', isolated: false, tmpDir: null };
+        const { app, cli, current, failure } = await openOnSecondDevice({ sessionTerminalHost: 'legacy', sessionUseTmux: false, sessionExtendedTerminalHost: 'agent_manager',
+            sessionTmuxByMachineId: { core: plain, tmux: { ...plain, useTmux: true }, off: plain }, sessionTerminalHostByMachineId: { newer: 'zellij' },
+            sessionExtendedTerminalHostByMachineId: { core: 'herdr_core', tmux: 'herdr_core', newer: 'herdr_core' } });
+        expect(failure).toBeNull();
+        for (const settings of [app, cli]) expect([null, 'core', 'tmux', 'newer', 'off'].map(machineId => resolveTerminalHost({ settings, machineId })))
+            .toEqual(['agent_manager', 'herdr_core', 'tmux', 'zellij', 'none']);
+        expect(current).not.toHaveProperty('sessionExtendedTerminalHost');
+        expect(current).not.toHaveProperty('sessionExtendedTerminalHostByMachineId');
+    }, timeout);
+
+    it.each([
+        ['another host', { sessionTerminalHost: 'zellij' }, 'zellij'], ['no host', { sessionTerminalHost: 'none' }, 'none'],
+        ['tmux', { sessionTerminalHost: 'legacy', sessionUseTmux: true }, 'tmux'],
+    ] as const)('keeps %s chosen after the old terminal host', async (_name, chosen, host) => {
+        const { app } = await openOnSecondDevice({ ...chosen, sessionExtendedTerminalHost: 'herdr_core' });
+        expect(resolveTerminalHost({ settings: app, machineId: null })).toBe(host);
     }, timeout);
 
     // Every Account setting of 0.2.28 with another value than its default, as that release's own schemas accept it.
