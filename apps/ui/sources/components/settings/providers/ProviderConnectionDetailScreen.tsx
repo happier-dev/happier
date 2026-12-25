@@ -1820,6 +1820,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 const machineView = machineViewState?.connection ?? null;
                                 const granted = machineViewState?.status === 'success'
                                     && machineView?.grants.machineState === 'valid';
+                                // The machine resolved an address that is on or off for all machines together: it has no switch of its own here.
+                                const sharedAccess = machineView?.scope === 'account'
+                                    && machineView.authorizationError?.code !== 'provider_not_enabled_on_machine'
+                                    ? machineView.authorized ? t('settingsProviders.detail.onForAllMachines') : t('common.off') : undefined;
                                 const machineEndpoint = machineView?.endpoints
                                     .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');
@@ -1836,7 +1840,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                                     : machineEndpoint || (selected
                                                         ? t('settingsProviders.detail.currentMachine')
                                                         : t('settingsProviders.detail.selectMachineToManage'))}
-                                            rightElement={!selected ? undefined : mutation.isPending(`machine:${rowMachineId}`)
+                                            detail={sharedAccess}
+                                            rightElement={!selected || sharedAccess ? undefined : mutation.isPending(`machine:${rowMachineId}`)
                                                 || (!granted && !machineGrantTargetReady)
                                                 || machineViewState?.status === 'loading'
                                                 ? <ActivitySpinner size="small" />

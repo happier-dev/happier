@@ -7477,6 +7477,7 @@ const enSettingsProviders = {
     connectionFooter:
       'Control where this provider can be used and check its current status.',
     accountAccess: 'Use on all machines',
+    onForAllMachines: 'On for all machines',
     accountAccessDescription:
       'Available wherever this provider resolves to a public endpoint. Turn it on separately on a computer shared with you.',
     testConnection: 'Test connection',

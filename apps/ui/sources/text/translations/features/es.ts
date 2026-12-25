@@ -19069,7 +19069,7 @@ const es = {
         pickSecretTitle: 'Elige una clave API', notFoundTitle: 'Proveedor no encontrado', notFoundDescription: 'Esta conexión de proveedor ya no existe.',
         deletedDescription: 'Este proveedor se eliminó. Elige otro modelo antes de reanudar las sesiones que lo usaban.', sourceAvailable: 'Plugin del proveedor disponible',
         connectionTitle: 'Conexión', connectionFooter: 'Controla dónde se puede usar este proveedor y comprueba su estado actual.',
-        accountAccess: 'Usar en todas las máquinas', accountAccessDescription: 'Disponible donde este proveedor se resuelva a un endpoint público. Actívalo por separado en un ordenador compartido contigo.',
+        accountAccess: 'Usar en todas las máquinas', onForAllMachines: 'Activado en todas las máquinas', accountAccessDescription: 'Disponible donde este proveedor se resuelva a un endpoint público. Actívalo por separado en un ordenador compartido contigo.',
         testConnection: 'Probar conexión', testDescription: 'Comprueba el endpoint y actualiza su catálogo de modelos', testSucceeded: 'Conexión correcta',
         testNotSupported: 'Este proveedor no admite una prueba de conexión automática', machinesTitle: 'Máquinas', machinesFooter: 'Los endpoints locales y privados deben habilitarse por separado en cada máquina.',
         currentMachine: 'Máquina actual', selectMachineToManage: 'Selecciona esta máquina para revisar y cambiar su acceso', targetMachine: 'Máquina de destino',

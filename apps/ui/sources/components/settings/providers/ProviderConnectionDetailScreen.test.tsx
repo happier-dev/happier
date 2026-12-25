@@ -1143,7 +1143,8 @@ describe('ProviderConnectionDetailScreen', () => {
                 'machine-a': [{ endpointTemplateId: template.endpointTemplates[0]!.id, baseUrl: 'http://127.0.0.1:8080/v1' }],
             },
         });
-        state.connection = connection({ scope: 'account', revision: saved.revision,
+        // A machine with its own address always answers with its own scope.
+        state.connection = connection({ scope: 'machine', revision: saved.revision,
             grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent',
                 machineState: 'absent', effectiveState: 'absent' } });
         const stored = installDetailCatalog({ saved });
@@ -2687,6 +2688,25 @@ describe('ProviderConnectionDetailScreen', () => {
         await act(async () => { peer!.props.onPress(); });
         await waitForHomeGovernance(() => expect(reads()).toEqual(['machine-a', 'machine-b']));
     });
+
+    it.each([[true, 'settingsProviders.detail.onForAllMachines'], [false, 'common.off']] as const)(
+        'shows a public address without a switch of its own on the machine row (on: %s)', async (on, says) => {
+            state.connection = connection({
+                scope: 'account', authorized: on,
+                // A peer machine's own yes keeps the Machines section open.
+                grants: { accountEnabled: on, enabledMachineIds: ['machine-b'],
+                    accountState: on ? 'valid' : 'absent', machineState: 'absent', effectiveState: on ? 'valid' : 'absent' },
+                authorizationError: on ? null : createProviderErrorV1('provider_connection_disabled', { connectionId: 'pc_a', machineId: 'machine-a' }),
+            });
+            const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            await openAdvanced(screen);
+            await waitForHomeGovernance(() => {
+                const row = screen.findAllByType(Item).find(item => item.props.title === 'Mac');
+                expect(row?.props).toMatchObject({ detail: says });
+                expect(row?.props.rightElement).toBeUndefined();
+            });
+        });
 
     it('labels account and machine grant switches with their owning rows', async () => {
         state.connection = connection({

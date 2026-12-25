@@ -19335,7 +19335,7 @@ const fr = {
         pickSecretTitle: 'Choisir une clé API', notFoundTitle: 'Provider introuvable', notFoundDescription: 'Cette connexion de provider n’existe plus.',
         deletedDescription: 'Ce provider a été supprimé. Choisis un autre modèle avant de reprendre les sessions qui l’utilisaient.', sourceAvailable: 'Plugin de provider disponible',
         connectionTitle: 'Connexion', connectionFooter: 'Contrôle où ce provider peut être utilisé et vérifie son statut actuel.',
-        accountAccess: 'Utiliser sur toutes les machines', accountAccessDescription: 'Disponible partout où ce provider pointe vers un endpoint public. Activez-le séparément sur un ordinateur partagé avec vous.',
+        accountAccess: 'Utiliser sur toutes les machines', onForAllMachines: 'Activé sur toutes les machines', accountAccessDescription: 'Disponible partout où ce provider pointe vers un endpoint public. Activez-le séparément sur un ordinateur partagé avec vous.',
         testConnection: 'Tester la connexion', testDescription: 'Vérifier l’endpoint et actualiser son catalogue de modèles', testSucceeded: 'Connexion réussie',
         testNotSupported: 'Ce provider ne prend pas en charge de test de connexion automatique', machinesTitle: 'Machines', machinesFooter: 'Les endpoints locaux et privés doivent être activés séparément sur chaque machine.',
         currentMachine: 'Machine actuelle', selectMachineToManage: 'Sélectionne cette machine pour vérifier et modifier son accès', targetMachine: 'Machine cible',
