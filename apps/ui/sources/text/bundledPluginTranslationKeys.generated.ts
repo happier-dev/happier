@@ -1374,7 +1374,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateAutomation'
     | 'plugins.channels.surface.bindingCreateAutomationAuthority'
     | 'plugins.channels.surface.bindingCreateAutomationAuthorityValue'
-    | 'plugins.channels.surface.bindingCreateAutomationDelivery'
     | 'plugins.channels.surface.bindingCreateAutomationDisabled'
     | 'plugins.channels.surface.bindingCreateAutomationEffect'
     | 'plugins.channels.surface.bindingCreateAutomationEffectExecutionRun'
@@ -1526,8 +1525,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateReview'
     | 'plugins.channels.surface.bindingCreateRouter'
     | 'plugins.channels.surface.bindingCreateRouterDescription'
-    | 'plugins.channels.surface.bindingCreateRouterPairingSubtitle'
-    | 'plugins.channels.surface.bindingCreateRouterSubtitle'
     | 'plugins.channels.surface.bindingCreateRouterTitle'
     | 'plugins.channels.surface.bindingCreateSenderFeedback'
     | 'plugins.channels.surface.bindingCreateSenderFeedbackOff'
@@ -1601,7 +1598,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEditResolverStaleTitle'
     | 'plugins.channels.surface.bindingEditResolverUnavailableDescription'
     | 'plugins.channels.surface.bindingEditResolverUnavailableTitle'
-    | 'plugins.channels.surface.bindingEditResultDelivery'
     | 'plugins.channels.surface.bindingEditResultDeliveryUnavailableDescription'
     | 'plugins.channels.surface.bindingEditResultDeliveryUnavailableTitle'
     | 'plugins.channels.surface.bindingEditReview'
@@ -1622,7 +1618,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEditUnavailableTitle'
     | 'plugins.channels.surface.bindingEditUnknownDescription'
     | 'plugins.channels.surface.bindingEditUnknownTitle'
-    | 'plugins.channels.surface.bindingEditUseAudience'
     | 'plugins.channels.surface.bindingEnableFailedDescription'
     | 'plugins.channels.surface.bindingEnableFailedTitle'
     | 'plugins.channels.surface.bindingEnableQuotaIncompatibleDescription'
@@ -1634,6 +1629,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingSaveUnknownTitle'
     | 'plugins.channels.surface.bindingTargetAutomation'
     | 'plugins.channels.surface.bindingTargetDiscussion'
+    | 'plugins.channels.surface.bindingTargetDiscussions'
     | 'plugins.channels.surface.bindingTargetSession'
     | 'plugins.channels.surface.bindingTargetThreadRouter'
     | 'plugins.channels.surface.bindingUpdated'
@@ -13077,7 +13073,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateAutomation",
   "plugins.channels.surface.bindingCreateAutomationAuthority",
   "plugins.channels.surface.bindingCreateAutomationAuthorityValue",
-  "plugins.channels.surface.bindingCreateAutomationDelivery",
   "plugins.channels.surface.bindingCreateAutomationDisabled",
   "plugins.channels.surface.bindingCreateAutomationEffect",
   "plugins.channels.surface.bindingCreateAutomationEffectExecutionRun",
@@ -13229,8 +13224,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateReview",
   "plugins.channels.surface.bindingCreateRouter",
   "plugins.channels.surface.bindingCreateRouterDescription",
-  "plugins.channels.surface.bindingCreateRouterPairingSubtitle",
-  "plugins.channels.surface.bindingCreateRouterSubtitle",
   "plugins.channels.surface.bindingCreateRouterTitle",
   "plugins.channels.surface.bindingCreateSenderFeedback",
   "plugins.channels.surface.bindingCreateSenderFeedbackOff",
@@ -13304,7 +13297,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEditResolverStaleTitle",
   "plugins.channels.surface.bindingEditResolverUnavailableDescription",
   "plugins.channels.surface.bindingEditResolverUnavailableTitle",
-  "plugins.channels.surface.bindingEditResultDelivery",
   "plugins.channels.surface.bindingEditResultDeliveryUnavailableDescription",
   "plugins.channels.surface.bindingEditResultDeliveryUnavailableTitle",
   "plugins.channels.surface.bindingEditReview",
@@ -13325,7 +13317,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEditUnavailableTitle",
   "plugins.channels.surface.bindingEditUnknownDescription",
   "plugins.channels.surface.bindingEditUnknownTitle",
-  "plugins.channels.surface.bindingEditUseAudience",
   "plugins.channels.surface.bindingEnableFailedDescription",
   "plugins.channels.surface.bindingEnableFailedTitle",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription",
@@ -13337,6 +13328,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingSaveUnknownTitle",
   "plugins.channels.surface.bindingTargetAutomation",
   "plugins.channels.surface.bindingTargetDiscussion",
+  "plugins.channels.surface.bindingTargetDiscussions",
   "plugins.channels.surface.bindingTargetSession",
   "plugins.channels.surface.bindingTargetThreadRouter",
   "plugins.channels.surface.bindingUpdated",
