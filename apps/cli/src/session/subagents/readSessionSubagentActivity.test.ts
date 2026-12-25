@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -51,8 +52,13 @@ describe('readSessionSubagentActivity', () => {
         const list = getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID).outputSchema!.parse(
             await reads.subagentsList({ parentSessionId: sessionId }, context),
         );
+        const [listed] = z.object({ rows: z.array(z.object({
+            id: z.string(),
+            operand: z.strictObject({ sessionId: z.string(), entryId: z.string(), toolId: z.string(), beforeSeq: z.number().optional() }),
+        })) }).parse(list).rows;
+        if (!listed) throw new Error('Expected the retained child thread in the list');
         expect(list).toMatchObject({ rows: [{ id: `subagent_sidechain:${sidechainId}` }] });
-        const detail = await reads.subagentsGet(list.rows[0]!.operand, context);
-        expect(detail).toMatchObject({ id: list.rows[0]!.id, detail: { sidechainId, messages: [{ kind: 'agent-text', text: marker }] } });
+        const detail = await reads.subagentsGet(listed.operand, context);
+        expect(detail).toMatchObject({ id: listed.id, detail: { sidechainId, messages: [{ kind: 'agent-text', text: marker }] } });
     });
 });

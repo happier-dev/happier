@@ -1,3 +1,4 @@
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -364,7 +365,7 @@ describe('managed Provider catalog runtime composition', () => {
                 statusText: 'OK',
                 headers: Object.freeze({ 'content-type': 'application/json' }),
                 body: new Response(
-                  observedOnly ? JSON.stringify({ object: 'list', data: (input.modelCatalogs ?? []).flatMap(catalog =>
+                  observedOnly ? JSON.stringify({ object: 'list', data: (input.modelCatalogs ?? []).flatMap((catalog: ProviderManagedSourceModelCatalogV1) =>
                     catalog.models.map(model => ({ id: model.id, object: 'model', happier_connected_account_purposes: [catalog.purpose] }))) })
                     : '{"object":"list","data":[{"id":"gpt-5-codex","object":"model"}]}',
                 ).body,

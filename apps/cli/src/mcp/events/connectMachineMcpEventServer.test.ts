@@ -1,3 +1,4 @@
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createServer } from 'node:http';
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server } from "@modelcontextprotocol/server";
@@ -72,7 +73,7 @@ describe('Machine MCP event source custody', () => {
             }));
             setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}),
                 mcpServerCatalog: { status: 'ready', authority: 'active', revision: configUpdatedAt, diagnostics: [],
-                    catalog: { v: 1, bindings: settings.bindings, servers } },
+                    catalog: McpServerCatalogV1Schema.parse({ v: 1, bindings: settings.bindings, servers }) },
             });
             return resolveExecutablePluginRuntimeRegistry({
                 contributes: createResolvedContributionRegistry({}), pluginIds: [SEP3415_MCP_EVENTS_PLUGIN_ID_V1],
@@ -168,8 +169,12 @@ describe('Machine MCP event source custody', () => {
                 async admitOccurrence(occurrence) { lastAdmitted = occurrence; return { kind: 'checkpointSafe' }; },
             },
         });
+        const { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount } = registry;
+        if (!registerMcpEventTransport || !reconcileMcpEventSubscriptions || !getMcpEventOpenConnectionCount) {
+            throw new Error('Expected the registry to own MCP event custody');
+        }
         const activation = createDaemonMcpEventActivationOwner({
-            registry,
+            registry: { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount },
             connectServer: (id, signal) => {
                 dialAttempts += 1;
                 return connect('declaring-machine', id, signal);

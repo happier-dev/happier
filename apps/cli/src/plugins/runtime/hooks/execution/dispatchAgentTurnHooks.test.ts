@@ -437,7 +437,10 @@ describe('agent turn hook dispatch bridge', () => {
           resolvePrompt: async () => ({
             kind: 'prompt',
             promptAssetBlocks: [...externalComposition.promptAssetBlocks],
-            toolPromptContributions: [...externalComposition.toolPromptContributions],
+            toolPromptContributions: externalComposition.toolPromptContributions.map(contribution => ({
+              ...contribution,
+              promptGuidelines: contribution.promptGuidelines ? [...contribution.promptGuidelines] : contribution.promptGuidelines,
+            })),
           }),
           resolveAgentComposition: unexpectedRequest,
           resolveComposerReference: unexpectedRequest,
