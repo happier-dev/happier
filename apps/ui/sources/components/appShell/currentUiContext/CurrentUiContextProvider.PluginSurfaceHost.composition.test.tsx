@@ -294,7 +294,7 @@ vi.mock('@/components/plugins/hostedWeb/PluginHostedWebPane', async () => {
                 requestId: `acme.current-ui-composition:${subPath}`,
                 surface: props.surfaceContext,
                 method: 'publishCurrentUiContext',
-                payload: { enrichment },
+                payload: PluginUiJsonObjectV1Schema.parse({ enrichment }),
             };
             void Promise.resolve(props.hostApi.handleRequest(request)).then(
                 (response) => {
