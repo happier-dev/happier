@@ -6,7 +6,8 @@ type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTo
  * part, which holds none of them, so what limits the start stays with the runner: its tools, sandbox, approval profile
  * and the whole Role. Tools the start merely allows, and a sandbox switched off, are no limits and are not kept.
  */
-export function keepSessionStartLimits<T extends object>(held: StartLimits | null, refreshed: T & Pick<StartLimits, 'work'>): T {
+export function keepSessionStartLimits<T extends object>(held: StartLimits | Readonly<Record<string, unknown>> | null,
+  refreshed: T & Pick<StartLimits, 'work'>): T {
   const heldWork = readWork(held);
   const roles = heldWork && 'sessionRolesV1' in heldWork ? heldWork.sessionRolesV1 : undefined;
   return {

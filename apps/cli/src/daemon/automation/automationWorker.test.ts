@@ -3059,7 +3059,7 @@ describe('automationWorker', () => {
           const result = await coordinators[index]!(claim);
           coordinationResults.push(result);
           if (index < budget && starts.length < budget) {
-            rejectFreshStartup(new Error(JSON.stringify({ state: result.state, reason: result.reason })));
+            rejectFreshStartup(new Error(JSON.stringify({ state: result.state, ...('reason' in result ? { reason: result.reason } : {}) })));
           }
           return result;
         }
@@ -3394,8 +3394,7 @@ describe('automationWorker', () => {
       attribution, credentials: { token: 'guest-token', encryption: null },
       homeServerIdentityId: homeId,
       machineAdmission: {
-        actorAccountId: 'guest', custodianAccountId: 'custodian', machineId,
-        installationId: attribution.installationId, role: 'manage', encryptionMode: 'plain',
+        actorAccountId: 'guest', custodianAccountId: 'custodian', role: 'manage', encryptionMode: 'plain',
       },
     });
     const worker = startCapacityAutomationWorker({

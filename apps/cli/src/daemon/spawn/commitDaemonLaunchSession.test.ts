@@ -10,6 +10,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { z } from 'zod/mini';
+import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
@@ -203,6 +205,10 @@ const directTeamOptions: SpawnSessionOptions = {
   },
 } as SpawnSessionOptions;
 
+/** The parts of a posted birth that the stand-in Home stores. */
+const PostedBirthSchema = z.looseObject({ sharedMetadata: z.object({ ciphertext: z.string() }),
+  ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema, agentState: z.optional(z.nullable(z.string())) });
+
 function plainSessionRow(id: string, metadata: Record<string, unknown>) {
   return {
     id,
@@ -298,7 +304,7 @@ describe('commitDaemonLaunchSession', () => {
       actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
       requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
-      ...(fullTeamInstallation ? { restrictedTarget: true } : {}),
+      ...(fullTeamInstallation ? { restrictedTarget: true as const } : {}),
     } } as const;
     const created = new Array<string>();
     const getOrCreateSession = vi.fn(async () => { throw new Error('An installed birth must use the exact signed POST'); });
@@ -308,9 +314,10 @@ describe('commitDaemonLaunchSession', () => {
       isCurrent: async () => true, createRequestHeaders };
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (new URL(String(url)).pathname !== '/v1/sessions') throw new Error('Unexpected Restricted launch POST');
+      const posted = PostedBirthSchema.parse(body);
       return { status: 200, data: { created: true, organizationPlacement: { folderId: null, tagIds: [] },
         session: { ...plainSessionRow('foreign-session', {}), metadataLayoutVersion: 1,
-          ownerMetadata: body.ownerMetadata, metadata: body.sharedMetadata.ciphertext } } };
+          ownerMetadata: posted.ownerMetadata, metadata: posted.sharedMetadata.ciphertext } } };
     });
     const readHome = vi.mocked(axios.get).mockClear().mockImplementation(async url => {
       throw new Error(`Unexpected Restricted launch Home read: ${new URL(String(url)).pathname}`);
@@ -552,8 +559,9 @@ describe('commitDaemonLaunchSession', () => {
             if (fixture === 'pending content root') {
               return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
             }
+            const posted = PostedBirthSchema.parse(body);
             bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1,
-              metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState, share: null });
+              metadata: posted.sharedMetadata.ciphertext, ownerMetadata: posted.ownerMetadata, agentState: posted.agentState ?? null, share: null });
             if (fixture === 'key of the Home') await serveHomeKey?.();
             return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: mode } } };
           }
