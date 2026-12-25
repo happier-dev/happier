@@ -818,6 +818,9 @@ it.each(['materialization', 'completion'] as const)('parks exact input %s and ca
   });
   const result = waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
     idOrPrefix: sessionId, localId, timeoutMs: 10_000 });
+  // The first look ends with the input itself while it is missing, and with the transcript behind it once it exists.
+  const lastInitialRead = phase === 'materialization' ? '/messages/by-local-id/' : '/messages?';
+  await vi.waitFor(() => expect(reads.at(-1)).toContain(lastInitialRead));
   await vi.advanceTimersByTimeAsync(0);
   const baselineReads = reads.length;
   // Provisional stream deltas do not change retained exact-input/turn evidence.
