@@ -27,7 +27,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { StoreUpdatesScreen } = await import('./StoreUpdatesScreen');
-const { StoreUpdateRow } = await import('./StoreUpdateRow');
+const { NO_STORE_UPDATE_ROWS, StoreUpdateRow } = await import('./StoreUpdateRow');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const { ModalProvider } = await import('@/modal');
@@ -170,6 +170,22 @@ it('checks only the selected Store Machine and shows its current installed exten
     expect([...new Set(inventoryTargets)]).toEqual([machineId]);
     await vi.waitFor(() => expect(screen.findHostByTestId(`${rowId}.review`)).toBeNull());
     expect(screen.findHostByTestId(rowId)).not.toBeNull();
+});
+
+it("opens a plugin's update on the Machine it was found on, not the one the surface shows", async () => {
+    const { readStoreMachineRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const materialization = (machineId: string) => ({ serverIdentityId: 'srv_updates', machineId, materializationId: `tools-${machineId}`,
+        pluginId: 'example.tools', version: '1.0.0', sourceClass: 'localPath' as const, portableRelease: false, uiArtifacts: [],
+        enabled: true, trustState: 'trusted' as const, observedAt: 1 });
+    const installations = ['desk', 'studio'].map(machineId => ({ materialization: materialization(machineId) }));
+    // The row reads only these installed facts; nothing here installs or checks.
+    const row = { kind: 'plugin', key: 'plugin:example.tools', scope: { serverId: 'srv_updates', accountId: 'account' },
+        installations, native: { pluginId: 'example.tools', installations } } as unknown as Parameters<typeof StoreUpdateRow>[0]['entry']['row'];
+    const go = vi.fn();
+    const screen = await renderScreen(<StoreUpdateRow testID="update" entry={{ key: 'update', row, machineId: 'studio', state: 'available', from: '1.0.0', to: '2.0.0' }}
+        host={{ ...NO_STORE_UPDATE_ROWS, input: { ...NO_STORE_UPDATE_ROWS.input, machine: { serverIdentityId: 'srv_updates', machineId: 'desk' } }, go }} />);
+    await screen.pressByTestIdAsync('update.review');
+    expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
 });
 
 it('keeps Check now available before the first Apps-only observation', async () => {

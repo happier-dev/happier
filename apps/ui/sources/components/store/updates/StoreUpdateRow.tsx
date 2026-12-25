@@ -68,7 +68,9 @@ export function StoreUpdateRow(
   }>,
 ) {
   const { entry, host } = props;
-  const presentation = presentInventoryRow(entry.row, host.input);
+  // An update found on one Machine opens there, whatever the surface around it is narrowed to.
+  const presentation = presentInventoryRow(entry.row, entry.machineId
+    ? { ...host.input, machine: { serverIdentityId: entry.row.scope.serverId, machineId: entry.machineId } } : host.input);
   const title = presentation.facts.title;
   const href =
     entry.row.kind === 'skill' &&

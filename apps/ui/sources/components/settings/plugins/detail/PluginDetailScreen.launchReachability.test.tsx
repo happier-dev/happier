@@ -67,7 +67,8 @@ it('shows the cold Plugin loading card while the retained Machine read is pendin
     const pluginId = 'example.launch';
     const screen = await renderScreen(<runtime.Wrapper>
         <DestinationInstanceHost tabId="plugin-launch" ref={{ kind: 'plugins', params: { pluginId } }}
-            pathname={`/settings/plugins/${pluginId}`} focused visible>
+            pathname={`/settings/plugins/${pluginId}`} focused visible
+            navigation={{ push: () => {}, pushRetainingCurrent: () => {}, replace: () => {}, back: () => {}, setParams: () => {} }}>
             <PluginDetailRoute />
         </DestinationInstanceHost>
         <CurtainProbe />

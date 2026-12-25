@@ -139,7 +139,8 @@ export function useInstalledPluginSetup(input: Readonly<{
             case 'setting':
             case 'secret':
                 if (onRevealSetting) onRevealSetting(row.fieldId);
-                else router.push(buildPluginDetailRoute(host, pluginId, project, row.fieldId));
+                else router.push(buildPluginDetailRoute(host, pluginId, project, row.fieldId,
+                    machineId && serverId ? { machineId, serverId } : null));
                 return;
             case 'machineRecipe':
                 if (canUseAccountFacts) {
@@ -149,7 +150,7 @@ export function useInstalledPluginSetup(input: Readonly<{
                     });
                 }
         }
-    }, [canUseAccountFacts, connections, lifetime, router, host, pluginId, project, onRevealSetting]);
+    }, [canUseAccountFacts, connections, lifetime, router, host, pluginId, project, onRevealSetting, machineId, serverId]);
     return { ...setup, open, skip: dismissalKey === null ? null : skip,
         recipeScope: canUseAccountFacts ? lifetime.scope : null } as const;
 }

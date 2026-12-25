@@ -4,6 +4,7 @@ import type { InstalledPluginRow, InstalledProviderRow, InstalledSkillRow } from
 import { createProviderConnectionViewFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createSkillsSurfaceItem } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { inventoryMachineKey, inventoryWhereWords, partitionIncludedRows, presentInventoryRow, type ManagedInventoryRowPresentation } from './inventoryRows';
+import { readStoreMachineRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { t } from '@/text';
 import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1, HealthCheckResultV1Schema } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -32,6 +33,19 @@ it('keeps plugins that ship with Happier apart from the ones the person added', 
     expect(presentInventoryRow(added, input).included).toBe(false);
     const presentations = new Map([added, bundled].map(row => [row.key, presentInventoryRow(row, input)]));
     expect(partitionIncludedRows([bundled, added], presentations)).toEqual({ added: [added], included: [bundled] });
+});
+
+it("leads to a plugin's page on the computer the person is looking at, and names none when the row stands for several", () => {
+    const row = pluginRow('example.added', 'localPath');
+    const machineOf = (entry: InstalledPluginRow, machine: typeof input.machine | { serverIdentityId: string; machineId: string }) => {
+        const href = presentInventoryRow(entry, { ...input, machine }).home.href;
+        return readStoreMachineRoute((href as { params: Record<string, unknown> }).params);
+    };
+    const several = { ...row, installations: [row.installations[0]!, { ...row.installations[0]!,
+        materialization: { ...row.installations[0]!.materialization, machineId: 'm2' } }] };
+    expect(machineOf(several, { serverIdentityId: 'srv_included', machineId: 'm2' })).toEqual({ serverId: 'srv_included', machineId: 'm2' });
+    expect(machineOf(row, null)).toEqual({ serverId: 'srv_included', machineId: 'm1' });
+    expect(machineOf(several, null)).toBeNull();
 });
 
 it('counts first-party skills as included and the person\'s own skills as added', () => {

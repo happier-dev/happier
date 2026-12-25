@@ -1,12 +1,35 @@
 import * as React from 'react';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import type { MachineAdministrationTargetSelectionOptions } from '@/sync/domains/machines/administration/useTargetSelection';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useScopedPluginSettingsDaemonTargetBinding } from '@/sync/domains/machines/administration/scopedPluginSettingsTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { DaemonProjectionSectionDemand } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 
+import { readStoreMachineRoute } from './pluginsSurfaceRoutes';
 import { usePluginMachineDetails } from './usePluginMachineDetails';
 import { readDevelopmentPlugins } from './pluginMarketplaceModel';
 export { MARKETPLACE_CAPABILITY_REQUEST } from './usePluginMachineDetails';
+
+export type PluginsRouteMachine = Pick<MachineAdministrationTargetSelectionOptions, 'initialTarget' | 'onTargetCommitted'>;
+
+/**
+ * The machine a plugin page's address names. It leads this page without changing the saved choice, and an
+ * address that names no readable machine chooses none. Choosing by hand takes it out of the address.
+ */
+export function usePluginsRouteMachine(): PluginsRouteMachine {
+    const router = useRouter();
+    const { machine } = useLocalSearchParams();
+    const release = useEventCallback(() => router.setParams({ machine: undefined }));
+    return React.useMemo(() => {
+        if (machine === undefined) return {};
+        const routed = readStoreMachineRoute({ machine });
+        return { onTargetCommitted: release, initialTarget: routed ? { machineId: routed.machineId,
+            serverIdentityId: resolvePortableServerIdentityForRoutingId(routed.serverId) ?? routed.serverId } : null };
+    }, [machine, release]);
+}
 
 /**
  * The machine the Plugins surfaces administer and its marketplace capability snapshot: the one
@@ -18,13 +41,14 @@ export function usePluginsAdministrationTarget(params: Readonly<{
     projectionRefreshKey?: number;
     projectionSections?: DaemonProjectionSectionDemand;
     listingChoices?: boolean;
+    routeMachine?: PluginsRouteMachine;
 }> = {}) {
     // The one administration-target owner. It supplies the selection, the exact Settings/Secrets
     // record target, and the single currentness fence every asynchronous write re-checks.
     const administration = useScopedPluginSettingsDaemonTargetBinding(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
         // A visible listing offers Install on Machines and needs its eligible choices.
-        { rows: params.listingChoices ? 'choices' : 'selected' },
+        { rows: params.listingChoices ? 'choices' : 'selected', ...params.routeMachine },
     );
     const executionTarget = administration.executionTarget;
     const details = usePluginMachineDetails({ selectedTarget: administration.selection.selectedTarget,

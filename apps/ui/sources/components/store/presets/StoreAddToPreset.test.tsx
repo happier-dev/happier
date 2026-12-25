@@ -150,7 +150,8 @@ it.each(['press', 'command'] as const)('opens the setup row and both recipe choi
     }
     routerPush.mockClear();
     await select('recipe-setup.["setting","workspace",null,null].action', choose);
-    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('app', pluginId, null, 'workspace'));
+    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('app', pluginId, null, 'workspace',
+        { serverId, machineId: 'first-machine' }));
 
     const trigger = screen.root.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.startsWith('recipe-setup.') && node.props.testID.endsWith('.use')

@@ -385,6 +385,14 @@ describe('Settings > Plugins information architecture', () => {
         expect(routerMock.value?.spies.setParams).toHaveBeenCalledWith({ plugin: undefined, source: undefined });
     });
 
+    it("opens the pane's plugin as a page on the Machine its address names", async () => {
+        const machine = JSON.stringify({ serverId: 'server-a', machineId: 'machine-a' });
+        mocks.params = { plugin: 'acme.plugin', machine };
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        await screen.pressByTestIdAsync('settings.plugins.detailPane.openAsPage');
+        expect(routerMock.value?.spies.push).toHaveBeenCalledWith(expect.objectContaining({ params: { pluginId: 'acme.plugin', machine } }));
+    });
+
     it('keeps a review closed from the open plugin pane waiting in that pane, not behind it', async () => {
         // Update was pressed in the plugin's pane; its review opened there and the person closed it unanswered.
         mocks.params = { plugin: 'acme.plugin' };

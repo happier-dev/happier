@@ -133,6 +133,9 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
         [state.installedPluginById],
     );
     const installedPluginId = entry ? resolveInstalledPluginId(entry) : null;
+    // A Machine named by the page's address, not the saved choice, goes along to the plugin's page.
+    const routed = state.administrationTargetSelection.initialTarget;
+    const routedMachine = routed ? { serverId: routed.serverIdentityId, machineId: routed.machineId } : null;
     // Suggestions become usable once the plugin they run against is installed.
     const renderAdds = (settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>) => entry ? (
         <PluginListingAddsSection entry={entry} settledSetupKinds={settledSetupKinds}
@@ -203,7 +206,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     <Item
                         testID="settings.plugins.listing.manage"
                         title={t('settingsPlugins.managePlugin')}
-                        onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId, project))}
+                        onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId, project, undefined, routedMachine))}
                     />
                 </ItemGroup>
             </InstalledPluginListingSetup>

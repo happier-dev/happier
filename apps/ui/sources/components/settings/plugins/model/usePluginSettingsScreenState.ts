@@ -8,7 +8,7 @@ import {
 import { useMachineCapabilityInvokeWithAlerts } from '@/hooks/machine/useMachineCapabilityInvokeWithAlerts';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { usePluginsAdministrationTarget } from './usePluginsAdministrationTarget';
+import { usePluginsAdministrationTarget, type PluginsRouteMachine } from './usePluginsAdministrationTarget';
 import {
     resolveMachineAdministrationTargetLabel,
 } from '@/sync/domains/machines/administration/targetSelection';
@@ -306,6 +306,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
     paneListing?: PluginListingRouteParams;
     initialCatalogSourceId?: string;
     projectionSections?: DaemonProjectionSectionDemand;
+    routeMachine?: PluginsRouteMachine;
 }> = {}): PluginSettingsScreenState & Pick<PluginCatalogState, 'selectedItem'> & { listingPane: PluginListingPaneState | null } {
     const layoutPresented = useLayoutPresentationActive();
     const presented = params.focused !== false && layoutPresented;
@@ -336,6 +337,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         daemonMergedProjection,
         projectionInputs,
     } = usePluginsAdministrationTarget({ enabled: managementDemanded, projectionRefreshKey, projectionSections: params.projectionSections,
+        routeMachine: params.routeMachine,
         listingChoices: presented && Boolean(params.listing || params.paneListing) });
     const administrationTargetSelection = administration.selection;
     const accountServerIdentityId = React.useMemo(

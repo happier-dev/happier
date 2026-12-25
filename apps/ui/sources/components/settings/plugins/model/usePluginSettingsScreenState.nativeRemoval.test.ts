@@ -76,7 +76,7 @@ const [
     { createArtifactStoreBoundary },
     { createPlainAccountEncryptionCurrentnessFixture },
     { createPromptLibraryCatalogBoundary },
-    { bindMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture },
+    { bindMachineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture },
 ] = await Promise.all([
     import('@/dev/testkit/harness/homeGovernanceHarness'),
     import('@/dev/testkit/harness/serverAccountConnectionHarness'),
@@ -1566,5 +1566,79 @@ describe('Add from Git preview refusal through the Machine Action boundary', () 
         const unreachable = await previewInDialog('unreachable');
         expect(failureOf(unreachable)?.props.title).toBe('settingsPlugins.gitInstall.unreachable');
         await unreachable.unmount();
+    });
+});
+
+describe("a plugin's page opened from another computer than the saved one", () => {
+    const uninstalled = { kind: 'uninstalled', pluginId: 'example.compute' };
+    /** The address names controller-1; the saved Plugins computer is controller-2. Both have the plugin. */
+    async function openRoutedPage(method: 'disable' | 'uninstall' = 'disable') {
+        const owner = await renderRemovalOwner(method, [uninstalled], { secondMachine: true, focused: false });
+        const saved = { serverIdentityId: owner.scope.serverId, machineId: 'controller-2' };
+        await act(async () => { replaceMachineAdministrationTargetPreferencesFixture(owner.scope, { 'plugins.home': saved }); });
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { PluginDetailRoute } = await import('../detail/PluginDetailRoute');
+        const { ModalProvider } = await import('@/modal');
+        const setParams = vi.fn();
+        const render = () => renderSettingsView(React.createElement(DestinationInstanceHost, {
+            tabId: 'plugin', ref: { kind: 'plugins', params: { pluginId: 'example.compute',
+                machine: JSON.stringify({ serverId: owner.scope.serverId, machineId: 'controller-1' }) } },
+            pathname: '/settings/plugins/example.compute', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push, back: () => {}, setParams },
+            children: React.createElement(ModalProvider, null, React.createElement(AppPaneProvider, null, React.createElement(PluginDetailRoute))),
+        }), { wrapper: CatalogPresentation });
+        const readSaved = () => readMachineAdministrationTargetPreferencesFixture(owner.scope)['plugins.home'];
+        return { ...owner, render, saved, readSaved, setParams };
+    }
+    const chipSelection = (screen: Awaited<ReturnType<typeof renderSettingsView>>) => screen.findAll(node =>
+        node.props.testIDPrefix === 'settings.plugins.detail.administration.target' && node.props.selection)[0]?.props.selection;
+    const pressMenuAction = async (screen: Awaited<ReturnType<typeof renderSettingsView>>, action: string) => {
+        const testID = `settings.plugins.detail.example.compute.action.${action}`;
+        const find = () => screen.findAll(node => node.props.testID === 'settings.plugins.detail.example.compute.menu' && Array.isArray(node.props.actions))
+            .flatMap(node => node.props.actions).find((entry: { testID?: string }) => entry.testID === testID)
+            ?? screen.findAll(node => node.props.testID === testID && typeof node.props.onPress === 'function')
+                .map(node => ({ disabled: node.props.disabled, onSelect: node.props.onPress }))[0];
+        await vi.waitFor(() => expect(find()).toMatchObject({ onSelect: expect.any(Function) }));
+        await vi.waitFor(() => expect(find()?.disabled).not.toBe(true));
+        await act(async () => { await find().onSelect(); });
+    };
+
+    it.each(['update', 'uninstall'] as const)('sends %s to the computer in the address, also after a reload, and keeps the saved one', async action => {
+        const { render, saved, readSaved, actionRequests } = await openRoutedPage(action === 'uninstall' ? 'uninstall' : 'disable');
+        const first = await render();
+        await vi.waitFor(() => expect(chipSelection(first)?.selectedTarget?.machineId).toBe('controller-1'));
+        await first.unmount();
+        const screen = await render();
+        await pressMenuAction(screen, action);
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(actionRequests[0]).toMatchObject({ actionId: action === 'update' ? 'plugins.install' : 'plugins.uninstall',
+            envelope: { target: { kind: 'machine', machineId: 'controller-1' } } });
+        expect(readSaved()).toEqual(saved);
+    });
+
+    it('names an offline computer instead of acting on the saved one', async () => {
+        const { render, publishMachine, saved, readSaved, actionRequests } = await openRoutedPage();
+        await act(async () => { publishMachine({ active: false, activeAt: 1 }); });
+        const screen = await render();
+        await vi.waitFor(() => expect(chipSelection(screen)?.state).toMatchObject({ kind: 'offline', target: { machineId: 'controller-1' } }));
+        expect(screen.findByTestId('settings.plugins.detail.example.compute.action.uninstall')).toBeNull();
+        expect(boundary.rpc.mock.calls.filter(([request]) => request.machineId === 'controller-2')).toEqual([]);
+        expect(actionRequests).toEqual([]);
+        expect(readSaved()).toEqual(saved);
+    });
+
+    it('follows a computer chosen on the page by hand', async () => {
+        const { render, saved, setParams } = await openRoutedPage();
+        const screen = await render();
+        await vi.waitFor(() => expect(chipSelection(screen)?.selectedTarget?.machineId).toBe('controller-1'));
+        const { useMachineAdministrationTargetSelection } = await import('@/sync/domains/machines/administration/useTargetSelection');
+        const source = chipSelection(screen).choicesSource;
+        // The chip's opened picker reads its choices through this source.
+        const picker = await renderHook(() => useMachineAdministrationTargetSelection(source.selectionKey, { rows: 'choices',
+            initialTarget: source.initialTarget, onTargetCommitted: source.onTargetCommitted }));
+        await act(async () => { await picker.getCurrent().selectTarget(saved); });
+        await vi.waitFor(() => expect(chipSelection(screen)?.selectedTarget?.machineId).toBe('controller-2'));
+        // A reload keeps the hand choice: the address no longer names the first computer.
+        expect(setParams).toHaveBeenCalledWith({ machine: undefined });
     });
 });

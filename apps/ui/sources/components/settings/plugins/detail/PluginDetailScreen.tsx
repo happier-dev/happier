@@ -43,6 +43,7 @@ import {
     type PluginSettingsScreenState,
 } from '../model/usePluginSettingsScreenState';
 import { buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
+import { usePluginsRouteMachine } from '../model/usePluginsAdministrationTarget';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     pluginPageShowsMachineChip,
@@ -324,8 +325,10 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     const isFocused = useIsFocused();
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
+    const routeMachine = usePluginsRouteMachine();
     const state = usePluginSettingsScreenState({
         focused: isFocused,
+        routeMachine,
         projectionSections: props.pluginId ? pluginDetailSections(props.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
     });
     // Update's evaluated review opens on this page, where it was pressed.

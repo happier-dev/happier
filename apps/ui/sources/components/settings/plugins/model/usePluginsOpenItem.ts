@@ -46,7 +46,7 @@ export function usePluginsOpenItem(continuationId?: string) {
     const open = React.useCallback((item: PluginsOpenItem | null) => {
         const result = runGuardedNavigation(() => {
             if (onHome) router.setParams(pluginsOpenItemParams(item));
-            else router.replace(buildPluginsHomeRoute(host, { view, open: item, project: host === 'app' ? project : null, machine: host === 'app' ? machine : null }) as NavigationHref);
+            else router.replace(buildPluginsHomeRoute(host, { view, open: item, project: host === 'app' ? project : null, machine }) as NavigationHref);
         });
         if (result !== true) fireAndForget(result, { tag: 'usePluginsOpenItem.open' });
     }, [host, onHome, router, view, project, machine]);

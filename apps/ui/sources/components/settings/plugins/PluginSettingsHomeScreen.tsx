@@ -67,6 +67,7 @@ import {
 } from './model/pluginMarketplaceModel';
 import { resolvePluginsCollectionState } from './model/pluginsCollectionState';
 import { usePluginSettingsScreenState } from './model/usePluginSettingsScreenState';
+import { usePluginsRouteMachine } from './model/usePluginsAdministrationTarget';
 import { usePluginsOpenItem } from './model/usePluginsOpenItem';
 import { setPluginsInstalledQuery, usePluginsInstalledQuery } from './model/pluginsInstalledSearch';
 import {
@@ -74,6 +75,7 @@ import {
     buildPluginListingRoute,
     buildPluginsHomeRoute,
     readPluginsOpenItem,
+    readStoreMachineRoute,
     readStoreProjectRoute,
     pluginsHomeTitleKey,
     PLUGINS_SURFACE_ICON,
@@ -122,7 +124,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const host = usePluginsSurfaceHost();
     const appShellColumn = useAppShellColumn();
     const viewChoiceInColumn = host === 'app' && appShellColumn.columnVisible;
-    const routeParams = useLocalSearchParams<{ view?: string; kind?: string; source?: string; plugin?: string; itemId?: string; version?: string; project?: string }>();
+    const routeParams = useLocalSearchParams<{ view?: string; kind?: string; source?: string; plugin?: string; itemId?: string; version?: string; project?: string; machine?: string }>();
     const { source: requestedSource, plugin: requestedPlugin } = routeParams;
     // The Store's Plugins kind page (`view=kind&kind=plugin`) is this page's Browse view.
     const requestedView = routeParams.view === 'kind' && routeParams.kind === 'plugin' ? 'browse' : routeParams.view;
@@ -131,7 +133,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const { openItem, open: setOpenItem, close: closePane } = usePluginsOpenItem();
     const addressedItem = readPluginsOpenItem(routeParams);
     const activeDetailItem = openItem ?? addressedItem;
-    const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff,
+    const routeMachine = usePluginsRouteMachine();
+    const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff, routeMachine,
         ...(legacyDiscoveryHandoff ? { management: false } : activeDetailItem ? { management: true }
             : requestedView === 'browse' ? { management: false } : {}),
         ...(requestedView === 'browse' ? { initialView: 'discover' } : {}),
@@ -255,13 +258,15 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     // it into a full-width overlay. Availability chooses where a NEW open goes, not what to retain.
     const paneOpen = openItem !== null;
     const installedPaneOpen = openItem?.kind === 'installed';
+    // A plugin opened from a page that names a Machine stays on that Machine.
+    const routedMachine = React.useMemo(() => readStoreMachineRoute({ machine: routeParams.machine }), [routeParams.machine]);
     const openPlugin = React.useCallback((pluginId: string) => {
         if (besidePage) {
             setOpenItem({ kind: 'installed', pluginId });
             return;
         }
-        router.push(buildPluginDetailRoute(host, pluginId, readStoreProjectRoute(routeParams)));
-    }, [besidePage, host, router, setOpenItem, routeParams.project]);
+        router.push(buildPluginDetailRoute(host, pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine));
+    }, [besidePage, host, router, setOpenItem, routeParams.project, routedMachine]);
     const openListing = React.useCallback((entry: Readonly<{ id: string; sourceId: string; itemId?: string; version?: string | null }>) => {
         const listing = { sourceId: entry.sourceId, pluginId: entry.id,
             ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) };
@@ -275,9 +280,9 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const openSelectionAsPage = React.useCallback(() => {
         if (!openItem) return;
         router.push(openItem.kind === 'installed'
-            ? buildPluginDetailRoute(host, openItem.pluginId, readStoreProjectRoute(routeParams))
+            ? buildPluginDetailRoute(host, openItem.pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine)
             : buildPluginListingRoute(host, openItem, readStoreProjectRoute(routeParams)));
-    }, [host, router, openItem, routeParams.project]);
+    }, [host, router, openItem, routeParams.project, routedMachine]);
     // A listing belongs to Browse: switching to Installed closes it. An installed plugin stays open
     // in either view (Browse marks it too).
     const previousActiveViewRef = React.useRef(activeView);

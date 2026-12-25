@@ -285,10 +285,14 @@ function presentInventoryRowInternal(
         }
         case 'plugin': {
             const native = row.detail ?? projectAccountInstalledPlugin(row.native, row.liveDisplayName);
-            title = native.title; context = native.description; href = buildPluginDetailRoute('settings', row.native.pluginId);
+            title = native.title; context = native.description;
             included = isPluginIncludedWithHappier({ installed: native });
             machines = row.installations.map(installation => ({ serverIdentityId: installation.materialization.serverIdentityId,
                 machineId: installation.materialization.machineId }));
+            // The page opens on the Machine being looked at, or on the only one that has it; several name none.
+            const shown = input.machine ?? (machines.length === 1 ? machines[0]! : null);
+            href = buildPluginDetailRoute('settings', row.native.pluginId, null, undefined,
+                shown && { serverId: shown.serverIdentityId, machineId: shown.machineId });
             // Recorded Account compatibility is unknown; it cannot become an incompatibility or review status.
             break;
         }
