@@ -329,6 +329,60 @@ describe('AuthContext with the production connection manager', () => {
         }
     });
 
+    it('keeps an open page signed in when the same person signs in again in another tab', async () => {
+        const browser = installLocalStorageMock();
+        restoreStorage = browser.restore;
+        restoreLocks = installWebLockManagerMock().restore;
+        vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
+        vi.stubGlobal('document', {});
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.origin !== 'https://two-tabs.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (url.pathname === '/test/captured-action') return Response.json({ ok: true });
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+            if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
+            if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
+                encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
+            } }));
+            return new Response('{}', { status: 404 });
+        });
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://two-tabs.example.test' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const first = { token: createAccountTokenForTests('account-a', { currentAccount: true, signInId: 'sign-in-a' }) };
+        const second = { token: createAccountTokenForTests('account-a', { currentAccount: true, signInId: 'sign-in-b' }) };
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, first)).toBe(true);
+        const connection = await import('@/sync/runtime/orchestration/connectionManager');
+        await connection.switchConnectionToActiveServer();
+        const { AuthProvider, getCurrentAuth } = await import('./AuthContext');
+        const screen = await renderScreen(React.createElement(AuthProvider, {
+            initialCredentials: first, children: React.createElement(React.Fragment, null),
+        }));
+        await flushHookEffects({ cycles: 30 });
+        try {
+            // The other tab has its own App: only the browser's shared storage changes under this page.
+            const stored = [...browser.store].filter(([, value]) => value.includes(first.token));
+            expect(stored.length).toBeGreaterThan(0);
+            for (const [key, value] of stored) browser.store.set(key, value.replaceAll(first.token, second.token));
+            const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+            await act(async () => { await resolveServerCredentialAccountScope(home.id); });
+            await flushHookEffects({ cycles: 30 });
+
+            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: second });
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            expect((await apiSocket.request('/test/captured-action')).status).toBe(200);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps Home B credentials when B is requested while Home A already-applied credentials are still loading', async () => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
