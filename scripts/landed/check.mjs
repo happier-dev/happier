@@ -223,7 +223,7 @@ export async function types({ entry, sha, tell }) {
   const read = async folder => {
     tell({ now: [folder] });
     const started = Date.now();
-    const run = await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: '--env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1' });
+    const run = await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1' });
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0] ?? /^\[hstack-exec\] (the database clients could not be generated)$/mu.exec(run.output)?.[1];
