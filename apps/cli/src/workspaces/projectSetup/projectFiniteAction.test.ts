@@ -1410,6 +1410,8 @@ describe('authenticated finite Project Action owner', () => {
         const { credentials: _owner, ...ports } = h.runtime;
         let changed = false;
         const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCustodyCurrent,
+            // The script really starts after a lost connection, so its starts can be counted.
+            ...(change === 'disconnect' ? { resolveHostHomeServerIdentityId: async () => 'stable-home', agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) } } : {}),
             nativeIo: { ...ports.nativeIo, async resolveTool(tool, request) {
                 // Change the genuine authority/Socket.IO fact during an OS tool
                 // probe after acceptance, before the irreversible native spawn.
@@ -1498,7 +1500,10 @@ describe('authenticated finite Project Action owner', () => {
                 if (change !== 'current' && change !== 'revoked') {
                     expect(ProjectDefinitionInspectOutputSchema.parse(await read())).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
                     retireOnProjectRowRead = true;
-                    await expect(read()).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+                    // A connection that comes back changed nothing about the person: their read goes on.
+                    if (change === 'disconnect') expect(ProjectDefinitionInspectOutputSchema.parse(await read()))
+                        .toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+                    else await expect(read()).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
                     expect(h.spawned).toEqual([]);
                     return;
                 }
@@ -1578,6 +1583,17 @@ describe('authenticated finite Project Action owner', () => {
                     scope: { accountId: 'bob', machineId: 'machine' } } });
                 expect(h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')).toBeNull();
                 expect(ProjectCommandActionOutputV1Schema.safeParse(result).success).toBe(true);
+                if (change === 'disconnect') {
+                    const terminal = h.operationRuntime.runner.waitForTerminal({ accountId: 'bob', machineId: 'machine' }, 'operation');
+                    await Promise.race([h.firstSpawn, terminal.then(ended => { throw new Error(JSON.stringify(ended)); })]);
+                    expect(changed).toBe(true);
+                    h.spawned[0]!.pty.exit(0);
+                    expect(await terminal).toMatchObject({ state: 'succeeded' });
+                    // Asking the Home again never starts the script again.
+                    expect(h.spawned).toHaveLength(1);
+                    expect(h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items).toHaveLength(1);
+                    return;
+                }
                 if (change !== 'current') {
                     const terminal = await Promise.race([
                         h.operationRuntime.runner.waitForTerminal({ accountId: 'bob', machineId: 'machine' }, 'operation'),

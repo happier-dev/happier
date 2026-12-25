@@ -233,7 +233,8 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
             }
             for (;;) {
                 if (signal?.aborted) throw abortReason(signal);
-                if (disposed || !connected) throw options.unavailable();
+                if (disposed) throw options.unavailable();
+                if (!connected) throw Object.assign(options.unavailable(), { retryable: true });
                 // Every admission owns its one full response and Settings floor.
                 // Identity borrowers can share that read without another HTTP request.
                 const captured = lifetime;

@@ -53,7 +53,7 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'changes'; sessionIds: readonly string[]; reset: boolean }>
     | Readonly<{ kind: 'connected' | 'disconnected' | 'currentness' | 'unavailable' }>
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
-type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true }>;
+type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true | 'one_attempt' }>;
 export type ReadHomeSessionDefaults = (
     homeId: string, readSigned: (signal: AbortSignal) => Promise<HomeSessionDefaultsProjectionV1>, signal?: AbortSignal,
 ) => Promise<HomeSessionDefaultsProjectionV1>;
@@ -79,7 +79,7 @@ type Observation = Readonly<{
     retainLaunchCatalogObservation(): RetainedLaunchCatalogObservation;
     syncLaunchCatalogChanges(cursor: number, signal: AbortSignal): Promise<void>;
     subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
-    read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
+    read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true; waitForReconnect?: true | 'one_attempt' }>): Promise<AccountEncryptionIdentity>;
     readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
     isCurrent(expected: AccountEncryptionIdentity): boolean;
     subscribeAccountSettings(listener: (event: RequesterAccountSettingsObservation) => void): () => void;
@@ -118,6 +118,8 @@ type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureL
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
     peek(): AccountEncryptionIdentity | null;
+    /** On this connection the Home took back what it had said about the Account's encryption. */
+    isWithdrawn(): boolean;
     releaseCredential(token: string): Promise<void>;
 };
 
@@ -392,6 +394,22 @@ export function isRequesterAccountEncryptionCurrentnessObserved(scope: Scope, ex
     return !observations.has(scopeKey(scope)) || (admittedObservation(scope)?.isCurrent(expected) ?? false);
 }
 
+/**
+ * A holder without a live observation asks again: another holder's sign-in ended and took the shared
+ * connection with it, or the connection is down. Its own sign-in answers first, so one that was ended
+ * stays refused; then the connection must stand again. Ends with the caller's signal, or as unreachable
+ * once an attempt to connect failed. `null` when the Home itself took the Account's answer back.
+ */
+export async function readRequesterAccountEncryptionCurrentnessAgain(scope: Scope): Promise<AccountEncryptionIdentity | null> {
+    if (admittedObservation(scope)?.isWithdrawn() !== false) return null;
+    const held = acquireRequesterAccountEncryptionCurrentness(scope);
+    try {
+        const own = projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentnessFromServer(scope));
+        const shared = await held.read(scope.signal, { waitForReconnect: 'one_attempt' });
+        return sameAccountEncryptionIdentity(own, shared) ? shared : null;
+    } finally { await held.dispose(); }
+}
+
 /** One exact Account/Home observation shared by live finite and Session custody. */
 /** The incumbent follow readers consume Account, Session and Share rows. */
 const FOLLOW_CHANGE_KINDS: ReadonlySet<string> = new Set(['account', 'session', 'share']);
@@ -534,6 +552,7 @@ function createObservation(scope: Scope): SharedObservation {
     let lifetime = new AbortController();
     const retirement = new AbortController();
     let connected = false;
+    let withdrawn = false;
     let hasConnected = false;
     let disposed = false;
     let unsupported = false;
@@ -871,6 +890,7 @@ function createObservation(scope: Scope): SharedObservation {
                     }
                 }
                 if (currentness.update(raw)) {
+                    withdrawn = currentness.peek() === null;
                     lifetime.abort();
                     lifetime = new AbortController();
                     followCursorAcknowledged = false;
@@ -910,7 +930,7 @@ function createObservation(scope: Scope): SharedObservation {
             transport.onConnected(() => { if (isActive()) {
                 const reconnected = hasConnected;
                 hasConnected = true;
-                connected = true; invalidate(); currentness.connected({ refresh: false }); publishInventory({ kind: 'connected' });
+                connected = true; withdrawn = false; invalidate(); currentness.connected({ refresh: false }); publishInventory({ kind: 'connected' });
                 publishEnvironmentAccess({ kind: 'reset' });
                 publishSettings({ kind: 'reconnected' }); publishFollow(true); publishSource(null);
                 publishApprovalProfiles({});
@@ -962,7 +982,10 @@ function createObservation(scope: Scope): SharedObservation {
         if (!connected && options?.waitForReconnect) {
             let resolveReconnect!: () => void;
             const reconnected = new Promise<void>(resolve => { resolveReconnect = resolve; });
+            let attempted = false;
             const settle = (state: ManagedConnectionState) => {
+                if (options?.waitForReconnect === 'one_attempt' && attempted && state.phase === 'offline') resolveReconnect();
+                attempted ||= state.phase === 'connecting';
                 if (state.phase === 'online' || state.phase === 'auth_failed'
                     || state.reason === 'manual_disconnect' || state.failure) resolveReconnect();
             };
@@ -1083,16 +1106,23 @@ function createObservation(scope: Scope): SharedObservation {
             publishSource(null);
             // Before the async import completes, its first factory uses the new token.
             if (!supervisor || unsupported) return;
-            await stopConnection();
-            if (disposed || unsupported || activeToken !== nextToken || !references.has(nextToken)) return;
-            void startConnection().catch(() => {
+            const stopped = stopConnection();
+            // Readers wait for the next sign-in's connection from the first moment of the hand-over.
+            const handover = stopped.then(async () => {
+                if (disposed || unsupported || activeToken !== nextToken || !references.has(nextToken)) return;
+                await startConnection();
+            });
+            connectionReady = handover;
+            void handover.catch(() => {
                 if (!disposed && activeToken === nextToken) {
                     logger.warn('Account encryption observation transport restart failed.');
                 }
             });
+            await stopped;
         },
         isCurrent: expected => !disposed && (unsupported || connected && currentness.isCurrent(expected)),
         peek: currentness.peek,
+        isWithdrawn: () => connected && withdrawn,
         async read(signal, options) {
             const readerSignal = await prepareRead(signal, options);
             return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))

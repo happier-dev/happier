@@ -1737,7 +1737,8 @@ describe('admitted requester Action projection', () => {
     try {
       expect(await carrier.requesterHttpProjection.createRequestHeaders(request)).not.toBeNull();
       if (branch === 'ingress_abort') ingress.abort();
-      else await channel.disconnect();
+      else if (branch === 'local_abort_signal') await channel.disconnect();
+      else await channel.push('bob', null);
       // The first actual branch wins when a disconnected observation and abort coexist.
       if (branch === 'local_abort_signal') local.abort();
       expect(await refused()).toMatchObject({ ok: false, errorCode: 'action_forbidden',

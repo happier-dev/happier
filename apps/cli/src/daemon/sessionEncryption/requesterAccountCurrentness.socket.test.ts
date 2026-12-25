@@ -1525,7 +1525,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
     });
 
     it.each(['mode', 'signing key', 'content key', 'disconnect', 'withdrawn', 'malformed'] as const)(
-        'refuses headers and new projection output when %s is pushed during a Home decision', async change => {
+        'lets headers and new projection output outlive only a lost connection: %s during a Home decision', async change => {
         const channel = await createRequesterCurrentnessSocketHarness();
         const secret = new Uint8Array(32).fill(8);
         const mode = change === 'signing key' || change === 'content key' ? 'e2ee' : 'plain';
@@ -1574,9 +1574,10 @@ describe('requester Account currentness over the installed socket wiring', () =>
             // Signing is no disclosure and Home refuses a stale request; the next
             // request after the pushed change is the boundary that must stop.
             await headers;
-            expect(await prepared.authorization.requesterHttpProjection!.createRequestHeaders({
-                effectActionId: 'projects.inspect', method: 'GET', path: '/v1/account/encryption/currentness' })).toBeNull();
-            expect(await projection).toBeNull();
+            const next = await prepared.authorization.requesterHttpProjection!.createRequestHeaders({
+                effectActionId: 'projects.inspect', method: 'GET', path: '/v1/account/encryption/currentness' });
+            expect(next !== null).toBe(change === 'disconnect');
+            expect(await projection !== null).toBe(change === 'disconnect');
         } finally { release(); await prepared?.dispose?.(); await channel.close(); }
     });
 

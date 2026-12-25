@@ -44,7 +44,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecution
   type ExternalActionExecutionAuthorizationBindingV1,
   type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { acquireRequesterAccountEncryptionCurrentness, onlySwitchedWriteRule, peekObservedAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, onlySwitchedWriteRule, peekObservedAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentnessAgain, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
@@ -793,16 +793,19 @@ async function projectAdmittedAccountCustody(
           });
         }
         // Content sealed under the older rule is still refused by the Home; the admitted person and keys did not change.
-        const latest = isRequesterAccountEncryptionCurrentnessObserved(scope, currentness) ? currentness
-          : peekObservedAccountEncryptionCurrentness(scope);
-        if (!latest || latest !== currentness && !onlySwitchedWriteRule(currentness, latest)) {
-          diagnose('requester_projection_observation'); return false;
+        let latest = isRequesterAccountEncryptionCurrentnessObserved(scope, currentness) ? currentness
+          : peekObservedAccountEncryptionCurrentness(scope)
+            // Missing live evidence is not revocation: another Session of this person may just have ended.
+            ?? await readRequesterAccountEncryptionCurrentnessAgain(scope);
+        for (;;) {
+          if (!latest || !sameRequesterAccountEncryptionCurrentness(currentness, latest) && !onlySwitchedWriteRule(currentness, latest)) {
+            diagnose('requester_projection_observation'); return false;
+          }
+          if (!await isLocalCustodyCurrent()) return false;
+          if (isRequesterAccountEncryptionCurrentnessObserved(scope, latest)) return true;
+          // The connection changed hands during the check above. Each further turn needs another such change.
+          latest = await readRequesterAccountEncryptionCurrentnessAgain(scope);
         }
-        if (!await isLocalCustodyCurrent()) return false;
-        const observed = isRequesterAccountEncryptionCurrentnessObserved({ accountId: stamp.accountId,
-          token: bootstrap.credentials.token, serverBaseUrl: bootstrap.serverHttpBaseUrl }, latest);
-        if (!observed) diagnose('requester_projection_observation');
-        return observed;
       } catch (error) { refuseExternalActionPhase('requester_projection_currentness', stamp.machineId, error, {
         ...readSessionInputAdmissionDiagnostic(parsed.data.binding), refusalBranch: 'exception',
       }); rethrowRequesterHomeReadFailure(error); return recordRequesterCurrentnessRefusal('currentness_exception'); }
@@ -1305,7 +1308,11 @@ async function admitRequesterAccountActionContextForAccount(
     if (credentials.heldWorkflowRun) await requireOwnAccountSealRecipient({ credentials, homeId: input.serverIdentityId, accountId,
       signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness) });
     phase = 'requester_settings';
-    if (!observation.isCurrent(currentness)) return refused('settings_identity');
+    if (!observation.isCurrent(currentness)) {
+      const again = await readRequesterAccountEncryptionCurrentnessAgain({ accountId, token: credentials.token,
+        serverBaseUrl: input.serverHttpBaseUrl, ...(input.signal ? { signal: input.signal } : {}) });
+      if (!again || !sameRequesterAccountEncryptionCurrentness(currentness, again)) return refused('settings_identity');
+    }
     const verifiedSettingsBaseKey = buildVerifiedRequesterAccountSettingsBaseKey({
       scopeKey: settingsScopeKey,
       serverHttpBaseUrl: input.serverHttpBaseUrl,
