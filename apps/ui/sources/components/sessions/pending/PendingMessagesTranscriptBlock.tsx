@@ -728,7 +728,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 ? t('newSession.startingSession')
             : visualState.kind === 'launch_failed'
                 ? t('session.pendingMessages.deliveryStatus.notStarted')
-            : visualState.kind === 'launch_unresolved'
+            : visualState.kind === 'launch_unresolved' || (visualState.kind === 'send_unconfirmed' && hasEffectPossibleDelivery)
                 ? t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain')
             : visualState.kind === 'delivering' && followInput
                 && (!providerDeliveryLabelKey || providerDeliveryLabelKey === 'session.pendingMessages.deliveryStatus.nextTurn')

@@ -517,6 +517,7 @@ export function getPendingMessageVisualState(
             kind: 'send_unconfirmed',
             showSpinner: true,
             iconName: 'cloud-arrow-up',
+            ...(message.source === 'local_outbound' && !message.pendingOutboxOperation ? { deliveryMutationPolicy: 'effect_possible' } : {}),
         };
     }
 

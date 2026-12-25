@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -22,7 +23,10 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
-import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import nacl from 'tweetnacl';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -153,6 +157,8 @@ let pendingEditCase = false;
 let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
 let sendActionReply: ((body: unknown) => Response | Promise<Response>) | null = null;
+let authorizeSend: ((body: unknown) => Response) | null = null;
+let holdSentMessageRead: ReturnType<typeof createDeferred<void>> | null = null;
 let sentMessageAtHome = false;
 let sideChatBindingCase = false;
 let publishCase = false;
@@ -166,6 +172,8 @@ beforeEach(({ task }) => {
     restoreWebStorage = () => { for (const restore of undo) restore(); };
   }
   draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null; sendActionReply = null; sentMessageAtHome = false;
+  authorizeSend = null;
+  holdSentMessageRead = null;
   // Only the new cases extend their external Home contracts; preserve existing local-draft fixtures.
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
@@ -174,6 +182,7 @@ beforeEach(({ task }) => {
 });
 afterEach(() => { restoreWebStorage?.(); restoreWebStorage = null; });
 const runtime = installSessionPaneRuntimeTestHarness({
+  credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
   configureSocket: socket => {
     if (sideChatBindingCase) socket.id = 'side-chat-test-renderer';
     if (!pendingEditCase) return;
@@ -240,8 +249,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
     }
     if (path === '/v1/machines/managed/actions/get' && managedWakeRead) return managedWakeRead();
     if (path.startsWith('/v2/sessions/s1/messages/by-local-id/')) {
+      await holdSentMessageRead?.promise;
       return sentMessageAtHome ? Response.json({ message: { localId: path.split('/').at(-1) } }) : Response.json({ error: 'Message not found' }, { status: 404 });
     }
+    if (path === '/v1/actions/session.message.send/execution-authorization' && authorizeSend) return authorizeSend(JSON.parse(String(init?.body)));
     if (path === '/v1/actions/session.message.send' && sendActionReply) return sendActionReply(JSON.parse(String(init?.body)));
     if (path === '/v4/connect/qualified/provider-account-usage/record' && providerUsageRead) return providerUsageRead();
     if (/^\/v[12]\/account\/session-drafts\//.test(path)) {
@@ -264,7 +275,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
         return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record }));
       }
     }
-    const machineResponse = createPlainMachineReadHttpResponseFixture(new URL(String(url)).pathname, init, 'account-a');
+    const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-a',
+      authorizeSend ? storage.getState().machines.m1 : undefined);
     if (machineResponse) return machineResponse;
     if (new URL(String(url)).pathname !== '/v2/sessions/s1/pending') return null;
     if ((init?.method ?? 'GET') === 'GET') return Response.json({ pending: submittedMessages.map(message => ({
@@ -909,6 +921,65 @@ describe('SessionView composer typing', () => {
       await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(accepted ? '' : text));
       expect(vi.mocked(Modal.alert).mock.calls).toHaveLength(alerts ? 1 : 0);
     } finally {
+      await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  it('shows that a Send to an online computer is unconfirmed after its acknowledgement is lost and lets the person send again', async () => {
+    const text = 'message to my computer';
+    const installationId = 'test-installation';
+    const machine = { ...storage.getState().machines.m1!, installationId,
+      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey) };
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, encryptionMode: 'plain' }]);
+    storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the fixture Account');
+    await publishMachineInventoryForTest(scope, [machine]);
+    authorizeSend = body => {
+      const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return Response.json({ v: 1, token: 'send-token', binding: {
+        accountId: scope.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: runtime.serverIdentityId, machineId: machine.id, installationId, custodianAccountId: scope.accountId,
+        accountEncryptionMode: 'plain', actionId: 'session.message.send', requestId: envelope.requestId,
+        target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+    };
+    const sends: string[] = [];
+    sendActionReply = body => {
+      const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      expect(envelope.target).toEqual({ kind: 'machine', machineId: machine.id });
+      const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
+      if (!localId) throw new Error('Expected a message ID');
+      sends.push(localId);
+      if (sends.length === 1) return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
+        requestId: envelope.requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }, { status: 502 });
+      return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
+        execution: { ok: true, result: { status: 'accepted', localId } } });
+    };
+    const storedRead = createDeferred<void>();
+    holdSentMessageRead = storedRead;
+    const screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', text);
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(submitComposerSnapshotSpy).toHaveBeenCalledTimes(1));
+      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({
+        status: 'rejected', reason: { errorCode: 'action_outcome_unknown' },
+      });
+      expect(sends).toHaveLength(1);
+      const [localId] = sends;
+      const { getPendingMessageVisualState } = await import('../pending/pendingMessageVisualState');
+      const row = storage.getState().sessionPending.s1?.messages.find(message => message.localId === localId);
+      if (!row) throw new Error('Expected the outgoing row while Home checks for the message');
+      expect(getPendingMessageVisualState(row).kind).toBe('send_unconfirmed');
+      await renderer.act(async () => { storedRead.resolve(); });
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(text));
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sends).toEqual([localId, localId]));
+      expect(submittedMessages).toHaveLength(0);
+    } finally {
+      storedRead.resolve();
       await screen.unmount();
       storage.getState().applyPendingMessages('s1', []);
     }

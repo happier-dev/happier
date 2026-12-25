@@ -74,17 +74,22 @@ export function showSentMessage({ lifetime, sessionId, localId, recipient }: Sen
             meta: { ...metaOverrides, ...(displayText === undefined ? {} : { displayText }) } } });
 }
 
-/** Handed over, the row stays until the Home's own row replaces it; otherwise it goes. */
-export function settleSentMessageRow(message: SentMessageAddress, arrived: boolean): void {
+/** Keep the outgoing row until Home replaces it or the draft returns to the composer. */
+export function settleSentMessageRow(message: SentMessageAddress, outcome: boolean | 'unconfirmed'): void {
     const { lifetime, sessionId, localId, recipient } = message;
     const rows = (storage.getState().sessionPending[sessionId]?.messages ?? []).filter((row) => row.localId === localId);
-    const shown = rows.find((row) => row.id === localId && row.source === 'local_outbound' && !row.pendingOutboxScope && !row.pendingLaunch);
+    const shown = rows.find((row) => row.id === localId && row.source === 'local_outbound'
+        && !row.pendingOutboxScope && !row.pendingOutboxOperation && !row.pendingLaunch);
     if (!shown) return;
-    if (!arrived || rows.length > 1) {
+    if (outcome === false || rows.length > 1) {
         clearLocalOutboundUserMessage({ sessionId, localId });
         return;
     }
-    storage.getState().upsertPendingMessage(sessionId, { ...shown, deliveryStatus: 'accepted' });
+    if (outcome === 'unconfirmed') {
+        storage.getState().upsertPendingMessage(sessionId, { ...shown, sendState: 'unconfirmed' });
+        return;
+    }
+    storage.getState().upsertPendingMessage(sessionId, { ...shown, deliveryStatus: 'accepted', sendState: undefined });
     // The read of the Run's queue puts the Home's own row in its place, or takes it away once the Run has it,
     // also when the person has left the page by then.
     if (recipient) fireAndForget(sync.fetchPendingMessages(sessionId, lifetime.scope, recipient, { accountLifetime: readServerAccountScopeOwnerLifetime(lifetime) }),
@@ -113,11 +118,13 @@ export function returnUnarrivedSend({ message, started, errorCode, clear, restor
         settleSentMessageRow(message, arrived);
         if (arrived) clear(); else restore();
     };
+    const outcomeUnknown = isActionOutcomeUnknownErrorCodeV1(errorCode);
     if (!started || errorCode && errorCode !== 'session_input_idempotency_conflict' && errorCode !== SERVER_UNREACHABLE_ERROR_CODE
-        && !isActionOutcomeUnknownErrorCodeV1(errorCode)) {
+        && !outcomeUnknown) {
         settle(false);
         return;
     }
+    if (outcomeUnknown) settleSentMessageRow(message, 'unconfirmed');
     fireAndForget(isSentMessageAtHome(message).catch(() => false).then((arrived) => {
         if (message.lifetime.isCurrent()) settle(arrived);
     }), { tag: 'composer.returnUnarrivedSend' });

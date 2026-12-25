@@ -1295,6 +1295,20 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children).toBe('Queued');
     });
 
+    it('shows an unconfirmed direct Send without offering queue mutations', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', localId: 'p1', text: 'hello', source: 'local_outbound', sendState: 'unconfirmed',
+                deliveryStatus: 'queued', createdAt: 0, updatedAt: 0, rawRecord: {} }],
+            discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
+        expect(screen.findByTestId('pendingMessages.remove:p1')).toBeNull();
+    });
+
     describe('the Session machine run (machine-pick-1204 group G)', () => {
         const queued = (id: string) => ({ id, text: 'Fix the flaky checkout test', displayText: undefined, createdAt: 0, updatedAt: 0, localId: id, rawRecord: {} });
         const steps = [
