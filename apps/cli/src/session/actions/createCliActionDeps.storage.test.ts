@@ -112,7 +112,12 @@ describe('CLI storage Action transport', () => {
         try {
             // O-MACH 2026-11-06: unreadable roots leave readable totals available;
             // a category-only issue records why those totals are a lower bound.
-            const result = await executor.execute('machines.storage.summary.get', { machineId: identity.machineId }, context);
+            // The first read answers at once while the figures are still being measured.
+            const result = await vi.waitFor(async () => {
+                const read = await executor.execute('machines.storage.summary.get', { machineId: identity.machineId }, context);
+                if (read.ok) expect(HappierStorageSummaryV1Schema.parse(read.result).measurement?.status).not.toBe('measuring');
+                return read;
+            }, { timeout: 10_000 });
             const issue = { categoryId: 'trash', reason: 'permission_denied', remedy: 'grant_admin_access_or_run_as_machine_owner' };
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { incomplete: [issue] } });
             expect(reply).toMatchObject({ incomplete: [issue] });
