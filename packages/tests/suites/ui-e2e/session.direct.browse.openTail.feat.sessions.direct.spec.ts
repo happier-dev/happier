@@ -1,7 +1,8 @@
-import { test, expect } from '@playwright/test';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { test, expect, type Page } from '@playwright/test';
+import { appendFile, mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -83,12 +84,13 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('links a provider-backed direct session and follows appended provider log lines', async ({ page }) => {
-    test.setTimeout(180_000);
+  const piDir = join(directFixturesDir, 'pi');
+
+  async function openProviderPicker(page: Page, testDir: string) {
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
 
-    const testDir = resolve(join(suiteDir, 't1-direct-browse-open-tail'));
-    await mkdir(testDir, { recursive: true });
+    const cliHomeDir = join(testDir, 'cli-home');
+    await mkdir(cliHomeDir, { recursive: true });
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(uiBaseUrl, { waitUntil: 'domcontentloaded' });
@@ -124,6 +126,7 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
         HAPPIER_WEBAPP_URL: uiBaseUrl,
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
+        PI_CODING_AGENT_DIR: piDir,
         HAPPIER_CLAUDE_CONFIG_DIR: claudeConfigDir,
         HAPPIER_DIRECT_SESSIONS_PAGE_MAX_ITEMS: '2',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
@@ -147,6 +150,47 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     await expect(page.getByTestId('direct-session-provider-picker-trigger')).toHaveCount(1, { timeout: 60_000 });
     await page.getByTestId('direct-session-provider-picker-trigger').focus();
     await page.getByTestId('direct-session-provider-picker-trigger').press('Enter');
+  }
+
+  test('keeps one Pi directory match across full search pages and opens its transcript', async ({ page }) => {
+    test.setTimeout(180_000);
+    for (let i = 0; i <= 50; i++) {
+      const dir = join(piDir, 'sessions', i === 0 ? '--needle--' : '--project--');
+      await mkdir(dir, { recursive: true });
+      const id = `s${i}`;
+      const file = join(dir, `${id}.jsonl`);
+      const timestamp = new Date(1_700_000_000_000 + i * 1000);
+      await writeFile(file,
+        jsonlLine({ type: 'session', version: 3, id, timestamp, cwd: '/project' })
+        + jsonlLine({ type: 'message', id: 'm1', parentId: null, timestamp,
+          message: { role: 'user', content: i === 0 ? 'Original Pi message' : `needle ${i}` } }),
+      );
+      await utimes(file, timestamp, timestamp);
+    }
+
+    await openProviderPicker(page, join(suiteDir, 'pi-search'));
+    const diagnostics = collectBrowserDiagnostics({ page });
+    await page.getByTestId('dropdown-option-pi').click();
+    const rows = page.getByTestId(/^direct-session-candidate:/);
+    await expect(rows).toHaveCount(50);
+    await page.getByTestId('direct-session-candidates-search-input').fill('needle');
+    await expect(rows).toHaveCount(51);
+    const oldest = page.getByTestId('direct-session-candidate:s0');
+    await expect(oldest).toHaveCount(1);
+    const more = page.getByTestId('direct-session-candidates-load-more');
+    await more.click();
+    await expect(more).toHaveCount(0);
+    await expect(rows).toHaveCount(51);
+    await expect(oldest).toHaveCount(1);
+    expect(diagnostics()).not.toMatch(/two children with the same key/i);
+    await test.info().attach('Pi search last page', { body: await page.screenshot(), contentType: 'image/png' });
+    await oldest.click();
+    await expect(page.getByTestId('transcript-chat-list').getByText('Original Pi message')).toBeVisible();
+  });
+
+  test('links a provider-backed direct session and follows appended provider log lines', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openProviderPicker(page, join(suiteDir, 't1-direct-browse-open-tail'));
     await expect(page.getByTestId('dropdown-option-claude')).toHaveCount(1, { timeout: 60_000 });
     await page.getByTestId('dropdown-option-claude').click();
 
