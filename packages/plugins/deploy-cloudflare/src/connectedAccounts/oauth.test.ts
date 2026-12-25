@@ -288,7 +288,7 @@ describe('Cloudflare OAuth through real plugin activation', () => {
 
   it.each(['workers', 'pages'] as const)('connects %s with exact registered scopes and host PKCE, without claiming effective write rights', async product => {
     const h = await harness(product);
-    const descriptor = entry.manifest.contributes?.connectedAccountDescriptors?.[0] as PluginConnectedAccountDescriptorContributionV2;
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(entry.manifest.contributes?.connectedAccountDescriptors?.[0]);
     const mode = descriptor.authentication.modes.find(mode => mode.id === 'oauth');
     expect(mode).toMatchObject({ kind: 'oauthAuthorizationCode', pkce: 'required' });
     expect(mode).not.toHaveProperty('scopes');

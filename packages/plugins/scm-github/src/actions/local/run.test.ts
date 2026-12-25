@@ -23,7 +23,7 @@ function boundary(machineId = 'primary', helpFlags = supportedHelp, deferFilesys
   const observed = { status: 'ready', revision: 'absent', provenance: 'default',
     preference: { enabled: false, allowAdHoc: false, unavailable: 'ask', scriptOverrides: {} } };
   // Genuine host Action RPC and OS boundaries. Parser, argv builder and runtime stay real.
-  const execute = vi.fn(async (id: string, input: unknown) => {
+  const answer = async (id: string, input: unknown) => {
     calls.push({ id, input });
     if (id === 'projects.inspect') return { definition: { basis: { kind: 'absent' }, document: null },
       detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [] };
@@ -35,7 +35,8 @@ function boundary(machineId = 'primary', helpFlags = supportedHelp, deferFilesys
       'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo local\n')), eof: true };
     if (id === 'projects.compute.exec') return computeResult;
     throw new Error(`Unexpected Action ${id}`);
-  }) as ActionsService['execute'];
+  };
+  const execute = vi.fn(answer) as ActionsService['execute'];
   // Opaque executable handles are issued by the mocked host resolver, never authored by production code.
   const executable = Object.freeze({}) as ResolvedSystemTool['executable'];
   const resolve = vi.fn(async () => ({ executable, executablePath: '/tools/act' }));
@@ -49,7 +50,7 @@ function boundary(machineId = 'primary', helpFlags = supportedHelp, deferFilesys
       getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home', machineId, pluginId: 'happier.scm.github' }) },
     exec: { ...transport.context.services.exec, systemTools: { resolve }, run },
   } };
-  return { context, calls, resolve, run, observed, transport };
+  return { context, answer, calls, resolve, run, observed, transport };
 }
 
 describe('local act invocation', () => {
@@ -84,11 +85,10 @@ describe('local act invocation', () => {
   it.each([[undefined, 'workflow_listing_unavailable'], [selected.workflowPath, 'workflow_read_unavailable']])(
     'keeps the inspection when the Project has no readable workflow at %s', async (workflowPath, workflowError) => {
     const h = boundary();
-    const execute = h.context.services.actions.execute;
     // The host settles a refused file read as a rejected Action.
     h.context.services.actions.execute = vi.fn(async (id: string, input: unknown) => {
       if (id.startsWith('daemon.filesystem.')) throw new PluginError({ code: 'ENOENT' });
-      return await execute(id, input);
+      return await h.answer(id, input);
     }) as ActionsService['execute'];
     expect(await inspectLocalActV1({ workspace, ...(workflowPath ? { workflowPath } : {}) }, h.context)).toMatchObject({
       tool: { kind: 'ready' }, preference: { status: 'ready' }, workflows: workflowPath ? [workflowPath] : [], workflowError });

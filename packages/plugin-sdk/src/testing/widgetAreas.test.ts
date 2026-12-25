@@ -7,6 +7,8 @@ import { createActionExecutor } from '@happier-dev/protocol';
 import { createActionExecutorBoundaryFixture } from '../../../tests/src/testkit/actionExecutorBoundary.js';
 import { createPluginWidgetAreaHostPortV1 } from '@happier-dev/protocol/plugins/ui';
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, createWidgetActionInputResolverV1 } from '@happier-dev/protocol/widgets';
+import { normalizeInputHintsText } from '../../../protocol/src/inputs/inputFields.js';
+import { resolvePluginLocalizedStringV2Text } from '../../../protocol/src/plugins/contributions/publicTypes.js';
 import { createWorkBoardArtifactBoundary } from '../../../protocol/src/boards/workBoardArtifactV1.testkit.js';
 import { widgetAreasPlugin, runWidgetAreaExample } from '../../examples/widget-areas/index.js';
 import { createPluginTestkit } from './host.js';
@@ -136,9 +138,12 @@ it('activates a real declared plugin and runs area inputs/layout/refresh through
     const inputType = widgetAreasPlugin.manifest.contributes?.inputTypes?.find(type => type.id === 'count-kind');
     if (!page || page.container !== 'appPage' || !page.widgetAreas || !widget || widget.container !== 'widget') throw new Error('Registered declarations missing');
     if (!inputType) throw new Error('Registered input type missing');
+    if (!widget.inputs) throw new Error('Declared widget inputs missing');
+    // The host shows the declared texts in the reader's words before it binds the fields.
+    const inputs = normalizeInputHintsText(widget.inputs, text => resolvePluginLocalizedStringV2Text(text));
     const area = createWidgetAreaActionPortV1(surface => createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true }));
     const deps = createActionExecutorBoundaryFixture({ widgetAccountScope: () => scope, widgetSurfaceActions: { pluginArea: area },
-        widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => ({ ...widget, target: widget.target.kind }),
+        widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => ({ ...widget, inputs, target: widget.target.kind }),
             readContext: async request => request.context.widgetAreaContext?.values ?? {}, readViewerValues: async () => ({ values: {} }),
             readInputType: async field => field.inputType && 'pluginId' in field.inputType
                 && field.inputType.pluginId === widgetAreasPlugin.manifest.id && field.inputType.localId === inputType.id

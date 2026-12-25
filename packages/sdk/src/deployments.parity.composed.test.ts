@@ -113,19 +113,19 @@ describe('Happier SDK Deployments & Readiness surface parity', () => {
         const check = await client.actions.deployments.targets.check({
           serverId: 'home-1',
           projectSourceId: 'source-1',
-          target: { pluginId: 'happier.deploy.own-server', targetId: 'own-server' },
+          target: { pluginId: 'happier.deploy.own-server', localId: 'own-server' },
           fields: {},
         });
         expect(check).toMatchObject({ kind: 'ready', provider: { providerIdentity: { providerResourceId: 'prov-res-1' } } });
 
         const logs = await client.actions.deployments.logs.read(
-          { serverId: 'home-1', environmentId: 'env-1', targetLinkId: 'link-1', kind: 'runtime' },
+          { serverId: 'home-1', environmentId: 'env-1', deploymentId: 'dep-1', targetLinkId: 'link-1', kind: 'runtime' },
           { target: { kind: 'machine', machineId: 'controller-1' } },
         );
         expect(logs).toEqual({ ok: false, error: 'deployment_unavailable' });
 
         const observation = await client.actions.deployments.observation.get(
-          { serverId: 'home-1', environmentId: 'env-1', targetLinkId: 'link-1', expectedRevision: 1 },
+          { serverId: 'home-1', environmentId: 'env-1', targetLinkId: 'link-1' },
           { target: { kind: 'machine', machineId: 'controller-1' } },
         );
         expect(observation).toEqual({ ok: false, error: 'deployment_unavailable' });
@@ -140,7 +140,7 @@ describe('Happier SDK Deployments & Readiness surface parity', () => {
         });
 
         expect(await client.actions.deployments.teardown(
-          { serverId: 'home-1', environmentId: 'env-1', expectedRevision: 1, requestKey: 'req-teardown-1' },
+          { serverId: 'home-1', environmentId: 'env-1', reason: 'manual', requestKey: 'req-teardown-1' },
           { target: { kind: 'machine', machineId: 'controller-1' } },
         )).toEqual({
           kind: 'approval_request_created',

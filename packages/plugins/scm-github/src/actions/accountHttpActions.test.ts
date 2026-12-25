@@ -45,7 +45,7 @@ const hosting = 'scm-hosting-account';
 const removed = new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } });
 const signedOut = Object.assign(new Error('signed out'), { code: 'connected_service_credential_reconnect_required', displayName: 'work' });
 /** The host's Connected Accounts service, with the account chosen for each purpose. */
-async function start(chosen: Readonly<Record<string, string | Error>>, dangerLevel: 'safe' | 'writesRemote' = 'safe') {
+async function start(chosen: Readonly<Record<string, string | Error | undefined>>, dangerLevel: 'safe' | 'writesRemote' = 'safe') {
   const runs: unknown[] = [];
   const { account: { example } } = defineGithubAccountHttpActions({ example: {
     title: 'Example', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel, hostAccess: ['github-api', own],

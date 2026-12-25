@@ -1,5 +1,6 @@
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginInvocationContext, PluginReference } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { ConnectedAccountRef, ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
@@ -137,7 +138,8 @@ export type StubConnectedAccountListing = Readonly<{
 
 export type StubGithubTransport = Readonly<{
   requests: readonly RecordedGithubRequest[];
-  context: PluginInvocationContext;
+  /** One boundary for both roles of an Action: the Account Action and its native step. */
+  context: PluginInvocationContext & PluginAccountActionContext;
   materializeCount: () => number;
   materializations: readonly RecordedMaterialization[];
   listRequests: readonly Readonly<{ purpose: string; limit?: number }>[];
@@ -318,7 +320,7 @@ export function createStubGithubTransport(input: Readonly<{
         },
       },
     } as unknown as PluginInvocationContext['services'],
-  } as unknown as PluginInvocationContext;
+  } as unknown as StubGithubTransport['context'];
 
   return Object.freeze({
     requests,

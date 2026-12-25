@@ -143,7 +143,7 @@ describe('Cloudflare Connected Account through plugin activation', () => {
     expect(h.request.mock.calls).toHaveLength(6);
   });
 
-  it.each([{ values: { accountId }, scopes: [], reads: 2 }, { values: { accountId, zoneId }, scopes: ['DNS'], reads: 3 }])('keeps identity and an existing selected zone readable without feature configuration', async ({ values, scopes, reads }) => {
+  it.each<{ values: Record<string, string>; scopes: string[]; reads: number }>([{ values: { accountId }, scopes: [], reads: 2 }, { values: { accountId, zoneId }, scopes: ['DNS'], reads: 3 }])('keeps identity and an existing selected zone readable without feature configuration', async ({ values, scopes, reads }) => {
     const h = await harness();
     await expect(h.mode.complete({ fields: { token: 'identity-test-token' } }, { ...h.context,
       configuration: { ...h.context.configuration, values },

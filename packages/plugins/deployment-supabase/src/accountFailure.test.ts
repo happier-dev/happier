@@ -2,12 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext, ConnectedAccountCredentialStore } from '@happier-dev/plugin-sdk/connected-accounts';
-import { listConnectedAccountSecretCredentialKeysV1 } from '../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
+import { listConnectedAccountSecretCredentialKeysV1, PluginConnectedAccountDescriptorContributionV2Schema } from '../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 import * as entry from './index.js';
 
 it('allows a saved Secret to supply the management token field', () => {
-  const descriptor = entry.manifest.contributes.connectedAccountDescriptors?.find(value => value.id === 'supabase');
-  const mode = descriptor?.authentication.modes.find(value => value.id === 'token');
+  const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+    entry.manifest.contributes.connectedAccountDescriptors?.find(value => value.id === 'supabase'));
+  const mode = descriptor.authentication.modes.find(value => value.id === 'token');
   expect(listConnectedAccountSecretCredentialKeysV1(mode).get('token')).toBe('token');
 });
 
