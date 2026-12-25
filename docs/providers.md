@@ -518,7 +518,10 @@ Stop reaches the vendor where it documents one: Cursor's run cancel, Devin's
 only). The turn ends when the vendor reports it. When Devin or Factory doesn't
 confirm, the Session says so and names where to check, and closing the Session
 still works. Kilo and Codex Cloud offer no stop: closing the Session only
-disconnects Happier, and the vendor goes on.
+disconnects Happier, and the vendor goes on. When a person closes such a Session
+while its turn runs, the Session says so. `settleExplicitlyStoppedTurn` in the
+CLI's `session/loop/lifecycle.ts` writes that line for every runtime that
+declares `explicitTurnCancellationSupported: false`; the close doesn't wait for it.
 
 When a vendor limits an account, `readCloudTranscript` returns `retryAfterMs`:
 the vendor's `Retry-After`, or null without one. Every Session on that Connected

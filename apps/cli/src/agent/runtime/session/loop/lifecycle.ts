@@ -1362,6 +1362,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
   const settleExplicitlyStoppedTurn = async (): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;
+    if (runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
+      // Best effort: the Session's own close delivers what it still can.
+      const { providerName } = params.config;
+      const localId = `${activeRuntimeTranscriptTurnId}:disconnected`;
+      void Promise.resolve().then(() => params.session.enqueueAgentMessageCommitted?.(runtimeTranscriptProvider, {
+        type: 'message',
+        message: `Happier only disconnected. This turn goes on at ${providerName}. Open ${providerName} to check it.`,
+      }, { localId, provenance: { kind: 'non_dependent', source: 'background' } })).catch(() => {
+        logger.debug(`${params.config.uiLogPrefix} The line about the running turn was not written`);
+      });
+    }
     // Successful disposal after an admitted person Stop establishes host
     // cancellation even when native cleanup retires its event subscribers.
     // Reuse terminal projection and reply custody; an abort request alone

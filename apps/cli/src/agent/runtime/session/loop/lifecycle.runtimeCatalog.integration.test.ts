@@ -1463,6 +1463,49 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       .filter(body => body.type === 'turn_cancelled')).toEqual([{ type: 'turn_cancelled', id: 'agent-turn-1', cause }]);
   });
 
+  it.each([
+    ['a person closes it while it works, and the line never arrives', { stoppedByPerson: true }, true, false, 'hangs', 1],
+    ['a person closes it while it works, and the line is refused', { stoppedByPerson: true }, true, false, 'fails', 1],
+    ['a person closes it between two turns', { stoppedByPerson: true }, false, false, 'arrives', 0],
+    ['Happier restarts while it works', {}, true, false, 'arrives', 0],
+    ['a person closes an Agent that Happier can stop', { stoppedByPerson: true }, true, undefined, 'arrives', 0],
+  ] as const)('says that Happier only disconnected from an Agent it cannot stop: %s', async (_label, signal, works, supported, line, lines) => {
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    let emit: RuntimeTurnMessageHandler | null = null;
+    const runtime = base.runtime as unknown as Record<'subscribeRuntimeEvents', ReturnType<typeof vi.fn>>;
+    Object.assign(runtime, { explicitTurnCancellationSupported: supported });
+    runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => { emit = handler; return () => undefined; });
+    const enqueue = vi.mocked(base.session.enqueueAgentMessageCommitted!);
+    enqueue.mockImplementation(async (_provider, body) => {
+      if (body.type === 'message' && line === 'hangs') await new Promise(() => undefined);
+      if (body.type === 'message' && line === 'fails') throw new Error('refused');
+      return { persisted: true, delivered: true };
+    });
+    let onTerminate: ((event: RunnerTerminationEvent, outcome: RunnerTerminationOutcome) => void | Promise<void>) | null = null;
+    const started = Promise.withResolvers<void>();
+    const loop = Promise.withResolvers<void>();
+    const running = runSessionLoopLifecycle({ ...base, deps: { ...base.deps,
+      registerRunnerTerminationHandlersFn: vi.fn(registration => {
+        onTerminate = registration.onTerminate;
+        return { dispose: vi.fn(), requestTermination: vi.fn(),
+          whenTerminated: new Promise<Readonly<{ event: RunnerTerminationEvent; outcome: RunnerTerminationOutcome }>>(() => undefined) };
+      }),
+      runPermissionModePromptLoopFn: vi.fn(async () => {
+        if (works) emit?.(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1', startedBy: 'host' }));
+        started.resolve();
+        await loop.promise;
+      }),
+    } });
+    await started.promise;
+    const event = { kind: 'signal', signal: 'SIGTERM', ...signal } as const;
+    await onTerminate!(event, computeRunnerTerminationOutcome(event));
+    loop.resolve();
+    await running;
+    expect(base.session.endSessionAndClose).toHaveBeenCalledOnce();
+    expect(enqueue.mock.calls.map(([, body]) => body).filter(body => body.type === 'message'))
+      .toEqual(Array.from({ length: lines }, () => ({ type: 'message', message: expect.stringContaining('Happier only disconnected') })));
+  });
+
   it('routes a confirmed terminal UI exit through the runner termination owner without awaiting native cancellation', async () => {
     const baseParams = createLifecycleParams({ policyAgentId: 'codex' });
     const runtime = baseParams.runtime as unknown as {
