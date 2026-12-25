@@ -1,4 +1,4 @@
-import { VoiceCredentialBindingV1Schema, VoiceProviderSettingsEnvelopeV1Schema, type VoiceCredentialBindingV1, type VoiceProviderSettingsEnvelopeV1, type VoiceProviderSettingsJsonValueV1 } from '../realtime/providerSettings.js';
+import { listLegacyVoiceCredentialMigrationCandidatesV1, VoiceCredentialBindingV1Schema, VoiceProviderSettingsEnvelopeV1Schema, type VoiceCredentialBindingV1, type VoiceProviderSettingsEnvelopeV1, type VoiceProviderSettingsJsonValueV1 } from '../realtime/providerSettings.js';
 import { VoiceSpeechDiagnosticsSettingsV1Schema, type VoiceSpeechDiagnosticsSettingsV1 } from '../diagnostics.js';
 import { SecretStringV1Schema } from '../../crypto/settingsSecretStringSchemasV1.js';
 import { normalizePredecessorVoiceProviderIdV1 } from '../providerContributionIdentity.js';
@@ -9,7 +9,6 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import {
-  LEGACY_BUILT_IN_VOICE_ADAPTER_IDS,
   readLegacyVoiceSettingsMigrationSource,
 } from './migrations/legacyAdapters.js';
 import { VoiceWelcomeSchema } from './welcome.js';
@@ -43,6 +42,7 @@ import {
 import {
   migrateLegacySpeechProviderConfig,
 } from './migrations/speechProviders.js';
+import { replaceReleasedElevenLabsDefaultVoice } from './migrations/releasedVoiceSettingsCompatibility.js';
 
 import { defaultHappierVoicePersonaId, happierVoicePersonaIdSchema } from '../hostedVoice.js';
 
@@ -286,17 +286,9 @@ function preserveMalformedLegacyCredentialFields(
   options?: Readonly<{ preserveValidSecrets?: boolean }>,
 ): Record<string, unknown> | null {
   if (!rawAdapters || typeof rawAdapters !== 'object' || Array.isArray(rawAdapters)) return null;
-  const paths = [
-    ['realtime_elevenlabs', 'byo', 'apiKey'],
-    ['local_direct', 'stt', 'googleGemini', 'apiKey'],
-    ['local_direct', 'tts', 'googleCloud', 'apiKey'],
-    ['local_direct', 'stt', 'openaiCompat', 'apiKey'],
-    ['local_direct', 'tts', 'openaiCompat', 'apiKey'],
-    ['local_conversation', 'stt', 'openaiCompat', 'apiKey'],
-    ['local_conversation', 'tts', 'openaiCompat', 'apiKey'],
-  ] as const;
   let preserved: Record<string, unknown> = {};
-  for (const path of paths) {
+  for (const { slotId, path } of listLegacyVoiceCredentialMigrationCandidatesV1(null)) {
+    if (slotId === 'chat_api_key') continue; // Chat has its own retained import state.
     let current: unknown = rawAdapters;
     for (const segment of path) {
       if (!current || typeof current !== 'object' || Array.isArray(current)) {
@@ -545,48 +537,6 @@ function migratePredecessorSpeechProviderSettings(
   }
 }
 
-function hasOnlyKnownDefaultKeys(raw: unknown, defaultValue: unknown): boolean {
-  if (!raw || typeof raw !== 'object') return true;
-  if (Array.isArray(raw)) {
-    if (!Array.isArray(defaultValue)) return true;
-    return raw.every((entry, index) => hasOnlyKnownDefaultKeys(entry, defaultValue[index]));
-  }
-  if (!defaultValue || typeof defaultValue !== 'object' || Array.isArray(defaultValue)) return true;
-  const rawRecord = raw as Record<string, unknown>;
-  const defaultRecord = defaultValue as Record<string, unknown>;
-  return Object.keys(rawRecord).every((key) =>
-    Object.prototype.hasOwnProperty.call(defaultRecord, key)
-    && hasOnlyKnownDefaultKeys(rawRecord[key], defaultRecord[key]));
-}
-
-function isCompleteUntouchedHostedDefault(raw: Record<string, unknown>): boolean {
-  if (typeof raw.providerId !== 'string') return false;
-  const selectedOwner = providerSettingsCatalog.get(
-    normalizePredecessorVoiceProviderIdV1(raw.providerId),
-  );
-  if (!selectedOwner?.legacyDefaultSelection) return false;
-  const adapters = readLegacyAdapters(raw);
-  if (!adapters || !raw.ui || !raw.privacy) return false;
-  if (!readLegacyVoiceSettingsMigrationSource(raw).hasCompleteBuiltInAdapterBlock) return false;
-  const canonicalLegacyProviderIds = LEGACY_BUILT_IN_VOICE_ADAPTER_IDS.map(
-    normalizePredecessorVoiceProviderIdV1,
-  );
-  if (Object.keys(adapters).some((providerId) => !canonicalLegacyProviderIds.includes(providerId))) {
-    return false;
-  }
-  return canonicalLegacyProviderIds.every((providerId) => {
-    const owner = providerSettingsCatalog.get(providerId);
-    if (!owner) return false;
-    const candidate = adapters[owner.providerId];
-    const migrated = owner.migrateLegacy(candidate ?? {});
-    const defaultMigrated = owner.migrateLegacy(owner.defaultLegacyConfig);
-    return migrated !== null
-      && defaultMigrated !== null
-      && hasOnlyKnownDefaultKeys(candidate, owner.defaultLegacyConfig)
-      && JSON.stringify(migrated.config) === JSON.stringify(defaultMigrated.config);
-  });
-}
-
 const VoiceSettingsSchema = CanonicalVoiceSettingsSchema;
 
 function readVoiceProviderSettingsConfig(
@@ -763,11 +713,13 @@ function voiceSettingsParse(
     if (migratedMachine) base.executionMachine = VoiceExecutionMachineSettingsSchema.parse(migratedMachine);
   }
 
-  if (isCompleteUntouchedHostedDefault(raw)) base.providerId = null;
-
   if (migrateReleasedHostedVoiceEnvelope(base.providers) && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
     base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
   }
+
+  const elevenLabs = base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID];
+  if (elevenLabs) base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...elevenLabs,
+    config: replaceReleasedElevenLabsDefaultVoice(elevenLabs.config, providerSettingsCatalog.get(QUALIFIED_ELEVENLABS_PROVIDER_ID)?.defaultConfig) };
 
   if (migrateHostedVoiceProviderEnvelope(
     base.providers,

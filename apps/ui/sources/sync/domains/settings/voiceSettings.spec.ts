@@ -1,3 +1,4 @@
+import releasedVoiceDefault from '@/sync/engine/settings/releasedVoiceDefault.v0.2.28.fixture.json';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -489,36 +490,9 @@ describe('voiceSettings', () => {
     });
   });
 
-  it('migrates the complete untouched legacy hosted default to unconfigured', () => {
-    const parsed = voiceSettingsParse({
-      providerId: 'realtime_elevenlabs',
-      assistantLanguage: null,
-      ui: {},
-      privacy: {},
-      adapters: {
-        realtime_elevenlabs: {
-          assistantLanguage: null,
-          billingMode: 'happier',
-          welcome: { enabled: false, mode: 'immediate', templateId: null },
-          tts: {
-            voiceId: 'EST9Ui6982FZPSi7gCHi',
-            modelId: null,
-            voiceSettings: {
-              stability: null,
-              similarityBoost: null,
-              style: null,
-              useSpeakerBoost: null,
-              speed: null,
-            },
-          },
-          byo: { agentId: null, apiKey: null },
-        },
-        local_direct: {},
-        local_conversation: {},
-      },
-    });
-
-    expect(parsed.providerId).toBe(null);
+  it('keeps Happier Voice, on by default in 0.2.28, for a person who changed nothing', () => {
+    expect(voiceSettingsParse(releasedVoiceDefault).providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    expect(voiceSettingsParse({ ...releasedVoiceDefault, providerId: 'off' }).providerId).toBeNull();
   });
 
   it('preserves an explicit or customized legacy hosted selection', () => {
@@ -536,7 +510,7 @@ describe('voiceSettings', () => {
     });
     expect(customized.providerId).toBe(elevenLabsProviderId);
     expect(readVoiceProviderSettingsConfig(customized, elevenLabsProviderId)).toMatchObject({
-      tts: { voiceId: 'EST9Ui6982FZPSi7gCHi' },
+      tts: { voiceId: 'hpp4J3VqNfWAUOO0d1Us' },
     });
   });
 
@@ -561,6 +535,13 @@ describe('voiceSettings', () => {
     voice.adapters.realtime_elevenlabs.billingMode = 'happier';
     expect(voiceSettingsParse({ ...voice, providerId: 'local_conversation' }).providerId).toBe('local_conversation');
     expect(voiceSettingsParse({ ...voice, providerId: 'off' }).providerId).toBeNull();
+  });
+
+  it.each(['another-voice', 'hpp4J3VqNfWAUOO0d1Us'])('keeps hosted Voice on when only the voice %s was chosen on 0.2', (voiceId) => {
+    const parsed = voiceSettingsParse({ providerId: 'realtime_elevenlabs', ui: {}, privacy: {},
+      adapters: { realtime_elevenlabs: { tts: { voiceId } }, local_direct: {}, local_conversation: {} } });
+    expect(parsed.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    expect(readVoiceProviderSettingsConfig(parsed, elevenLabsProviderId)).toMatchObject({ tts: { voiceId } });
   });
 
   it('does not expose legacy adapters on canonical parse results while preserving legacy boundary migration', () => {

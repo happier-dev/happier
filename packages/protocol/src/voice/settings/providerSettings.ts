@@ -84,7 +84,6 @@ export type VoiceProviderSettingsOwner = Readonly<{
   currentSchemaVersion: number;
   defaultConfig: VoiceProviderSettingsJsonValueV1;
   defaultLegacyConfig: VoiceProviderSettingsJsonValueV1;
-  legacyDefaultSelection: boolean;
   parseConfig: (config: unknown) => unknown | null;
   parseStoredConfig: (config: unknown) => unknown | null;
   readLegacySecret?: (config: unknown) => unknown | null;
@@ -126,7 +125,6 @@ export function createExternalVoiceProviderSettingsOwner(
     currentSchemaVersion: settings.schemaVersion,
     defaultConfig: cloneJson(settings.defaultConfig),
     defaultLegacyConfig: cloneJson(settings.defaultConfig),
-    legacyDefaultSelection: false,
     parseConfig: settings.parseConfig,
     parseStoredConfig: settings.parseStoredConfig,
     migrateLegacy: () => null,
@@ -153,7 +151,6 @@ function createBuiltInOwners(): readonly VoiceProviderSettingsOwner[] {
       currentSchemaVersion: 1,
       defaultConfig: defaultLocalDirect,
       defaultLegacyConfig: localDirectCompatibility.defaultLegacyConfig,
-      legacyDefaultSelection: localDirectCompatibility.legacyDefaultSelection,
       parseConfig(config: unknown) {
         const parsed = VoiceLocalDirectSchema.safeParse(config);
         return parsed.success ? parsed.data : null;
@@ -171,7 +168,6 @@ function createBuiltInOwners(): readonly VoiceProviderSettingsOwner[] {
       currentSchemaVersion: 1,
       defaultConfig: stripLegacyLocalConversationOwnership(defaultLocalConversation),
       defaultLegacyConfig: localConversationCompatibility.defaultLegacyConfig,
-      legacyDefaultSelection: localConversationCompatibility.legacyDefaultSelection,
       parseConfig(config: unknown) {
         const parsed = VoiceLocalConversationSchema.safeParse(config);
         return parsed.success ? stripLegacyLocalConversationOwnership(parsed.data) : null;
@@ -227,7 +223,6 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
       defaultLegacyConfig: cloneJson(releasedCompatibility
         ? releasedCompatibility.defaultLegacyConfig
         : settings.defaultConfig),
-      legacyDefaultSelection: releasedCompatibility?.legacyDefaultSelection === true,
       parseConfig: settings.parseConfig,
       parseStoredConfig,
       ...(releasedCompatibility?.readLegacySecret

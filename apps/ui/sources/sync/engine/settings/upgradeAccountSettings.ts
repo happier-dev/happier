@@ -7,8 +7,8 @@ import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/p
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { AccountSettingsSavedSecretMutationError, deriveSavedSecretImportResourceIdV1, listLegacyInlineVoiceCredentialsV1,
     promoteProfileEnvironmentVariableSavedSecretReferenceV1, removeLegacyInlineVoiceCredentialV1,
-    promoteLegacyVoiceSavedSecretReferenceV1, promotePersonalSavedSecretReference, readSavedSecretTransferSourceV1,
-    type SavedSecretImportSourceV1, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+    prepareLegacyVoiceSavedSecretTransferV1, promoteLegacyVoiceSavedSecretReferenceV1, promotePersonalSavedSecretReference,
+    readSavedSecretTransferSourceV1, type SavedSecretImportSourceV1, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
@@ -42,7 +42,7 @@ import { prepareProviderConnectionImportV1, listProviderConnectionsCatalogSavedS
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, openProviderConnectionsContentV1,
     sealProviderConnectionsContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareLegacyVoiceOpenAiChatConnection, readLegacyVoiceOpenAiChatSavedSecretRef,
-    resolveLegacyVoiceOpenAiChatImportState } from '@happier-dev/protocol/voice/settings/legacyOpenAiChatProviderMigration';
+    resolveLegacyVoiceOpenAiChatImportState, retireLegacyVoiceOpenAiChatConfig } from '@happier-dev/protocol/voice/settings/legacyOpenAiChatProviderMigration';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { getResolvedAgentCatalogEntries } from '@/agents/backendCatalog/agentCatalogProjection';
 import { AGENT_IDS } from '@/agents/catalog/catalog';
@@ -55,7 +55,7 @@ import { readProfileCatalogInContext } from '@/sync/api/account/apiProfileCatalo
 import { readProviderCatalogRowInContext } from '@/sync/api/account/apiProviderCatalog';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { completeLegacyVoiceSettings } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -178,6 +178,12 @@ function carryNewerTerminalHosts(raw: Record<string, unknown>): Record<string, u
     return next;
 }
 
+/** Computers read speech only from `voiceSettingsV1`, so it holds everything 0.2 kept in `voice`. What 0.3 wrote there stays. */
+function completeVoiceSettings(raw: Record<string, unknown>): Record<string, unknown> {
+    if (!ownRecord(ownRecord(raw.voice)?.adapters) || Object.hasOwn(ownRecord(raw.voiceSettingsV1) ?? {}, 'providers')) return raw;
+    return { ...raw, voiceSettingsV1: completeLegacyVoiceSettings(settingsParse(raw).voice, raw) };
+}
+
 function removeNotificationSourceChannels(raw: Record<string, unknown>, removed: ReadonlySet<string>): Record<string, unknown> {
     const next = { ...raw };
     const remaining = readRetainedSourceMembers(raw, 'notification').filter(channel => !removed.has(String(ownRecord(channel)?.id)));
@@ -220,11 +226,14 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     | Readonly<{ status: 'applied'; version: number; raw: Record<string, unknown> }>
     | Readonly<{ status: 'unchanged' | 'conflict' }>
 > {
-    const { raw, scope, mode, material, signal } = input;
+    const { scope, mode, material, signal } = input;
+    const openSecret = (secret: SecretStringV1) => material
+        ? decryptSecretValueForAccount(secret, material) ?? decryptSecretValueWithKeysV1(secret, input.settingsSecretsReadKeys ?? [])
+        : decryptSecretValueWithKeysV1(secret, []);
+    const { raw, source, openedVoiceCredentials } = prepareLegacyVoiceSavedSecretTransferV1(input.raw, openSecret);
     const collectionDisplay = ownRecord(raw.collectionDisplayPreferencesV1);
     const sessionWorkDisplay = ownRecord(collectionDisplay?.sessionWork);
     const carryAgentCount = raw.sessionListAgentActivityCountEnabled === true && sessionWorkDisplay?.rowLayout === undefined;
-    const source = readSavedSecretTransferSourceV1(raw);
     const rawSpawnPolicy = ownRecord(raw.sessionAgentSpawnPolicyV1);
     const releasedReach = rawSpawnPolicy ? SessionAgentSpawnPolicyV1Schema.safeParse(rawSpawnPolicy).data?.machineReach : null;
     const machineDriveReach = releasedReach?.kind === 'own_machine' ? releasedReach : null;
@@ -280,14 +289,6 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                 ...members('inference', new Set(['legacy-inference-openai-key'])),
                 ...members('voice', new Set(listLegacyInlineVoiceCredentialsV1(retained).map(({ secretId }) => secretId)))]);
     };
-    const openSecret = (secret: SecretStringV1) => material
-        ? decryptSecretValueForAccount(secret, material) ?? decryptSecretValueWithKeysV1(secret, input.settingsSecretsReadKeys ?? [])
-        : decryptSecretValueWithKeysV1(secret, []);
-    const openedVoiceCredentials = (source.legacyVoiceCredentials ?? []).flatMap(credential => {
-        if (credential.source.kind !== 'personal-saved-secret') return [];
-        const value = openSecret(credential.encryptedValue);
-        return value === null ? [] : [{ credential, identity: credential.source, value }];
-    });
     const keepSecret = (secret: SavedSecretUnreadableImportV1 | (typeof source.secrets)[number]) => unreadable.push({
         secretId: 'id' in secret ? secret.id : secret.secretId, name: secret.name, updatedAt: secret.updatedAt });
     const openedIds = new Set<string>();
@@ -305,7 +306,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     };
     if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
         && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach
-        && sameStrictJsonValue(carryNewerTerminalHosts(raw), raw)) return unchanged();
+        && sameStrictJsonValue(completeVoiceSettings(carryNewerTerminalHosts(raw)), input.raw)) return unchanged();
     const captured = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     let unanswered = false;
     const context = { ...captured, request: async (path: string, init?: RequestInit, options?: Parameters<typeof captured.request>[2]) => {
@@ -713,7 +714,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     const current = settingsParse(next).voice;
                     const local = readLocalConversationVoiceSettings(current);
                     const updated = writeLocalConversationVoiceSettings(current, { ...local, agent: { ...local.agent, providerChat: voice.providerChat } });
-                    next = { ...next, ...normalizeVoiceSettingsLocalDelta({ voice: updated }, next) };
+                    next = { ...retireLegacyVoiceOpenAiChatConfig(next), voiceSettingsV1: completeLegacyVoiceSettings(updated, next) };
                     nextProviderCatalog = prepared.catalog;
                 }
             }
@@ -789,9 +790,9 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                 else if (oldNotifications) delete next.notificationsSettingsV1;
             } else if (Array.isArray(raw.notificationChannelsV1)) next = removeNotificationSourceChannels(next, retiredIds);
         }
-        next = carryNewerTerminalHosts(next);
+        next = completeVoiceSettings(carryNewerTerminalHosts(next));
         if (!savedSecrets.length && !mutations.length && !Object.keys(catalogMutations).length
-            && !notificationChannelMutation && !machineDriveReach && sameStrictJsonValue(next, raw)) return unchanged();
+            && !notificationChannelMutation && !machineDriveReach && sameStrictJsonValue(next, input.raw)) return unchanged();
 
         if (machineDriveReach && rawSpawnPolicy) {
             const policy = { ...rawSpawnPolicy };

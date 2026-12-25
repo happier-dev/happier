@@ -36,7 +36,7 @@ const REALTIME_CODEX_GLOBAL_CONNECTED_SERVICES = {
 const CURRENT_ELEVENLABS_BYO_CONFIG = {
     billingMode: 'byo',
     tts: {
-        voiceId: 'EST9Ui6982FZPSi7gCHi',
+        voiceId: 'hpp4J3VqNfWAUOO0d1Us',
         modelId: null,
         voiceSettings: {
             stability: null,
@@ -458,7 +458,7 @@ describe('Voice provider selection persistence compatibility', () => {
                     billingMode: 'byo',
                     agentId: 'agent-real',
                     tts: {
-                        voiceId: 'EST9Ui6982FZPSi7gCHi',
+                        voiceId: 'hpp4J3VqNfWAUOO0d1Us',
                         modelId: null,
                         voiceSettings: {
                             stability: null,
@@ -871,7 +871,8 @@ describe('0.2 `voice` data through the read path', () => {
         expect(parsed.voice.providers[elevenLabsId]?.config).toMatchObject({
             billingMode: 'byo',
             agentId: 'agent-real',
-            tts: { voiceId: 'EST9Ui6982FZPSi7gCHi' },
+            // The standard voice of 0.2, which ElevenLabs Accounts don't have, gives way to the present one.
+            tts: { voiceId: 'hpp4J3VqNfWAUOO0d1Us' },
         });
 
         // The key becomes one saved secret plus a reference; the current settings never hold it inline.

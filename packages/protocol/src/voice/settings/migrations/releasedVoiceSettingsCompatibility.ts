@@ -28,7 +28,6 @@ export type ReleasedVoiceLegacyProjectionContext = Readonly<{
 
 export type ReleasedVoiceSettingsCompatibility = Readonly<{
   defaultLegacyConfig: VoiceProviderSettingsJsonValueV1;
-  legacyDefaultSelection: boolean;
   readLegacySecret?: (config: unknown) => unknown | null;
   preserveLegacyEnvelope?: (config: unknown) => Readonly<{ schemaVersion: number; config: unknown }> | null;
   migrateLegacy: (config: unknown) => Readonly<{
@@ -124,7 +123,6 @@ function mergeLegacyLocalSpeechSettings(currentConfig: unknown, migratedConfig: 
 
 const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
   defaultLegacyConfig: VoiceLocalDirectSchema.parse({}),
-  legacyDefaultSelection: false,
   migrateLegacy(config) {
     const parsed = createStoredReadSchema(VoiceLocalDirectSchema).safeParse(config);
     return parsed.success ? Object.freeze({ config: parsed.data, root: Object.freeze({}) }) : null;
@@ -137,7 +135,6 @@ const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.free
 
 const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
   defaultLegacyConfig: VoiceLocalConversationSchema.parse({ agent: { permissionIntent: 'read-only' } }),
-  legacyDefaultSelection: false,
   migrateLegacy(config) {
     const normalized = normalizeLegacyLocalConversationInput(config);
     if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return null;
@@ -194,7 +191,14 @@ const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Objec
 });
 
 // Stable/preview releases persisted this fully materialized adapter default.
-const RELEASED_LEGACY_ELEVENLABS_DEFAULT_VOICE_ID = 'EST9Ui6982FZPSi7gCHi';
+export const RELEASED_LEGACY_ELEVENLABS_DEFAULT_VOICE_ID = 'EST9Ui6982FZPSi7gCHi';
+
+/** ElevenLabs Accounts don't have that voice, so the present default takes its place. Every other voice stays. */
+export function replaceReleasedElevenLabsDefaultVoice<T>(config: T, currentDefault: unknown): T {
+  if (!isRecord(config) || !isRecord(config.tts) || config.tts.voiceId !== RELEASED_LEGACY_ELEVENLABS_DEFAULT_VOICE_ID
+    || !isRecord(currentDefault) || !isRecord(currentDefault.tts)) return config;
+  return { ...config, tts: { ...config.tts, voiceId: currentDefault.tts.voiceId } };
+}
 
 /** Exact predecessor parser shape; current settings are admitted by the contribution owner. */
 function createReleasedElevenLabsLegacySchema(defaultVoiceId: string) {
@@ -240,7 +244,6 @@ function createElevenLabsCompatibility(settings: CurrentVoiceSettings): Released
     defaultLegacyConfig: legacySchema.parse({
       tts: { voiceId: RELEASED_LEGACY_ELEVENLABS_DEFAULT_VOICE_ID },
     }),
-    legacyDefaultSelection: true,
     readLegacySecret(value) {
       const parsed = legacySchema.safeParse(value);
       return parsed.success ? parsed.data.byo.apiKey : null;

@@ -626,7 +626,7 @@ describe('classified legacy credential import', () => {
     expect(raw).not.toHaveProperty('secrets');
   });
 
-  it('keeps the selected speech adapter first while preserving conflicting inline legacy Voice material', () => {
+  it('inventories both speech credentials in selected-adapter order', () => {
     const selected = SecretStringV1Schema.parse({ _isSecretValue: true,
       encryptedValue: { t: 'enc-v1', c: 'selected-conversation-speech' } });
     const other = SecretStringV1Schema.parse({ _isSecretValue: true,
@@ -635,16 +635,11 @@ describe('classified legacy credential import', () => {
       local_conversation: { stt: { openaiCompat: { apiKey: selected } } },
       local_direct: { stt: { openaiCompat: { apiKey: other } } },
     } } };
-    const before = structuredClone(raw);
-    expect(savedSecretOwner.readSavedSecretTransferSourceV1(raw)).toMatchObject({ secrets: [], complete: false,
-      legacyVoiceCredentials: [{ source: { kind: 'personal-saved-secret', secretId: 'voice:happier.voice.openai-compat/stt:api_key' },
-        encryptedValue: selected, candidate: { path: ['local_conversation', 'stt', 'openaiCompat', 'apiKey'] } }] });
-    expect(raw).toEqual(before);
-    expect(savedSecretOwner.readSavedSecretTransferSourceV1({ voice: { ...raw.voice, adapters: {
-      ...raw.voice.adapters, local_direct: { stt: { openaiCompat: { apiKey: selected } } },
-    } } })).toMatchObject({ secrets: [], complete: true, legacyVoiceCredentials: [
-      { encryptedValue: selected, candidate: { path: ['local_conversation', 'stt', 'openaiCompat', 'apiKey'] } },
-    ] });
+    expect(savedSecretOwner.readSavedSecretTransferSourceV1(raw)).toMatchObject({ secrets: [], complete: true,
+      legacyVoiceCredentials: [
+        { encryptedValue: selected, candidate: { path: ['local_conversation', 'stt', 'openaiCompat', 'apiKey'] } },
+        { encryptedValue: other, candidate: { path: ['local_direct', 'stt', 'openaiCompat', 'apiKey'] } },
+      ] });
   });
 
   it('classifies the complete predecessor Voice corpus and preserves every conflicting alias', () => {
@@ -666,7 +661,7 @@ describe('classified legacy credential import', () => {
     const result = savedSecretOwner.readSavedSecretTransferSourceV1(raw);
     expect(result.complete).toBe(true);
     expect(result.legacyVoiceCredentials?.map(credential => credential.source)).toEqual(
-      expectedIds.map(secretId => ({ kind: 'personal-saved-secret', secretId })));
+      [...expectedIds, ...expectedIds.slice(-2)].map(secretId => ({ kind: 'personal-saved-secret', secretId })));
     expect(result.legacyVoiceCredentials?.every(credential => credential.encryptedValue === encryptedValue)).toBe(true);
     expect(result.legacyVoiceCredentials?.[0]?.candidate.canonicalPath).toEqual(
       ['providers', 'happier.voice.elevenlabs/realtime-elevenlabs', 'config', 'byo', 'apiKey']);
@@ -798,8 +793,9 @@ describe('classified legacy credential import', () => {
     const conflicting = { ...raw, voice: { ...raw.voice, adapters: { ...raw.voice.adapters,
       local_direct: { stt: { openaiCompat: { apiKey: unrelatedSecret.encryptedValue } } },
     } } };
-    expect(() => savedSecretOwner.promoteLegacyVoiceSavedSecretReferenceV1(conflicting, { credential, sharedSecretRef }, { profileRecords: [] }))
-      .toThrowError(expect.objectContaining({ code: 'saved_secret_conflict' }));
+    const partial = savedSecretOwner.promoteLegacyVoiceSavedSecretReferenceV1(conflicting, { credential, sharedSecretRef }, { profileRecords: [] });
+    expect(partial.settings.voice).not.toHaveProperty('adapters.local_conversation.stt.openaiCompat.apiKey');
+    expect(partial.settings.voice).toHaveProperty('adapters.local_direct.stt.openaiCompat.apiKey', unrelatedSecret.encryptedValue);
   });
 
   it('preserves malformed present inline legacy Chat material as an incomplete source', () => {

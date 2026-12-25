@@ -1,13 +1,6 @@
 export type LegacyVoiceSettingsMigrationSource = Readonly<{
   adapters: Record<string, unknown> | null;
-  hasCompleteBuiltInAdapterBlock: boolean;
 }>;
-
-export const LEGACY_BUILT_IN_VOICE_ADAPTER_IDS = Object.freeze([
-  'realtime_elevenlabs',
-  'local_direct',
-  'local_conversation',
-] as const);
 
 /**
  * The sole boundary reader for the retired `voice.adapters` persistence shape.
@@ -21,11 +14,5 @@ export function readLegacyVoiceSettingsMigrationSource(raw: Record<string, unkno
     : null;
   return {
     adapters,
-    hasCompleteBuiltInAdapterBlock: Boolean(
-      adapters
-      && LEGACY_BUILT_IN_VOICE_ADAPTER_IDS.every(
-        (providerId) => Object.prototype.hasOwnProperty.call(adapters, providerId),
-      ),
-    ),
   };
 }

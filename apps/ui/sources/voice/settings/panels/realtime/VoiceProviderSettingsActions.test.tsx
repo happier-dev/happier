@@ -295,7 +295,7 @@ describe('VoiceProviderSettingsActions', () => {
         tts: { ...adapters.realtime_elevenlabs!.tts, voiceId: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts.voiceId } },
       local_conversation: { ...adapters.local_conversation, agent: { ...adapters.local_conversation!.agent,
         machineTargetMode: 'fixed', machineTargetId: 'machine-desk' } } } };
-    // Opening the Account moved the own key only; every other choice still stands in the 0.2 root.
+    // Opening the Account moves the own key; the 0.2 root stays beside the settings of 0.3.
     const upgraded = { voice: predecessorVoice,
       voiceSettingsV1: { credentialBindings: accountFixture.settings.voiceSettingsV1.credentialBindings } };
     const resources = [...accountFixture.resources];
@@ -303,7 +303,7 @@ describe('VoiceProviderSettingsActions', () => {
     accountFixture = await createVoiceSettingsAccountTestHarness(settingsParse(upgraded), { rawSettings: upgraded });
     accountFixture.resources.push(...resources);
     await refreshSavedSecretCatalog(accountFixture.scope);
-    expect(accountFixture.persistedRawSettings).toEqual(upgraded);
+    expect(accountFixture.persistedRawSettings).toMatchObject({ voice: predecessorVoice });
     expect(accountFixture.persistedSettings.voice).toMatchObject({ providerId: PROVIDER_ID,
       executionMachine: { mode: 'fixed', machineId: 'machine-desk' } });
 

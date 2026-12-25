@@ -51,7 +51,50 @@
     "v": 2
   },
   "actionsSettingsV1": {
-    "actions": {},
+    "actions": {
+      "delegate.start": {
+        "approvalRequiredSurfaces": [
+          "session_agent",
+          "mcp"
+        ],
+        "disabledPlacements": [
+          "session_header"
+        ],
+        "disabledSurfaces": [
+          "ui_slash_command",
+          "voice_tool"
+        ],
+        "enabled": false,
+        "enabledPlacements": [
+          "agent_input_chips"
+        ],
+        "toolExposureModes": {
+          "cli": "discoverable_only",
+          "session_agent": "direct"
+        }
+      },
+      "session.fork": {
+        "approvalRequiredSurfaces": [
+          "session_agent",
+          "mcp"
+        ],
+        "disabledPlacements": [
+          "session_header"
+        ],
+        "disabledSurfaces": [
+          "ui_slash_command",
+          "voice_tool"
+        ],
+        "enabled": false,
+        "enabledPlacements": [
+          "agent_input_chips"
+        ],
+        "toolExposureModes": {
+          "cli": "discoverable_only",
+          "session_agent": "direct"
+        }
+      }
+    },
     "v": 1
   },
   "agentInputActionBarLayout": "wrap",

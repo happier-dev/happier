@@ -6,7 +6,7 @@ import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happi
 import { NOTIFICATION_CHANNELS_ROUTE_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resolveTerminalHost } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { deriveSavedSecretImportResourceIdV1, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { deriveSavedSecretImportResourceIdV1, resolveAccountSettingsVoiceCredentialSource, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
@@ -40,12 +40,19 @@ import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecret
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { InvalidateSync } from '@/utils/sessions/sync';
+import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
+import releasedVoiceDefault from './releasedVoiceDefault.v0.2.28.fixture.json';
 import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
 
+import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
+import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
+import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packages/plugins/openai-compat/src/manifest';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
@@ -160,8 +167,11 @@ const movedByUpgrade: Readonly<Record<string, Json>> = {
     sessionAgentSpawnPolicyV1: { sessionAgentSpawnPolicyV1: spawnPolicy },
 };
 const addedByUpgrade = ['mcpServersStrictMode', 'attentionDeliveryPolicyV1', 'voiceSettingsV1'];
+const actionChoice = { enabled: false, disabledSurfaces: ['ui', 'voice'], approvalRequiredSurfaces: ['agent', 'mcp'], enabledPlacements: ['agent_input_chips'],
+    disabledPlacements: ['session_header'], toolExposureModes: { cli: 'discoverable_only', agent: 'direct' } };
 /** 0.3 reads these from the same Settings under another name or spelling. */
 const readDifferently: Readonly<Record<string, Json>> = {
+    actionsSettingsV1: { actionsSettingsV1: { actions: { 'session.fork': actionChoice, 'subagents.delegate.start': actionChoice } } },
     backendEnabledByTargetKey: { backendEnabledByTargetKey: { [codex]: false } },
     favoriteBackendTargetKeysV1: { favoriteBackendTargetKeysV1: [codex] },
     sessionDefaultPermissionModeByTargetKey: { sessionDefaultPermissionModeByTargetKey: { [codex]: 'read-only' } },
@@ -530,6 +540,215 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
             expect(current).not.toHaveProperty('voice.adapters.local_conversation.agent.openaiCompat.chatApiKey');
             expect(current).not.toHaveProperty('voice.adapters.local_conversation.stt.openaiCompat.apiKey');
         }
+    }, timeout);
+
+    /** What the computer itself reads for speech, or why it refuses. */
+    const readOnComputer = (settings: ReturnType<typeof accountSettingsParse>, providerId: string) => {
+        const contribution = [GOOGLE_VOICE, OPENAI_COMPAT_VOICE].flatMap(({ id, contributes }) => contributes.voiceProviders
+            .flatMap(value => `${id}/${value.id}` === providerId ? [VoiceProviderContributionSchema.parse(value)] : []))[0];
+        if (contribution?.kind !== 'speech') throw new Error(`no speech service ${providerId}`);
+        try {
+            return readVoiceSpeechSettingsSnapshot({ providerId, contribution, isRuntimeCurrent: () => true,
+                readSnapshot: () => ({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] }) }).settings;
+        } catch (error) { return (error as Error).message; }
+    };
+    const speech = (sttKey: unknown) => ({ providerId: 'local_conversation', adapters: { local_conversation: { conversationMode: 'direct_session',
+        stt: { provider: 'openai_compat', openaiCompat: { baseUrl: 'https://stt.example.test/v1', model: 'spoken', apiKey: sttKey } },
+        tts: { provider: 'google_cloud', googleCloud: { apiKey: null, voiceName: 'de-DE-Wavenet-B', languageCode: 'de-DE', format: 'wav', speakingRate: 1.5, pitch: 2 } } } } });
+    const stt = 'happier.voice.openai-compat/stt';
+    const tts = 'happier.voice.google/google-cloud-tts';
+    it.each([['without a Voice key', false], ['beside a Voice key that moves', true]] as const)('lets the computer read the speech settings %s', async (_name, withKey) => {
+        const account = await createAccount(mode);
+        const { app, cli, secrets, failure, named } = await openOnSecondDevice({ voice: speech(withKey ? storedSecret(account, 'stt-secret') : null) }, account);
+        expect({ failure, named, rows: secrets.rows }).toEqual({ failure: null, named: [], rows: withKey ? 1 : 0 });
+        expect.soft(readOnComputer(cli, stt)).toMatchObject({ baseUrl: 'https://stt.example.test/v1', model: 'spoken' });
+        expect.soft(readOnComputer(cli, tts)).toEqual({ voiceName: 'de-DE-Wavenet-B', languageCode: 'de-DE', format: 'wav', speakingRate: 1.5, pitch: 2 });
+        expect.soft((cli.voiceSettingsV1 as { credentialBindings?: unknown[] }).credentialBindings ?? []).toHaveLength(withKey ? 1 : 0);
+        expect.soft(cli.voiceSettingsV1).toEqual(app.voiceSettingsV1);
+        // The first change on 0.3 stays, on this device and for the computer.
+        const change = await getSyncSingleton().mutateAccountSettingsOnce({ expectedSettingsScope: storage.getState().settingsScope, expectedSettingsVersion: storage.getState().settingsVersion!,
+            mutate: raw => {
+                const settings = settingsParse(raw);
+                const { [stt]: envelope, ...others } = settings.voice.providers;
+                const voice = { ...settings.voice, providers: { ...others, [stt]: { ...envelope!, config: { ...envelope!.config as Json, model: 'later' } } } };
+                return { settings: { ...raw, ...normalizeVoiceSettingsLocalDelta({ voice }, settings) }, value: undefined };
+            } });
+        expect(change.status).toBe('applied');
+        expect(readOnComputer(accountSettingsParse((await read(account)).current), stt)).toMatchObject({ model: 'later' });
+        await nextSync();
+        expect(storage.getState().settings.voice.providers[stt]?.config).toMatchObject({ model: 'later' });
+    }, timeout);
+
+    it('leaves a Voice choice made on 0.3 and an Account without any alone', async () => {
+        const account = await createAccount(mode);
+        const old = speech(null);
+        const chosen = settingsParse({ voice: { ...old, adapters: { local_conversation: { ...old.adapters.local_conversation, stt: { provider: 'openai_compat', openaiCompat: { baseUrl: 'https://new.example.test/v1', model: 'new' } } } } } });
+        const { voiceSettingsV1 } = normalizeVoiceSettingsLocalDelta({ voice: chosen.voice }, {}) as unknown as Json;
+        const stored = { sessionExtendedTerminalHost: 'herdr_core', voiceSettingsV1 };
+        const kept = await openOnSecondDevice(stored, account);
+        expect(kept.current.voiceSettingsV1).toEqual(JSON.parse(JSON.stringify(voiceSettingsV1)));
+        expect(readOnComputer(kept.cli, stt)).toMatchObject({ model: 'new' });
+        await closeApp();
+        const { current } = await openOnSecondDevice({ sessionExtendedTerminalHost: 'herdr_core' });
+        expect(current).toEqual({ sessionTerminalHost: 'herdr_core' });
+    }, timeout);
+
+    const elevenLabs = 'happier.voice.elevenlabs/realtime-elevenlabs';
+    it.each([
+        ['the standard voice of 0.2', 'EST9Ui6982FZPSi7gCHi', 'hpp4J3VqNfWAUOO0d1Us'], ['another voice', 'my-voice', 'my-voice'],
+    ])('uses a voice the ElevenLabs Account has for %s', async (_name, voiceId, expected) => {
+        const account = await createAccount(mode);
+        const voice = { providerId: 'realtime_elevenlabs', adapters: { realtime_elevenlabs: { billingMode: 'byo', tts: { voiceId, modelId: 'my-model' },
+            byo: { agentId: 'my-agent', apiKey: storedSecret(account, 'voice-secret') } } } };
+        const { app, current, failure } = await openOnSecondDevice({ voice }, account);
+        expect(failure).toBeNull();
+        const config = { agentId: 'my-agent', tts: { voiceId: expected, modelId: 'my-model' } };
+        expect.soft(app.voice.providers[elevenLabs]?.config).toMatchObject(config);
+        expect.soft(current).toMatchObject({ voiceSettingsV1: { providers: { [elevenLabs]: { config } } } });
+        await closeApp();
+        // An earlier 0.3 may have written the voice of 0.2 into its own settings.
+        const { voiceSettingsV1 } = current as { voiceSettingsV1: { providers: Record<string, { config: Json }> } };
+        const own = voiceSettingsV1.providers[elevenLabs]!;
+        const earlier = { ...voiceSettingsV1, credentialBindings: [], providers: { ...voiceSettingsV1.providers, [elevenLabs]: { ...own, config: { ...own.config, tts: { ...own.config.tts as Json, voiceId } } } } };
+        const again = await openOnSecondDevice({ voiceSettingsV1: earlier });
+        expect(again.app.voice.providers[elevenLabs]?.config).toMatchObject(config);
+    }, timeout);
+
+    // What each means is the Voice reader's decision; the conversion only stores its answer.
+    it.each([
+        ['Happier Voice', 'happier', 'my-agent', HAPPIER_HOSTED_VOICE_PROVIDER_ID], ['an own ElevenLabs Account', 'byo', 'my-agent', elevenLabs],
+        ['Happier Voice, with everything at its default,', 'happier', null, HAPPIER_HOSTED_VOICE_PROVIDER_ID],
+    ])('keeps %s chosen on 0.2', async (_name, billingMode, agentId, providerId) => {
+        const account = await createAccount(mode);
+        const voice = { ...releasedVoiceDefault, adapters: { ...releasedVoiceDefault.adapters, realtime_elevenlabs: { ...releasedVoiceDefault.adapters.realtime_elevenlabs,
+            billingMode, byo: { agentId, apiKey: billingMode === 'byo' ? storedSecret(account, 'voice-secret') : null } } } };
+        const { app, current, secrets, failure } = await openOnSecondDevice({ voice }, account);
+        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: billingMode === 'byo' ? 1 : 0 });
+        expect.soft(app.voice.providerId).toBe(providerId);
+        expect.soft(current).toMatchObject({ voiceSettingsV1: { providerId, providers: { [elevenLabs]: { config: { billingMode: 'byo', agentId: agentId ?? '' } } } } });
+        expect.soft((current as { voice: { providerId: string } }).voice.providerId).toBe('realtime_elevenlabs');
+    }, timeout);
+
+    it.each([
+        { name: 'same key', direct: 'selected-fixture', selected: 'selected-fixture', extra: false, chat: false },
+        { name: 'different keys', direct: 'other-fixture', selected: 'selected-fixture', extra: true, chat: false },
+        { name: 'unreadable selected key', direct: 'other-fixture', selected: null, extra: false, chat: false },
+        { name: 'different keys with Chat', direct: 'other-fixture', selected: 'selected-fixture', extra: true, chat: true },
+    ])('moves speech keys through an ordinary settings write ($name)', async ({ direct, selected, extra, chat }) => {
+        const account = await createAccount(mode);
+        const directKey = storedSecret(account, direct);
+        const selectedKey = selected === null ? unopenable : storedSecret(account, selected);
+        if (mode === 'e2ee' && direct === selected) expect(sameStrictJsonValue(directKey, selectedKey)).toBe(false);
+        const conversation = speech(selectedKey).adapters.local_conversation;
+        const voice = { providerId: 'local_conversation', adapters: {
+            local_direct: { stt: speech(directKey).adapters.local_conversation.stt },
+            local_conversation: chat ? { ...conversation, agent: {
+                backend: 'openai_compat', openaiCompat: { chatBaseUrl: 'https://chat.example.test/v1',
+                    chatModel: 'chat', commitModel: 'commit', chatApiKey: storedSecret(account, 'chat-fixture') },
+            } } : conversation,
+        } };
+        await writeVersions(account, [{ voice }]);
+        await openApp(account);
+        const before = await read(account);
+        const expectComplete = (raw: Json) => {
+            expect.soft(raw.voiceSettingsV1).not.toHaveProperty('adapters');
+            expect.soft(raw.voiceSettingsV1).not.toHaveProperty('happierLegacyCredentialRecoveryV1');
+        };
+        expectComplete(before.current);
+        expect.soft(before.failure).toBeNull();
+        expect.soft(before.secrets.rows).toBe(1 + Number(extra) + Number(chat));
+        expect.soft(before.named).toEqual(selected === null ? [`voice:voice:${stt}:api_key`] : []);
+        expect.soft(before.current).not.toHaveProperty('voice.adapters.local_direct.stt.openaiCompat.apiKey');
+        expect.soft(sameStrictJsonValue(
+            (before.current.voice as typeof voice).adapters.local_conversation.stt.openaiCompat.apiKey ?? null,
+            selected === null ? selectedKey : null,
+        )).toBe(true);
+        if (chat) expect.soft(readLocalConversationVoiceSettings(storage.getState().settings.voice).agent.providerChat)
+            .toMatchObject({ status: 'needs_selection', chatModelId: 'chat' });
+        await closeApp();
+        device.restore();
+        device = installLocalStorageMock();
+        await openApp(account);
+        expect.soft((await read(account)).settingsVersion).toBe(before.settingsVersion);
+        getSyncSingleton().applySettings({ analyticsOptOut: !storage.getState().settings.analyticsOptOut },
+            { expectedSettingsScope: storage.getState().settingsScope });
+        await nextSync();
+        const after = await read(account);
+        expect.soft(after.settingsVersion).toBeGreaterThan(before.settingsVersion);
+        expectComplete(after.current);
+        const cli = accountSettingsParse(after.current);
+        expect.soft(readOnComputer(cli, stt)).toMatchObject({ model: 'spoken' });
+        const identity = deriveVoiceCredentialBindingIdentityV1({ pluginId: OPENAI_COMPAT_VOICE.id,
+            contribution: VoiceProviderContributionSchema.parse(OPENAI_COMPAT_VOICE.contributes.voiceProviders.find(provider => provider.id === 'stt')) })!;
+        const bound = resolveAccountSettingsVoiceCredentialSource(cli, { ...identity, machineId: null }).savedSecret?.secretId;
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        const resolves = async (ref: string | undefined, expected: string) => {
+            const result = ref ? await readSavedSecretReferenceInContext(context, ref) : null;
+            return result?.ok === true && result.value === expected;
+        };
+        expect.soft(await resolves(bound, selected ?? direct), 'computer resolves the bound key').toBe(true);
+        if (extra) {
+            const other = await db.savedSecretResource.findFirst({ where: { ownerAccountId: account.id,
+                displayName: `Voice: ${stt} (Local Direct)` } });
+            expect.soft(await resolves(other && formatSharedSavedSecretRefV1(other.id) || undefined, direct),
+                'the additional key opens as a Saved Secret').toBe(true);
+        }
+    }, timeout);
+
+    it('keeps the ElevenLabs setup beside a promoted speech key when its own key stays behind', async () => {
+        const account = await createAccount(mode);
+        const unopened = { _isSecretValue: true, encryptedValue: encryptSecretStringV1('unopened-fixture', bytes(32), bytes) };
+        const predecessor = speech(storedSecret(account, 'stt-fixture'));
+        const voice = { ...predecessor, adapters: { ...predecessor.adapters, realtime_elevenlabs: {
+            billingMode: 'byo', byo: { agentId: 'old-agent', apiKey: unopened },
+            tts: { voiceId: 'own-voice', modelId: 'own-model' },
+        } } };
+        const { app, cli, current, secrets, failure } = await openOnSecondDevice({ voice }, account);
+        expect({ failure, resources: secrets.rows }).toEqual({ failure: null, resources: 1 });
+        const retained = (current.voice as typeof voice).adapters.realtime_elevenlabs.byo.apiKey;
+        expect(sameStrictJsonValue(retained, unopened)).toBe(true);
+        const root = current.voiceSettingsV1 as { providers: typeof app.voice.providers; credentialBindings: unknown[] };
+        expect(root.credentialBindings).toEqual([expect.objectContaining({
+            contribution: { pluginId: 'happier.voice.openai-compat', localId: 'stt' },
+        })]);
+        expect(readOnComputer(cli, stt)).toMatchObject({ model: 'spoken' });
+        const config = { agentId: 'old-agent', billingMode: 'byo', tts: { voiceId: 'own-voice', modelId: 'own-model' } };
+        expect(root.providers[elevenLabs]?.config).toMatchObject(config);
+        expect(app.voice.providers[elevenLabs]?.config).toMatchObject(config);
+    }, timeout);
+
+    it('promotes both Google speech keys from Local Conversation for the computer', async () => {
+        const account = await createAccount(mode);
+        const predecessor = speech(null);
+        const conversation = predecessor.adapters.local_conversation;
+        const voice = { ...predecessor, adapters: { local_conversation: {
+            ...conversation,
+            stt: { provider: 'google_gemini', googleGemini: {
+                model: 'gemini-2.0-flash', apiKey: storedSecret(account, 'gemini-fixture'),
+            } },
+            tts: { ...conversation.tts, googleCloud: {
+                ...conversation.tts.googleCloud, apiKey: storedSecret(account, 'cloud-fixture'),
+            } },
+        } } };
+        const { current, cli, secrets, failure } = await openOnSecondDevice({ voice }, account);
+        expect({ failure, resources: secrets.rows }).toEqual({ failure: null, resources: 2 });
+        const root = current.voiceSettingsV1 as { credentialBindings: unknown[] };
+        const providers = [['gemini-stt', 'google_gemini'], ['google-cloud-tts', 'google_cloud']];
+        expect(root.credentialBindings).toEqual(expect.arrayContaining(providers.map(([localId, provider]) => expect.objectContaining({
+            contribution: { pluginId: 'happier.voice.google', localId },
+            credentialSlotId: 'api_key',
+            credentialSource: { kind: 'savedSecret' },
+            credentialBindings: { account: { api_key: formatSharedSavedSecretRefV1(deriveSavedSecretImportResourceIdV1({
+                accountId: account.id, source: { kind: 'personal-saved-secret', secretId: `voice:${provider}:api_key` },
+            })) } },
+        }))));
+        expect(readOnComputer(cli, 'happier.voice.google/gemini-stt')).toMatchObject({ model: 'gemini-2.0-flash' });
+        expect(readOnComputer(cli, tts)).toMatchObject({ voiceName: 'de-DE-Wavenet-B' });
+        const retained = (current.voice as typeof voice).adapters.local_conversation;
+        expect({
+            hasGeminiKey: Object.hasOwn(retained.stt.googleGemini, 'apiKey'),
+            hasCloudKey: Object.hasOwn(retained.tts.googleCloud, 'apiKey'),
+        }).toEqual({ hasGeminiKey: false, hasCloudKey: false });
     }, timeout);
 
     // Every Account setting of 0.2.28 with another value than its default, as that release's own schemas accept it.

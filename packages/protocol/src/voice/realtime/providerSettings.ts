@@ -77,8 +77,10 @@ export function listLegacyVoiceCredentialMigrationCandidatesV1(rawVoiceProviderI
     : [selectedSpeechAdapter, selectedSpeechAdapter === 'local_direct' ? 'local_conversation' : 'local_direct'] as const;
   return [
     { providerId: 'realtime_elevenlabs', slotId: 'api_key', path: ['realtime_elevenlabs', 'byo', 'apiKey'], canonicalPath: ['providers', 'happier.voice.elevenlabs/realtime-elevenlabs', 'config', 'byo', 'apiKey'] },
-    { providerId: 'google_gemini', slotId: 'api_key', path: ['local_direct', 'stt', 'googleGemini', 'apiKey'] },
-    { providerId: 'google_cloud', slotId: 'api_key', path: ['local_direct', 'tts', 'googleCloud', 'apiKey'] },
+    ...speechAdapterIds.flatMap(adapterId => [
+      { providerId: 'google_gemini', slotId: 'api_key', path: [adapterId, 'stt', 'googleGemini', 'apiKey'] },
+      { providerId: 'google_cloud', slotId: 'api_key', path: [adapterId, 'tts', 'googleCloud', 'apiKey'] },
+    ]),
     ...speechAdapterIds.flatMap(adapterId => [
       { providerId: 'happier.voice.openai-compat/stt', slotId: 'api_key', path: [adapterId, 'stt', 'openaiCompat', 'apiKey'] },
       { providerId: 'happier.voice.openai-compat/tts', slotId: 'api_key', path: [adapterId, 'tts', 'openaiCompat', 'apiKey'] },

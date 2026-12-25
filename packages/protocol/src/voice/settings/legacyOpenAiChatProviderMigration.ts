@@ -129,6 +129,17 @@ export function prepareLegacyVoiceOpenAiChatConnection(input: Readonly<MutableRe
   };
 }
 
+/** Retires the imported Chat configuration while leaving the other predecessor Voice choices in place. */
+export function retireLegacyVoiceOpenAiChatConfig(input: Readonly<MutableRecord>): MutableRecord {
+  const voice = asRecord(input.voice);
+  const adapters = asRecord(voice?.adapters);
+  const config = readLegacyVoiceOpenAiChatConfig(input);
+  const agent = { ...asRecord(config?.agent) };
+  delete agent.backend;
+  delete agent.openaiCompat;
+  return { ...input, voice: { ...voice, adapters: { ...adapters, local_conversation: { ...config, agent } } } };
+}
+
 function writeProviderChatState(next: MutableRecord, state: VoiceLocalConversationSettings['agent']['providerChat']): void {
   for (const [rootKey, configPath] of [
     ['voice', CANONICAL_CONFIG_PATH],

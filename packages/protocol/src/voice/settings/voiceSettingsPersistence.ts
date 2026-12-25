@@ -14,10 +14,11 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 
 import { stripMigratedSessionOrganizationSettings } from '../../account/settings/accountSettingsLegacyCleanup.js';
-import type { VoiceSettings, VoiceSettingsOwner } from './voiceSettings.js';
+import { VOICE_LEGACY_CREDENTIAL_RECOVERY_MARKER, type VoiceSettings, type VoiceSettingsOwner } from './voiceSettings.js';
 import { VoiceLocalConversationSchema } from './localConversation.js';
 import { QUALIFIED_ELEVENLABS_PROVIDER_ID } from './providerSettings.js';
 import { migrateLegacySpeechProviderConfig } from './migrations/speechProviders.js';
+import { replaceReleasedElevenLabsDefaultVoice } from './migrations/releasedVoiceSettingsCompatibility.js';
 import { migrateLegacyVoiceOpenAiChatProvider, resolveLegacyVoiceOpenAiChatImportState } from './legacyOpenAiChatProviderMigration.js';
 import {
     PredecessorVoiceCredentialBindingV1Schema,
@@ -649,7 +650,7 @@ function mergePredecessorCredentialOwningProviderConfig(
         if (merged === null) continue;
         providers[providerId] = {
             schemaVersion: owner.currentSchemaVersion,
-            config: merged as VoiceProviderSettingsEnvelopeV1['config'],
+            config: replaceReleasedElevenLabsDefaultVoice(merged, owner.defaultConfig) as VoiceProviderSettingsEnvelopeV1['config'],
         };
     }
     return { ...canonical, providers };
@@ -708,14 +709,19 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
     // predecessor-owned families are merged; current-only providers and
     // bounded future root namespaces remain owned by voiceSettingsV1.
     const rawPredecessor = params.raw.voice;
-    return mergePredecessorVoiceWrite(
+    const canonicalRoot = projectedRootPresent ? projectedRoot : rawRoot;
+    const merged = mergePredecessorVoiceWrite(
         canonical,
         voiceSettingsParse(rawPredecessor),
         parsePredecessorVoiceCredentialBindings(params.parsed.voice),
         rawPredecessor,
         params.raw,
-        projectedRootPresent ? projectedRoot : rawRoot,
+        canonicalRoot,
     );
+    // Credential promotion can create a root before any provider settings have been written.
+    return isRecord(canonicalRoot) && !hasOwn(canonicalRoot, 'providers')
+        ? mergePredecessorCredentialOwningProviderConfig(merged, rawPredecessor)
+        : merged;
 }
 
 function generatedPredecessorInlineCredentialSecretId(
@@ -1389,6 +1395,29 @@ function hasUnchangedPredecessorChatSource(
     } catch { return false; }
 }
 
+function readLocalVoiceSettingsWrite(
+    voice: unknown,
+    current?: Readonly<Record<string, unknown>>,
+): VoiceSettingsPersistenceV1 {
+    const proposed = parseVoiceSettingsPersistenceV1(voice);
+    return current && hasOwn(current, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)
+        ? { ...proposed, credentialBindings: parseVoiceSettingsPersistenceV1(
+            current[VOICE_SETTINGS_ACCOUNT_SETTING_KEY],
+        ).credentialBindings }
+        : proposed;
+}
+
+function completeLegacyVoiceSettings(
+    voice: VoiceSettings,
+    current: Readonly<Record<string, unknown>>,
+): VoiceSettingsPersistenceV1 {
+    const completed = { ...readLocalVoiceSettingsWrite(voice, current) } as VoiceSettingsPersistenceV1 & Record<string, unknown>;
+    // This write leaves the original recovery fields under the retained voice root.
+    delete completed.adapters;
+    delete completed[VOICE_LEGACY_CREDENTIAL_RECOVERY_MARKER];
+    return completed;
+}
+
 function normalizeVoiceSettingsLocalDelta<T extends object>(
     delta: T,
     current?: Readonly<object>,
@@ -1399,18 +1428,7 @@ function normalizeVoiceSettingsLocalDelta<T extends object>(
     const canonical = hasOwn(deltaRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)
         ? parseVoiceSettingsPersistenceV1(deltaRecord[VOICE_SETTINGS_ACCOUNT_SETTING_KEY])
         : hasOwn(deltaRecord, 'voice')
-            ? (() => {
-                const proposed = parseVoiceSettingsPersistenceV1(deltaRecord.voice);
-                const currentCanonical = currentRecord
-                    && hasOwn(currentRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)
-                    ? parseVoiceSettingsPersistenceV1(
-                        currentRecord[VOICE_SETTINGS_ACCOUNT_SETTING_KEY],
-                    )
-                    : null;
-                return currentCanonical
-                    ? { ...proposed, credentialBindings: currentCanonical.credentialBindings }
-                    : proposed;
-            })()
+            ? readLocalVoiceSettingsWrite(deltaRecord.voice, currentRecord)
             : readCanonicalVoiceForDelta(deltaRecord, currentRecord);
     if (!canonical || (!hasOwn(deltaRecord, 'voice') && !hasOwn(deltaRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY))) {
         return diagnosticsNormalized;
@@ -1532,7 +1550,7 @@ function normalizeVoiceSettingsServerDelta<T extends object>(
     return projectVoiceSettingsServerDelta(delta, current, providerSettings).delta;
 }
 
-return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
+return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, completeLegacyVoiceSettings, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
 }
 
 export type VoiceSettingsPersistenceOwner = ReturnType<typeof createVoiceSettingsPersistenceOwner>;

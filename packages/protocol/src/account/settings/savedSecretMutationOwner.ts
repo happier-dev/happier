@@ -195,7 +195,12 @@ export type SavedSecretLegacyVoiceCredentialV1 = Readonly<{
     | Readonly<{ kind: 'existing-resource-reference'; resourceRef: string }>;
   encryptedValue: SecretStringV1; displayName: string; kind: 'apiKey';
   candidate: LegacyVoiceCredentialMigrationCandidateV1;
+  inlineSpeech?: true;
 }>;
+
+function isLegacySpeechCandidate(candidate: LegacyVoiceCredentialMigrationCandidateV1): boolean {
+  return candidate.path[1] === 'stt' || candidate.path[1] === 'tts';
+}
 
 /** Import retries identify the same Account/source, never mutable labels or secret bytes. */
 function readSavedSecretImportSourcePartsV1(value: SavedSecretImportSourceV1): readonly string[] {
@@ -297,6 +302,8 @@ export function promoteLegacyVoiceSavedSecretReferenceV1(
     const current = classify(candidate);
     if (!sameSource(current) || current.kind === 'absent' || current.kind === 'unsupported') return [];
     if (JSON.stringify(current.rawSecret) !== originalEnvelope) {
+      if (classified.kind === 'inline-personal-alias' && current.kind === 'inline-personal-alias'
+        && isLegacySpeechCandidate(selected) && isLegacySpeechCandidate(candidate)) return [];
       throw new AccountSettingsSavedSecretMutationError('saved_secret_conflict', 'Legacy Voice origins disagree on source material');
     }
     return [{ candidate, binding: current.binding }];
@@ -777,14 +784,17 @@ function readLegacyVoiceTransferCredentialsV1(
     const source: SavedSecretLegacyVoiceCredentialV1['source'] = classified.kind === 'existing-resource-reference'
       ? { kind: 'existing-resource-reference', resourceRef: classified.resourceRef }
       : { kind: 'personal-saved-secret', secretId: classified.secretId };
-    const identity = JSON.stringify(source);
-    const material = JSON.stringify(classified.parsedSecret);
-    const previous = materialsBySource.get(identity);
-    if (previous !== undefined) {
-      if (previous !== material) complete = false;
-      continue;
+    const inlineSpeech = classified.kind === 'inline-personal-alias' && isLegacySpeechCandidate(candidate);
+    if (!inlineSpeech) {
+      const identity = JSON.stringify(source);
+      const material = JSON.stringify(classified.parsedSecret);
+      const previous = materialsBySource.get(identity);
+      if (previous !== undefined) {
+        if (previous !== material) complete = false;
+        continue;
+      }
+      materialsBySource.set(identity, material);
     }
-    materialsBySource.set(identity, material);
     if (candidate.providerId === 'openai_compat' && candidate.slotId === 'chat_api_key') {
       const chatSource: SavedSecretLegacyChatCredentialV1['source'] = source.kind === 'existing-resource-reference'
         ? source : { kind: 'personal-saved-secret', secretId: 'voice:openai_compat:chat_api_key' };
@@ -792,10 +802,46 @@ function readLegacyVoiceTransferCredentialsV1(
         displayName: 'Voice: openai_compat', kind: 'apiKey' });
     } else {
       credentials.push(Object.freeze({ source, encryptedValue: classified.rawSecret, candidate,
-        displayName: `Voice: ${candidate.providerId}`, kind: 'apiKey' }));
+        displayName: `Voice: ${candidate.providerId}`, kind: 'apiKey', ...(inlineSpeech ? { inlineSpeech: true as const } : {}) }));
     }
   }
   return { complete, credentials: Object.freeze(credentials), ...(chatCredential ? { chatCredential } : {}) };
+}
+
+/** Keeps the first readable speech key for each service and stages any other key as an ordinary Saved Secret. */
+export function prepareLegacyVoiceSavedSecretTransferV1(
+  settings: Readonly<Record<string, unknown>>,
+  openSecret: (secret: SecretStringV1) => string | null,
+) {
+  const source = readSavedSecretTransferSourceV1(settings);
+  const selectedSpeech = new Map<string, string>();
+  const extraSecrets: SavedSecret[] = [];
+  let raw = settings;
+  const openedVoiceCredentials = (source.legacyVoiceCredentials ?? []).flatMap(credential => {
+    const identity = credential.source;
+    if (identity.kind !== 'personal-saved-secret') return [];
+    const value = openSecret(credential.encryptedValue);
+    if (value === null) return [];
+    if (!credential.inlineSpeech) return [{ credential, identity, value }];
+    const selected = selectedSpeech.get(identity.secretId);
+    if (selected === undefined) {
+      selectedSpeech.set(identity.secretId, value);
+      return [{ credential, identity, value }];
+    }
+    raw = removeLegacyVoiceOriginScalarV1(raw, credential.candidate.path);
+    if (value !== selected) {
+      const adapter = credential.candidate.path[0];
+      const mode = adapter === 'local_direct' ? 'Local Direct' : 'Local Conversation';
+      extraSecrets.push({ id: `${identity.secretId}:${adapter}`, name: `${credential.displayName} (${mode})`,
+        encryptedValue: credential.encryptedValue, kind: credential.kind, createdAt: 0, updatedAt: 0 });
+    }
+    return [];
+  });
+  const retainedSecrets = Array.isArray(raw[SECRETS_KEY]) ? raw[SECRETS_KEY] : [];
+  return extraSecrets.length
+    ? { raw: { ...raw, [SECRETS_KEY]: [...retainedSecrets, ...extraSecrets] },
+      source: { ...source, secrets: [...source.secrets, ...extraSecrets] }, openedVoiceCredentials }
+    : { raw, source, openedVoiceCredentials };
 }
 
 function pluginSecretBindingError(message: string): never {
