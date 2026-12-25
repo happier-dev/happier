@@ -59,6 +59,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     connectedAccounts?: ResolvedAgentCatalogEntry['connectedAccounts'];
     /** Where the Agent runs, which decides the accounts it can use. */
     sessionSource?: 'local' | 'cloud';
+    includeNativeAuthOption?: ConnectedServicesParams['includeNativeAuthOption'];
     /** The selected Agent's contribution identity; it keys the Agent's default authentication. */
     agentIdentity?: ResolvedAgentCatalogEntry['identity'];
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
@@ -144,6 +145,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         defaultAuthAgentId: behaviorAgentId,
         defaultAuthConsumer: params.agentIdentity ?? null,
         connectedAccounts,
+        includeNativeAuthOption: params.includeNativeAuthOption,
         agentOptionState: params.agentOptionState,
         machineAgent: params.machineAgent,
         settings: params.settings,

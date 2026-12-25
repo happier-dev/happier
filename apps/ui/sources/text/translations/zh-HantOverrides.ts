@@ -7728,6 +7728,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     composerRunWorkflow: '執行工作流程',
     composerExecutionRunControls: '開始審查或執行',
     cloudWhere: {
+      accountRequired: "尚未為此 Agent 選擇雲端帳戶。",
       manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} 的版本太舊，無法使用雲端環境。請在${machine ?? '此控制端'}上用原先的安裝方式更新，然後重新檢查。`,
     },
     crewStart: {

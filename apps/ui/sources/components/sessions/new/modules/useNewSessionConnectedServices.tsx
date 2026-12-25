@@ -121,6 +121,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   /** Record a reusable account choice for the future requester. */
   onSelectSetupAccount?: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
   unavailableNativeSignInServiceIds?: readonly string[];
+  /** `false` where the Agent runs without the computer's own sign-in. */
+  includeNativeAuthOption?: boolean;
   modelSelection?: RouteSelection;
   providerSources?: readonly ProviderRouteSource[];
   /** The selected Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
@@ -620,6 +622,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       defaultProfileIdByServiceId={settings.connectedServicesDefaultProfileByServiceId}
       resolveOptionAvailability={resolveOptionAvailability}
       unavailableNativeSignInServiceIds={params.unavailableNativeSignInServiceIds}
+      includeNativeAuthOption={params.includeNativeAuthOption}
       onOpenSettings={(serviceId) => {
         router.push(resolveConnectedServiceProfileActionRoute(
           { serviceId },
@@ -643,6 +646,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     connectedAccountDefaultsStatus,
     connectedServicesBindingsByServiceId,
     params.mixedLabel,
+    params.includeNativeAuthOption,
     params.unavailableNativeSignInServiceIds,
     resolveOptionAvailability,
     router,

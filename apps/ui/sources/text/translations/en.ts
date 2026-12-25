@@ -9544,6 +9544,7 @@ const enNewSession = {
     environment: 'Environment',
     controller: ({ machine }: { machine: string }) => `Controlled by ${machine}`,
     controllerRequired: 'Choose a controller Machine',
+    accountRequired: "No account is chosen for this Agent in the cloud.",
     unavailable: 'Starting a new Cloud Session is unavailable for this Agent.',
     vendorControl: 'Manage this turn in the Agent’s Cloud service.',
   },

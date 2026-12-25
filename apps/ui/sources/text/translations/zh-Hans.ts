@@ -8798,6 +8798,7 @@ export const zhHans: TranslationStructure = {
     environment: "环境",
     controller: ({ machine }: { machine: string }) => `由 ${machine} 控制`,
     controllerRequired: "选择一台控制器设备",
+    accountRequired: "尚未为此 Agent 选择云端账户。",
     unavailable: "此 Agent 无法启动新的云端会话。",
     vendorControl: "请在 Agent 的云服务中管理此轮对话。",
   },

@@ -9392,6 +9392,7 @@ localTailscale: {
     environment: "環境",
     controller: ({ machine }: { machine: string }) => `${machine} が制御`,
     controllerRequired: "コントローラーのマシンを選択してください",
+    accountRequired: "この Agent のクラウド用アカウントが選ばれていません。",
     unavailable: "この Agent では新しいクラウドセッションを開始できません。",
     vendorControl: "このターンは Agent のクラウドサービスで管理してください。",
   },

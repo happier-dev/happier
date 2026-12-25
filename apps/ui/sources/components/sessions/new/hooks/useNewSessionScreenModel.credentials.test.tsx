@@ -548,7 +548,8 @@ describe('New Session selected credential launch gate', () => {
                 : { jobs: [] });
             const { hook, composer, starts } = await mountHomeCloudComposer(CLOUD_AGENTS[2], ['computer-key', 'cloud-key'], {
                 savedDefault, savedComputerDefault: 'computer-key', ownOnlineComputer: machine });
-            const choose = { action: { label: t('projects.sources.chooseAccount') } };
+            const choose = { text: t('newSession.cloudWhere.accountRequired'), action: { label: t('projects.sources.chooseAccount') } };
+            let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
             try {
                 await vi.waitFor(async () => {
                     await flushHookEffects();
@@ -561,7 +562,19 @@ describe('New Session selected credential launch gate', () => {
                 await act(async () => { composer().handleCreateSession(); });
                 expect(composer().composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: 'new-session-connected-services-auth' });
                 expect(starts).toEqual([]);
-            } finally { await hook.unmount(); }
+                // The computer's own sign-in is not there in this cloud, so it is no choice.
+                const renderAccounts = composer().agentInputExtraActionChips
+                    ?.find(chip => chip.key === 'new-session-connected-services-auth')?.collapsedContentPopover?.renderContent;
+                if (typeof renderAccounts !== 'function') throw new Error('Expected the account picker');
+                picker = await renderScreen(<InjectedAuthProvider credentials={null}>
+                    {renderAccounts({ maxHeight: 560, requestClose: () => {} })}
+                </InjectedAuthProvider>);
+                const rootStep: SelectionListProps['rootStep'] = picker.findByType(SelectionList).props.rootStep;
+                const offered = rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+                expect(offered.map(option => option.label)).toEqual(expect.arrayContaining(['Factory Cloud account', 'Factory Cloud account 2']));
+                expect(offered.map(option => option.label)).not.toContain(t('connectedServices.authModal.nativeAuthTitle'));
+                expect(offered.some(option => option.selected)).toBe(false);
+            } finally { await picker?.unmount(); await hook.unmount(); }
         });
 
         it.each(CLOUD_AGENTS)('starts $agentId from the Home before its environment is chosen, when there is no computer', async agent => {

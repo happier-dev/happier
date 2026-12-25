@@ -1903,6 +1903,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
     const homeCloudPurpose = homeOffersCloud && cloudUsesManagedDirectory && !executionTarget
         ? readCloudCredential(cloudUi)?.purpose.purpose : undefined;
+    // A computer starts some clouds with the vendor program's own sign-in; the others need an account wherever they start from.
+    const cloudAccountPurpose = homeCloudPurpose
+        ?? (cloudSelected && cloudUi?.readiness.kind === 'credential' ? cloudUi.readiness.purpose.purpose : undefined);
     // Models remembered for an Agent on a Machine belong to its Machine catalog.
     const rememberEngineSelections = rememberLastEngineSelections && homeCloudPurpose === undefined;
     // The admitted entries already answer this unless they leave out retained declarations.
@@ -2414,6 +2417,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedBackendTargetKey,
         connectedAccounts: connectedServicesAgent?.connectedAccounts,
         sessionSource: cloudSelected ? 'cloud' : 'local',
+        includeNativeAuthOption: cloudAccountPurpose === undefined,
         agentIdentity: connectedServicesAgent?.identity ?? null,
         teamCredentialResources: teamCredentialCatalog.resources,
         teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
@@ -2432,9 +2436,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const connectedAccountDefaultsStatus = hostBoundMachineId !== null
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
-    // A computer starts some clouds with the vendor program's own sign-in; the others need an account wherever they start from.
-    const cloudAccountPurpose = homeCloudPurpose
-        ?? (cloudSelected && cloudUi?.readiness.kind === 'credential' ? cloudUi.readiness.purpose.purpose : undefined);
     const cloudAccountDeclaration = cloudAccountPurpose === undefined ? undefined
         : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === cloudAccountPurpose);
     const cloudAccountChoice = cloudAccountDeclaration && connectedServicesBindingsPayload?.bindingsByServiceId[
@@ -5433,7 +5434,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     })();
     const composerConnectionStatus = React.useMemo(() => {
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
-            text: translateCloud(cloudUi.payer.labelKey), wrapText: true, isPulsing: false,
+            text: t('newSession.cloudWhere.accountRequired'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };

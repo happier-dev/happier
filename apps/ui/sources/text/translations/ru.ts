@@ -8821,6 +8821,7 @@ export const ru: TranslationStructure = {
     environment: "Среда",
     controller: ({ machine }: { machine: string }) => `Управляется машиной ${machine}`,
     controllerRequired: "Выберите машину-контроллер",
+    accountRequired: "Для этого Agent не выбран аккаунт для облака.",
     unavailable: "Запуск новой облачной сессии недоступен для этого Агента.",
     vendorControl: "Управляйте этим ходом в облачном сервисе Агента.",
   },

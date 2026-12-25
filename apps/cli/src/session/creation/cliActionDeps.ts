@@ -1151,7 +1151,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           const agent = resolveAgentDisplayTitle(resolvedAgentTarget.agentId) ?? resolvedAgentTarget.agentId;
           return { ok: false as const, result: { type: 'error' as const, code: 'spawn_failed' as const, retryable: false, launchError: {
             kind: 'launch_error' as const, code: 'cloud_account_required',
-            message: `No account is chosen for ${agent} in the cloud, and one chosen for your computer isn't used there. In the App, open Settings > Agents > ${agent} and choose an account in the cloud row (the same one works), or name one for this start with --auth.`,
+            message: `No account is chosen for ${agent} in the cloud, and one chosen for your computer isn't used there. In the App, open Settings > Agents > ${agent} and choose an account in the cloud row (the same one works), or name one for this start in connectedServices.`,
           } } };
         }
         const cloudCliCredentialPurpose = selectedRuntimeSource?.cloudCliCredentialPurpose;
