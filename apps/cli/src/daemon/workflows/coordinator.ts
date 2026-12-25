@@ -1365,7 +1365,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (error instanceof WorkflowStepSelectionErrorV1) return { state: 'failed', reason: error.code };
         if (!signal?.aborted) {
           const failure = parseActionExecuteFailure(error);
-          if (failure) {
+          // A Home that is away gave no answer: the Run stays claimable and recovery takes it up again.
+          if (failure && failure.errorCode !== 'server_unreachable') {
             // Unavailable input reads retain their admitted intent for Resume.
             // If recording attention also fails, lease reclaim still owns recovery.
             const owner = await trackedStore.readByLogicalInvocation(rootOwnerKey);
