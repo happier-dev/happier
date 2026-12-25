@@ -771,7 +771,7 @@ const updateSessionMarkerAgentRuntimeSessionOpenAttestationMock = vi.hoisted(
 const getConnectedServiceRuntimeAuthAdapterMock = vi.hoisted(
     () => vi.fn(),
 );
-const recoveryIntentFiles = vi.hoisted(() => ({ directory: '' }));
+const recoveryIntentFiles = vi.hoisted(() => ({ directory: '', writing: new Set<Promise<unknown>>() }));
 /** Where the real store keeps a recovery file in this test: the same path, below the test's own folder. */
 const recoveryIntentFile = (path: string) => join(recoveryIntentFiles.directory, path);
 function saveRecoveryIntents(path: string, intentsBySessionId: Readonly<Record<string, unknown>>): void {
@@ -1268,7 +1268,15 @@ vi.mock('../connectedServices/recoveryScheduler/recoveryIntentFileStore', async 
     const actual = await importOriginal<typeof import('../connectedServices/recoveryScheduler/recoveryIntentFileStore')>();
     return {
         ...actual,
-        createRecoveryIntentFileStore: ((path: string) => actual.createRecoveryIntentFileStore(recoveryIntentFile(path))) as typeof actual.createRecoveryIntentFileStore,
+        createRecoveryIntentFileStore: ((path: string) => {
+            const store = actual.createRecoveryIntentFileStore(recoveryIntentFile(path));
+            return { ...store, transact: ((...input: Parameters<typeof store.transact>) => {
+                const write = store.transact(...input);
+                recoveryIntentFiles.writing.add(write);
+                void write.catch(() => {}).then(() => { recoveryIntentFiles.writing.delete(write); });
+                return write;
+            }) as typeof store.transact };
+        }) as typeof actual.createRecoveryIntentFileStore,
     };
 });
 
@@ -8511,6 +8519,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'task_started' });
                         await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'assistant_message_end',
                             terminalStatus: 'completed', providerAnswered: true });
+                        // The daemon answers first; it forgets the refusal once its saved recoveries are up to date.
+                        await new Promise(resolve => setImmediate(resolve));
+                        await Promise.allSettled(recoveryIntentFiles.writing);
+                        await new Promise(resolve => setImmediate(resolve));
                     },
                     readWait: () => waits.get('pool-session'),
                     readRecoveryStatus: () => controlServerInput.runtimeAuthRecoveryScheduler?.readForSession('pool-session')[0]?.status });
