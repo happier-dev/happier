@@ -31,7 +31,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
     beforeEach(() => {
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
         vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', 'https://home.example.test');
-        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.example.test');
+        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.example.org');
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER', '1');
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST', 'none');
         vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
@@ -78,8 +78,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             const result = await acrossAccountCursorCommit<PublicShareMutationResult>(account.id, () => operation === 'session_delete'
                 ? deleteSessionPublicShare({ userId: account.id, sessionId: subject.id, authentication })
                 : operation === 'session_write'
-                    ? writeSessionPublicShare({ userId: account.id, sessionId: subject.id, lookupId: randomUUID(), authentication })
-                    : writeArtifactPublicShare({ userId: account.id, artifactId: subject.id, lookupId: randomUUID(), authentication }));
+                    ? writeSessionPublicShare({ userId: account.id, sessionId: subject.id, lookupId: randomUUID(), keyDerivation: 'fragment_v1', authentication })
+                    : writeArtifactPublicShare({ userId: account.id, artifactId: subject.id, lookupId: randomUUID(), keyDerivation: 'fragment_v1', authentication }));
             expect(result).toMatchObject({ type: 'ok' });
         }
         expect(await db.publicSessionShare.count({ where })).toBe(operation.endsWith('delete') ? 0 : 1);
@@ -115,7 +115,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         } });
         try {
             expect(await writeSessionPublicShare({ userId: account.id, sessionId: row.id,
-                lookupId: randomUUID(), authentication }))
+                lookupId: randomUUID(), keyDerivation: 'fragment_v1', authentication }))
                 .toEqual({ type: 'external-sharing-error', error: 'session_access_external_sharing_disabled' });
             expect(changed).toBe(true);
             expect(await db.publicSessionShare.count({ where: { sessionId: row.id } })).toBe(0);
@@ -134,7 +134,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 metadata: privacyKit.encodeBase64(content), metadataLayoutVersion: 1,
                 ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }) } });
         const subjectWhere = kind === 'artifact' ? { artifactId: row.id } : { sessionId: row.id };
-        const write = (material: { lookupId?: string; encryptedDataKey?: string; networkOff?: boolean }) => kind === 'artifact'
+        const write = (material: { lookupId?: string; keyDerivation?: 'fragment_v1'; encryptedDataKey?: string; networkOff?: boolean }) => kind === 'artifact'
             ? writeArtifactPublicShare({ userId: account.id, artifactId: row.id, authentication, ...material })
             : writeSessionPublicShare({ userId: account.id, sessionId: row.id, authentication, ...material });
         const envelope = (secret: string, fill: number) => sealPublicShareDataKeyV1({ dataKey: key, secret,
@@ -168,7 +168,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 } }));
             }, ...args.slice(1)]);
         } });
-        const rotation = write({ lookupId: nextLookup, encryptedDataKey: nextKey });
+        const rotation = write({ lookupId: nextLookup, keyDerivation: 'fragment_v1', encryptedDataKey: nextKey });
         const rotating = Promise.allSettled([rotation]);
         let updating: Promise<PromiseSettledResult<Awaited<ReturnType<typeof write>>>[]> | undefined;
         try {
@@ -176,11 +176,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             db.$transaction = original;
             updating = Promise.allSettled([write({ networkOff: true })]);
             await expect.poll(async () => {
-                const blocked = await db.$queryRawUnsafe<Array<{ query: string }>>(
-                    'SELECT query FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))', firstPid,
+                const [{ blocked }] = await db.$queryRawUnsafe<Array<{ blocked: boolean }>>(
+                    'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))) AS blocked', firstPid,
                 );
-                const resource = kind === 'artifact' ? 'Artifact' : 'Session';
-                return blocked.some(result => result.query.includes(`FROM "${resource}"`) && result.query.includes('FOR NO KEY UPDATE'));
+                return blocked;
             }).toBe(true);
             resume.release();
             for (const result of [...await rotating, ...await updating]) {

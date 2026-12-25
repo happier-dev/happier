@@ -162,7 +162,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Session reply i
         } finally { await current.close(); }
     });
 
-    it.each(['machine', 'publisher', 'source-release'] as const)('%s refuses its execution Machine revoked before Session admission', async kind => {
+    it.each(['machine', 'publisher', 'source-release'] as const)('settles a %s mutation whose execution Machine is revoked before Session admission', async kind => {
         const current = await fixture(kind);
         let revoked = false;
         const restore = interceptQuery((model, _method, args) => model === '$queryRawUnsafe'
@@ -173,9 +173,17 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Session reply i
             expect(response.statusCode, response.body).toBe(200);
         });
         try {
-            expect(await current.mutate()).toMatchObject({ ok: false, error: 'forbidden' });
+            const result = await current.mutate();
             expect(revoked).toBe(true);
-            expect((await db.sessionMessage.findUniqueOrThrow({ where: { id: current.original.id } })).replyProgress).toEqual(current.progress);
+            const progress = (await db.sessionMessage.findUniqueOrThrow({ where: { id: current.original.id } })).replyProgress;
+            if (kind === 'machine') {
+                expect(result).toMatchObject({ ok: false, error: 'forbidden' });
+                expect(progress).toEqual(current.progress);
+            } else {
+                // An admitted Session publisher finishes its reply; its next connection is refused.
+                expect(result).toMatchObject({ ok: true });
+                expect(progress).not.toEqual(current.progress);
+            }
         } finally { restore(); await current.close(); }
     });
 
