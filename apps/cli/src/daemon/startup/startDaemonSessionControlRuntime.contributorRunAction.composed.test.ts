@@ -20,6 +20,7 @@ import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/sessio
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { configuration } from '@/configuration';
+import { writeDaemonState } from '@/persistence';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 
@@ -42,7 +43,8 @@ async function openLiveRun(input: Readonly<{ requestedBy?: string; ordinary?: tr
   // installs its own Account, 'requester', on the Machine.
   const custodian = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
   const h = await createInstalledProjectAgentDaemonFixture(() => installed, undefined, true, {
-    manifest: createPluginManifestV2Fixture({ id: identity.pluginId, contributes: { agents: [{ id: identity.localId,
+    manifest: createPluginManifestV2Fixture({ id: identity.pluginId, hostAccess: { required: [{ id: 'live-run-home', capability: 'environment',
+      reason: 'Give each person their own Agent home', scope: { keys: ['LIVE_RUN_HOME'] } }], optional: [] }, contributes: { agents: [{ id: identity.localId,
       title: 'Live Run Agent', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: {
         open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } } }] } }),
     files: {
@@ -57,7 +59,13 @@ async function openLiveRun(input: Readonly<{ requestedBy?: string; ordinary?: tr
             return { status: 'requested', turnId: request.turnId }; }, async dispose() {} };
       } } }; }`,
       'daemon.mjs': `import { createRuntime } from './runtime.mjs'; export function activate(api) {
-        api.agents.register('agent', createRuntime, { sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
+        api.agents.register('agent', createRuntime, { sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+          // A guest's Run starts only with an Agent that has a home of its own for them.
+          connectedAccountLaunch: { stateSharingDescriptor: { providerSupportStatus: 'supported',
+            nativeHome: { environmentKey: 'LIVE_RUN_HOME', defaultRelativePath: '.live-run', requesterEnvironment: { paths: { HOME: '.' }, values: {} } },
+            config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+            state: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+            authIsolation: { mode: 'process_env', secretEntries: [] } } } }); }`,
     },
   }, undefined, {
     credentials: custodian,
@@ -68,6 +76,8 @@ async function openLiveRun(input: Readonly<{ requestedBy?: string; ordinary?: tr
   vi.stubGlobal('fetch', ((input, init) => new URL(String(input)).hostname === '127.0.0.1' ? realFetch(input, init) : homeFetch(input, init)) satisfies typeof fetch);
   const control = controlServer.createDaemonControlApp(installed!);
   const controlToken = (installed as unknown as { controlToken: string }).controlToken;
+  // A Run's host finds its daemon through the file the daemon writes when it starts.
+  writeDaemonState({ pid: process.pid, httpPort: 43129, controlToken, startedAt: Date.now(), startedWithCliVersion: 'test' });
   vi.spyOn(daemonControlHttp, 'daemonPost').mockImplementation(async (path, body, options) => {
     const reply = await control.inject({ method: 'POST', url: path, payload: body ?? {},
       headers: { 'x-happier-daemon-token': options?.authScope === 'connected-service-run-materialize'
