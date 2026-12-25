@@ -573,7 +573,8 @@ describe('installed Machine filesystem requester custody', () => {
                     [RPC_METHODS.LIST_DIRECTORY, 'outside-directory'], ['daemon.filesystem.getDirectoryTree', 'outside-directory']] as const) {
                     const result = await invoke(method, { rootPath, path, ...(method.endsWith('getDirectoryTree') ? { maxDepth: 1 } : {}),
                         ...(method.endsWith('writeFile') ? { content: Buffer.from('rejected-write').toString('base64') } : {}) }, authority);
-                    expect(result).toMatchObject({ success: false, errorCode: 'access_denied' });
+                    // Reads answer with their own receipt. A write runs as an Action, where a refused receipt is a failure.
+                    expect(result, method).toMatchObject({ [method.endsWith('writeFile') ? 'ok' : 'success']: false, errorCode: 'access_denied' });
                     expect(result).not.toHaveProperty('content');
                     expect(result).not.toHaveProperty('entries');
                     expect(result).not.toHaveProperty('tree');
