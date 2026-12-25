@@ -36,8 +36,8 @@ describe('machine-superserve preparation performance cost contracts', () => {
         if (location.pathname === '/exec') {
           const body = await req.json() as { args?: string[] };
           const cmd = body.args?.[1] ?? '';
-          // Each file write also ensures its own parent; only the shared directory step counts here.
-          if (cmd.includes('mkdir') && !cmd.includes('happier-put-file')) mkdirExecCalls++;
+          // Each file write ensures its own parent, and the install step its tools folder; only the shared directory step counts here.
+          if (cmd.includes('mkdir') && !cmd.includes('happier-put-file') && !/happier-prepare(?!d)/.test(cmd)) mkdirExecCalls++;
           return Response.json({
             exit_code: 0,
             stdout: JSON.stringify({ exitCode: 0, stdoutBase64: Buffer.from('/tmp/staged').toString('base64'), stderrBase64: '' }),
