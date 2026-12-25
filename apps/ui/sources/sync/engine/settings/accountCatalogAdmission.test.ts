@@ -40,35 +40,26 @@ afterEach(async () => {
 
 describe('private catalog Account admission', () => {
 
-    it('retains a real currentness transport refusal as unreachable for adjacent catalog readers', async () => {
-        const accountId = 'adjacent-currentness-offline';
-        const serverId = await home.addHome({ name: 'Adjacent offline admission', serverUrl: 'https://adjacent-currentness-offline.example.test',
+    it.each([401, 403])('preserves currentness HTTP %s admission for the adjacent MCP and ACP readers', async status => {
+        const accountId = `adjacent-mode-denial-${status}`;
+        const serverId = await home.addHome({ name: 'Adjacent catalog admission', serverUrl: `https://adjacent-mode-denial-${status}.example.test`,
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
         const scope = { serverId, accountId };
         home.answer(serverId, 'GET /v1/account/encryption/currentness', { select: () => { throw new TypeError('Network request failed'); } });
         expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'unreachable' } });
-    });
-
-    it.each([401, 403])('preserves mode-endpoint HTTP %s admission for the adjacent MCP and ACP readers', async status => {
-        const accountId = `adjacent-mode-denial-${status}`;
-        const serverId = await home.addHome({ name: 'Adjacent catalog admission', serverUrl: `https://adjacent-mode-denial-${status}.example.test`,
-            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
-        const scope = { serverId, accountId };
-        home.answer(serverId, 'GET /v1/account/encryption', { select: () => { throw new TypeError('Network request failed'); } });
-        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
-        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'unreachable' } });
-        home.answer(serverId, 'GET /v1/account/encryption', { status, body: { error: 'denied' } });
-        const reason = status === 401 ? 'unauthorized' : 'forbidden';
-        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason });
-        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason } });
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { status, body: { error: 'denied' } });
+        // A refused sign-in ends the Account scope the first read held; the next read finds nobody signed in.
+        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: status === 401 ? 'scope-retired' : 'forbidden' });
+        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: status === 401 ? 'unauthorized' : 'forbidden' } });
     });
 
     it.each([
-        { status: 401, reason: 'unauthorized', error: 'denied' },
-        { status: 403, reason: 'forbidden', error: 'denied' },
-        { status: 400, reason: 'encryption-material-unavailable', error: 'account-encryption-recovery-required' },
-    ])('withdraws every loaded projection on mode-endpoint HTTP $status but retains it on network failure', async ({ status, reason, error }) => {
+        { status: 401, reason: 'unauthorized', body: { error: 'denied' } },
+        { status: 403, reason: 'forbidden', body: { error: 'denied' } },
+        { status: 400, reason: 'encryption-material-unavailable', body: { error: 'migration-required',
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } } },
+    ])('withdraws every loaded projection on currentness HTTP $status but retains it on network failure', async ({ status, reason, body }) => {
         const accountId = `catalog-mode-denial-${status}`;
         const serverId = await home.addHome({ name: 'Catalog admission', serverUrl: `https://catalog-mode-denial-${status}.example.test`,
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -108,12 +99,14 @@ describe('private catalog Account admission', () => {
             applyNotificationChannelCatalogSnapshot(scope, await readNotificationChannelCatalogProjection(scope), true);
             applyConnectedMetadataCatalogSnapshot(scope, await readConnectedMetadataCatalogProjection(scope), true);
         };
-        home.answer(serverId, 'GET /v1/account/encryption', { select: () => { throw new TypeError('Network request failed'); } });
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { select: () => { throw new TypeError('Network request failed'); } });
         await refresh();
         expect(readPrivateData()).toEqual(healthy);
 
-        home.answer(serverId, 'GET /v1/account/encryption', { status, body: { error } });
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { status, body });
         await refresh();
+        // The read whose sign-in was refused ends with its Account scope; the next one finds nobody signed in.
+        if (status === 401) await refresh();
         expect(getProviderCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'unavailable', reason });
         expect(getConnectedAccountCatalogValue(scope, 'configurations')).toMatchObject({ status: 'unavailable', reason });
         expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'unavailable', reason });

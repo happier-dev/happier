@@ -65,7 +65,8 @@ export function classifyAccountStorageReadFailure(error: unknown, signal?: Abort
     switch (code) {
         case 'action_account_scope_changed': case 'action_home_not_found': case 'scope-retired':
             return 'scope-retired';
-        case 'action_home_signed_out': case 'unauthorized': return 'unauthorized';
+        // Nobody is signed in to this Home any more, for example after it refused the sign-in one read ago.
+        case 'action_home_signed_out': case 'not_authenticated': case 'unauthorized': return 'unauthorized';
         case 'forbidden': case 'unsupported': case 'account-mode-mismatch': case 'encryption-material-unavailable':
         case 'invalid-stored-content': return code;
         case 'account_storage_currentness_unavailable': case 'account_encryption_currentness_unavailable':
