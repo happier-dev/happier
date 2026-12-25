@@ -32,6 +32,9 @@ export const REAL_CLI_CHECK_MODELS: Readonly<Partial<Record<AgentId, CheckModel>
   muse: 'agentDefault',
 };
 
+/** How the person trusts a folder in this CLI, for one that refuses to start in a folder nobody trusted. */
+export const TRUST_FOLDER_ARGS: Readonly<Partial<Record<AgentId, readonly string[]>>> = { cursor: ['--print', '--trust'] };
+
 /** Every catalog Agent with its own CLI and a conversation that can be reopened. Review tools and custom ACP have neither. */
 export function listRealCliAgentIds(): AgentId[] {
   return AGENT_IDS.filter((id) => getAgentCliBinaryNames(id).length > 0

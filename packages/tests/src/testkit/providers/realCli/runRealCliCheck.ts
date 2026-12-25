@@ -1,17 +1,19 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveVendorResumeIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
+import { getAgentCliBinaryNames, resolveVendorResumeIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
 import { MachinesAgentsListOutputSchema, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1';
+import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { startProjectDaemonFixture } from '../../daemon/projectDaemon';
 import { fetchSessionV2 } from '../../sessions';
 import { sleep, waitFor } from '../../timing';
-import { resolveCheckModelId } from './agents';
+import { resolveCheckModelId, TRUST_FOLDER_ARGS } from './agents';
 import { isMissingAccount, readUnavailableStatus, type RealCliOutcome } from './outcome';
 
 const TURN_TIMEOUT_MS = 180_000;
@@ -49,7 +51,11 @@ export async function startRealCliCheck(testDir: string) {
           return id ? [{ id, costTier: item.costTier }] : [];
         });
       } });
-      const about = `${agent.version ?? 'unknown version'}, ${modelId ?? 'default model'}`;
+      const trustArgs = TRUST_FOLDER_ARGS[agentId];
+      // Happier never trusts a folder for the person; here the check is that person, in its own empty folder.
+      if (trustArgs) spawnSync(process.env[`HAPPIER_${agentId.toUpperCase()}_PATH`] ?? getAgentCliBinaryNames(agentId)[0]!, trustArgs,
+        { cwd: machine.workspaceDir, stdio: 'ignore', timeout: 60_000 });
+      let about = `${agent.version ?? 'unknown version'}, asked for ${modelId ?? 'the default model'}`;
       const updatedAtMs = Date.now();
       const created = SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', {
         executionTarget: machine.target,
@@ -81,6 +87,9 @@ export async function startRealCliCheck(testDir: string) {
         if (isMissingAccount(state, issue)) return { agentId, status: 'no account', detail: `${issue?.code} (${about})` };
         expectReply('First turn', first, word);
         const conversation = await readConversation();
+        const ran = await account.readSessionMetadata(sessionId);
+        // What the Session itself recorded, not what was asked for; most Agents have one route and record none.
+        about += `, ran ${ran.sessionModelsV1?.currentModelId ?? 'a model it did not name'}, route ${readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode ?? 'not recorded'}`;
         if (!conversation) throw new Error('First turn: the Session has no vendor conversation id');
 
         const answeredTurnId = (await readSession()).latestTurnId;
