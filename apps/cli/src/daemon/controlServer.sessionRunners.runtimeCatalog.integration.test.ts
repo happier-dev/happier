@@ -82,7 +82,11 @@ describe('daemon control server: session runner restarts', () => {
           });
         } });
       expect(release).not.toBeNull();
-      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {})).resolves.toMatchObject({
+      // A start waits while the restart holds; giving up on it says that no Run was made.
+      const waiting = new AbortController();
+      const waitingStart = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}, { signal: waiting.signal });
+      waiting.abort();
+      await expect(waitingStart).resolves.toMatchObject({
         errorCode: 'RPC_CLIENT_NOT_AVAILABLE', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
       });
       const path = '/session-runners/restart-admission/current';
