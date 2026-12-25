@@ -93,12 +93,14 @@ import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
+    resolveWorkflowRecoveryChoices,
     isWorkflowWorkspaceUnavailableReason,
     projectWorkflowInvocationRecovery,
     projectWorkflowRunFailure,
     selectWorkflowRunFailureInvocation,
     requiresUncertainPriorEffectsAcknowledgement,
     type WorkflowRecoveryContinuation,
+    type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
 import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
 import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlock, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
@@ -252,6 +254,12 @@ type PendingPermissionDecision = Readonly<{
 
 const EMPTY_PERMISSION_DECISIONS: ReadonlyMap<string, PendingPermissionDecision> = new Map();
 const EMPTY_PERMISSION_REQUEST_IDS: ReadonlySet<string> = new Set();
+const NO_RECOVERY_AVAILABILITY: ReadonlyMap<string, WorkflowInvocationRecoveryAvailabilityV1> = new Map();
+/** The page connects every choice of a failed step; which of them there are is the recovery owner's answer. */
+const EVERY_RECOVERY_CHOICE: Required<WorkflowRecoveryChoiceHandlers> = {
+    onContinuePrepared: true, onReattach: true, onRetrySameConversation: true, onRetryFreshAgent: true, onRetry: true,
+    onRetryWithReplacement: true, onRestoreWorkspace: true, onStartReviewedNewRun: true, onRunWithAnotherAgent: true,
+};
 
 /**
  * The exact invocation read this screen has issued and not seen settle.
@@ -537,7 +545,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const progressByInvocationId = React.useMemo(() => new Map(
         [...invocationEvidenceById].map(([id, evidence]) => [id, evidence.progress]),
     ), [invocationEvidenceById]);
-    const recoveryAvailabilityByInvocationId = React.useMemo(() => {
+    const readRecoveryAvailabilityById = React.useMemo(() => {
         const next = new Map<string, WorkflowInvocationRecoveryAvailabilityV1>();
         for (const id of invocationEvidenceById.keys()) {
             const availability = selectWorkflowInvocationRecoveryAvailability(storedInvocations, id);
@@ -1168,8 +1176,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         managedMachine: managedInventory.machinesByEnrolledMachineIdByServerId[activeAccountScope.serverId]?.[runMachineId],
     }) ?? undefined : undefined;
     const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
-    const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
-        activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed') ? runMachineId : null);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const failureToAcknowledge = props.acknowledgeFailure && activelyViewed && contentBelongsToActiveScope && detail && visibleAcceptedContext
@@ -1205,6 +1211,31 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const loadingRunContent = loadState === 'loading' || (awaitingCustody && loadProblem?.code === 'custody_pending');
     const callerAccess = contentBelongsToActiveScope || neverStarted ? cachedRow?.callerAccess : undefined;
     const canEdit = callerAccess?.canEdit === true;
+    const interrupted = summary?.state === 'interrupted';
+    // The person pressed Retry while the Run's computer slept: it goes on once the computer is up and can say what is left to retry.
+    const [retryWhenAwake, setRetryWhenAwake] = React.useState<string | null>(null);
+    const retryStarting = retryWhenAwake !== null && retryWhenAwake === contentIdentity;
+    const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
+        activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed' || (interrupted && canEdit)) ? runMachineId : null,
+        interrupted ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake(contentIdentity) } : undefined);
+    // What a sleeping computer said before it slept can't be acted on; its choices come back with it.
+    const interruptedComputerAway = interrupted && (runMachineStatus?.state === 'stopped' || runMachineStatus?.state === 'starting');
+    const recoveryAvailabilityByInvocationId = interruptedComputerAway ? NO_RECOVERY_AVAILABILITY : readRecoveryAvailabilityById;
+    // Only the computer knows what can be retried, so a Run that was read without it is read again when it is back.
+    const readWithoutMachineRef = React.useRef<string | null>(null);
+    const rereadSelectedRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!interrupted || !activelyViewed) return;
+        if (runMachineReachable === false) readWithoutMachineRef.current = contentIdentity;
+        else if (runMachineReachable === true && readWithoutMachineRef.current !== null) {
+            const readHere = readWithoutMachineRef.current === contentIdentity;
+            readWithoutMachineRef.current = null;
+            if (!readHere) return;
+            rereadSelectedRef.current = true;
+            summaryInvalidationRef.current = 'refresh';
+            setInvocationInvalidationToken((token) => token + 1);
+        }
+    }, [activelyViewed, contentIdentity, interrupted, runMachineReachable]);
     const acceptedSource = visibleAcceptedContext?.source;
     // The lean row can name the source as soon as the Run is waiting for Machine custody.
     const sourceArtifactId = contentBelongsToActiveScope || awaitingCustody ? observedSourceArtifactId : null;
@@ -1527,7 +1558,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision;
         const hydratedInterrupted = summary?.state === 'interrupted'
             && contentScopeKeyRef.current === requestIdentity && currentSummaryRevision && sameContentRevision
-            && held?.recoveryAvailability !== undefined;
+            && held?.recoveryAvailability !== undefined && !rereadSelectedRef.current;
         const isActiveGeneration = selectedInvocationLifecycle === 'running'
             && held?.progress.blockKind === 'step'
             && held.progress.previousAttemptRecordId !== undefined;
@@ -1560,6 +1591,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     machineContext,
                 );
                 if (cancelled || !lifetime.isCurrent()) return;
+                rereadSelectedRef.current = false;
                 settleExactInvocation(token, response);
             } catch (error) {
                 // The index remains useful when the exact Action read fails.
@@ -2106,6 +2138,28 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         }), settleRun);
     }, [issueRunOperation, runId, selectedInvocationId, selectedRecovery, settleRun, uncertaintyAcknowledged, uncertaintyAcknowledgementRequired, workflowRunDetailActions]);
 
+    // The Retry pressed while the computer slept asks it, once it is up, what the failed step can do and takes the first
+    // choice. Where that isn't a retry, or what the step already did has to be confirmed first, the step opens instead.
+    const failureInvocationId = failurePresentation?.invocationId ?? null;
+    React.useEffect(() => {
+        if (!retryStarting) return;
+        if (!interrupted) { setRetryWhenAwake(null); return; }
+        if (!runMachineReachable || interruptedComputerAway || runId === null || runMachineId === null || failureInvocationId === null) return;
+        setRetryWhenAwake(null);
+        void issueRunOperation('retry', async (current) => {
+            const { invocation } = await workflowRunDetailActions.getInvocation({ runId, invocationId: failureInvocationId }, undefined,
+                { externalActionTarget: { kind: 'machine', machineId: runMachineId } });
+            const recovery = projectWorkflowInvocationRecovery({ run: current, invocation: invocation.index, progress: invocation.progress,
+                recoveryAvailability: invocation.recoveryAvailability ?? null, machineHomeDirectory: runMachineHomeDir ?? null });
+            const first = resolveWorkflowRecoveryChoices(recovery, EVERY_RECOVERY_CHOICE).offered[0];
+            if (recovery.requiresUncertaintyAcknowledgement || (first !== 'same' && first !== 'fresh' && first !== 'retry')) return null;
+            return await workflowRunDetailActions.retryInvocation({ runId, expectedRevision: current.revision,
+                invocation: { recordId: failureInvocationId }, causalInvocationIds: [...recovery.retryCausalInvocationIds],
+                conversation: first === 'same' ? 'same_conversation' : 'fresh_agent', input: { kind: 'original' } });
+        }, (result) => { if (result) settleRun(result); else selectInvocation(failureInvocationId); });
+    }, [failureInvocationId, interrupted, interruptedComputerAway, issueRunOperation, retryStarting, runId, runMachineHomeDir, runMachineId,
+        runMachineReachable, selectInvocation, settleRun, workflowRunDetailActions]);
+
     /**
      * Accepts the continuation the execution owner prepared for this exact
      * invocation. It records a new attempt on the same logical invocation and
@@ -2618,7 +2672,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 machineLastSeenAt={runMachineLastSeenAt}
                 // A Run that waits to start says what its computer does for it, not only the computer's state.
                 machineStatus={computerStart === null ? runMachineStatus : undefined}
-                waitingMachine={runMachineStatus?.state === 'stopped' ? waitingMachine : null}
+                waitingMachine={runMachineStatus?.state === 'stopped' || retryStarting ? waitingMachine : null}
                 {...(runMachineId === null
                     ? {}
                     : { machineReachable: runMachineReachable })}

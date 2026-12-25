@@ -146,6 +146,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
      * workflow it came from), so the card names what the person can do rather than only what they can't.
      */
     noChoicesNext?: 'stop' | 'run_again' | 'open_workflow' | null;
+    /** The Run page offers to start its sleeping computer, so this card doesn't say that the choices come later. */
+    startOffered?: boolean;
     /** The Run page owns its primary action; its recovery choices can share the secondary treatment. */
     recoveryPrimaryDisplay?: 'default' | 'secondary';
     /** The Run's own Run again, shown as this card's primary when the step has no recovery choice of its own. */
@@ -399,7 +401,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     ) : null;
     const choiceDisplay = (choice: (typeof offeredChoices)[number]) =>
         paneLead === 'choice' && offeredChoices[0] === choice ? 'default' : 'secondary';
-    const noChoicesLine = !noChoices ? null : waitLine ?? resolveNoChoicesLine(runAgainShown ? null : props.noChoicesNext ?? null);
+    const noChoicesLine = !noChoices || (props.startOffered === true && usageLimitWait === null) ? null
+        : waitLine ?? resolveNoChoicesLine(runAgainShown ? null : props.noChoicesNext ?? null);
     // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
     const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
         ? props.progress?.result : undefined;

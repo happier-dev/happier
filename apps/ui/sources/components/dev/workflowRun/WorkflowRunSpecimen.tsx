@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { t } from '@/text';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -24,9 +25,10 @@ import {
  * demand: a step that failed with a typed code, a succeeded Run whose step retains an older reason, and
  * an Action that failed before dispatch because its target Machine was offline (the coordinator's
  * `machine_unavailable` cause and message, WF-PREDISPATCH-1110), with Run again offered.
- * `?scene=failed|succeeded|offline`. No RPC is issued.
+ * And an interrupted Run whose cloud computer sleeps, whose one way on is Retry.
+ * `?scene=failed|succeeded|offline|asleep`. No RPC is issued.
  */
-export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline';
+export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline' | 'asleep';
 
 const definition = createWorkflowDefinitionFixture({
   blocks: [
@@ -155,6 +157,31 @@ function offlineSceneData() {
   };
 }
 
+const asleepDefinition = createWorkflowDefinitionFixture({
+  blocks: [{ kind: 'action', id: 'command', name: 'Run a command', actionId: 'machine.command.run', input: {} }],
+});
+
+function asleepSceneData() {
+  return {
+    run: createWorkflowRunSummaryFixture({
+      id: 'run-specimen-asleep',
+      state: 'interrupted',
+      workflowCustodyState: 'settled',
+      availability: { pause: false, cancel: true },
+    }),
+    invocations: [
+      rootInvocation('needs_attention'),
+      createWorkflowInvocationIndexFixture({ id: 'inv-command', parentRecordId: 'inv-root', sequence: '1', memberOrdinal: '0',
+        lifecycle: 'failed' }),
+    ],
+    byId: new Map<string, WorkflowProgressEnvelopeV1>([
+      ['inv-root', rootProgress],
+      ['inv-command', progress('command', 'inv-command', { blockKind: 'action',
+        reason: { code: 'command_failed', message: 'The command failed.' } })],
+    ]),
+  };
+}
+
 /** Each invocation belongs to its scene's Run, as the Run read returns them, so Activity reads its own rows. */
 function sceneData(scene: WorkflowRunSpecimenScene) {
   const data = sceneRecords(scene);
@@ -163,6 +190,7 @@ function sceneData(scene: WorkflowRunSpecimenScene) {
 
 function sceneRecords(scene: WorkflowRunSpecimenScene) {
   if (scene === 'offline') return offlineSceneData();
+  if (scene === 'asleep') return asleepSceneData();
   const failed = scene === 'failed';
   const invocations = [
     rootInvocation(failed ? 'failed' : 'completed'),
@@ -258,8 +286,9 @@ export function WorkflowRunSpecimen(
       mode: 'replace', nextCursor: null, parentRevision: data.run.revision });
   }, [data, scope]);
   const offline = props.scene === 'offline';
+  const asleep = props.scene === 'asleep';
   const [selected, setSelected] = React.useState<string | null>(
-    offline ? 'inv-close' : 'inv-tests',
+    offline ? 'inv-close' : asleep ? 'inv-command' : 'inv-tests',
   );
   const [view, setView] = React.useState<WorkflowRunDetailView>('activity');
   return (
@@ -267,15 +296,20 @@ export function WorkflowRunSpecimen(
       <WorkflowRunContent
         active={false}
         run={data.run}
-        title={offline ? 'Close preview pr-482' : 'Prepare the 0.3 release'}
-        machineName="MacBook Pro"
-        machineReachable={!offline}
-        definition={offline ? offlineDefinition : definition}
+        title={offline ? 'Close preview pr-482' : asleep ? 'Ask command' : 'Prepare the 0.3 release'}
+        machineName={asleep ? 'B cloud · f7dd' : 'MacBook Pro'}
+        machineReachable={!offline && !asleep}
+        {...(asleep ? {
+          machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: t('managedPower.asleep'), glyph: 'pause' } as const,
+          waitingMachine: { title: '', tone: 'neutral', action: { label: t('workflows.recovery.retry'), onPress: () => {} } } as const,
+          onCancel: () => {},
+        } : {})}
+        definition={offline ? offlineDefinition : asleep ? asleepDefinition : definition}
         invocations={data.invocations}
         invocationsLoaded
         invocationHistoryComplete
         firstFailedInvocationId={
-          offline ? 'inv-close' : props.scene === 'failed' ? 'inv-tests' : null
+          offline ? 'inv-close' : asleep ? 'inv-command' : props.scene === 'failed' ? 'inv-tests' : null
         }
         firstFailedInvocationResolution="resolved"
         selectedInvocationId={selected}

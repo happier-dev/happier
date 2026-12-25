@@ -224,6 +224,8 @@ const machineRpcSpy = vi.hoisted(() => vi.fn<(params: MachineRpcCall) => Promise
 const socketCancellations: string[] = [];
 /** Every Home HTTP path the screen reads, in order (the request boundary below records it). */
 const homeRequestPaths: string[] = [];
+/** What the Home answers about a computer it runs. */
+let homeComputer: ((path: string, input: unknown) => unknown) | undefined;
 let machinePreparationFailure: Error | undefined;
 let catalogMachineReadUnavailable = false;
 // Native process observation is outside the UI process. Its facts enter the
@@ -1068,6 +1070,7 @@ beforeEach(async (context) => {
     nativeRecoveryEvidence.clear();
     nativeRecoveryReads.splice(0);
     nativeRecoveryFailure = null;
+    homeComputer = undefined;
     supplementalRecoveryLookupFailure = null;
     supplementalRecoveryLookupPending = false;
     supplementalRecoveryLookupEffect = undefined;
@@ -1154,6 +1157,8 @@ beforeEach(async (context) => {
             if ((target.pathname === '/v1/machines' || target.pathname.startsWith('/v1/machines/')) && machinePreparationFailure) {
                 const failure = machinePreparationFailure; machinePreparationFailure = undefined; throw failure;
             }
+            const computer = homeComputer?.(target.pathname, init?.body ? JSON.parse(String(init.body)) : undefined);
+            if (computer) return Response.json(computer);
             for (const boundary of externalActions) {
                 const answer = await boundary.handle(target, init);
                 if (answer) return answer;
@@ -3870,6 +3875,90 @@ describe('WorkflowRunScreen', () => {
             conversation: 'fresh_agent',
             input: { kind: 'original' },
         });
+    });
+
+    it.each([
+        { width: 'phone', press: true }, { width: 'desktop', press: true }, { width: 'desktop', press: false },
+    ] as const)('goes on with an interrupted Run on a sleeping computer with one press on Retry ($width, pressed here: $press)', async ({ width, press }) => {
+        if (width === 'phone') Object.assign(platformViewport, { width: 390, height: 844 });
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { t } = await import('@/text');
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', origin: { kind: 'direct' }, workflowCustodyState: 'settled',
+            availability: { cancel: true, pause: false } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'needs_attention' });
+        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0',
+            logicalInvocationRecordId: step.id, invocationPath: { blockId: 'analyze', scope: [] },
+            execution: { kind: 'action', actionId: 'machine.command.run', actionRequestId: 'request', localInputId: 'command', input: {} },
+            reason: { code: 'command_failed', message: 'The command failed.' } });
+        detailActions.getInvocation.mockResolvedValue({ invocation: { index: step, parentRevision: run.revision, progress } });
+        keyInvocationReads([root, step]);
+        detailActions.retryInvocation.mockResolvedValue({ run: { ...run, state: 'running', revision: run.revision + 1 },
+            invocation: step, disposition: 'accepted' });
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const asleep = ManagedMachineV1Schema.parse({ id: 'cloud-machine', homeId: 'srv_workflow_run_screen', custodianAccountId: 'account-a',
+            enrolledMachineId: run.machineId, launch: { provider, schemaVersion: 1, name: 'B cloud', choices: {} }, homePower: true,
+            resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'sandbox' } },
+            allocation: 'bound', creationState: 'active', desired: 'suspend', desiredWhen: 'now', intentRevision: 2,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            observation: { availability: 'present', power: 'suspended', storage: 'retained', observedAt: 1 } });
+        const started: unknown[] = [];
+        homeComputer = (path, input) => {
+            if (path === '/v1/machines/managed/actions/list') return { machines: [asleep] };
+            if (path === '/v1/machines/managed/actions/get') return 'managedIds' in fixtureRecord(input)
+                ? { items: [{ managedId: asleep.id, read: asleep }] } : asleep;
+            if (path.startsWith('/v1/machines/managed/') || path.includes('power.set')) {
+                started.push(input);
+                return { kind: 'accepted', managedId: asleep.id, intentRevision: 3 };
+            }
+            return undefined;
+        };
+        // The computer is what knows whether the step still runs, so it can't be asked while it sleeps.
+        nativeRecoveryFailure = 'target_unavailable';
+        const source = { sourceServerId: servedHomeId, sourceAccountId: 'account-a' };
+        const machine = { ...getStorage().getState().machines[run.machineId!]!, presenceProtocolVersion: 1 as const,
+            managedMachineRef: { homeId: asleep.homeId, managedId: asleep.id } };
+        const screen = await renderRunScreen({ run, invocations: [root, step], failedInvocation: step,
+            failedInvocationDetails: [{ index: step, parentRevision: run.revision, progress }] });
+        await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
+        await act(async () => {
+            getStorage().getState().applyMachines([{ ...machine, active: false, activeAt: machine.activeAt + 4000,
+                managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' as const } }], false, source);
+            recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: run.machineId! });
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(readContentProps()?.waitingMachine?.action?.label).toBe(t('workflows.recovery.retry'));
+        });
+        // One way on: the page's Retry, and no line that says the choices come later.
+        expect(readContentProps()?.failurePresentation?.recovery.canRetry).toBe(false);
+        expect(screen.getTextContent()).not.toContain(t('workflows.recovery.choicesOnReconnect', { machine: readContentProps()!.machineName! }));
+        if (press) {
+            await screen.pressByTestIdAsync('workflow-run-machine-start');
+            await vi.waitFor(() => expect(started).toHaveLength(1));
+            expect(started[0]).toMatchObject({ action: 'machines.managed.power.set', input: { managedId: asleep.id, intent: 'resume' } });
+        }
+        expect(detailActions.retryInvocation).not.toHaveBeenCalled();
+
+        nativeRecoveryFailure = null;
+        nativeRecoveryEvidence.set(step.id, { activity: 'not_active', canReattach: false, canContinueConversation: false });
+        nativeRecoveryEvidence.set(root.id, { activity: 'not_active', canReattach: false, canContinueConversation: false });
+        await act(async () => {
+            getStorage().getState().applyMachines([{ ...machine, active: true, activeAt: machine.activeAt + 8000,
+                managedInputRuntime: { nativeReady: true, wakeState: null, state: 'ready' as never } }], false, source);
+            clearMachineRequestReachabilityForMachine({ serverId: servedHomeId, accountId: 'account-a' }, run.machineId!);
+            observeMachinePresenceForTest({ serverId: servedHomeId, accountId: 'account-a' }, [run.machineId!]);
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            if (press) expect(detailActions.retryInvocation).toHaveBeenCalledOnce();
+            // Started elsewhere: the open step now has its own Retry, and nothing is retried unasked.
+            else expect(readContentProps()?.onRetry).toBeTypeOf('function');
+        });
+        if (!press) return expect(detailActions.retryInvocation).not.toHaveBeenCalled();
+        expect(detailActions.retryInvocation.mock.calls[0]?.[0]).toMatchObject({ runId: run.id, invocation: { recordId: step.id },
+            input: { kind: 'original' } });
     });
 
     it('wires no plain Retry for an Agent step', async () => {

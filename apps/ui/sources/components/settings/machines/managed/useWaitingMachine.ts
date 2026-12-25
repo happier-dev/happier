@@ -16,9 +16,11 @@ import { useManagedMachineStart } from './useManagedMachineStart';
 /**
  * The machine something on a page waits for while it can't be reached: its name, why it is still off when that is
  * known, and the one step that helps (its Start, the start already waiting for approval, or its page). Null once it
- * answers, and while its presence is unknown: nothing is said to wait on a guess.
+ * answers, and while its presence is unknown: nothing is said to wait on a guess. A page that goes on by itself once the
+ * machine is up names what its press does (`goesOn`) in place of Start.
  */
-export function useWaitingMachine(serverId: string | null, machineId: string | null): PluginUiWaitingMachine | null {
+export function useWaitingMachine(serverId: string | null, machineId: string | null,
+    goesOn?: Readonly<{ label: string; onStart(): void }>): PluginUiWaitingMachine | null {
     const router = useRouter();
     const presence = useMachinePresenceSummary(serverId, serverId ? machineId : null);
     const off = serverId !== null && machineId !== null && presence.reachability === 'unreachable';
@@ -42,7 +44,8 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
         ...(reason ? { reason } : {}),
         tone: failure || state?.tone === 'warning' || state?.tone === 'danger' ? 'warning' : 'neutral',
         action: review ? { label: t('approvals.details'), onPress: review }
-            : start ? { label: t(failure ? 'common.retry' : 'managedMachines.actions.start'), onPress: start.start }
+            : start ? { label: goesOn?.label ?? t(failure ? 'common.retry' : 'managedMachines.actions.start'),
+                onPress: goesOn ? () => { goesOn.onStart(); start.start(); } : start.start }
                 : { label: t('runs.openMachine'), onPress: open(machinePageHref({ door: 'settings', target: { machineId, serverId } })) },
     };
 }

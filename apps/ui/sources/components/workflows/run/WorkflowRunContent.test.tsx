@@ -1207,6 +1207,23 @@ describe('WorkflowRunContent', () => {
     expect(asleep.findByTestId('workflow-run-machine-unavailable')).toBeNull();
   });
 
+  it('leaves the open failed step to say only what failed while the page offers the way on', async () => {
+    const step = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: step.id,
+      reason: { code: 'command_failed', message: 'The command failed.' } });
+    const asleep = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'interrupted' }), machineName: 'Build box', machineReachable: false,
+      invocations: [step], invocationProgressById: new Map([[step.id, progress]]), firstFailedInvocationId: step.id,
+      firstFailedInvocationResolution: 'resolved' as const, selectedInvocationId: step.id, selectedInvocationProgress: progress,
+      machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
+      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Retry', onPress: vi.fn() } },
+    });
+    expect(asleep.findByTestId('workflow-run-machine-start')).not.toBeNull();
+    expect(asleep.findByTestId('workflow-run-recovery-card')).not.toBeNull();
+    expect(asleep.getTextContent()).not.toContain('workflows.recovery.choicesOnReconnect');
+  });
+
   it('names the failed step the Map marks while the first-failure lookup is still settling (LABPARITY-ACCEPT-F fix 2)', async () => {
     // The Run's pages land before its separate first-failure lookup: the Map already marks step 1 failed,
     // so the headline reads that same row instead of saying no step finished.
