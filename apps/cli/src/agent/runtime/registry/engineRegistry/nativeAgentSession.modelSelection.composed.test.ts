@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
@@ -40,6 +41,10 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
     const nativeSession: AgentSessionRuntime = {
         send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => undefined,
         updateConfiguration: async request => {
+            // An ACP Agent takes its Provider only when it opens.
+            if (request.providerBinding && isDeepStrictEqual(request.providerBinding, opens.at(-1)?.providerBinding)) {
+                return { status: 'rejected', diagnostic: { code: 'fixture_provider_binding_update_unsupported', severity: 'error' } };
+            }
             const nextModelId = request.providerBinding?.model.id ?? admittedModelId;
             if (nextModelId && request.model.value !== nextModelId) throw new Error('Bound model configuration is not selectable');
             admittedModelId = nextModelId;
@@ -213,6 +218,7 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             expect(outcome?.status).toBe('applied');
             const permissionOutcome = await created.operations.updateSessionRuntimeConfig?.({ permissionMode: 'default' });
             expect(permissionOutcome?.status).toBe('applied');
+            // A model change repeats the Provider the Agent was just reopened with.
             const rebound = await created.operations.updateSessionRuntimeConfig?.({ modelId: selection.modelId, providerBinding });
             expect(rebound?.status).toBe('applied');
             const replacementBinding = { ...providerBinding, model: { id: 'replacement', name: 'Replacement' } };

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, matchesNativeAgentInput, parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { AgentStartSessionCallerV1, SessionRollbackRpcParams, SessionRollbackRpcResult, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -2494,7 +2495,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     reason: 'native_agent_configuration_unsupported',
                 }, 'native_agent_configuration_unsupported');
             }
-            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration, update, directFacets.getWorkspaceWrites, providerBinding);
+            const { providerBinding: requestedBinding, ...controls } = update;
+            // A model change repeats the Provider an Agent was just reopened with. Most Agents take it only when they open.
+            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration,
+                isDeepStrictEqual(requestedBinding, providerBinding) ? controls : update, directFacets.getWorkspaceWrites, providerBinding);
             if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
                 return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
             }
