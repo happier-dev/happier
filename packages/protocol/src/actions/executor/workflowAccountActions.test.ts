@@ -320,6 +320,9 @@ describe('workflow Action refusal classification', () => {
     // An unrelated storage transport may use the same errorCode field.
     expect(normalizeWorkflowActionThrownError(Object.assign(new Error('Storage unreachable'), { errorCode: 'network_error' })))
       .toMatchObject({ errorCode: 'storage_unavailable' });
+    // The computer has no key for encrypted content: the Home did answer.
+    expect(normalizeWorkflowActionThrownError(Object.assign(new Error('Sealed'), { code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' })))
+      .toMatchObject({ errorCode: 'content_unavailable' });
   });
 
   it.each(['network_error', 'http_error'] as const)('emits the existing storage diagnostic for a %s Session read', errorCode => {

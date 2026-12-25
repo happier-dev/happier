@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isWorkflowProjectTrustReadActionIdV1 } from '../actions/actionIds.js';
 import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { readDatabaseActionMachineAdmissionV1 } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -27,7 +27,8 @@ export function readsProjectRequestRowsV1(actionId: string, input: unknown): boo
     return invoked.success && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(invoked.data.action)) === 'use';
   }
   return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
-    || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start' || isMachineTerminalOpenOrRestartActionIdV1(actionId)
+    || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start'
+    || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
     || actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1;
 }

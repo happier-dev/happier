@@ -592,12 +592,16 @@ export function createCliWorkflowFamily(
         if (!credentials || readAccountIdFromToken(credentials.token) !== accountId) {
           return { ok: false, code: 'workspace_unavailable' };
         }
+        // An encrypted guest's folders come with their request; this computer can't open their rows.
+        const authorization = args.context.externalActionExecutionAuthorization;
+        const rows = authorization?.requesterAccountProjection?.projectRequestRows === undefined ? { credentials }
+          : { authorization, effectActionId: args.actionId };
         const currentServerId = await resolveProjectHomeIdentity();
         return await admitWorkflowProjectWorkspace({ projectTarget, executionTargetKind, accountId, currentServerId, signal,
           resolveWorkspaceRef: async id => {
             const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
             const { workspaceRefs } = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-              () => readProjectAccountRows({ credentials, serverId: params.serverId ?? projectHomeId, signal,
+              () => readProjectAccountRows({ ...rows, serverId: params.serverId ?? projectHomeId, signal,
                 selection: { key: { kind: 'workspace-ref', serverId: currentServerId, id } },
               }));
             return workspaceRefs[0] ?? null;

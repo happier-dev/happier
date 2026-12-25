@@ -92,6 +92,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     // its specific read failure in content details rather than refusing a role.
     : rawCode === 'account_role_overrides_unavailable' ? 'content_unavailable'
     : rawCode === 'session_key_required' || rawCode === 'encryption_material_unavailable'
+    || rawCode === 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE'
     || rawCode === 'encryption_mode_mismatch' || rawCode === 'invalid_template' || rawCode === 'invalid_action_output'
     ? 'content_unavailable' : rawCode;
   const actionInputIssues = rawCode === 'invalid_parameters'

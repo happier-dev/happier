@@ -106,7 +106,7 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     expect(started.project.rows).toEqual({ workspaceRefs: [folder('b', 'machine', '/b')], setups: [{ key: key('b'), value: { trustedSetup: 'steps-of-b' } }] });
   });
 
-  it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec'])('goes along with %s', actionId => {
+  it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'workflow.run.start'])('goes along with %s', actionId => {
     expect(readsProjectRequestRowsV1(actionId, {})).toBe(true);
   });
 
