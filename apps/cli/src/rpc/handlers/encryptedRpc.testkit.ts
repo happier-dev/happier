@@ -1,6 +1,6 @@
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { RpcRequest } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcRequest } from '@/api/rpc/types';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import {
   createFilesystemEffectAdmission,
@@ -79,6 +79,22 @@ export function createEncryptedRpcTestClient(
   return { manager, call };
 }
 
+const ownerHomeServerIdentityId = 'home';
+
+function ownerMachineAdmission(machineId: string): NonNullable<RpcRequest['machineAdmission']> {
+  return { actorAccountId: 'owner', custodianAccountId: 'owner', machineId,
+    installationId: 'installation', role: 'manage', encryptionMode: 'plain' };
+}
+
+export const createOwnerFilesystemEffectAdmission = (): FilesystemEffectAdmission =>
+  createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => ownerHomeServerIdentityId });
+
+/** What a handler registered without a manager receives when that person calls. */
+export function createOwnerRpcHandlerContext(machineId: string): RpcHandlerContext {
+  return { signal: new AbortController().signal, callerAuthority: 'present_user',
+    machineAdmission: ownerMachineAdmission(machineId), verifyMachineAdmissionCurrent: async () => true };
+}
+
 /** The person who set this computer up, calling it through the Home: what a daemon's admission sees from its own App. */
 export function createOwnerMachineRpcTestClient(options: Readonly<{
   machineId: string;
@@ -86,28 +102,22 @@ export function createOwnerMachineRpcTestClient(options: Readonly<{
   registerHandlers: (manager: RpcHandlerManager, filesystemEffectAdmission: FilesystemEffectAdmission) => void;
 }>): EncryptedRpcTestClient {
   const encryptionKey = options.encryptionKey ?? new Uint8Array(32).fill(7);
-  const homeServerIdentityId = 'home';
   return createEncryptedRpcTestClient({
     scopePrefix: options.machineId,
     encryptionKey,
     callerAuthority: 'present_user',
-    machineAdmission: {
-      actorAccountId: 'owner', custodianAccountId: 'owner', machineId: options.machineId,
-      installationId: 'installation', role: 'use', encryptionMode: 'plain',
-    },
+    machineAdmission: ownerMachineAdmission(options.machineId),
     manager: new RpcHandlerManager({
       scopePrefix: options.machineId, encryptionKey, encryptionVariant: 'legacy',
       authorizeRequest: request => authorizeMachineRpcRequest(request, {
         machineId: options.machineId,
         resolveCustodianAccountId: async () => 'owner',
         resolveInstallationId: () => 'installation',
-        resolveHomeServerIdentityId: async () => homeServerIdentityId,
+        resolveHomeServerIdentityId: async () => ownerHomeServerIdentityId,
         // The Home's authenticated ingress is the transport boundary.
         verifyMachineAdmission: async () => true,
       }),
     }),
-    registerHandlers: manager => options.registerHandlers(manager, createFilesystemEffectAdmission({
-      resolveHomeServerIdentityId: async () => homeServerIdentityId,
-    })),
+    registerHandlers: manager => options.registerHandlers(manager, createOwnerFilesystemEffectAdmission()),
   });
 }
