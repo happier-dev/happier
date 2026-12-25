@@ -27,6 +27,12 @@ describe('Claude runtime permission mode mapping', () => {
         expect(inferPermissionIntentFromClaudeArgs(['--permission-mode=bypassPermissions'])).toBe('yolo');
     });
 
+    it('never reads a permission from another option\'s value or from prompt text', () => {
+        expect(inferPermissionIntentFromClaudeArgs(['--system-prompt', '--dangerously-skip-permissions'])).toBeNull();
+        expect(inferPermissionIntentFromClaudeArgs(['--', '--dangerously-skip-permissions'])).toBeNull();
+        expect(inferPermissionIntentFromClaudeArgs(['--model', 'opus', '--dangerously-skip-permissions'])).toBe('yolo');
+    });
+
     it('uses the latest recognized Claude-native permission arg and ignores malformed values', () => {
         expect(inferPermissionIntentFromClaudeArgs(['--permission-mode'])).toBeNull();
         expect(inferPermissionIntentFromClaudeArgs(['--permission-mode', '--dangerously-skip-permissions'])).toBe('yolo');

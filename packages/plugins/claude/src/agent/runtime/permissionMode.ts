@@ -1,4 +1,5 @@
 import { parsePermissionIntentAlias } from '@happier-dev/plugin-sdk/agents/runtime';
+import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import { CLAUDE_NATIVE_PERMISSION_MODES, type ClaudeProviderPermissionMode } from '../permissionModes.js';
 
 export type { ClaudeProviderPermissionMode } from '../permissionModes.js';
@@ -49,6 +50,8 @@ export function inferPermissionIntentFromClaudeArgs(args?: readonly string[]): P
 
     for (let index = 0; index < input.length; index += 1) {
         const arg = input[index];
+        // What follows is prompt text, never an option.
+        if (arg === '--') break;
 
         if (arg === '--dangerously-skip-permissions') {
             inferred = 'yolo';
@@ -71,7 +74,11 @@ export function inferPermissionIntentFromClaudeArgs(args?: readonly string[]): P
                 const parsed = parsePermissionIntentAlias(rawValue);
                 if (parsed) inferred = parsed;
             }
+            continue;
         }
+
+        // Another option's own value can read like a permission flag.
+        index += countClaudeCliOptionValues(input, index);
     }
 
     return inferred;
