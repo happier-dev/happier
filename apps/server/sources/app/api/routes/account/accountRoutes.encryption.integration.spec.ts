@@ -35,6 +35,7 @@ import {
     readAccountSealRecipientInTx,
     readClassicalRecipientForEnvelopeWriteInTx,
 } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -441,7 +442,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
-    it.each(["empty", "unbound-offline-reader", "stopped-cloud-machine"] as const)(
+    it.each(["empty", "unbound-offline-reader", "stopped-cloud-machine", "signed-out-computer", "signed-out-beside-offline-reader"] as const)(
         "admits the Account binding once and returns the retained Plain proof for reader set %s",
         async readerSet => {
             const incumbent = tweetnacl.sign.keyPair();
@@ -451,7 +452,15 @@ describe("accountRoutes (encryption mode integration)", () => {
                 publicKey, encryptionMode: "e2ee", contentPublicKey,
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
             } });
-            if (readerSet === "unbound-offline-reader") {
+            const keepsOldReader = readerSet === "unbound-offline-reader" || readerSet === "signed-out-beside-offline-reader";
+            if (readerSet === "signed-out-computer" || readerSet === "signed-out-beside-offline-reader") {
+                // Signing a computer out clears its binding, which must not make it look like one from before the upgrade.
+                const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+                await db.machine.create({ data: { id: `signed-out-${account.id}`, accountId: account.id, signInId: signIn.id,
+                    metadata: "opaque-metadata", active: false } });
+                expect(await endAccountSignIn(account.id, async () => signIn.id)).toBe(true);
+            }
+            if (keepsOldReader) {
                 await db.machine.create({ data: {
                     id: `unbound-${account.id}`,
                     accountId: account.id,
@@ -518,7 +527,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                     where: { id: account.id }, select: { accountScopedWriteV2At: true },
                 })).accountScopedWriteV2At;
                 const switched = await readSwitch();
-                expect(switched).toEqual(readerSet === "unbound-offline-reader" ? null : expect.any(Date));
+                expect(switched).toEqual(keepsOldReader ? null : expect.any(Date));
                 const replayed = await inTx(async tx => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
                     return completeAccountContentRootUpgradeInTx(tx, account.id);

@@ -15,7 +15,7 @@ async function* findBlockingMachineReadersInTx(
     const { ownPersistentMachinePredecessorWhere } = await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({
         where: { accountId, ...ownPersistentMachinePredecessorWhere },
-        select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
+        select: { id: true, installationId: true, installationPublicKey: true, signInId: true, installationKeyIsPredecessor: true,
             dataEncryptionKey: true, contentRootUpgradeV1: true, installationXWingPublicKey: true },
         orderBy: { id: "asc" },
     });
@@ -24,7 +24,8 @@ async function* findBlockingMachineReadersInTx(
     })).map(signIn => signIn.id)) : null;
     for (const reader of readers) {
         if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
-        if (reader.signInId === null ? legacySignInsRevoked : !signIns?.has(reader.signInId)) continue;
+        // Only a computer from before the upgrade works without a recorded sign-in. Any other without one was signed out.
+        if (reader.signInId === null ? legacySignInsRevoked || !reader.installationKeyIsPredecessor : !signIns?.has(reader.signInId)) continue;
         if (!isMachineContentRootUpgradeReady(reader, binding)) yield reader.id;
     }
 }
