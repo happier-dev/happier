@@ -484,6 +484,8 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
         await row.click();
         await expect(page).toHaveURL(inSession);
         await expect(transcriptMessage(page, 'FAKE_CLAUDE_OK_1')).toBeVisible({ timeout: 60_000 });
+        await page.goBack();
+        await expect(row).toBeVisible();
     } finally {
         await daemon.stop();
     }
