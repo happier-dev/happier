@@ -728,7 +728,7 @@ describe('workflow project target control', () => {
             { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 }] };
         const rows = storage.getState().projectAccountRows!;
         await act(async () => storage.setState({ projectAccountRows: { ...rows, workspaceRefs: rows.workspaceRefs.map(ref =>
-            ref.id === 'ref-main' ? { ...ref, source: { sourceId: 'source-app' } } : ref) } }));
+            ref.id === 'ref-main' ? { ...ref, source: { sourceId: 'source-app', revision: 1 } } : ref) } }));
         const order = async (target: Record<string, unknown>) => {
             const screen = await renderControl({ target, onChange: vi.fn() });
             await screen.pressByTestIdAsync('agent-input-machine-chip');

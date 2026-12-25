@@ -37,7 +37,7 @@ describe('WorkflowRunNeedsYouDock', () => {
       <SessionCockpitChromeRegistryProvider>
         <ChromeMeasurement bar={bar} floating={floating} />
         <SafeAreaInsetsContext.Provider value={{ top: 0, left: 0, right: 0, bottom: safeAreaBottom }}>
-          <WorkflowRunNeedsYouDock count={1} steps={['Waiting for review']} onReview={() => {}}
+          <WorkflowRunNeedsYouDock count={1} steps={['Waiting for review']} wait={null} onReview={() => {}}
             onHeight={onHeight} primary testIDPrefix="run-needs-you" />
         </SafeAreaInsetsContext.Provider>
       </SessionCockpitChromeRegistryProvider>

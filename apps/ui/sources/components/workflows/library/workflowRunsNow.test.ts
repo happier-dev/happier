@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -14,16 +15,25 @@ vi.mock('@/text', async () =>
 
 /** A collection row as `useWorkflowRunCollection` projects it: the status comes from the one Work status owner. */
 function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
+  const run = {
+    id: summary.id,
+    revision: summary.revision,
+    updatedAt: Date.parse(summary.updatedAt),
+    summary,
+    metadata: null,
+    automation: null,
+  };
   return {
     key: summary.id,
     title: summary.id,
-    route: { pathname: `/workflows/runs/${summary.id}` } as never,
-    run: { id: summary.id, summary } as never,
+    route: createWorkflowRunListRowRoute(run),
+    run,
     facts: {
       workflows: undefined,
       results: summary.state,
       startedBy: undefined,
       projects: undefined,
+      machineId: summary.machineId,
     },
     date: { key: 'd', title: 'Today' },
     project: { key: 'p', title: 'p' },

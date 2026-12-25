@@ -123,7 +123,14 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
 
     it('derives honest sandbox vs machine placement from canonical workflow sessionPlacement (D1-C06)', () => {
         expect(isWorkflowSandboxSessionPlacement(undefined)).toBe(false);
-        expect(isWorkflowSandboxSessionPlacement({ kind: 'in_place' })).toBe(false);
+        expect(isWorkflowSandboxSessionPlacement({
+            kind: 'in_place',
+            workspace: {
+                v: 2, kind: 'managed', serverId: 'srv-1', workspaceId: 'workspace-1',
+                managedId: 'managed-1', controller: { machineId: 'm-1', installationId: 'installation-1' },
+                rootPath: '/project',
+            },
+        })).toBe(false);
         expect(isWorkflowSandboxSessionPlacement({
             kind: 'machine',
             target: { serverId: 'srv-1', machineId: 'm-1' },
