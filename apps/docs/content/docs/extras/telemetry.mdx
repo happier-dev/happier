@@ -95,9 +95,12 @@ Agent starts investigating. Duration, errors, resource use and spend get worse
 when they rise. Events and funnel conversion get worse when they fall. A small
 fall in a small number of events counts as chance. With only a few events
 before the deploy, the comparison is **Inconclusive** because there is too
-little traffic. It is also **Inconclusive** if the Workflow can't establish a
-release or its measurements. To use another delay, period or percentage, change
-them in the Workflow's steps.
+little traffic. It is also **Inconclusive** if nothing was recorded after the
+deploy, or if the Workflow can't establish a release or its measurements. The
+Run then ends as **Skipped** and says why. It also ends that way, and names the
+event, when nothing got worse but an event such as sign-ups was too rare to
+judge. To use another delay, period or percentage, change them in the
+Workflow's steps.
 In unreleased 0.3 development builds, the comparison uses the release serving
 the Environment when the comparison starts. A stopped Environment may still
 have successful deploys in its history and will show an inconclusive comparison.

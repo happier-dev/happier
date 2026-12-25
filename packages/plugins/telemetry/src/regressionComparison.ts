@@ -4,6 +4,7 @@ import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-c
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pageview } from './analytics/attribution.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
+import { telemetryComparisonReasons } from './ui/comparisonReasons.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
 type SettledReceipt = Pick<Receipt, 'id' | 'startedAtMs'> & { settledAtMs: number };
@@ -16,7 +17,20 @@ type ReceiptSource = {
 type Window = Pick<AnalyticsWindow, 'since' | 'until'>;
 type ProductMeasure = 'events' | 'funnelConversion' | 'product';
 
-export const inconclusiveRegression = (reason: string) => ({ status: 'inconclusive' as const, reasons: [reason] });
+const inconclusiveInWords = (reasons: readonly string[]) =>
+    `Inconclusive. ${telemetryComparisonReasons(reasons, (_key, words) => words).join(' ')}`;
+export const inconclusiveRegression = (reason: string) => ({ status: 'inconclusive' as const, reasons: [reason],
+    summary: inconclusiveInWords([reason]) });
+
+/** Names the side on which nothing arrived; every other reason keeps its own words. */
+function comparisonInWords(reasons: readonly string[], windows: readonly NonNullable<HealthCheckResultV1['measurements']>[]) {
+    const empty = ['observation_window_empty', 'no_traffic'];
+    const sides = ['before', 'after'].filter((_, index) => windows[index]!.reasons.some(reason => empty.includes(reason)));
+    if (!sides.length) return inconclusiveInWords(reasons);
+    const others = reasons.filter(reason => !empty.includes(reason));
+    return [`Inconclusive. Nothing was recorded ${sides.join(' or ')} the deployment.`,
+        ...(others.length ? telemetryComparisonReasons(others, (_key, words) => words) : [])].join(' ');
+}
 
 /** History is read at firing. Receipt ids are display evidence, never metric cohort identities. */
 async function* successfulDeployments(readPage: ReadPage): AsyncGenerator<SettledReceipt, void> {
@@ -124,7 +138,7 @@ export function compareWindows(
             // Any error after none is worse; a conversion rate cannot fall below zero.
             ...(comparison.changePercent !== null || !errorRate && measure !== 'funnelConversion' ? {}
                 : { fromZero: errorRate && comparison.change > 0 ? 'regression' as const : 'clean' as const }) }
-        : { ...evidence, ...comparison };
+        : { ...evidence, ...comparison, summary: comparisonInWords(comparison.reasons, [before!.measurements, after!.measurements]) };
 }
 
 type Trend = Awaited<ReturnType<AnalyticsStore['queryTrend']>>;
@@ -175,8 +189,12 @@ function judgeEvents(result: ReturnType<typeof compareWindows> | ReturnType<type
         before !== null && after !== null && change !== null && eventsFell(before, after)
             ? [{ name: key, changePercent: change * 100 }] : []);
     const worst = falls.sort((a, b) => a.changePercent - b.changePercent)[0];
-    return worst && (total.worsePercent === null || -worst.changePercent > total.worsePercent)
-        ? { ...total, worsePercent: -worst.changePercent, worseEvent: worst } : total;
+    // Fell, but so rare before that even none at all would tell nothing.
+    const tooFew = (events ?? []).flatMap(({ key, before, after }) => before !== null && after !== null && after < before && !eventsFell(before, 0)
+        ? [`${key} (${before} before, ${after} after)`] : []);
+    return { ...total, ...(worst && (total.worsePercent === null || -worst.changePercent > total.worsePercent)
+        ? { worsePercent: -worst.changePercent, worseEvent: worst } : {}),
+    ...(tooFew.length ? { summary: `Too few to judge: ${tooFew.join(', ')}.` } : {}) };
 }
 
 function projectProductDetails(

@@ -24,7 +24,9 @@ export const regressionCompareInputSchema = defineProtocolUnion([
 const evidence = { liveDeploymentId: text.optional(), previousDeploymentId: text.optional(),
     before: HealthCheckResultV1ProtocolSchema.optional(), after: HealthCheckResultV1ProtocolSchema.optional() };
 const worseEvent = defineProtocolObject({ name: text, changePercent: defineProtocolNumber() }, { policy: 'closed' });
-const comparable = { status: defineProtocolLiteral('comparable'), change: defineProtocolNumber(),
+/** The result in words, when there is something the numbers alone would hide. */
+const summary = text.optional();
+const comparable = { status: defineProtocolLiteral('comparable'), summary, change: defineProtocolNumber(),
     changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
     /** How much worse the live release is, whichever way that measure hurts; negative when it got better. */
     worsePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
@@ -33,7 +35,7 @@ const comparable = { status: defineProtocolLiteral('comparable'), change: define
     changePercentUnavailableReason: defineProtocolLiteral('zero_baseline').optional(),
     /** The verdict on an error or conversion rate that started at zero, where no percentage can decide. */
     fromZero: defineProtocolUnion([defineProtocolLiteral('regression'), defineProtocolLiteral('clean')]).optional() };
-const inconclusive = { status: defineProtocolLiteral('inconclusive'), reasons: defineProtocolArray(text) };
+const inconclusive = { status: defineProtocolLiteral('inconclusive'), summary, reasons: defineProtocolArray(text) };
 const funnelConversion = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),
     defineProtocolObject({ ...evidence, ...inconclusive }, { policy: 'closed' }),

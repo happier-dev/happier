@@ -256,7 +256,7 @@ describe('retained regression Actions', () => {
             } } });
             expect(mixed).not.toHaveProperty('changePercent');
             appLlmCost = false; calls.length = 0;
-            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'] });
+            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'], summary: expect.any(String) });
             expect(calls).toEqual([]);
         } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
     });
@@ -373,7 +373,7 @@ describe('retained regression Actions', () => {
             await expect(compareSaved('homepage')).rejects.toMatchObject({ code: 'health_check_kind_unavailable' });
             await expect(compareSaved('deleted')).rejects.toMatchObject({ code: 'source_unavailable' });
             // Without one the product events are compared; this Environment records none.
-            expect(await compareSaved()).toEqual({ status: 'inconclusive', reasons: ['events_disabled'] });
+            expect(await compareSaved()).toEqual({ status: 'inconclusive', reasons: ['events_disabled'], summary: expect.any(String) });
             historyPages.length = 0;
             calls.length = 0;
             await lease.runtime.store.write([
@@ -483,7 +483,7 @@ describe('retained regression Actions', () => {
             expect(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['observation_window_empty'] });
             metricsEnabled = false;
             calls.length = 0;
-            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['metrics_disabled'] });
+            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['metrics_disabled'], summary: expect.any(String) });
             expect(calls).toEqual([]);
         } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
     });

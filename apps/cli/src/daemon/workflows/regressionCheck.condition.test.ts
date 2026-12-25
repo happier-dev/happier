@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows';
-import { compareProductRegression, compareWindows } from '../../../../../packages/plugins/telemetry/src/regressionComparison';
+import { validateWorkflowDefinition, type WorkflowBlock } from '@happier-dev/protocol/workflows';
+import { compareProductRegression, compareWindows, inconclusiveRegression } from '../../../../../packages/plugins/telemetry/src/regressionComparison';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from '../../../../../packages/plugins/telemetry/src/regressionWorkflow';
-import { evaluateWorkflowCondition, type WorkflowValueResolutionRuntime } from './input';
+import { evaluateWorkflowCondition, resolveWorkflowValueReference, type WorkflowValueResolutionRuntime } from './input';
 
 const basis = { liveDeploymentId: 'live', previousDeploymentId: 'previous' };
 const windows = [{ since: 0, until: 1000 }, { since: 1000, until: 2000 }] as const;
@@ -38,7 +38,7 @@ function compareRoute(before: number, after: number, statistic: 'p95' | 'errorRa
 }
 
 /** Follows the authored blocks with the daemon's own condition evaluator and names every block that would run. */
-async function blocksRunFor(result: unknown): Promise<string[]> {
+async function blocksRunFor(result: unknown, onFinish?: (words: unknown) => void): Promise<string[]> {
   const runtime = {
     inputs: {},
     resolveResult: async () => JSON.parse(JSON.stringify(result)),
@@ -49,11 +49,23 @@ async function blocksRunFor(result: unknown): Promise<string[]> {
     for (const block of blocks) {
       if (block.kind === 'if') await follow(await evaluateWorkflowCondition(block.when, runtime) ? block.then : block.otherwise);
       else if (block.kind === 'group') await follow([...block.body, ...(block.always ?? [])]);
-      else ran.push(block.id);
+      else if (block.kind === 'finish') {
+        if (block.summary && (!block.onlyWhen || await evaluateWorkflowCondition(block.onlyWhen, runtime))) {
+          onFinish?.(await resolveWorkflowValueReference(block.summary, runtime));
+        }
+      } else ran.push(block.id);
     }
   };
   await follow(TELEMETRY_REGRESSION_WORKFLOW_V1.definition.blocks as readonly WorkflowBlock[]);
   return ran;
+}
+
+/** The sentence a Run that ends early shows as its result. */
+async function wordsFor(result: unknown): Promise<unknown> {
+  expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition)).toMatchObject({ valid: true });
+  let words: unknown;
+  await blocksRunFor(result, value => { words = value; });
+  return words;
 }
 
 const regression = ['compare', 'publish-regression', 'settle-incidents-regression', 'diagnose'];
@@ -87,6 +99,18 @@ it('says there is too little traffic to judge a fall from two events', async () 
   expect(result).toMatchObject({ ...basis, status: 'inconclusive', reasons: ['no_traffic'],
     before: { measurements: { value: 2 } }, after: { measurements: { value: 1 } } });
   expect(await blocksRunFor(result)).toEqual(['compare']);
+});
+
+it.each([
+  ['nothing arrived after the deployment', () => compareProduct('events', 100, 0), 'Inconclusive. Nothing was recorded after the deployment.'],
+  ['nothing arrived before the deployment', () => compareProduct('events', 0, 100), 'Inconclusive. Nothing was recorded before the deployment.'],
+  ['nothing arrived at all', () => compareProduct('events', 0, 0), 'Inconclusive. Nothing was recorded before or after the deployment.'],
+  ['the whole traffic is too little', () => compareProduct('events', 2, 1), 'Inconclusive. One window has too little recorded traffic.'],
+  ['there is no earlier release', async () => inconclusiveRegression('previous_deployment_required'), 'Inconclusive. There is no previous distinct deployment to compare.'],
+  ['one named event was too rare', () => compareProduct('events', 100, 140, [2, 1]), 'Too few to judge: signup (2 before, 1 after).'],
+  ['everything could be judged', () => compareProduct('events', 100, 140, [20, 19]), undefined],
+] as const)('says in words when %s', async (_name, compare, words) => {
+  expect(await wordsFor(await compare())).toBe(words);
 });
 
 it.each([
