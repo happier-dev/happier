@@ -98,7 +98,7 @@ async function fixture(
         },
         services: { actions, localInference },
     });
-    return { kit, run, writes, homes, advanceRevision() { revision = { ...revision, bodyVersion: revision.bodyVersion + 1 }; } };
+    return { kit, run, writes, homes };
 }
 
 it('registers a daemon Action that saves the cutout and restores the original with its inverse edit', async () => {
@@ -130,6 +130,7 @@ it('registers a daemon Action that saves the cutout and restores the original wi
             image: { mimeType: original.mime, bytes: new Uint8Array(original.bytes) },
         } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
         expect(homes).toEqual([
+            { action: 'artifact.get', serverId: ref.serverId },
             { action: 'artifact.get', serverId: ref.serverId },
             { action: 'artifact.update', serverId: ref.serverId },
         ]);
@@ -196,6 +197,7 @@ it('saves the cutout under a content-only lock and preserves the covering lock',
         expect(run).toHaveBeenCalledOnce();
         expect(homes).toEqual([
             { action: 'artifact.get', serverId: ref.serverId },
+            { action: 'artifact.get', serverId: ref.serverId },
             { action: 'artifact.update', serverId: ref.serverId },
         ]);
         expect(writes).toHaveLength(1);
@@ -209,18 +211,30 @@ it('saves the cutout under a content-only lock and preserves the covering lock',
     } finally { await kit.dispose(); }
 });
 
-it('preserves a concurrent edit that wins the package revision during inference', async () => {
+it('preserves the removal of the source layer while inference is running', async () => {
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
     const run = vi.fn(async () => {
-        advanceRevision();
+        entered.resolve();
+        await finish.promise;
         return { image: { mimeType: 'image/png' as const, bytes: cutout.bytes } };
     });
-    const { kit, writes, advanceRevision } = await fixture(run);
+    const { kit, writes } = await fixture(run);
     try {
-        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
-            { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'version_mismatch' });
+        const removal = kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui' }).catch((error: unknown) => error);
+        await Promise.race([removal, entered.promise]);
+        await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref, expectedRevision: baseRevision, expectedFrameRevision: 5, frameId: 'frame',
+            mutationId: 'delete-source', operations: [{ op: 'delete', nodeId: 'subject' }],
+        }, { accountScope, surface: 'ui' });
+        finish.resolve();
+        expect(await removal).toMatchObject({ code: 'version_mismatch' });
         expect(run).toHaveBeenCalledOnce();
-        expect(writes).toHaveLength(0);
-    } finally { await kit.dispose(); }
+        expect(writes).toHaveLength(1);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(writes[0]!).snapshot));
+        expect(saved.frames.frame?.layerTree.nodes.subject).toBeUndefined();
+    } finally { finish.resolve(); await kit.dispose(); }
 });
 
 it('cancels one inference before commit while a peer can save the same selection', async () => {

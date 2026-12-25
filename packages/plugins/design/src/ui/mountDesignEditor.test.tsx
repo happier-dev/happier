@@ -26,6 +26,7 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
@@ -3407,8 +3408,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false, browseMedia, viewportId }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        locked?: boolean; viewportId?: string;
+    async function studio({ image, locked = false, browseMedia, viewportId, infer }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        locked?: boolean; viewportId?: string; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -3464,8 +3465,14 @@ describe('Studio editing commands', () => {
                 persist();
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
-        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+        const executeAction = vi.fn(async (id: string, value: JsonValue, options?: { signal?: AbortSignal }) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && infer) {
+                return designBackgroundRemovalActions[id].run(value, {
+                    ...artifactBoundary, signal: options?.signal ?? artifactBoundary.signal,
+                    services: { ...artifactBoundary.services, localInference: { run: infer, async status() { throw new Error('Unexpected status request'); } } },
+                } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
+            }
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw rejectEdit;
@@ -3632,6 +3639,43 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
         expect(f.writes()).toHaveLength(4);
         expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it('saves another layer during background removal and keeps it through cutout Undo', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const cutout = createDesignPackageAssetV1('image/png', png);
+        const inference = Promise.withResolvers<void>();
+        const started = vi.fn();
+        const f = await studio({ image: source, infer: async () => {
+            started();
+            await inference.promise;
+            return { image: { mimeType: 'image/png', bytes: png } };
+        } });
+        const otherLayerId = layerIdByName(f.scene(), f.frameId, 'Start a Team');
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        const remove = [...f.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Remove background')!;
+        try {
+            await act(async () => remove.click());
+            expect(started).toHaveBeenCalledOnce();
+            const otherLayer = [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${otherLayerId}"]`)).find(Boolean)!;
+            await act(async () => otherLayer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
+            await act(async () => { expect(f.key('Delete')).toBe(true); });
+            expect(f.nodes()[otherLayerId]).toBeUndefined();
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: source.assetId });
+            await act(async () => inference.resolve());
+            expect(f.nodes()[otherLayerId]).toBeUndefined();
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+            expect(f.status).toHaveBeenLastCalledWith('Background removed.', { label: 'Undo', run: expect.any(Function) });
+            const undo = f.status.mock.lastCall![1] as { run(): Promise<void> };
+            await act(async () => undo.run());
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: source.assetId });
+            expect(f.nodes()[otherLayerId]).toBeUndefined();
+        } finally {
+            await act(async () => inference.resolve());
+        }
     });
 
     it('reapplies a refused layer edit onto the saved changes from another Studio', async () => {

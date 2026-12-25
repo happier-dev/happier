@@ -47,7 +47,7 @@ export const designBackgroundRemovalActions = {
             if (!source) {
                 throw new PluginError({ code: 'design_invalid_edit', message: 'Select an image with an asset in this Design Work.' });
             }
-            const replaceAsset = prepareDesignWorkAssetReplacement(work, frameId, nodeId, artifact.revision.bodyVersion + 1);
+            const replaceAdmittedAsset = prepareDesignWorkAssetReplacement(work, frameId, nodeId, artifact.revision.bodyVersion + 1);
             const { signal, operation } = context;
             const throwIfCancelledBeforeSave = () => {
                 if (signal.aborted) {
@@ -78,12 +78,21 @@ export const designBackgroundRemovalActions = {
             });
             throwIfCancelledBeforeSave();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
-            const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });
+            const latest = await openDesignWorkContent(context, ref.artifactId, undefined, ref.serverId);
+            throwIfCancelledBeforeSave();
+            const currentNode = latest.work.frames[frameId]?.layerTree.nodes[nodeId];
+            if (currentNode?.kind !== 'element' || currentNode.namespace !== 'html'
+                || currentNode.tag !== 'img' || currentNode.assetId !== source.assetId) {
+                conflict(artifact.revision, latest.artifact.revision);
+            }
+            const replaceAsset = pluginJsonValuesEqual(artifact.revision, latest.artifact.revision) ? replaceAdmittedAsset
+                : prepareDesignWorkAssetReplacement(latest.work, frameId, nodeId, latest.artifact.revision.bodyVersion + 1);
+            const prepared = prepareDesignWorkMedia(latest.work, latest.media, { assets: [cutout], faces: [] });
             // Copied credit follows the bytes it describes: the cutout keeps the original's credit.
-            const credited = node?.kind === 'element' && node.attributes['data-design-credit-asset'] !== undefined;
+            const credited = currentNode.attributes['data-design-credit-asset'] !== undefined;
             const next = replaceAsset(cutout.assetId, prepared.snapshot.assets,
                 credited ? { 'data-design-credit-asset': cutout.assetId } : undefined);
-            const saved = await saveDesignPackageContent(context, artifact, encodeDesignPackageV1({
+            const saved = await saveDesignPackageContent(context, latest.artifact, encodeDesignPackageV1({
                 snapshot: JSON.stringify(next.work), assets: [...prepared.assets.values()], fontFaces: prepared.fontFaces,
             }), undefined, ref.serverId);
             return { ...saved, frameRevision: next.work.frames[frameId]!.frameRevision, result: { inverse: next.inverse } };

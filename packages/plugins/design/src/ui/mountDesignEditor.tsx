@@ -383,6 +383,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type SaveRefusal = Readonly<{ cause: unknown }>;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
+  let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
   const storeCopy = 'artifactId' in opened ? opened.storeCopy : undefined;
   async function readStoreSaved() {
     await pending;
@@ -2810,7 +2811,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * waits for approval stops this handoff and says why. The editor then shows the saved design, and a new press sends it.
    */
   async function savedWork() {
-    const refusal = await (writes > 0 ? pending : undefined);
+    const [queuedRefusal, backgroundRefusal] = await Promise.all([writes > 0 ? pending : undefined, backgroundRemoval]);
+    const refusal = queuedRefusal ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
     if (!committed) throw new Error(say('plugins.design.ui.thisDesignCouldNotBeReloaded', 'This design could not be reloaded. Open it again, then try once more.'));
@@ -3337,7 +3339,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function removeBackground(frameId: string, nodeId: string) {
-    if (!artifact || !editable() || !canWrite() || bgRemovalState?.busy) return;
+    if (!artifact || !editable() || !canWrite() || backgroundRemoval) return;
+    backgroundRemoval = runBackgroundRemoval(frameId, nodeId);
+    try {
+      render();
+      await backgroundRemoval;
+    } finally {
+      backgroundRemoval = undefined;
+    }
+  }
+
+  async function runBackgroundRemoval(frameId: string, nodeId: string): Promise<SaveRefusal | undefined> {
     const controller = new AbortController();
     bgRemovalStop = undefined;
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: say('plugins.design.ui.removingBackground2', 'Removing background…'), error: null };
@@ -3345,61 +3357,72 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let disposeOperationWatch: (() => void | Promise<void>) | undefined;
     const runSignal = AbortSignal.any([observationSignal, controller.signal]);
     let entry: DesignLayerHistoryEntry | undefined;
+    const showFailure = async (error: unknown) => {
+      if (!root || input.signal.aborted || controller.signal.aborted
+          || (isPluginError(error) && (error.code === 'plugin_operation_aborted' || error.code === 'cancelled'))) return;
+      const presented = isPluginError(error)
+        ? await input.presentFailure?.(error, runSignal).catch(() => undefined)
+        : undefined;
+      if (root && !runSignal.aborted) {
+        bgRemovalState = {
+          frameId, nodeId, busy: false, progressLabel: null, error: presented ?? formatBackgroundRemovalError(error),
+          ...(isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')
+            ? { machineOffline: true } : {}),
+        };
+      }
+    };
     try {
-      await enqueue(async (_snapshot, refuse) => {
-        runSignal.throwIfAborted();
-        const requestId = globalThis.crypto.randomUUID();
-        if (input.watchBackgroundRemoval) {
-          void input.watchBackgroundRemoval(requestId, (progress, stop) => {
-            if (!root || runSignal.aborted || !bgRemovalState?.busy) return;
-            const stopChanged = Boolean(bgRemovalStop) !== Boolean(stop);
-            bgRemovalStop = stop;
-            const progressLabel = progress ? formatBackgroundRemovalProgress(progress) : bgRemovalState.progressLabel;
-            const transfer = progress?.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
-            if (stopChanged || bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
-                || bgRemovalState.transfer?.total !== transfer?.total) {
-              bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
-              render();
-            }
-          }, { signal: runSignal }).then(sub => {
-            if (runSignal.aborted) return sub.dispose();
-            disposeOperationWatch = () => sub.dispose();
-          }).catch(() => {
-            // Observation must never delay admission or replace the finite Action's result.
-          });
-        }
-        runSignal.throwIfAborted();
-        const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
-          ref: { serverId: input.serverId, artifactId: artifact.ref.artifactId },
-          expectedRevision: artifact.revision,
-          frameId,
-          nodeId,
-        }, { signal: runSignal, requestId, ...(bgRemovalTarget ? { externalActionTarget: bgRemovalTarget } : {}) });
-        if (!root || input.signal.aborted) return;
+      await pending;
+      if (!root || !artifact || runSignal.aborted) return undefined;
+      const requestId = globalThis.crypto.randomUUID();
+      if (input.watchBackgroundRemoval) {
+        void input.watchBackgroundRemoval(requestId, (progress, stop) => {
+          if (!root || runSignal.aborted || !bgRemovalState?.busy) return;
+          const stopChanged = Boolean(bgRemovalStop) !== Boolean(stop);
+          bgRemovalStop = stop;
+          const progressLabel = progress ? formatBackgroundRemovalProgress(progress) : bgRemovalState.progressLabel;
+          const transfer = progress?.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
+          if (stopChanged || bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
+              || bgRemovalState.transfer?.total !== transfer?.total) {
+            bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
+            render();
+          }
+        }, { signal: runSignal }).then(sub => {
+          if (runSignal.aborted) return sub.dispose();
+          disposeOperationWatch = () => sub.dispose();
+        }).catch(() => {
+          // Observation must never delay admission or replace the finite Action's result.
+        });
+      }
+      runSignal.throwIfAborted();
+      const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
+        ref: { serverId: input.serverId, artifactId: artifact.ref.artifactId },
+        expectedRevision: artifact.revision,
+        frameId,
+        nodeId,
+      }, { signal: runSignal, requestId, ...(bgRemovalTarget ? { externalActionTarget: bgRemovalTarget } : {}) });
+      if (!root || runSignal.aborted) return undefined;
+      const refusal = await enqueue(async (_snapshot, refuse) => {
+        if (runSignal.aborted) return;
         if (!awaitingApproval(result, 'background removal', refuse) && await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
           const recorded = layerHistory.peek('undo');
           if (recorded && 'frameId' in recorded) entry = recorded;
         }
-      }, false, async error => {
-        if (!root || input.signal.aborted || controller.signal.aborted
-            || (isPluginError(error) && (error.code === 'plugin_operation_aborted' || error.code === 'cancelled'))) return;
-        const presented = isPluginError(error)
-          ? await input.presentFailure?.(error, runSignal).catch(() => undefined)
-          : undefined;
-        if (root && !runSignal.aborted) {
-          bgRemovalState = {
-            frameId, nodeId, busy: false, progressLabel: null, error: presented ?? formatBackgroundRemovalError(error),
-            ...(isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')
-              ? { machineOffline: true } : {}),
-          };
-        }
-      });
-      if (!root || input.signal.aborted) return;
+      }, false, showFailure);
+      if (!root || input.signal.aborted) return refusal;
       if (bgRemovalState?.busy) bgRemovalState = null;
       render();
       if (entry?.cutoutNodeId === nodeId) {
         input.onStatus(say('plugins.design.ui.backgroundRemoved', 'Background removed.'), { label: say('plugins.design.ui.undo', 'Undo'), run: async () => { await replay('undo', entry); } });
       }
+      return refusal;
+    } catch (error) {
+      await showFailure(error);
+      if (root && !input.signal.aborted) {
+        if (bgRemovalState?.busy) bgRemovalState = null;
+        render();
+      }
+      return { cause: error };
     } finally {
       void disposeOperationWatch?.();
       controller.abort();
