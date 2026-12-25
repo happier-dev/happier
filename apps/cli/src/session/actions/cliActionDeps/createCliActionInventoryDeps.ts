@@ -411,7 +411,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
     } satisfies ActionExecuteFailure);
   };
 
-  const readAccountSettings = async (operation = params.savedSecretOperationContext): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
+  const readAccountSettings = async (operation = params.savedSecretOperationContext,
+    first?: Pick<Parameters<typeof import("@/settings/accountSettings/resolveAvailableAccountSettings").resolveAvailableAccountSettings>[0], 'waitForFirstRead' | 'signal'>): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
     if (operation) {
       if (!await operation.isCurrent()) {
         throw await acpSnapshotUnavailable('scope-retired');
@@ -421,7 +422,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     }
     const { resolveAvailableAccountSettings } = await import("@/settings/accountSettings/resolveAvailableAccountSettings");
     return await resolveAvailableAccountSettings({
-      credentials: params.credentials ?? null,
+      credentials: params.credentials ?? null, ...first,
     });
   };
 
@@ -443,7 +444,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
       return { account: createWithheldRequesterAccountSettings(credentials, 0), assertCurrent,
         catalog: { status: 'unavailable', reason: 'encryption-material-unavailable' } satisfies AcpCatalogSnapshotV1 };
     }
-    await readAccountSettings();
+    // The catalog below refuses without settings, so a process that has just begun waits for its first read.
+    await readAccountSettings(operation, { waitForFirstRead: true, ...(signal ? { signal } : {}) });
     const [{ refreshActiveAcpCatalog }, { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/agent/acp/catalog/hydrateAcpCatalog"), import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();

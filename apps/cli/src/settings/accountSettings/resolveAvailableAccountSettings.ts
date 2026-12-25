@@ -8,6 +8,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 export async function resolveAvailableAccountSettings(params: Readonly<{
   credentials?: StoredCredentials | null;
   publication?: 'invocation';
+  /** Before this process has read any settings, wait for the read that has just begun. */
+  waitForFirstRead?: true;
   signal?: AbortSignal;
 }>): Promise<AccountSettings | null> {
   params.signal?.throwIfAborted()
@@ -25,7 +27,9 @@ export async function resolveAvailableAccountSettings(params: Readonly<{
       signal: params.signal,
     })
     params.signal?.throwIfAborted()
-    return ctx.source === 'none' ? null : ctx.settings
+    const settled = params.waitForFirstRead && ctx.source === 'none' && ctx.whenRefreshed ? await ctx.whenRefreshed : ctx
+    params.signal?.throwIfAborted()
+    return settled.source === 'none' ? null : settled.settings
   } catch {
     params.signal?.throwIfAborted()
     return null
