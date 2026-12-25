@@ -36,7 +36,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         actionContext: projectHomeCloudActionContext(requester, params.context),
         admittedSessionCaller: requester.sessionActionOrigin?.caller,
     });
-    if (control === 'authority_unavailable') {
+    if (control === 'authority_unavailable' || control === 'other_persons_session') {
         return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
             details: { cause: 'action_scope_restricted' } } as const;
     }
