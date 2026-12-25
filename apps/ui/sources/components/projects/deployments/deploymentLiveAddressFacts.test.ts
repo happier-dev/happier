@@ -69,6 +69,22 @@ describe('the live address (FIRST-DEPLOY-URL-1112, DEPLOY-ACCEPT-143 A1/A2)', ()
     expect(resolveDeploymentLiveAddress(addressed, [providerDomain], true)?.url).toBe('https://app.actual.workers.dev');
   });
 
+  it('serves at the Domain of an app whose definition names no primary service', () => {
+    // A Compose file pasted in the App is stored without a primary service.
+    const base = serving('running_unverified');
+    const receipt = { ...base, content: { sourceIntent: { kind: 'stored' } } };
+    const link = receipt.deployment.targetLinkId;
+    const web = { ...domain(link, 'active'),
+      content: { hostname: 'web.example.test', target: { service: 'web', containerPort: 80 } } };
+    const telemetry = { ...domain(link, 'active'),
+      content: { hostname: 'telemetry.example.test', target: { kind: 'telemetry' as const } } };
+    expect(resolveDeploymentLiveAddress(receipt, [telemetry, web], true)?.url).toBe('https://web.example.test/');
+    expect(deploymentAddressExpected(receipt, [web], true)).toBe(true);
+    // A telemetry endpoint is not where people reach the app.
+    expect(resolveDeploymentLiveAddress(receipt, [telemetry], true)).toBeNull();
+    expect(deploymentAddressExpected(receipt, [telemetry], true)).toBe(false);
+  });
+
   it.each(['succeeded', 'running_unverified'] as const)(
     'reads one serving %s receipt as live for every surface',
     (state) => {
