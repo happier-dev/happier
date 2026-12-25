@@ -21715,6 +21715,7 @@ settingsSession: {
           checkPageTitle: "Comprobación",
           checkMissingTitle: "Esta comprobación no está aquí",
           checkMissingBody: "Puede que se haya eliminado o que pertenezca a otra cuenta.",
+          causeAddressRemoved: "Esta dirección se eliminó, así que no se puede comprobar",
           causeKeywordMissing: "El texto esperado no está en la página",
           causeFromOutside: "comprobado desde fuera",
           causeFromSameMachine: "comprobado desde la máquina donde se ejecuta",

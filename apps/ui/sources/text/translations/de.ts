@@ -21824,6 +21824,7 @@ settingsSession: {
               checkPageTitle: "Prüfung",
               checkMissingTitle: "Dieser Check ist nicht hier",
               checkMissingBody: "Er wurde vielleicht entfernt oder gehört zu einem anderen Konto.",
+              causeAddressRemoved: "Diese Adresse wurde entfernt und kann deshalb nicht geprüft werden",
               causeKeywordMissing: "Der erwartete Text steht nicht auf der Seite",
               causeFromOutside: "von außen geprüft",
               causeFromSameMachine: "von dem Rechner geprüft, auf dem es läuft",

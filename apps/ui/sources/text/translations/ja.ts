@@ -21634,6 +21634,7 @@ settingsSession: {
           checkPageTitle: "チェック",
           checkMissingTitle: "このチェックはここにありません",
           checkMissingBody: "削除されたか、別のアカウントのものです。",
+          causeAddressRemoved: "このアドレスは削除されたため、チェックできません",
           causeKeywordMissing: "期待したテキストがページにありません",
           causeFromOutside: "外部からチェック",
           causeFromSameMachine: "実行中のマシンからチェック",

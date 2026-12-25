@@ -21345,6 +21345,7 @@ settingsSession: {
           checkPageTitle: "检查",
           checkMissingTitle: "此检查不在这里",
           checkMissingBody: "它可能已被删除，或属于另一个账户。",
+          causeAddressRemoved: "此地址已移除，因此无法检查",
           causeKeywordMissing: "页面中没有期望的文本",
           causeFromOutside: "从外部检查",
           causeFromSameMachine: "从其运行的机器检查",

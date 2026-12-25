@@ -21533,6 +21533,7 @@ settingsSession: {
           checkPageTitle: "Sprawdzenie",
           checkMissingTitle: "Tego sprawdzenia tu nie ma",
           checkMissingBody: "Mogło zostać usunięte albo należy do innego konta.",
+          causeAddressRemoved: "Ten adres został usunięty, więc nie można go sprawdzić",
           causeKeywordMissing: "Oczekiwanego tekstu nie ma na stronie",
           causeFromOutside: "sprawdzono z zewnątrz",
           causeFromSameMachine: "sprawdzono z maszyny, na której działa",

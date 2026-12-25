@@ -66,6 +66,9 @@ export function isHomeMonitorTransitionEventV1(ref: Readonly<{ pluginId: string;
 export function isHomeMonitorEventV1(ref: Readonly<{ pluginId?: unknown; localId?: unknown }>): boolean {
   return Object.values(HOME_MONITOR_EVENT_REFS_V1).some(own => own.pluginId === ref.pluginId && own.localId === ref.localId);
 }
+/** Why a check of an address says unknown once that address is gone from its Environment. */
+export const HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 = 'domain_removed';
+
 export const HEALTH_CHECK_KINDS_V1 = ['http', 'certificate', 'tcp', 'dns', 'heartbeat'] as const;
 /** Only this bounded metadata can accompany an E2EE template as Home-authored evidence. */
 const HomeMonitorIncidentPayloadV1Schema = lazyZodSchema(() => {

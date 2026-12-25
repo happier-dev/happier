@@ -24128,6 +24128,7 @@ const enProjects = {
         checkPageTitle: "Check",
         checkMissingTitle: "This check isn’t here",
         checkMissingBody: "It may have been removed, or it belongs to another Account.",
+        causeAddressRemoved: "This address was removed, so it can’t be checked",
         causeKeywordMissing: "The expected text isn’t in the page",
         causeFromOutside: "checked from outside",
         causeFromSameMachine: "checked from the Machine it runs on",

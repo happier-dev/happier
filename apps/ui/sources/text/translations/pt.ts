@@ -21816,6 +21816,7 @@ settingsSession: {
           checkPageTitle: "Verificação",
           checkMissingTitle: "Esta verificação não está aqui",
           checkMissingBody: "Ela pode ter sido removida ou pertence a outra conta.",
+          causeAddressRemoved: "Este endereço foi removido, por isso não pode ser verificado",
           causeKeywordMissing: "O texto esperado não está na página",
           causeFromOutside: "verificado de fora",
           causeFromSameMachine: "verificado na máquina onde roda",

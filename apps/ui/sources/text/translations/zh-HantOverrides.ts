@@ -16346,6 +16346,7 @@ settingsSession: {
             services: {
                 deleteCheck: "刪除檢查",
                 checkEditUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上編輯這項檢查。上方顯示已儲存的值。`,
+                causeAddressRemoved: "此位址已移除，因此無法檢查",
                 checkEditSourceUnreachable: "無法讀取此檢查已儲存的設定。",
                 addCheckOpening: ({ machine }: { machine: string }) => `正在 ${machine} 上開啟檢查表單…`,
                 addCheckUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上新增檢查。`,

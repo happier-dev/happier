@@ -21720,6 +21720,7 @@ settingsSession: {
           checkPageTitle: "Controllo",
           checkMissingTitle: "Questo controllo non è qui",
           checkMissingBody: "Potrebbe essere stato rimosso o appartenere a un altro account.",
+          causeAddressRemoved: "Questo indirizzo è stato rimosso, quindi non può essere controllato",
           causeKeywordMissing: "Il testo atteso non è nella pagina",
           causeFromOutside: "controllato dall’esterno",
           causeFromSameMachine: "controllato dalla macchina su cui gira",

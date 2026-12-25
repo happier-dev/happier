@@ -21663,6 +21663,7 @@ settingsSession: {
           checkPageTitle: "Проверка",
           checkMissingTitle: "Этой проверки здесь нет",
           checkMissingBody: "Возможно, её удалили, или она принадлежит другой учётной записи.",
+          causeAddressRemoved: "Этот адрес удалён, поэтому его нельзя проверить",
           causeKeywordMissing: "Ожидаемого текста нет на странице",
           causeFromOutside: "проверено снаружи",
           causeFromSameMachine: "проверено с машины, где он работает",
