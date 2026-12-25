@@ -640,8 +640,7 @@ describe('the site surface', () => {
     await act(async () => mounted!.kit.press(await mounted!.kit.getByRole('switch', { name: 'Sync Search Console daily' })));
     expect(mounted.text()).toContain('you permit this Home to read and use while your devices are offline');
     expect(mounted.text()).toContain('Revoke that permission in Saved Secrets to stop Cloud use.');
-    expect.soft(mounted.text()).toContain('Enter the project directory to sync Search Console daily.');
-    expect.soft(await mounted.queryByRole('button', { name: 'Save changes', state: { disabled: true } })).toBeDefined();
+    expect.soft(await mounted.queryByRole('button', { name: 'Save changes', state: { disabled: true } })).toBeUndefined();
     await act(async () => {
       for (const [label, value] of [['Site name', 'Edited site'], ['Project directory', '/work/site']]) {
         const field = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
@@ -1478,8 +1477,7 @@ describe('the site surface', () => {
       // The switch says what it does to people who see it, not only to a screen reader.
       expect.soft(mounted.text()).toContain('Crawl after each deploy');
       await act(async () => mounted!.kit.press(await mounted!.getByRole('switch', { name: 'Crawl after each deploy' })));
-      expect.soft(mounted.text()).toContain('Enter the project directory to crawl after each deploy.');
-      expect.soft(await mounted.queryByRole('button', { name: 'Add site', state: { disabled: true } })).toBeDefined();
+      expect.soft(await mounted.queryByRole('button', { name: 'Add site', state: { disabled: true } })).toBeUndefined();
       expect.soft(environmentReads).toHaveBeenCalledOnce();
       expect.soft(actionLists).not.toHaveBeenCalled();
       await act(async () => {

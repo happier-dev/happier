@@ -19,10 +19,7 @@ export const crawlAfterDeploy: Omit<PluginWorkflowContributionV1, 'id'> = {
         ],
         blocks: [{
             kind: 'if', id: 'deploy', name: 'After a successful deploy',
-            when: { kind: 'all', conditions: [
-                { kind: 'compare', operator: 'eq', left: event('operation'), right: literal('deploy') },
-                { kind: 'compare', operator: 'eq', left: event('environmentId'), right: input('environmentId') },
-            ] },
+            when: { kind: 'compare', operator: 'eq', left: event('environmentId'), right: input('environmentId') },
             then: [{ kind: 'action', id: 'crawl', name: 'Crawl the site', actionId: seoActionId(SEO_ACTION_IDS.crawlRun),
                 input: { siteId: input('siteId'), deploymentId: event('deploymentId'), receiptRevision: event('receiptRevision'), deploymentObservedAt: event('observedAt') } },
                 { kind: 'if', id: 'indexnow-enabled', name: 'After a successful crawl with IndexNow enabled',

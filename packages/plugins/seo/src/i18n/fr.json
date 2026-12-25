@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Choisis la machine qui conserve son historique.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Corrige la clé IndexNow pour enregistrer.",
   "plugins.seo.ui.enterAValidConversionEvent": "Saisis un nom d’événement de conversion valide.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Saisis le dossier du projet pour explorer après chaque déploiement.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Saisis le dossier du projet pour synchroniser Search Console chaque jour.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Choisis un compte Search Console et saisis sa propriété pour synchroniser chaque jour.",
   "plugins.seo.ui.anySiteWorksItsHistory": "N’importe quel site convient. Son historique reste sur la machine que tu choisis.",
   "plugins.seo.ui.saveChanges": "Enregistrer les modifications",

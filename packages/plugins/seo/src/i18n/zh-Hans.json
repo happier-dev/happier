@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "选择保存其历史记录的机器。",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "修正 IndexNow 密钥后才能保存。",
   "plugins.seo.ui.enterAValidConversionEvent": "请输入有效的转化事件名称。",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "输入项目目录，以便在每次部署后抓取。",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "输入项目目录，以便每天同步 Search Console。",
   "plugins.seo.ui.chooseASearchConsoleAccount": "选择 Search Console 账户并输入其资源，以便每天同步。",
   "plugins.seo.ui.anySiteWorksItsHistory": "任何站点都可以。历史记录保留在你选择的机器上。",
   "plugins.seo.ui.saveChanges": "保存更改",

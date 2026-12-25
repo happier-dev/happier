@@ -75,9 +75,9 @@ function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTrigge
 /** Home's settled deployment receipt is the source for Cloud SEO occurrences. */
 export async function admitCloudSeoDeployInTx(params: {
     tx: Tx; requesterAccountId: string; environmentId: string; deploymentId: string;
-    targetLinkId: string; receiptRevision: number; observedAt: number; now: Date;
+    targetLinkId: string; operation: string; receiptRevision: number; observedAt: number; now: Date;
 }) {
-    const { tx, requesterAccountId: accountId, now, environmentId, deploymentId, targetLinkId, receiptRevision, observedAt } = params;
+    const { tx, requesterAccountId: accountId, now, environmentId, deploymentId, targetLinkId, operation, receiptRevision, observedAt } = params;
     const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
     const triggers = await tx.automationTrigger.findMany({
         where: { enabled: true, deletedAt: null, kind: 'pluginEvent',
@@ -88,7 +88,7 @@ export async function admitCloudSeoDeployInTx(params: {
     });
     if (triggers.length === 0) return;
     const payload = DeploymentReceiptChangedEventV1Schema.parse({
-        environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation: 'deploy',
+        environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation,
     });
     const results = await admitAutomationRunsTx({ tx, accountId, admissions: triggers.map(trigger => {
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);

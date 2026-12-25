@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Wähle den Rechner, der ihren Verlauf aufbewahrt.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Korrigiere den IndexNow-Schlüssel, um zu speichern.",
   "plugins.seo.ui.enterAValidConversionEvent": "Gib einen gültigen Namen für das Conversion-Ereignis ein.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Gib das Projektverzeichnis ein, um nach jedem Deployment zu crawlen.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Gib das Projektverzeichnis ein, um die Search Console täglich zu synchronisieren.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Wähle ein Search-Console-Konto und gib seine Property ein, um täglich zu synchronisieren.",
   "plugins.seo.ui.anySiteWorksItsHistory": "Jede Website geht. Ihr Verlauf bleibt auf dem Rechner, den du wählst.",
   "plugins.seo.ui.saveChanges": "Änderungen speichern",

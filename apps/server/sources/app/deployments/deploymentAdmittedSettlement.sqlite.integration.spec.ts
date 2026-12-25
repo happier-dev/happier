@@ -124,7 +124,7 @@ describe('admitted deployment settlement', () => {
             .toMatchObject({ ok: false, error: 'machine_unavailable' });
     });
 
-    it('admits one Cloud Growth crawl from a successful deploy when the site has no Machine assignment', async () => {
+    it.each(['deploy', 'rollback', 'promote'] as const)('admits one Cloud Growth crawl from a successful %s when the site has no Machine assignment', async operation => {
         const f = await fixture();
         const siteId = crypto.randomUUID();
         await expect(createHostedGrowthStore(f.requester.id).createPlacement(siteId, { kind: 'cloud' }))
@@ -140,6 +140,7 @@ describe('admitted deployment settlement', () => {
         } });
         const admitted = await f.create();
         if (!admitted.ok || !('deploymentId' in admitted)) throw new Error('Missing receipt');
+        await db.deployment.update({ where: { id: admitted.deploymentId }, data: { operation } });
         const body = { serverId, environmentId: f.environment.id, deploymentId: admitted.deploymentId,
             actionOperationId: f.input.actionOperationId, machineId: f.machineId, installationId: f.installationId };
         expect(await inTx(tx => transitionDeploymentInTx(tx, f.requester.id,
@@ -152,7 +153,7 @@ describe('admitted deployment settlement', () => {
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
         await expect(claimNextCloudAutomationRun({ workerId: crypto.randomUUID() })).resolves.toMatchObject({
             automationId: automation.id, requesterAccountId: f.requester.id, jobKind: 'seo_crawl', siteId,
-            deployment: { environmentId: f.environment.id, deploymentId: admitted.deploymentId, receiptRevision: 3 },
+            deployment: { environmentId: f.environment.id, deploymentId: admitted.deploymentId, receiptRevision: 3, operation },
         });
     });
 

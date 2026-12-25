@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Scegli la macchina che ne conserva la cronologia.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Correggi la chiave IndexNow per salvare.",
   "plugins.seo.ui.enterAValidConversionEvent": "Inserisci un nome valido per l’evento di conversione.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Inserisci la cartella del progetto per scansionare dopo ogni deploy.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Inserisci la cartella del progetto per sincronizzare Search Console ogni giorno.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Scegli un account Search Console e inserisci la sua proprietà per sincronizzare ogni giorno.",
   "plugins.seo.ui.anySiteWorksItsHistory": "Va bene qualsiasi sito. La cronologia resta sulla macchina che scegli.",
   "plugins.seo.ui.saveChanges": "Salva modifiche",

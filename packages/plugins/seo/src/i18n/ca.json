@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Tria la màquina que en desa l’historial.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Arregla la clau d’IndexNow per desar.",
   "plugins.seo.ui.enterAValidConversionEvent": "Introdueix un nom vàlid per a l’esdeveniment de conversió.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Introdueix la carpeta del projecte per rastrejar després de cada desplegament.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Introdueix la carpeta del projecte per sincronitzar Search Console cada dia.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Tria un compte de Search Console i introdueix-ne la propietat per sincronitzar cada dia.",
   "plugins.seo.ui.anySiteWorksItsHistory": "Qualsevol lloc serveix. El seu historial es queda a la màquina que triïs.",
   "plugins.seo.ui.saveChanges": "Desa els canvis",

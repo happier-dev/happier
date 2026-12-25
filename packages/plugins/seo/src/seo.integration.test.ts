@@ -2315,6 +2315,24 @@ describe('SEO daemon Actions', () => {
         expect(await action('sites/list')).toMatchObject({ items: [] });
     });
 
+    it('crawls after every deploy, rollback and promotion without asking for a project folder', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers } = await hostFixture(baseUrl);
+        const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search', workspaceTarget: null,
+            crawlAfterDeploy: true, syncGscDaily: true };
+        const saved = await action('sites/save', input) as { site: { workspaceTarget?: unknown } };
+        const home = { machineId: 'history', directory: '~' };
+        expect([...triggers.values()]).toEqual([expect.objectContaining({ project: home }), expect.objectContaining({ project: home })]);
+        // Fixes and playbooks need a folder somebody chose, so the stand-in stays out of the Site.
+        expect(saved.site.workspaceTarget).toBeNull();
+        // A rollback changes what visitors get as much as a deploy does.
+        expect(JSON.stringify([...triggers.values()])).not.toContain('"operation"');
+        const enrolled = [...triggers.keys()];
+        await action('sites/save', { ...input, displayName: 'Renamed' });
+        expect([...triggers.keys()]).toEqual(enrolled);
+    });
+
     it('retries a new Site after partial enrolment with one Site and two triggers', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers, fail } = await hostFixture(baseUrl);

@@ -963,10 +963,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     const completion = hosted && input.state === 'running_unverified' ? null : projectDeploymentReceiptCompletionV1(currentState,
         { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
         deploymentRevision, now.getTime());
-    if (row.operation === 'deploy' && completion?.state === 'succeeded' && row.requestedByAccountId) {
+    if (row.operation !== 'teardown' && completion?.state === 'succeeded' && row.requestedByAccountId) {
         const { admitCloudSeoDeployInTx } = await import('@/app/automations/automationEventAdmissionService');
         await admitCloudSeoDeployInTx({ tx, requesterAccountId: row.requestedByAccountId,
-            environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId,
+            environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId, operation: row.operation,
             receiptRevision: completion.revision, observedAt: completion.occurredAt, now });
     }
     await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, deploymentRevision, row.id,

@@ -155,8 +155,6 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
     : !machine ? text('plugins.seo.ui.chooseTheMachineThatKeeps', 'Choose the Machine that keeps its history.')
     : !keyValid ? text('plugins.seo.ui.fixTheIndexnowKeyTo', 'Fix the IndexNow key to save.')
     : !goalValid ? text('plugins.seo.ui.enterAValidConversionEvent', 'Enter a valid conversion event name.')
-    : !directory.trim() && wantsDeployCrawl ? text('plugins.seo.ui.enterTheProjectDirectoryTo', 'Enter the project directory to crawl after each deploy.')
-    : !directory.trim() && syncGscDaily ? text('plugins.seo.ui.enterTheProjectDirectoryToSync', 'Enter the project directory to sync Search Console daily.')
     : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? text('plugins.seo.ui.chooseASearchConsoleAccount', 'Choose a Search Console account and enter its property to sync daily.')
     : null;
   const canSave = missing === null;

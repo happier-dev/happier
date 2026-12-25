@@ -22,6 +22,11 @@ function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
         : [site.gscConnectedAccountId, site.gscProperty, site.cloudGscSecret];
 }
 
+/** A crawl reads no project files. Without a chosen folder it starts from the home folder of the site's own Machine. */
+function triggerProject(site: Site): NonNullable<Site['workspaceTarget']> {
+    return site.workspaceTarget ?? { machineId: site.homeMachineId, directory: '~' };
+}
+
 async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>,
     context: PluginInvocationContext, cloud: boolean) {
     const { actions } = context.services;
@@ -140,8 +145,8 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         ...(conversionGoalEvent === undefined ? {} : { conversionGoalEvent }),
         createdAt: old?.createdAt ?? now, updatedAt: old?.updatedAt ?? now,
     };
-    const project = site.workspaceTarget;
-    if ((site.crawlAfterDeploy || site.syncGscDaily) && (!project || project.machineId !== site.homeMachineId)) {
+    const project = triggerProject(site);
+    if ((site.crawlAfterDeploy || site.syncGscDaily) && project.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_trigger_workspace_required' });
     }
     if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
@@ -157,7 +162,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     try {
         const removals = triggerKinds.filter((kind) => {
             const ref = refs[kind];
-            return Boolean(ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
+            return Boolean(ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old && triggerProject(old), project)
                 || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud))
                 || (ref.placementKind ?? 'machine') !== (cloud ? 'cloud' : 'machine')));
         });
@@ -169,14 +174,12 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
             if (outcome.status === 'rejected') throw outcome.reason;
         }
         pending = site;
-        if (project) {
-            const additions = triggerKinds.filter((kind) => wantsTrigger(site, kind) && !refs[kind]);
-            const settledAdditions = await Promise.allSettled(additions.map(async (kind) => {
-                refs[kind] = await addTrigger(kind, site, project, context, cloud);
-            }));
-            for (const outcome of settledAdditions) {
-                if (outcome.status === 'rejected') throw outcome.reason;
-            }
+        const additions = triggerKinds.filter((kind) => wantsTrigger(site, kind) && !refs[kind]);
+        const settledAdditions = await Promise.allSettled(additions.map(async (kind) => {
+            refs[kind] = await addTrigger(kind, site, project, context, cloud);
+        }));
+        for (const outcome of settledAdditions) {
+            if (outcome.status === 'rejected') throw outcome.reason;
         }
     } catch (error) {
         // A failed Add has no Site ID to retry. Undo its successful enrollments before returning.

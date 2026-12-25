@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Wybierz maszynę, która przechowuje jej historię.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Popraw klucz IndexNow, aby zapisać.",
   "plugins.seo.ui.enterAValidConversionEvent": "Podaj prawidłową nazwę zdarzenia konwersji.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Podaj katalog projektu, aby uruchamiać crawl po każdym wdrożeniu.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Podaj katalog projektu, aby codziennie synchronizować Search Console.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Wybierz konto Search Console i podaj jego usługę, aby synchronizować codziennie.",
   "plugins.seo.ui.anySiteWorksItsHistory": "Każda witryna się nada. Jej historia zostaje na wybranej maszynie.",
   "plugins.seo.ui.saveChanges": "Zapisz zmiany",

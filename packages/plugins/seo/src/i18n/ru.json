@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "Выберите машину, на которой хранится его история.",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "Исправьте ключ IndexNow, чтобы сохранить.",
   "plugins.seo.ui.enterAValidConversionEvent": "Введите допустимое название события конверсии.",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "Укажите папку проекта, чтобы запускать обход после каждого деплоя.",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Укажите папку проекта, чтобы ежедневно синхронизировать Search Console.",
   "plugins.seo.ui.chooseASearchConsoleAccount": "Выберите аккаунт Search Console и укажите его ресурс для ежедневной синхронизации.",
   "plugins.seo.ui.anySiteWorksItsHistory": "Подойдёт любой сайт. Его история остаётся на выбранной Вами машине.",
   "plugins.seo.ui.saveChanges": "Сохранить изменения",

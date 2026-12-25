@@ -94,8 +94,7 @@ function readCloudSeoDeployment(raw: string | null) {
         return null;
     }
     const deployment = DeploymentReceiptChangedEventV1Schema.safeParse(evidence.data.payload);
-    return deployment.success && deployment.data.state === 'succeeded' && deployment.data.operation === 'deploy'
-        ? deployment.data : null;
+    return deployment.success && deployment.data.state === 'succeeded' ? deployment.data : null;
 }
 
 /**

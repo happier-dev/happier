@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "履歴を保存するマシンを選択してください。",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "保存するには、IndexNow キーを修正してください。",
   "plugins.seo.ui.enterAValidConversionEvent": "有効なコンバージョンイベント名を入力してください。",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "デプロイごとにクロールするには、プロジェクトのディレクトリを入力してください。",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "Search Console を毎日同期するには、プロジェクトのディレクトリを入力してください。",
   "plugins.seo.ui.chooseASearchConsoleAccount": "毎日同期するには、Search Console アカウントを選択し、プロパティを入力してください。",
   "plugins.seo.ui.anySiteWorksItsHistory": "どのサイトでも使えます。履歴は選んだマシンに残ります。",
   "plugins.seo.ui.saveChanges": "変更を保存する",

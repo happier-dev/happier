@@ -399,8 +399,6 @@
   "plugins.seo.ui.chooseTheMachineThatKeeps": "選擇保存其歷程的機器。",
   "plugins.seo.ui.fixTheIndexnowKeyTo": "修正 IndexNow 金鑰後才能儲存。",
   "plugins.seo.ui.enterAValidConversionEvent": "請輸入有效的轉換事件名稱。",
-  "plugins.seo.ui.enterTheProjectDirectoryTo": "輸入專案目錄，以便在每次部署後爬取。",
-  "plugins.seo.ui.enterTheProjectDirectoryToSync": "輸入專案目錄，以便每天同步 Search Console。",
   "plugins.seo.ui.chooseASearchConsoleAccount": "選擇 Search Console 帳號並輸入其資源，以便每天同步。",
   "plugins.seo.ui.anySiteWorksItsHistory": "任何網站都可以。歷程保留在你選擇的機器上。",
   "plugins.seo.ui.saveChanges": "儲存變更",
