@@ -197,6 +197,14 @@ describe('Machine reach through existing Session Action targets', () => {
     { names: 'a folder on a managed Machine', actionId: 'workspace.files.exec', input: { command: 'ls', rootPath: '/repo', machineId: 'own', workspace: {
       v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed', rootPath: '/repo',
       controller: { machineId: 'own', installationId: 'installation' } } } },
+    { names: 'files to read there', actionId: 'workspace.files.search', input: { machineId: 'other', rootPath: '/repo', query: 'lantern' } },
+    { names: 'files to read on a managed Machine', actionId: 'workspace.files.search', input: { machineId: 'own', rootPath: '/repo', query: 'lantern', workspace: {
+      v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed', rootPath: '/repo',
+      controller: { machineId: 'own', installationId: 'installation' } } } },
+    { names: 'the services running there', actionId: 'machines.services.list', input: { serverId: 'home', machineId: 'other' } },
+    { names: 'a recording to stop there', actionId: 'computer.recording.stop', input: { machineId: 'other', recordingId: 'recording', sourceId: 'source' } },
+    { names: 'several Environments a plugin reads', actionId: 'action.invoke', input: {
+      action: { pluginId: 'happier.telemetry', localId: 'capture/metrics/read' }, input: { serverId: 'home', environmentIds: ['environment'] } } },
     { names: 'a managed Machine to start the Agent in', actionId: 'session.spawn_new', input: { ...startHere,
       managedTargetPlacement: { managedId: 'managed', workspaceRoot: '/repo' } } },
     { names: 'the files a start takes along', actionId: 'session.spawn_new', input: { ...startHere,
@@ -226,6 +234,48 @@ describe('Machine reach through existing Session Action targets', () => {
     if ('project' in named) return;
     expect(await run('guest', undefined, { kind: 'any' })).not.toBe('machine_reach_denied');
     expect(await run('guest', undefined, { kind: 'own_machine' })).toBe('machine_reach_denied');
+  });
+
+  it('lets another person\u2019s turn read where its Session works, also in a managed Machine\u2019s folder', async () => {
+    const searched: string[] = [];
+    // The files are outside the executor.
+    const executor = createActionExecutor({ workspaceFilesSearch: async ({ query }) => {
+      searched.push(query);
+      return { ok: false, errorCode: 'reached', error: 'reached' };
+    } });
+    const search = (query: string, workspace: object, context: Partial<ActionExecutorContext> = {}) => executor.execute('workspace.files.search',
+      { machineId: 'own', rootPath: '/repo', query, ...workspace }, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
+        callerPermissionMode: 'default', defaultSessionId: source, defaultSessionMachineId: 'own',
+        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId: 'guest' },
+          persona: { serverId: 'home', sessionId: source }, origin: null },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }), ...context });
+    const managed = { workspace: { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed', rootPath: '/repo',
+      controller: { machineId: 'own', installationId: 'installation' } } };
+    await search('own folder', {});
+    await search('managed folder', managed, { defaultSessionManagedId: 'managed' });
+    await search('another managed folder', managed, { defaultSessionManagedId: 'different' });
+    expect(searched).toEqual(['own folder', 'managed folder']);
+  });
+
+  it('lets another person\u2019s turn show rows that carry a computer\u2019s id', async () => {
+    const shown: unknown[] = [];
+    // The Board's store is outside the executor.
+    const executor = createActionExecutor({ sessionBoardAction: async ({ input }) => {
+      shown.push(input);
+      return { ok: false, errorCode: 'session_board_forbidden', error: 'session_board_forbidden' };
+    } });
+    await executor.execute('session.board.item.upsert', { sessionId: source, itemId: 'errors', expectedItemRevision: null,
+      item: { v: 1, destination: 'transcript', title: 'Errors', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+        source: { kind: 'declarative', document: { version: 1, root: { kind: 'table', label: 'Errors',
+          data: { kind: 'value', value: [{ environmentId: 'staging', machineId: 'other', errors: 3 }] }, rows: [],
+          columns: [{ label: 'Errors', field: { path: ['errors'], type: 'number' } }] } } } } }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
+      callerPermissionMode: 'default', defaultSessionId: source, defaultSessionMachineId: 'own',
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId: source }, origin: null },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) }).then(result => expect(result).toMatchObject({ errorCode: 'session_board_forbidden' }));
+    expect(shown).toHaveLength(1);
   });
 
   it('refuses from the Home rule even if the encrypted setting says Any', async () => {

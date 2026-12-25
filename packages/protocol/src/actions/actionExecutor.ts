@@ -692,7 +692,7 @@ import {
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
-import { readCrewRunRowSelectorV1, readAgentDriveNamedMachinesV1, readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { readActionNamedMachinesV1, readCrewRunRowSelectorV1, readAgentMachineDriveActionV1, startsOrDrivesMachineV1 } from './agentStartActions.js';
 import {
   SessionCreationDirectoryApprovalV1Schema,
   type SessionCreationDirectoryApprovalV1,
@@ -4693,11 +4693,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     // The owner's Agents may name other computers in an input as far as its Action allows; another person's turn may not.
     // The computer that signed a start read them already. A Run's admission reads only where its steps' Agents start.
-    if (decidesReach && !sessionTargetGroup && (!admittedStart || ctx.actionCaller?.kind === 'workflowRun') && isUnapprovedWorkForAnotherPersonV1(ctx)
+    // What an admitted Action reads or records itself was decided with that Action.
+    const decidesNamed = startsOrDrivesMachineV1(actionId) ? decidesReach : !existingAdmission && !options?.hostInternal;
+    if (decidesNamed && !sessionTargetGroup && (!admittedStart || ctx.actionCaller?.kind === 'workflowRun') && isUnapprovedWorkForAnotherPersonV1(ctx)
       && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
       // An Ask for such an Action could only be decided by the person it was made for, and their yes doesn't reach there.
       const asked = actionId === 'approval.request.create' ? readRecord(admittedInput) : undefined;
-      for (const named of readAgentDriveNamedMachinesV1(readNonEmptyString(asked?.actionId) ?? actionId, asked ? asked.actionArgs : admittedInput, ctx)) {
+      for (const named of readActionNamedMachinesV1(readNonEmptyString(asked?.actionId) ?? actionId, asked ? asked.actionArgs : admittedInput, ctx)) {
         const reach = await admitActionAgentMachineReachV1(deps, ctx, named);
         if (!reach.ok) return reach;
       }

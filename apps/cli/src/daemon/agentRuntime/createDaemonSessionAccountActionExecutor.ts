@@ -51,7 +51,7 @@ import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema
 import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
-import { hasAgentMachineDriveActionV1, readAgentDriveNamedMachinesV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { hasAgentMachineDriveActionV1, readActionNamedMachinesV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, isHeadlessSessionResumeInputV1, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -311,8 +311,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       || reviewCommentPrincipal.currentIntent !== undefined || reviewCommentPrincipal.proof !== undefined)) {
       return { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
     }
+    const placement = readSessionCreationCorrespondence(admitted.sessionOwnerMetadata)?.recipe.inPlaceWorkspace;
     if (operationSurface === 'agent' && SESSION_WORKSPACE_FILE_ACTIONS.has(operation.actionId)) {
-      const placement = readSessionCreationCorrespondence(admitted.sessionOwnerMetadata)?.recipe.inPlaceWorkspace;
       if (operation.actionId === 'workspace.files.exec' && placement?.agent !== 'controller') {
         return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
       }
@@ -419,6 +419,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       } : {}),
       ...(reviewCommentPrincipal ? { reviewCommentPrincipal } : {}),
       ...(params.machineId ? { defaultSessionMachineId: params.machineId } : {}),
+      ...(placement?.agent === 'controller' ? { defaultSessionManagedId: placement.managedId } : {}),
       defaultSessionId: authority.sessionId, actionRequestId: operation.requestId,
       ...admitted.approvalProfile,
       ...(sideChatUiRoute ? { sideChatUiRouteV1: sideChatUiRoute } : {}),
@@ -571,7 +572,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // receiver without a local admission). The decision sees the routed Machine.
       // A start's signed origin carries its stamp and the root signs the
       // Role-projected input; the receiver consumes the decision instead of
-      // admitting again (isSourceAdmittedForwardedRootV1 for drives).
+      // admitting again (isSourceAdmittedForwardedRootV1 for drives and reads).
       const startInput = readRecord(operation.input);
       const agentStart = isAgentStartActionInvocationV1(operation.actionId, startInput);
       // The same routing the authorization preparer applies, after any Workspace
@@ -580,17 +581,17 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       const routedMachineId = targetMachineId !== undefined ? (targetMachineId !== params.machineId ? targetMachineId : undefined)
         : executionPlacement !== 'machine' ? undefined
           : readMachineSelectorIds(operation.actionId, startInput).find(machineId => machineId !== params.machineId);
+      const admissionContext = routedMachineId === undefined ? context
+        : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
       const decidedAtSource = requiresMachineAuthorization && (agentStart
         ? operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
           || routedMachineId !== undefined
         : routedMachineId !== undefined && hasAgentMachineDriveActionV1(operation.actionId)
           // Which computer runs a managed Machine or an Environment is resolved only while signing.
           || isUnapprovedWorkForAnotherPersonV1(context)
-            && readAgentDriveNamedMachinesV1(operation.actionId, startInput, context).length > 0);
+            && readActionNamedMachinesV1(operation.actionId, startInput, admissionContext).length > 0);
       if (decidedAtSource) {
         const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
-        const admissionContext = routedMachineId === undefined ? context
-          : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
         const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
           () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true, retainSessionBirth: true }));
         if (admitted.kind === 'settled') return admitted.result;

@@ -232,7 +232,8 @@ describe('daemon Session Account authority', () => {
         prepared.push(operation.input);
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       },
-      createExecutor: () => { throw new Error('Unadmitted filesystem effect'); },
+      // It decides which computers a request may name and has no files to reach.
+      createExecutor: () => createActionExecutor({}),
     });
     const authority = { sessionId: 'bob-session', isCurrent: async () => true };
     const read = { ...operation, surface: 'agent' as const, actionId: 'daemon.filesystem.readFile' as const };
@@ -254,6 +255,42 @@ describe('daemon Session Account authority', () => {
       input: { command: 'pwd', machineId, rootPath: '/tmp/project' } }, authority))
       .toMatchObject({ errorCode: 'not_authenticated' });
     expect(prepared[2]).toEqual({ command: 'pwd', machineId, rootPath: workspace.rootPath, workspace });
+    // Another person's turn works in this folder too, although its Machine is named by an id only the Home can locate.
+    expect(await execute({ ...read, input: { path: 'example.txt' }, witness: { ...operation.witness, actionRequestAttributionV1: {
+      requestRef: 'message', requester: { serverId: 'home', accountId: 'collaborator' },
+      persona: { serverId: 'home', sessionId: 'bob-session' }, origin: null } } }, authority)).toMatchObject({ errorCode: 'not_authenticated' });
+    expect(prepared[3]).toEqual(prepared[0]);
+  });
+
+  it.each([
+    { actionId: 'workspace.files.search' as const, input: { rootPath: '/home/owner/project', query: 'lantern' } },
+    { actionId: 'workspace.files.replace.preview' as const, input: { rootPath: '/home/owner/project', query: 'blue', replacement: 'red' } },
+    { actionId: 'daemon.filesystem.browseDirectory' as const, input: { path: '/home/owner/project' } },
+  ])('has Home sign another person\u2019s $actionId only for the computer their Session works on', async ({ actionId, input }) => {
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const record = ownedSessionRecord({}, token, 'session-computer');
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: record } });
+    const signed: unknown[] = [];
+    const execute = createDaemonSessionAccountActionExecutor({
+      ...plainSessionAdmission(token), token, machineId: 'session-computer', serverId: 'home', serverHttpBaseUrl: 'https://another-computer.test',
+      // Home signing is the transport boundary. No effect is admitted here.
+      prepareExternalActionAuthorization: async ({ operation }) => {
+        signed.push([operation.actionId, (operation.input as { machineId?: string }).machineId]);
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      },
+      createExecutor: () => createActionExecutor(createCliActionDeps({ token, sessionId: '', mode: 'plain', ctx: null })),
+    });
+    const read = (accountId: string, machineId: string) => execute({ ...operation, surface: 'agent', actionId,
+      input: { machineId, ...input },
+      witness: { ...operation.witness, actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId: 'bob-session' }, origin: null } } },
+    { sessionId: 'bob-session', isCurrent: async () => true });
+
+    expect(await read('guest', 'second-computer')).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    expect(signed).toEqual([]);
+    await read('owner', 'second-computer');
+    await read('guest', 'session-computer');
+    expect(signed).toEqual([[actionId, 'second-computer'], [actionId, 'session-computer']]);
   });
 
   it('has Home sign the Run id it gives a Workflow start of an Agent that named none', async () => {

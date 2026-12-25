@@ -1167,6 +1167,9 @@ export type ActionExecutorContext = Readonly<{
   /** Exact machine associated with the current session for declared contextual Action inputs. */
   defaultSessionMachineId?: string | null;
 
+  /** The managed Machine whose folder the current Session works in, while its Agent runs on `defaultSessionMachineId`. */
+  defaultSessionManagedId?: string;
+
   /** What the current Session's Project is named by: its key and its checkout, as the Session's host holds them. */
   defaultSessionProjectIds?: readonly string[];
 

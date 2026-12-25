@@ -1,5 +1,6 @@
 import type { ActionId } from '../actionIds.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { isReadOutsideAppActionV1 } from '../agentStartActions.js';
 import { hasEntries } from '../specs/accountChangingInput.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionExecutorContext } from './types.js';
@@ -77,7 +78,8 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'plugins.settings.list': true, 'plugins.settings.get': true, 'plugins.settings.secret.status': true, 'plugins.logs.read': true,
   'providers.batch.status': true, 'providers.batch.results': true, 'providers.usage.refresh': true, 'providers.binding.status': true,
   'sessions.spawn.profiles.list': true, 'sessions.spawn.connected_services.list': true, 'sessions.spawn.mcp_servers.preview': true,
-  'sessions.external.candidates.list': true, 'sessions.external.transcript.page': true, 'sessions.external.operation.status.get': true,
+  'sessions.external.candidates.list': true, 'sessions.external.transcript.page': true, 'sessions.external.transcript.readAfter': true,
+  'sessions.external.operation.status.get': true,
   'machines.vitals.get': true, 'machines.vitals.history.get': true, 'machines.work.summary.get': true, 'machines.runs.list': true,
   'machines.scheduled.list': true, 'machines.scheduled.watch': true, 'machines.localHistory.status.get': true,
   'machines.localHistory.due.list': true, 'machines.localHistory.sessions.list': true, 'machines.localHistory.cleanup.preview': true,
@@ -92,20 +94,14 @@ export function readsOnlyCatalogV1(actionId: ActionId): boolean {
   return Object.hasOwn(catalogAnswers, actionId);
 }
 
-function namesOtherMachine(input: Readonly<Record<string, unknown>>, context: ReadContext): boolean {
-  const machineId = input.machineId ?? readRecord(input.workspace).machineId;
-  return typeof machineId === 'string' && machineId !== context.defaultSessionMachineId
-    && (Boolean(context.defaultSessionMachineId) || context.actionCaller?.kind === 'session');
-}
-
-/** Whether this read answers with content of the executing Account from outside the Session that asks. */
+/**
+ * Whether this read answers with content of the executing Account from outside the Session that asks.
+ * Which computers it may name is decided with every other Action's, by `readActionNamedMachinesV1`.
+ */
 export function readsAccountContentV1(actionId: ActionId, input: unknown, context: ReadContext): boolean {
-  const spec = getActionSpec(actionId);
-  // An App's own Action acts for the person at that App, which its host checks.
-  if ((spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'none') || spec.executionPlacement === 'client') return false;
+  if (!isReadOutsideAppActionV1(actionId)) return false;
   const fields = readRecord(input);
   // An Environment's Project is known only to the Home.
-  const answer = answers[actionId] ?? (spec.executionPlacement === 'account' || actionId.startsWith('deployments.'));
-  return (typeof answer === 'function' ? answer(fields, context) : answer)
-    || spec.executionPlacement === 'machine' && namesOtherMachine(fields, context);
+  const answer = answers[actionId] ?? (getActionSpec(actionId).executionPlacement === 'account' || actionId.startsWith('deployments.'));
+  return typeof answer === 'function' ? answer(fields, context) : answer;
 }

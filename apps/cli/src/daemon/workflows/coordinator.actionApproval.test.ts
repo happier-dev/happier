@@ -547,6 +547,8 @@ describe('the computers a step uses in a Run another person started', () => {
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
   const refresh = (id: string, machineId: WorkflowActionLeafV1['input'][string]): WorkflowActionLeafV1 => ({ kind: 'action', id,
     actionId: 'localServices.inventory.refresh', input: { machineId } });
+  const search = (id: string, machineId: WorkflowActionLeafV1['input'][string]): WorkflowActionLeafV1 => ({ kind: 'action', id,
+    actionId: 'workspace.files.search', input: { machineId, rootPath: literal('/repo'), query: literal('lantern') } });
   const agent = (id: string, machineId: string | typeof chosen): WorkflowActionLeafV1 => ({ kind: 'action', id, actionId: 'session.spawn_new', input: {
     executionTarget: typeof machineId === 'string' ? { kind: 'literal', value: { serverId: 'home', machineId } } : machineId,
     directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } }, agentTarget: { kind: 'literal', value: agentTarget } } });
@@ -563,6 +565,10 @@ describe('the computers a step uses in a Run another person started', () => {
         reached.push(machineId);
         return { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] };
       },
+      workspaceFilesSearch: async ({ machineId }) => {
+        reached.push(machineId);
+        return { ok: true, files: [], hasMore: false, coverage: 'complete' };
+      },
       sessionSpawnNew: async ({ executionTarget }) => {
         reached.push(executionTarget?.machineId);
         return { type: 'success', disposition: 'created', sessionId: 'started', executionTarget,
@@ -572,7 +578,7 @@ describe('the computers a step uses in a Run another person started', () => {
     await createTestWorkflowCoordinator({ store, executeStep: async () => { throw new Error('No Agent step'); }, resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, observeRun: async () => { throw new Error('No child Run'); },
         buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner',
-          sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          defaultSessionMachineId: workspace.machineId, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
           agentStartContext: { caller: { kind: 'originless', runId: input.runId, runDepth: input.workDepth }, roles: {}, ledSubtreeSessionIds: [],
             baseline: { machineId: workspace.machineId, directory: workspace.directory }, workDepthLimit: 4, callerPermissionCeiling: 'default' },
           actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'localServices.inventory.refresh': ['agent'], 'session.spawn_new': ['agent'] } }) }) },
@@ -593,6 +599,7 @@ describe('the computers a step uses in a Run another person started', () => {
     { requester: 'owner', computer: 'laptop', reached: ['studio', 'laptop'], refused: [], who: 'takes any from the owner' },
   ])('goes to the computer the owner wrote in the Workflow and $who', async ({ requester, computer, reached, refused }) => {
     expect(await run(requester, [refresh('fixed', literal('studio')), refresh('chosen', chosen)], computer)).toEqual({ reached, refused });
+    expect(await run(requester, [search('fixed', literal('studio')), search('chosen', chosen)], computer)).toEqual({ reached, refused });
     expect(await run(requester, [agent('fixed', 'studio'), agent('chosen', chosen)], { serverId: 'home', machineId: computer }))
       .toEqual({ reached, refused });
   });

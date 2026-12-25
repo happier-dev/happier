@@ -1,5 +1,5 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
@@ -69,48 +69,74 @@ export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
     ? { target, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
 }
 
-/** What another person's drive or start names besides its target: a computer by its id, or something whose computer only the Home knows. */
+/** What another person's request names besides its target: a computer by its id, or something whose computer only the Home knows. */
 export type NamedMachineV1 = Readonly<{ machineId: string }> | Readonly<{ unlocated: true }>;
 
 /**
  * The target is where a drive executes. Its input can name further computers: the one a preview, a folder or a recording is
  * on, a pool's, the one a preset makes, a managed Machine, or whatever runs an Environment. A start can name them as well,
- * for its Agent or the files it takes along. A model a computer serves is no work there.
+ * for its Agent or the files it takes along, a read for what it shows, a Stop for the work it ends, a record for where
+ * something lies. So every Action counts except an App's own, which its host checks for the person there. A model a computer serves is no work there.
  */
-export function readAgentDriveNamedMachinesV1(actionId: string, input: unknown, context: ActionExecutorContext): readonly NamedMachineV1[] {
-  if (!isAgentStartActionV1(actionId) && !hasAgentMachineDriveActionV1(actionId)) return [];
+export function readActionNamedMachinesV1(actionId: string, input: unknown, context: ActionExecutorContext): readonly NamedMachineV1[] {
+  const spec = findActionSpec(actionId);
+  const drives = startsOrDrivesMachineV1(actionId);
+  if (!spec || spec.executionPlacement === 'client' && !drives) return [];
   const named: NamedMachineV1[] = [];
-  const request = readRecord(input);
   const routed = context.externalActionTarget;
-  if (readAgentMachineDriveActionV1(actionId, input, context)?.target.kind === 'managed-machine'
-    || readNonEmptyString(request.environmentId) || readNonEmptyString(readRecord(request.target).environmentId)
-    || routed?.kind === 'machine' && routed.project?.sessionPlacement?.kind === 'preset') named.push({ unlocated: true });
-  visitNamedIds(input, (key, id) => {
-    if (key === 'poolId' || key === 'managedId') named.push({ unlocated: true });
+  if (routed?.kind === 'machine') {
+    if (routed.project?.sessionPlacement?.kind === 'preset') named.push({ unlocated: true });
+    // A drive's own target is decided with the drive, and a Stop goes wherever the Session it ends runs.
+    if (isReadOutsideAppActionV1(actionId)) named.push({ machineId: routed.machineId });
+  }
+  // A wait repeats what the last one returned, and a Board item is only shown; a computer in there is no choice.
+  const { after, ...waited } = readRecord(input);
+  const { item, ...placed } = readRecord(input);
+  const chosen = actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1 ? waited : actionId === 'session.board.item.upsert' ? placed : input;
+  visitNamedIds(chosen, (key, id) => {
+    if (key === 'managedId' && id === context.defaultSessionManagedId) return;
+    if (isUnlocatedIdKey(key)) named.push({ unlocated: true });
     else if (isMachineIdKey(key)) named.push({ machineId: id });
   });
   return named;
+}
+
+export function startsOrDrivesMachineV1(actionId: string): boolean {
+  return isAgentStartActionV1(actionId) || hasAgentMachineDriveActionV1(actionId);
+}
+
+/** An App's own read acts for the person at that App, which its host checks. */
+export function isReadOutsideAppActionV1(actionId: string): boolean {
+  const spec = findActionSpec(actionId);
+  return spec !== undefined && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none') && spec.executionPlacement !== 'client';
 }
 
 /** The ids of every computer an input names, and of the pools, managed Machines and Environments that have one. */
 export function listNamedComputerIdsV1(input: unknown): readonly string[] {
   const ids: string[] = [];
   visitNamedIds(input, (key, id) => {
-    if (key === 'poolId' || key === 'managedId' || key === 'environmentId' || isMachineIdKey(key)) ids.push(id);
+    if (isUnlocatedIdKey(key) || isMachineIdKey(key)) ids.push(id);
   });
   return ids;
 }
 
+/** Which computer such an id stands for, only the Home knows. */
+function isUnlocatedIdKey(key: string): boolean {
+  return /^(?:pool|managed|environment)Ids?$/.test(key);
+}
+
 function isMachineIdKey(key: string): boolean {
-  return key === 'machineId' || key.endsWith('MachineId');
+  return /(?:^m|M)achineIds?$/.test(key);
 }
 
 function visitNamedIds(value: unknown, visit: (key: string, id: string) => void): void {
   if (Array.isArray(value)) { value.forEach(item => visitNamedIds(item, visit)); return; }
   for (const [key, nested] of Object.entries(readRecord(value))) {
-    const id = readNonEmptyString(nested);
-    if (id) visit(key, id);
-    else if (key !== 'nativeDelivery') visitNamedIds(nested, visit);
+    for (const value of Array.isArray(nested) ? nested : [nested]) {
+      const id = readNonEmptyString(value);
+      if (id) visit(key, id);
+    }
+    if (key !== 'nativeDelivery') visitNamedIds(nested, visit);
   }
 }
 

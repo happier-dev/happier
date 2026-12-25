@@ -924,6 +924,10 @@ describe('Agent Session message to a Session on another Machine', () => {
           homeId: 'cross-machine-profile', managedId: 'managed-1', argv: ['id'] });
         const managed = await exec(f.foreign.accountId);
         expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        // Nor does it read there.
+        const searched = await f.callForPerson(f.foreign.accountId, 'workspace.files.search', {
+          machineId: f.m2.id, rootPath: '/home/owner/project', query: 'lantern' });
+        expect(searched, JSON.stringify(searched)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
         expect(f.mintedMachines).toEqual([]);
         expect(rpc.received).toEqual([]);
         expect(await exec(f.account.id)).not.toMatchObject({ errorCode: 'machine_reach_denied' });

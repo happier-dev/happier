@@ -9,7 +9,8 @@ import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
-import { readActionAccountReadRefusalV1 } from './accountChangeRefusal.js';
+import { readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './accountChangeRefusal.js';
+import { readActionNamedMachinesV1 } from '../agentStartActions.js';
 
 /** An Agent's turn in the owner's Session, caused by `requester`. Its host holds this Session's own Project and computer. */
 function turnOf(requester: 'owner' | 'guest' | null, overrides: Partial<ActionExecutorContext> = {}): ActionExecutorContext {
@@ -52,7 +53,7 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
     // An Environment, a deployment and a saved Project are known only to the Home.
     'deployments.receipts.list', 'deployments.logs.read', 'deployments.environments.list', 'projects.sources.list', 'review.history.list',
     // A computer answers these with the Account's sign-ins, other work or other Sessions.
-    'sessions.external.candidates.list', 'sessions.external.transcript.page', 'machines.runs.list', 'machines.agents.list', 'machines.terminal.list', 'machines.terminal.read',
+    'sessions.external.candidates.list', 'sessions.external.transcript.page', 'sessions.external.transcript.readAfter', 'machines.runs.list', 'machines.agents.list', 'machines.terminal.list', 'machines.terminal.read',
     'plugins.settings.list', 'policy.templates', 'secrets.sources.verify', 'paths.list_recent', 'providers.models.projection',
   ] as const).map(id => [id, [{}], []] as const),
   ['projects.sessionDefaults.get', [{}, { projectRef: { serverId: 'home', projectKey: 'other' } }], [{ projectRef: { serverId: 'home', projectKey: 'project' } }]],
@@ -72,6 +73,35 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
   ['action.spec.search', [], [{ query: 'run' }]], ['skills.list', [], [{}]], ['session.transcript.get', [], [{ sessionId: 'session' }]],
   ['providers.models.list', [], [{}]], ['agents.backends.list', [], [{}]],
 ];
+
+/** Where an input's schema has a computer, or a place whose computer only the Home knows. */
+function computerFields(schema: unknown): ReadonlySet<string> {
+  const found = new Set<string>();
+  const visit = (value: unknown, path: readonly string[], seen: readonly unknown[]) => {
+    const def = (value as { _zod?: { def?: Record<string, unknown> } } | undefined)?._zod?.def;
+    if (!def || seen.includes(value)) return;
+    const next = (child: unknown, key?: string) => visit(child, key === undefined ? path : [...path, key], [...seen, value]);
+    if (def.type === 'object') for (const [key, child] of Object.entries(def.shape as object)) {
+      // Models have no place of work, and `after` repeats what a wait already returned.
+      if (key === 'nativeDelivery' || key === 'after') continue;
+      if (/^(?:machine|pool|managed|environment)Ids?$|MachineIds?$/.test(key)) found.add([...path, key].join('.'));
+      next(child, key);
+    }
+    else if (def.type === 'array') next(def.element, '0');
+    else if (def.type === 'union') (def.options as unknown[]).forEach(option => next(option));
+    else if (def.type === 'intersection') { next(def.left); next(def.right); }
+    else if (def.type === 'pipe') { next(def.in); next(def.out); }
+    else if (def.type === 'lazy') next((def.getter as () => unknown)());
+    else if (def.type === 'record') next(def.valueType, 'entry');
+    else next(def.innerType);
+  };
+  visit(schema, [], []);
+  return found;
+}
+
+function inputNaming(path: string): Record<string, unknown> {
+  return path.split('.').reduceRight<unknown>((value, key) => key === '0' ? [value] : { [key]: value }, 'laptop') as Record<string, unknown>;
+}
 
 const ids = { account: '11111111-1111-4111-8111-111111111111', project: '22222222-2222-4222-8222-222222222222' };
 
@@ -107,10 +137,24 @@ describe('What a guest\'s work may read', () => {
     }
   });
 
-  it('reads this Session\'s computer and no other one', () => {
-    const read = (machineId: string) => readActionAccountReadRefusalV1('machines.services.list', { machineId }, turnOf('guest'));
-    expect(read('machine')).toBeNull();
-    expect(read('laptop')).toMatchObject(refusal);
+  it('lets no Action that can name another computer, or a place on one, pass without a decision', () => {
+    const undecided = new Set<string>();
+    let named = 0;
+    for (const id of ACTION_IDS) {
+      const spec = getActionSpec(id);
+      // The App decides for its own Actions.
+      if (spec.executionPlacement === 'client') continue;
+      for (const path of computerFields(spec.inputSchema)) {
+        // What a Board item shows is content; its files come from the calling Session's folder.
+        if (id === 'session.board.item.upsert' && path.startsWith('item.')) continue;
+        const input = inputNaming(path);
+        named += 1;
+        if (!readActionAccountReadRefusalV1(id, input, turnOf('guest')) && !readActionAccountChangeRefusalV1(id, input, turnOf('guest'))
+          && readActionNamedMachinesV1(id, input, turnOf('guest')).length === 0) undecided.add(id);
+      }
+    }
+    expect(named).toBeGreaterThan(800);
+    expect([...undecided]).toEqual([]);
   });
 
   it('reads the Discussion a request came from and no other', () => {
