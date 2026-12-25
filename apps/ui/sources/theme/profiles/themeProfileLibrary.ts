@@ -65,7 +65,13 @@ function assertAcknowledgedContent(requested: ThemeProfileDocument, acknowledged
     }
 }
 
-export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): ThemeProfileLibrary {
+export type ThemeProfileLibraryWithRead = ThemeProfileLibrary & Readonly<{
+    read(reference: ThemeReference, includeDocument: boolean): Promise<Readonly<{
+        entry: ThemeLibraryEntry; document?: ThemeProfileDocument;
+    }> | null>;
+}>;
+
+export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): ThemeProfileLibraryWithRead {
     const { artifacts } = context;
     const undoState = context.undoState ?? { current: null };
     const find = (reference: ThemeReference): ThemeLibraryEntry | null => reference.kind === 'artifact'
@@ -107,7 +113,7 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
             : { entry, change: { changedIds: [written.id], removedIds: [], selectionChangedModes: [] } };
         return { result, createdRecord: !current && written.created === true ? { id: written.id, revision: written.revision } : undefined };
     };
-    const library: ThemeProfileLibrary = {
+    const library: ThemeProfileLibraryWithRead = {
         list: async () => {
             await artifacts.load();
             const saved = artifacts.list().map(row => row.entry);
@@ -120,6 +126,16 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
                 return document ? projectThemeProfileDocumentPresentation(document) : null;
             }
             return (await artifacts.get(reference.id))?.document ?? null;
+        },
+        read: async (reference, includeDocument) => {
+            if (reference.kind !== 'artifact') {
+                const document = await library.get(reference);
+                return document ? { entry: projectThemeLibraryEntry(document), ...(includeDocument ? { document } : {}) } : null;
+            }
+            const document = includeDocument ? (await artifacts.get(reference.id))?.document : undefined;
+            if (includeDocument && !document) return null;
+            const summary = await artifacts.getSummary(reference.id);
+            return summary ? { entry: summary.entry, ...(document ? { document } : {}) } : null;
         },
         save: async ({ document }) => (await save(document)).result,
         keep: async ({ document, mode }) => {

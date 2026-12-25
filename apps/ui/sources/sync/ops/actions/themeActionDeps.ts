@@ -2,9 +2,10 @@ import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ThemeActionInput, ThemeActionRequest, ThemeCssCoverage, ThemeCssDetailedCoverage } from '@happier-dev/protocol/actions/themeActionFamily';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfileLibrary, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 
 import { importThemeProfileFromJson, exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
+import type { ThemeProfileLibraryWithRead } from '@/theme/profiles/themeProfileLibrary';
 import { createShareThemePlugin } from '@/theme/profiles/shareThemePlugin';
 import type { BoundThemeRegistryLifecycle } from '@/registries/themeRegistryInstall';
 let prepareThemeCssModulePromise: Promise<typeof import('@/theme/css/prepareThemeCss')> | null = null;
@@ -29,7 +30,7 @@ export interface ThemeActionRuntime {
 
 /** The capturing Action host supplies the Account-scoped library and live socket id. */
 export interface ThemeActionHost {
-    withLibrary<TResult>(operation: (library: ThemeProfileLibrary) => Promise<TResult>, signal?: AbortSignal): Promise<TResult>;
+    withLibrary<TResult>(operation: (library: ThemeProfileLibraryWithRead) => Promise<TResult>, signal?: AbortSignal): Promise<TResult>;
     runtime?: ThemeActionRuntime;
     customCss?: Readonly<{
         read(): Promise<PersonalThemeCss>;
@@ -83,13 +84,13 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                 }
                 case THEME_ACTION_IDS.get: {
                     const { ref, include = [] } = request.input;
-                    const entry = (await library.list()).find(row => sameStrictJsonValue(row.reference, ref));
-                    if (!entry) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     const runtime = host.runtime;
                     const includeSurfaceMap = include.includes('surfaceMap') || include.includes('guide');
-                    if ((include.includes('coverage') || includeSurfaceMap) && !runtime) return clientActionUnavailable(request.actionId);
-                    const document = include.includes('document') || include.includes('coverage') || includeSurfaceMap ? await library.get(ref) : undefined;
-                    if (document === null) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
+                    const needsRuntime = include.includes('coverage') || includeSurfaceMap;
+                    const theme = await library.read(ref, needsRuntime ? Boolean(runtime) : include.includes('document'));
+                    if (!theme) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
+                    if (needsRuntime && !runtime) return clientActionUnavailable(request.actionId);
+                    const { entry, document } = theme;
                     if (include.includes('coverage') && document) await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(document.profile);
                     const surfaceMap = includeSurfaceMap ? runtime?.surfaceMap?.(document!, entry.mode) : undefined;
                     if (includeSurfaceMap && !surfaceMap?.length) return clientActionUnavailable(request.actionId);

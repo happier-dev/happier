@@ -4,6 +4,7 @@ import type { ThemeProfileDocument } from '@happier-dev/protocol/account/setting
 import { HappyError } from '@/utils/errors/errors';
 import { deleteArtifact } from '@/sync/api/artifacts/apiArtifacts';
 import { createArtifactWithHeaderResultViaApi, fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } from '@/sync/engine/artifacts/syncArtifacts';
+import type { ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { projectThemeLibraryEntry, projectThemeMiniaturePalette, projectThemeProfileDocumentPresentation } from './themeProfilePresentation';
 import { projectThemeProfileArtifactSummary, readThemeProfileArtifactDocument } from './themeProfileArtifactProjection';
@@ -16,7 +17,9 @@ export type ThemeProfileArtifactContext = Pick<Parameters<typeof createArtifactW
     artifactIdScopes?: ReadonlyMap<string, ArtifactIdScopeV1>;
     readArtifacts(): Readonly<Record<string, DecryptedArtifact>>;
     applyArtifacts(rows: DecryptedArtifact[]): void;
-    applyInventory?: Parameters<typeof fetchAndApplyArtifactsList>[0]['applyArtifacts'];
+    readInventory?(): Readonly<Record<string, DecryptedArtifact>>;
+    applyInventory?(rows: DecryptedArtifact[], source: ArtifactInventoryPublication | undefined,
+        before: Readonly<Record<string, DecryptedArtifact>> | undefined): void;
     runKindBackfill?: Parameters<typeof fetchAndApplyArtifactsList>[0]['runKindBackfill'];
     isLoaded(): boolean;
     deleteArtifact(id: string): void;
@@ -43,7 +46,10 @@ export function createThemeProfileArtifactAdapter(context: ThemeProfileArtifactC
     return {
         async load() {
             if (context.isLoaded()) return;
-            await fetchAndApplyArtifactsList({ ...context, kinds: [THEME_ARTIFACT_KIND], getCurrentArtifacts: context.readArtifacts, applyArtifacts: context.applyInventory ?? context.applyArtifacts });
+            const before = context.readInventory?.();
+            const { applyInventory, applyArtifacts } = context;
+            await fetchAndApplyArtifactsList({ ...context, kinds: [THEME_ARTIFACT_KIND], getCurrentArtifacts: context.readArtifacts,
+                applyArtifacts: applyInventory ? (rows, source) => applyInventory(rows, source, before) : applyArtifacts });
             if (!context.isLoaded()) throw new HappyError('Theme library is unavailable', false, { code: 'artifact_content_unavailable' });
         },
         list() {

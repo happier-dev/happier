@@ -1,7 +1,10 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createStore } from 'zustand/vanilla';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createThemeActionExecute } from '@/sync/ops/actions/themeActionDeps';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
 import type { ArtifactDataKeyCacheEntry } from '@/sync/engine/artifacts/syncArtifacts';
@@ -19,14 +22,12 @@ describe('captured theme Artifact adapter', () => {
         const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
         const captured = { credentials: account.credentials, request: account.request, readTransport: account.readTransport,
             serverId: account.serverId, ownerAccountId: account.accountId, encryption, artifactDataKeys: new Map<string, ArtifactDataKeyCacheEntry>() };
-        const adapter = () => {
-            const before = store.getState().artifacts;
-            return createThemeProfileArtifactAdapter({ ...captured, readArtifacts: () => store.getState().artifacts,
-                applyArtifacts: rows => store.getState().applyArtifacts(rows),
-                applyInventory: (rows, source) => store.getState().applyArtifacts(rows, source ? before : undefined, ['theme_profile.v1'], source),
-                deleteArtifact: id => store.getState().deleteArtifact(id),
-                isLoaded: () => isArtifactInventoryLoaded(store.getState(), ['theme_profile.v1']) });
-        };
+        const adapter = () => createThemeProfileArtifactAdapter({ ...captured, readArtifacts: () => store.getState().artifacts,
+            applyArtifacts: rows => store.getState().applyArtifacts(rows),
+            readInventory: () => store.getState().artifacts,
+            applyInventory: (rows, source, before) => store.getState().applyArtifacts(rows, source ? before : undefined, ['theme_profile.v1'], source),
+            deleteArtifact: id => store.getState().deleteArtifact(id),
+            isLoaded: () => isArtifactInventoryLoaded(store.getState(), ['theme_profile.v1']) });
         const library = (artifacts: ReturnType<typeof adapter>) => createThemeProfileLibrary({ artifacts,
             now: () => Date.parse('2026-11-16T12:00Z'), createId: () => '33333333-3333-4333-8333-333333333333',
             readSelection: () => ({ light: null, dark: null }), writeSelection: () => {} });
@@ -63,11 +64,28 @@ describe('captured theme Artifact adapter', () => {
         expect(home.boundary.read(first)).not.toBeNull();
         expect(home.requests.slice(coldStart).filter(request => request.path.startsWith('/v1/artifacts')))
             .toMatchObject([{ method: 'POST', path: '/v1/artifacts' }]);
+        for (let index = 0; index < 39; index++) {
+            const id = `55555555-5555-4555-8555-${String(index).padStart(12, '0')}`;
+            await library(adapter()).save({ document: document(id) });
+        }
         store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
+        const agent = createActionExecutor({ themeAction: createThemeActionExecute({
+            withLibrary: operation => operation(library(adapter())),
+            readSelection: () => ({ light: null, dark: null }), clientId: () => '',
+        }) });
+        const agentReadsBefore = home.requests.length;
+        const ref = { kind: 'artifact' as const, id: first };
+        const result = await agent.execute(THEME_ACTION_IDS.get, { ref, include: ['document'] },
+            { surface: 'agent', authority: 'account_automation' });
+        expect(result).toMatchObject({ ok: true, result: { entry: { reference: ref }, document: { profile: { id: first } } } });
+        expect(home.requests.slice(agentReadsBefore).filter(request => request.path.startsWith('/v1/artifacts')))
+            .toMatchObject([{ method: 'GET', path: `/v1/artifacts/${first}` }]);
+        store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
+
         const fresh = adapter();
         const readsBefore = home.requests.length;
         await fresh.load();
-        expect(fresh.list()).toHaveLength(2);
+        expect(fresh.list()).toHaveLength(41);
         expect(Object.values(store.getState().artifacts).every(row => row.body === undefined)).toBe(true);
         expect(home.requests.slice(readsBefore).every(request => !/^\/v1\/artifacts\/[^/?]+$/.test(request.path))).toBe(true);
         const demanded = await library(fresh).get({ kind: 'artifact', id: first });

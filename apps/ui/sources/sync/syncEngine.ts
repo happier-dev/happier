@@ -620,8 +620,7 @@ import { selectArtifactInventoryRows } from './store/domains/artifactInventoryIn
 import { EMPTY_WORKFLOW_TRIGGER_CHANGES } from './store/domains/automations';
 import { createThemeProfileArtifactAdapter } from '@/theme/profiles/themeProfileArtifactAdapter';
 import { createThemeProfileLibrary, createThemeProfileSourceAdapter, readThemeProfileCardRedo, retainThemeProfileCardRedo,
-    type ThemeProfileCardRedo, type ThemeProfileLibraryContext, type ThemeProfileSourceAdapter, type ThemeProfileUndoState } from '@/theme/profiles/themeProfileLibrary';
-import type { ThemeProfileLibrary } from '@happier-dev/protocol/account/settings/themeProfiles';
+    type ThemeProfileCardRedo, type ThemeProfileLibraryContext, type ThemeProfileLibraryWithRead, type ThemeProfileSourceAdapter, type ThemeProfileUndoState } from '@/theme/profiles/themeProfileLibrary';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
@@ -11474,14 +11473,14 @@ class Sync {
             this.themeProfileUndo = { scope, state: { current: null } };
         }
         const selection = [THEME_ARTIFACT_KIND];
-        const inventoryReadStartedWith = selectArtifactInventoryRows(storage.getState(), selection);
         const artifacts = createThemeProfileArtifactAdapter({ ...params,
             ownerAccountId: scope.accountId, artifactIdScopes: options?.artifactIdScopes,
             readArtifacts: () => storage.getState().artifacts,
             applyArtifacts: rows => { throwIfAborted(params.signal); storage.getState().applyArtifacts(rows); },
-            applyInventory: (rows, source) => {
+            readInventory: () => selectArtifactInventoryRows(storage.getState(), selection),
+            applyInventory: (rows, source, before) => {
                 throwIfAborted(params.signal);
-                storage.getState().applyArtifacts(rows, source !== undefined ? inventoryReadStartedWith : undefined, selection, source);
+                storage.getState().applyArtifacts(rows, source !== undefined ? before : undefined, selection, source);
             },
             isLoaded: () => isArtifactInventoryLoaded(storage.getState(), selection),
             deleteArtifact: id => { throwIfAborted(params.signal); publishArtifactDeletion(id, storage.getState().artifacts[id]); },
@@ -11507,7 +11506,7 @@ class Sync {
         });
     }, options?.expectedScope);
 
-    public withThemeProfileLibrary = async <TResult>(operation: (library: ThemeProfileLibrary) => Promise<TResult>,
+    public withThemeProfileLibrary = async <TResult>(operation: (library: ThemeProfileLibraryWithRead) => Promise<TResult>,
         options?: Readonly<{ signal?: AbortSignal; expectedScope?: AccountSettingsScope | null; artifactIdScopes?: ReadonlyMap<string, ArtifactIdScopeV1> }>,
     ): Promise<TResult> => this.withThemeProfileContext(context => operation(createThemeProfileLibrary(context)), options);
 
