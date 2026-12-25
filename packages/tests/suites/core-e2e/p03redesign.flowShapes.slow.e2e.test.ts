@@ -304,6 +304,7 @@ const isSessionSnapshotRead = (r: CountedRequest) => r.method === 'GET' && /^\/v
 
 function classifyF2SessionDetailReads(
     sessionId: string,
+    runningSessionId: string,
     requests: readonly RecordedCountedRequest[],
     witnesses: readonly RequestWitness[],
 ) {
@@ -312,6 +313,7 @@ function classifyF2SessionDetailReads(
         s2InitialAccountViewRecovery: 0,
         s2ReadAgainAfterInitial: 0,
         s2ReadAgainAfterOwnWrites: 0,
+        s2RunningSessionCatchUp: 0,
         t7Memory: 0,
         t3Workflow: 0,
     };
@@ -343,6 +345,12 @@ function classifyF2SessionDetailReads(
                 && feed.startedAtMs >= initialReadEndedAt && feed.endedAtMs <= recorded.startedAtMs
                 && hostWrites.some(({ recorded: write }) => write.startedAtMs <= feed.startedAtMs))) {
             reads.s2ReadAgainAfterOwnWrites++;
+        // The host also serves the Session that was already running. The new start wakes it, and it then reads the change
+        // row of its own last write (its report that it is idle), which it had not read before: once, and nobody waits for it.
+        } else if (recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(runningSessionId)}` && caller === 'host'
+            && purpose === 'session-detail:explicit-drain' && reads.s2RunningSessionCatchUp === 0
+            && hostFeedReads.some(({ recorded: feed }) => feed.endedAtMs !== null && feed.endedAtMs <= recorded.startedAtMs)) {
+            reads.s2RunningSessionCatchUp++;
         } else {
             reads.s2LaunchOrUnclassified.push({ caller, path: recorded.path, purpose });
         }
@@ -359,6 +367,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     const unattributed: string[] = [];
     let f2: {
         sessionId: string;
+        runningSessionId: string;
         requests: RecordedCountedRequest[];
         witnesses: RequestWitness[];
         launches: string[][];
@@ -529,7 +538,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         };
 
         // Session 1 starts the host; F2 measures Session 2 on the warm host.
-        await spawn('workspace-1');
+        const runningSessionId = await spawn('workspace-1');
         // A Session start leaves one-shot timers behind that run for up to 70 s, and the daemon reads its Machine's
         // maintenance choices once more at the first 30 s check after the start changed the Machine. Both belong to
         // the start, so the idle minute begins after them.
@@ -590,6 +599,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         const callerOfPid = (pid: number) => classify(pid, daemonPid, processTable().get(pid)?.command ?? '');
         f2 = {
             sessionId,
+            runningSessionId,
             requests,
             witnesses,
             writes: readSessionWrites(witnesses, sessionId, callerOfPid),
@@ -716,9 +726,9 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     });
 
     it('p03redesign.S2: the daemon creates one plain Session and the host attaches from the create reply', () => {
-        const { requests, sessionId, witnesses } = f2!;
+        const { requests, sessionId, runningSessionId, witnesses } = f2!;
         const creates = requests.filter((request) => request.method === 'POST' && request.route === '/v1/sessions');
-        const reads = classifyF2SessionDetailReads(sessionId, requests, witnesses);
+        const reads = classifyF2SessionDetailReads(sessionId, runningSessionId, requests, witnesses);
         console.info(`[p03redesign.S2] creators=${JSON.stringify(creates.map(({ caller }) => caller))} reads=${JSON.stringify(reads)}`);
         expect(creates.map(({ caller }) => caller)).toEqual(['daemon']);
         expect(reads.s2LaunchOrUnclassified).toEqual([]);
@@ -737,12 +747,12 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     // host `0 host + 1 holder + 1 Agent`, 0 CLI probes. Kept: ≤1 forced Account-settings read per spawn (ledger);
     // daemon feed reads are the recorded term `a`.
     it('p03redesign.F2: one plain create on a warm host costs the target requests and processes', () => {
-        const { sessionId, requests, witnesses, launches, newProcesses, writes } = f2!;
+        const { sessionId, runningSessionId, requests, witnesses, launches, newProcesses, writes } = f2!;
         console.info(`[p03redesign.F2] requests=${requests.length} ${JSON.stringify(tally(requests))} launches=${JSON.stringify(launches)} newProcesses=${JSON.stringify(newProcesses)}`);
         const kept = (r: CountedRequest) => (r.caller === 'daemon' && isFeedRead(r))
             || (r.caller === 'daemon' && r.method === 'GET' && r.route === '/v2/account/settings');
         const measured = requests.filter((r) => !kept(r));
-        const detailReads = classifyF2SessionDetailReads(sessionId, measured, witnesses);
+        const detailReads = classifyF2SessionDetailReads(sessionId, runningSessionId, measured, witnesses);
         const isCreate = (r: CountedRequest) => r.method === 'POST' && r.route === '/v1/sessions';
         const daemonSessionCreates = measured.filter(r => r.caller === 'daemon' && isCreate(r)).length;
         const runnerSessionCreates = measured.filter(r => r.caller !== 'daemon' && isCreate(r)).length;
