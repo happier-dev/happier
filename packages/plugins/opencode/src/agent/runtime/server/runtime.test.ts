@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { openFiniteConversationFixture } from '../../../../../../plugin-sdk/src/testing/finiteConversationFixture.js';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
@@ -7011,6 +7012,45 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionAbort).toHaveBeenCalledOnce();
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
     expect(nativeEvents.some(event => event.kind === 'turn-progress' && 'retry' in event)).toBe(false);
+  });
+
+  it.each([['session', 'answer'], ['run', 'answer'], ['session', 'connection'], ['run', 'connection']] as const)('keeps sign-in material and the local server out of events and logs for the %s scope (%s)', async (scope, from) => {
+    const { ctx, harness, runtimeEvents, logs } = createContextFixture();
+    const client = createClientFixture();
+    let messageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      messageId = input.messageId ?? '';
+      if (from === 'answer') return;
+      const local = 'fetch http://opencode:local-server-password@127.0.0.1:49196/session failed';
+      throw Object.assign(new Error(local), { failureCause: { phase: 'turn_start', failureReason: 'unknown', providerErrorMessage: local } });
+    });
+    const operations = await createStartedRuntime({ ctx, harness, client, ...(scope === 'run' ? { executionRunId: 'private-run' } : {}) });
+    const native = scope === 'run'
+      ? createOpenCodeExecutionRunConversation({ operations, executionRunId: 'private-run', disposeOperations: () => operations.resetOrDisposeRuntime() })
+      : createNativeSessionRuntimeForTest(operations);
+    const events: Array<{ kind: string }> = [];
+    native.watch(event => { events.push(event); });
+    beginTestHostTurn(operations);
+    const sent = operations.sendTurnPrompt('hello');
+    if (from === 'answer') {
+      await sent;
+      client.setMessages(normalizeOpenCodeV2Messages([
+        { id: messageId, type: 'user', text: 'hello', time: { created: '2026-10-13T01:00:00.000Z' } },
+        { id: 'msg_refusal', type: 'assistant', content: [], model: { providerID: 'openai', id: 'native-model' },
+          time: { created: '2026-10-13T01:00:01.000Z', completed: '2026-10-13T01:00:02.000Z' }, finish: 'error',
+          error: { type: 'provider.invalid-request', message: 'This model is not available. Authorization: Bearer sk-live-secret', status: 400 } },
+        { id: 'msg_idle', type: 'idle', outcome: 'failed', time: { created: '2026-10-13T01:00:02.000Z' } },
+      ], 'ses-1'));
+      await operations.waitForTurnCompletion();
+    } else await expect(sent).rejects.toThrow();
+    await vi.waitFor(() => expect(events.some(event => event.kind === 'turn-failed')).toBe(true));
+    const reasons = [...events, ...runtimeEvents].flatMap(event =>
+      [...JSON.stringify(event).matchAll(/"providerErrorMessage":"([^"]*)"/gu)].map(match => match[1]));
+    if (from === 'answer') expect(reasons).toContainEqual(expect.stringContaining('This model is not available.'));
+    else expect(reasons).toEqual([]);
+    const written = inspect([events, runtimeEvents, logs], { depth: null });
+    expect(written).not.toMatch(/sk-live-secret|local-server-password/u);
+    await native.dispose();
   });
 
   it.each(['session', 'run'] as const)('preserves exact-parent native provider HTTP failure evidence for the %s scope', async scope => {

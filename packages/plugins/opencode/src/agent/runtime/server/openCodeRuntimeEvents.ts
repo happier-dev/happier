@@ -1,3 +1,4 @@
+import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString } from './openCodeParsing.js';
@@ -74,6 +75,15 @@ export function projectOpenCodeLimitEvidence(
   };
 }
 
+type OpenCodeFailureCause = ReturnType<typeof projectSessionRuntimeFailureCause>;
+
+/** Events carry the model provider's own sentence, redacted, never the text of a local connection or sign-in error. */
+function withOpenCodeReason(cause: OpenCodeFailureCause, reason: string | undefined): OpenCodeFailureCause {
+  if (!cause) return undefined;
+  const { providerErrorMessage: _privateMessage, ...safeCause } = cause;
+  return reason ? { ...safeCause, providerErrorMessage: projectPluginFailureText(new Error(reason)) } : safeCause;
+}
+
 /** The sentence in OpenCode's answer to a refused request; its JSON envelope is for logs. */
 function readOpenCodeRefusalReason(error: unknown): string | undefined {
   if (!(error instanceof OpenCodeServerHttpError)) return undefined;
@@ -88,10 +98,9 @@ function readOpenCodeRefusalReason(error: unknown): string | undefined {
 }
 
 /** One diagnostic projection for Session and Execution Run input failures. */
-export function createOpenCodeRuntimeDiagnostic(code: string, message?: string | null, error?: unknown) {
-  const cause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
-  const reason = readOpenCodeRefusalReason(error);
-  const failureCause = cause && reason ? { ...cause, providerErrorMessage: reason } : cause;
+export function createOpenCodeRuntimeDiagnostic(code: string, message?: string | null, error?: unknown,
+  reason = readOpenCodeRefusalReason(error)) {
+  const failureCause = withOpenCodeReason(projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'), reason);
   return {
     code,
     severity: 'error' as const,
@@ -128,7 +137,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
       : params.error,
   );
   // What the person reads about a failed turn: the model provider's own sentence, where OpenCode passes one on.
-  const reason = (params.phase ?? 'turn') === 'turn'
+  const reason = (params.phase ?? 'turn') === 'turn' && !(params.error instanceof Error)
     && (normalizeString(record?.message) || normalizeString(data?.message)) ? message.replace(/^error: /iu, '')
     : readOpenCodeRefusalReason(params.error);
   const nativeAuthEvidence = nativeType === 'provider.auth'
@@ -176,10 +185,10 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
-    ...(typedFailureCause || reason ? { failureCause: {
-      ...(typedFailureCause ?? { phase: params.phase ?? 'turn' as const, failureReason: 'unclassified_provider_error' as const }),
-      ...(reason ? { providerErrorMessage: reason } : {}),
-    } } : {}),
+    // A sign-in failure has its own line.
+    failureCause: withOpenCodeReason(typedFailureCause
+      ?? (reason ? { phase: params.phase ?? 'turn', failureReason: 'unclassified_provider_error' } : undefined),
+    authFailure ? undefined : reason),
   });
 }
 

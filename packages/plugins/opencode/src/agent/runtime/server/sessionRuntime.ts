@@ -319,12 +319,13 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     code: string,
     message?: string | null,
     error?: unknown,
+    reason?: string,
   ): void => {
     if (pendingSend !== pending || pending.custody !== 'pending') return;
     pending.custody = custody;
     const outcome = custody === 'accepted' ? { kind: custody } as const
       : custody === 'unknown' ? { kind: custody, diagnostic: diagnostic(code, message, error) } as const
-        : { kind: custody, diagnostic: diagnostic(code, message, error), retryable: pending.retryable } as const;
+        : { kind: custody, diagnostic: diagnostic(code, message, error, reason), retryable: pending.retryable } as const;
     const replay = prepareReplay(pending.deferredRuntimeEvents, ({ input, emittedAtMs }) => publish(input, emittedAtMs));
     publishAgentSessionInputCustody(pending.request, outcome, publish, replay);
   };
@@ -387,6 +388,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             'opencode_input_rejected',
             event.issue.sanitizedPreview,
             event.issue,
+            event.issue.failureCause?.providerErrorMessage,
           );
         }
       }
