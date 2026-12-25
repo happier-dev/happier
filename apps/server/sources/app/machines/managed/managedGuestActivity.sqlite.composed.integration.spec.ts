@@ -317,6 +317,15 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
         };
         expect(await call(MANAGED_ACTIVITY_READ_RPC_METHOD)).toMatchObject({ ok: true, result: { kind: 'idle' } });
         expect(await call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...test.managedTarget, action: 'begin' })).toMatchObject({ ok: true });
+        // Offline is not refused: the controller that may ask hears which of the two it is.
+        const offline = { ok: false, machineAvailabilityDiagnostic: { requiredFact: 'machine_online' } };
+        await db.machine.update({ where: { id: test.guest.id }, data: { active: false } });
+        expect(await call(MANAGED_ACTIVITY_READ_RPC_METHOD)).toMatchObject(offline);
+        if (mode === 'e2ee') expect(await call(MANAGED_ACTIVITY_READ_RPC_METHOD, { ...test.managedTarget, managedId: randomUUID() }))
+            .not.toMatchObject(offline);
+        await db.machine.update({ where: { id: test.guest.id }, data: { revokedAt: new Date() } });
+        expect(await call(MANAGED_ACTIVITY_READ_RPC_METHOD)).not.toMatchObject(offline);
+        await db.machine.update({ where: { id: test.guest.id }, data: { active: true, revokedAt: null } });
         if (mode === 'e2ee') {
             // Without the guest's recipient material, the content-free bridge
             // still admits only its exact retained target.

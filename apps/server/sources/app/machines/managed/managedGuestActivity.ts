@@ -59,6 +59,8 @@ export async function resolveManagedGuestActivityAdmissionInTx(tx: Tx, input: Re
         // Machine record or giving the native custodian an ordinary guest grant.
         const guest = await resolveMachineAdmissionInTx(tx, { actorAccountId: enrollmentAccountId,
             machineId: input.machineId, rpcMethod: input.rpcMethod, requireOnline: input.requireOnline });
+        // Its controller may ask it, so it hears "offline" and waits for the return instead of reading a refusal.
+        if (guest.kind === 'denied' && guest.diagnostic?.requiredFact === 'machine_online') return guest;
         return guest.kind === 'admitted' && guest.custodianAccountId === enrollmentAccountId
             ? { ...guest, actorAccountId: input.actorAccountId } : null;
     } catch (error) {
