@@ -14263,8 +14263,8 @@ export async function startDaemonSessionControlRuntime(
     observeLiveWork: (tracked, activity) => {
       if (tracked.happySessionId) sessionLiveWorkProducer.notifySessionChanged(tracked.happySessionId, { runnerPid: tracked.pid, revision: 0, activity });
     },
-    isCurrentHost: processCommand => params.accountKeyReceived !== true
-      && resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
+    isCurrentHost: (processCommand, processStartTimeMs) => params.accountKeyReceived !== true
+      && resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity(), processStartTimeMs) !== 'stale',
   });
   if (adoptedHostedSessions > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adoptedHostedSessions });
   const { port: controlPort, stop: stopControlServer } =

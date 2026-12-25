@@ -126,7 +126,7 @@ export type DaemonSessionHost = Readonly<{
      * Whether a live host still serves this daemon's Sessions as a new one would. A host from before a CLI
      * update or before the Account key arrived hands its Sessions over to a current host and exits (see the handover).
      */
-    isCurrentHost?: (processCommand: string) => boolean;
+    isCurrentHost?: (processCommand: string, processStartTimeMs?: number) => boolean;
   }>): number;
 }>;
 
@@ -694,7 +694,7 @@ export function createDaemonSessionHost(params: Readonly<{
       const adoptHost = ({ pid, processCommand = '', processStartTimeMs }: TrackedSession): AdoptedHost => {
         const known = adoptedHosts.get(pid);
         if (known) return known;
-        const current = isCurrentHost?.(processCommand) ?? true;
+        const current = isCurrentHost?.(processCommand, processStartTimeMs) ?? true;
         const host = createRunningHost(pid, undefined, processStartTimeMs);
         usedHosts.add(host);
         const adoptedHost = { host, current, reconciled: [] };

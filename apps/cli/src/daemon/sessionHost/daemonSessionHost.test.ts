@@ -2,11 +2,13 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { execFileSync } from 'node:child_process';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { EventEmitter, getEventListeners, once } from 'node:events';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
+import { resolveProcessCommandVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
 
 // Isolated Happier home: the host publishes its endpoint descriptor and the daemon its markers here.
 const testHome = vi.hoisted(() => {
@@ -337,7 +339,7 @@ async function createHarness(startupFailure?: Error,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
-    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (processCommand: string) => boolean) =>
+    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (processCommand: string, processStartTimeMs?: number) => boolean) =>
       sessionHost.adoptReattachedSessions({ trackedSessions: sessions, observeExit: onChildExited,
         readPersistedLifecycle: async () => ({ metadata: {}, archivedAt: null }),
         stopReattachedSession: async () => { throw new Error('Unexpected Stop for a continuing Session'); },
@@ -2159,23 +2161,29 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     harness.releaseAll();
   });
 
-  it('hands a stale host\'s live Sessions to a current host after a CLI update: the old host exits and each Session takes the adopt path', { timeout: 120_000 }, async () => {
+  it('hands a stale npm host\'s live Sessions to a current host: the old host exits and each Session takes the adopt path', { timeout: 120_000 }, async () => {
     const first = await createHarness();
     const a = await first.spawnSession('session-a');
     const b = await first.spawnSession('session-b');
     const oldHost = first.hosts.at(-1)!;
     const launchesBeforeUpdate = census.hostLaunches;
 
-    // The daemon restarts on a newer CLI; the live host runs the previous runtime.
+    // Both command lines resolve to the same installed manifest after npm replaces the old CLI.
+    const packageDist = join(testHome, 'node_modules', '@happier-dev', 'cli', 'package-dist');
+    await mkdir(packageDist, { recursive: true });
+    await writeFile(join(packageDist, '.build-manifest.json'), JSON.stringify({ fingerprint: 'a0f6b624c2d62dcb' }));
+    const entrypoint = join(packageDist, 'index.mjs');
+    const installed = resolveEntrypointIdentityFromLaunchSpec({ runtime: 'node', filePath: process.execPath, args: [entrypoint] });
     for (const socket of hostSockets) socket.destroy();
     const updated = await createHarness();
     const reattached = [a.record, b.record].map(record => ({
       trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
-      startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+      startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: `node "${entrypoint}" session-host`,
       reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
     }) as TrackedSession);
     for (const session of reattached) updated.tracked.set(session.trackingKey, session);
-    expect(updated.adoptReattached(reattached, () => false)).toBe(2);
+    expect(updated.adoptReattached(reattached, (command, birth) => resolveProcessCommandVersionState(command, installed, birth) !== 'stale')).toBe(2);
+    expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
 
     // The old host stops admitting and exits without ending its Sessions; each Session's end is an
     // unexpected exit (the crash path: spare held Agents, respawn into the current host, adopt).

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs';
+
 import type { TrackedSession } from '@/daemon/types';
 import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -67,9 +69,20 @@ function resolveDisabledReason(tracked: TrackedSession | null): SessionRunnerRes
 function resolveVersionState(input: Readonly<{
   runnerIdentity: SessionRunnerEntrypointIdentity;
   currentIdentity: SessionRunnerEntrypointIdentity;
+  processStartTimeMs?: number;
 }>): SessionRunnerVersionState {
   if (input.runnerIdentity.status !== 'known' || input.currentIdentity.status !== 'known') {
     return 'unknown';
+  }
+  const { npmManifestPath } = input.runnerIdentity;
+  if (npmManifestPath) {
+    if (input.processStartTimeMs === undefined) return 'unknown';
+    try {
+      // npm preserves the archived mtime. The installed inode's ctime records the replacement.
+      if (statSync(npmManifestPath).ctimeMs > input.processStartTimeMs) return 'stale';
+    } catch {
+      return 'unknown';
+    }
   }
   if (
     input.runnerIdentity.comparableId === input.currentIdentity.comparableId
@@ -84,10 +97,12 @@ function resolveVersionState(input: Readonly<{
 export function resolveProcessCommandVersionState(
   processCommand: string | undefined,
   currentIdentity: SessionRunnerEntrypointIdentity,
+  processStartTimeMs?: number,
 ): SessionRunnerVersionState {
   return resolveVersionState({
     runnerIdentity: resolveSessionRunnerEntrypointIdentityFromProcessCommand(processCommand),
     currentIdentity,
+    processStartTimeMs,
   });
 }
 
@@ -129,6 +144,7 @@ export function resolveSessionRunnerRuntimeState(params: Readonly<{
         resolveVersionState({
           runnerIdentity,
           currentIdentity: params.currentIdentity,
+          processStartTimeMs: processIdentity?.processStartTimeMs,
         }),
         ...(params.agentRuntimeVersionState
           ? [params.agentRuntimeVersionState]

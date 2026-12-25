@@ -13,6 +13,7 @@ export type KnownSessionRunnerEntrypointIdentity = Readonly<{
   source: Exclude<SessionRunnerEntrypointIdentitySource, 'unknown'>;
   comparableId: string;
   entrypointVersion?: string | null;
+  npmManifestPath?: string;
 }>;
 
 export type UnknownSessionRunnerEntrypointIdentity = Readonly<{
