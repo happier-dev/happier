@@ -5361,7 +5361,7 @@ describe('managed Machine detail', () => {
         await screen.unmount();
         expect(parentSignal?.aborted).toBe(true);
     });
-    it('mounts the enrolled association with the immutable receipt and removes it on read refusal', async () => {
+    it.each([false, true])('mounts the enrolled association with the immutable receipt and removes it on read refusal (being deleted: %s)', async deleting => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://enrolled-managed-detail.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_enrolled_detail');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner') });
@@ -5372,6 +5372,8 @@ describe('managed Machine detail', () => {
             resource: { contributionRef: launch.provider, schemaVersion: 1, value: { resourceId: 'original-native' } },
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 3,
             retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+            ...(deleting ? { desired: 'delete' as const, cleanup: { disposition: 'pending' as const, reason: 'delete_requested' },
+                observation: { availability: 'present' as const, observedAt: 1, power: 'stopped' as const, storage: 'retained' as const } } : {}),
             reviewedFacts: { launch, controller: { machineId: 'original-controller', installationId: 'original-installation' },
                 optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' }, prerequisites: [],
                 retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
@@ -5413,8 +5415,10 @@ describe('managed Machine detail', () => {
         // The size and its labelled native dimensions are the receipt's spec line (RV-C F13).
         expect(receipt.props.model.spec).toBe(`Four-core guest · ${t('managedMachines.receipt.cores', { count: 4 }).replace(/ /g, '\u00a0')}`);
         // Delete sits at the receipt's foot. Power is not observed yet, so no Start beside Stop: Check now reads it first.
+        // While it is being deleted, Delete is all that is left there: no Start and no Resize.
         expect(receipt.props.model.secondary?.map((action: { testID?: string }) => action.testID))
-            .toEqual(['managed-machine.resize', 'managed-machine.delete']);
+            .toEqual(deleting ? ['managed-machine.delete'] : ['managed-machine.resize', 'managed-machine.delete']);
+        if (deleting) expect(screen.findByTestId('managed-machine.progress:checkNow')).not.toBeNull();
         // What it was made with is the receipt alone: no second "Size, image and place" section repeats it.
         expect(screen.findByTestId('managed-machine.launch')).toBeNull();
         expect(receipt.props.model.facts.map((fact: { id: string }) => fact.id)).toEqual(expect.arrayContaining(['image', 'location']));
@@ -5429,7 +5433,7 @@ describe('managed Machine detail', () => {
         // says what happened there instead of asking for a computer that is already online.
         expect(screen.getTextContent()).toContain(t('managedMachines.controller.reinstalledLocal', { controller: '\u0000' }).split('\u0000')[1]!);
         expect(screen.tree.findByType(MachineConfigurationReceipt).props.model.secondary
-            ?.every((action: { disabled?: boolean; disabledReason?: string }) => action.disabled && action.disabledReason)).toBe(true);
+            ?.every((action: { disabled?: boolean; disabledReason?: string }) => action.disabled && action.disabledReason) ?? deleting).toBe(true);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller')).toHaveLength(0);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller-unavailable').length).toBeGreaterThan(0);
         await flushHookEffects({ cycles: 25 });
@@ -5524,6 +5528,28 @@ describe('managed Machine detail', () => {
         const unobserved = { ...asleep, observation: undefined };
         expect(describeMachinePresenceLine(offlineGuest, 10_000_000, managedMachineHeaderPresence(unobserved)).label)
             .toBe(resolveManagedMachineWorkStatus({ online: false, managedMachine: unobserved, machineId: 'guest' })?.word);
+    });
+    it('says of a stopped machine that it is being deleted, never that it is asleep', async () => {
+        const { managedMachineHeaderPresence } = await import('./ManagedMachineSections');
+        const { describeMachinePresenceLine } = await import('@/utils/sessions/machinePresenceLine');
+        const { resolveManagedMachineRuntimeV1 } = await import('@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1');
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const stopped = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' }, enrolledMachineId: 'guest',
+            resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            observation: { availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' } } satisfies ManagedMachineReadSnapshotV1;
+        // The Home sends the machine's state with its presence; the header joins that with the managed record.
+        const header = (machine: ManagedMachineReadSnapshotV1) => {
+            const guest = { ...createMachineFixture({ id: 'guest', active: false, activeAt: 1 }), managedInputRuntime: {
+                nativeReady: false, wakeState: null, state: resolveManagedMachineRuntimeV1(machine, 'guest').state } };
+            return describeMachinePresenceLine(guest, 10_000_000, managedMachineHeaderPresence(machine, guest)).label;
+        };
+        expect(header(stopped)).toBe(t('managedPower.asleep'));
+        const deleting = { ...stopped, desired: 'delete', cleanup: { disposition: 'pending', reason: 'native_effect_unknown' },
+            submittedNativeEffect: { intentRevision: 1, requestId: 'delete', intent: 'delete' } } satisfies ManagedMachineReadSnapshotV1;
+        expect(header(deleting)).toBe(t('managedMachines.cleanup.running'));
     });
     it('says once that a Delete failed, never that something could not be installed', async () => {
         const provider = { pluginId: 'custom.provisioner', localId: 'native' };

@@ -548,6 +548,13 @@ describe('managed creation presentation', () => {
     // Observed running: Stop alone.
     expect(managedReceiptPowerIntents({ ...machine, observation: at('running') }, intents)).toEqual(['stop']);
   });
+  it('offers no power action while the computer is being deleted, and Start again once that could not be done', () => {
+    const intents: RetentionCapabilitiesV1['supportedIntents'] = ['start', 'stop', 'delete'];
+    const left = { ...machine, enrolledMachineId: 'guest', desired: 'delete' as const,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
+    expect(managedReceiptPowerIntents({ ...left, cleanup: { disposition: 'pending', reason: 'delete_requested' } }, intents)).toEqual([]);
+    expect(managedReceiptPowerIntents({ ...left, cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } }, intents)).toEqual(['start']);
+  });
   it('offers Resume after a completed wake is followed by provider-side Suspend', () => {
     const parked = { ...machine, desired: 'resume' as const, enrolledMachineId: 'guest',
       observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 2, power: 'suspended', storage: 'retained' }) };

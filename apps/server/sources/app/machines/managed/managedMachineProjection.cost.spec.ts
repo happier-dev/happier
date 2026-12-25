@@ -103,6 +103,18 @@ it('reuses unchanged managed declarations across a census and projects changed s
     }
 });
 
+it.each([
+    ['asked for', { cleanup: { disposition: 'pending', reason: 'delete_requested' } }],
+    ['not confirmed', { cleanup: { disposition: 'pending', reason: 'native_effect_unknown' }, admittedInput: { submittedEffect: {
+        homeId: 'home', managedId: 'managed-0', expectedIntentRevision: 1, requestId: 'delete', intent: 'delete' } } }],
+] as const)('never calls a stopped computer asleep while it is being deleted: %s', (_name, deleting) => {
+    const stopped = { ...managedRow(0), observation: { observedAt: 1, availability: 'present', storage: 'retained', power: 'stopped' } };
+    expect(serializeManagedInputRuntime({ id: stopped.enrolledMachineId!, managedResource: stopped })?.state).toBe('asleep');
+    const runtime = serializeManagedInputRuntime({ id: stopped.enrolledMachineId!, managedResource: { ...stopped, desired: 'delete', intentRevision: 1, ...deleting } });
+    expect(runtime).toMatchObject({ state: null, wakeState: null });
+    expect(runtime).not.toHaveProperty('asleepWake');
+});
+
 it('keeps stored projection bytes and historical wrappers while rejecting invalid known schema fields', () => {
     const row = managedRow(0);
     const raw = projectManagedMachineFull(row, 'owned-inventory');

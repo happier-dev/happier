@@ -353,15 +353,22 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';
 }
 
+/** Its Delete is still to be done. One that couldn't be done says so (`unavailable`), and its person may start it again. */
+export function isManagedMachineBeingDeleted(machine: Pick<ManagedMachineReadSnapshotV1, 'desired' | 'cleanup'>): boolean {
+    return machine.desired === 'delete' && machine.cleanup?.disposition === 'pending';
+}
+
 /**
  * The power actions a created machine's receipt offers: the one its observed power allows, never Start beside Stop.
  * Power that is unknown, unreported or not yet observed offers none; the state row's Check now reads it first, and
  * settlement stays the power owner's (POWER-UNKNOWN). A submitted wake that has not reached native power yet
- * is withdrawn by Stop alone. Running offers its parking verbs (Stop, or Suspend where declared).
+ * is withdrawn by Stop alone. Running offers its parking verbs (Stop, or Suspend where declared). One that is being
+ * deleted offers none.
  */
-export function managedReceiptPowerIntents(machine: Pick<ManagedMachineReadSnapshotV1, 'observation' | 'desired' | 'enrolledMachineId' | 'submittedNativeEffect'>,
+export function managedReceiptPowerIntents(machine: Pick<ManagedMachineReadSnapshotV1, 'observation' | 'desired' | 'cleanup' | 'enrolledMachineId' | 'submittedNativeEffect'>,
     supportedIntents: RetentionCapabilitiesV1['supportedIntents'],
     enrolledMachine?: Readonly<{ machineId: string; online: boolean }>): ('start' | 'stop' | 'suspend' | 'resume')[] {
+    if (isManagedMachineBeingDeleted(machine)) return [];
     // Presence can outlive a native Stop. Use it only while native power is unanswered.
     const observedPower = machine.observation?.power;
     const power = observedPower && observedPower !== 'unknown' ? observedPower

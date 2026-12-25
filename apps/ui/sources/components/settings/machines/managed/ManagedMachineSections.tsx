@@ -75,7 +75,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -722,6 +722,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (binding.isCurrent() && !interest.signal.aborted) { pendingRef.current = false; setPending(null); }
         }
     })(), { tag: 'ManagedMachineSections.rebuildReview' });
+    // Nothing about a machine that is being deleted is changed any more.
+    const canReshape = canManage && !includedHours && machine.creationState === 'active' && !isManagedMachineBeingDeleted(machine);
     // Native controls sit at the receipt's foot, where its cost and launch state the consequence.
     const allReceiptActions: NonNullable<ManagedReceiptModel['secondary']> = (mayStart || creatorScoped) && bound && machine.archivedAt === undefined ? [
         ...(mayStart && machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supportedIntents, enrolledMachine && reachabilityScope ? {
@@ -737,10 +739,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 onPress: () => fireAndForget(run('machines.managed.power.set', { ...target, when: 'now', expectedRevision: machine.intentRevision,
                     intent }), { tag: 'ManagedMachineSections.power' }) };
         }),
-        ...(canManage && !includedHours && machine.creationState === 'active' && !resourceGone ? [{ label: t('managedMachines.resize.title'),
+        ...(canReshape && !resourceGone ? [{ label: t('managedMachines.resize.title'),
             testID: 'managed-machine.resize', tone: 'bordered' as const, disabled: !canMutate,
             loading: pending === MANAGED_RESIZE_ACTION_ID_V1, onPress: reviewResize }] : []),
-        ...(canManage && !includedHours && machine.creationState === 'active' && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
+        ...(canReshape && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.

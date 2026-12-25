@@ -103,9 +103,10 @@ export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enroll
   const wakeState = starting ? 'starting' : retainedWake && parked ? 'asleep' : null;
   const stopping = retainedTarget && (pendingPower === 'stop' || pendingPower === 'suspend');
   // Current native lifecycle is presentation, independent of whether automatic wake is enabled or eligible.
+  // One that is being deleted doesn't sleep: nothing wakes it, and its cleanup says what happens to it.
   // A rebuild swaps the resource: the old one is absent for a while, the computer is not gone.
   const state = absent && machine.submittedNativeEffect?.intent !== 'rebuild' ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
-    : nativeTarget && parked ? 'asleep' : null;
+    : retainedTarget && parked ? 'asleep' : null;
   return { available: nativeRuntime ? retainedTarget : available,
     ready: nativeRuntime ? retainedTarget && observation?.power === 'running' : daemonReady,
     wakeState, state,
