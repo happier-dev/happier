@@ -124,6 +124,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         const continuation = new Map();
         const outcomes = new Map();
         let verificationUnavailable = false;
+        const killed = new Set();
         for (const target of requested) {
             const root = first.index.byPid.get(target.pid);
             if (!root) {
@@ -267,7 +268,10 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                         await (options.terminateWindowsTree ?? taskkillWindowsProcessTree)({
                             pid: expected.pid, tree, force: signal === 'SIGKILL', timeoutMs: taskkillTimeoutMs,
                         });
-                    } else kill(expected.pid, signal);
+                    } else {
+                        kill(expected.pid, signal);
+                        if (signal === 'SIGKILL') killed.add(expected.pid);
+                    }
                 } catch (error) {
                     const permissionDenied = error?.code === 'EPERM' || error?.code === 'EACCES';
                     // Headless Windows processes cannot accept taskkill's gentle request.
@@ -349,7 +353,15 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 }
                 await signalRound('SIGKILL', forceMs);
                 const forceDeadline = Date.now() + forceMs;
-                while (!await verify() && Date.now() < forceDeadline) await wait(Math.min(25, Math.max(0, forceDeadline - Date.now())));
+                const untilExit = options.untilExit ?? input.untilExit;
+                const awaitsExit = () => untilExit?.aborted === false && !verificationUnavailable
+                    && [...killed].some(pid => !outcomes.has(pid));
+                while (!await verify()) {
+                    const leftMs = forceDeadline - Date.now();
+                    if (leftMs <= 0 && !awaitsExit()) break;
+                    // Each look lists processes, so a long wait looks less often.
+                    await wait(leftMs > 0 ? Math.min(25, leftMs) : 250);
+                }
             }
         }
         const final = await read();

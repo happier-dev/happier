@@ -700,6 +700,34 @@ describe('spawnSupervisedPluginProcess', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32').each([undefined, 400])('waits for a killed process that is slow to exit, up to an explicit deadline (%s)', async terminationJoinTimeoutMs => {
+        const supervised = spawnSupervisedPluginProcess({
+            command: process.execPath,
+            args: ['-e', 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000)'],
+            env: {}, sessionHolder: null,
+            ...(terminationJoinTimeoutMs === undefined ? {} : { terminationJoinTimeoutMs }),
+        });
+        await new Promise<void>(resolve => { supervised.handle.onOutput(() => resolve()); });
+        const { kill } = process;
+        let release: ReturnType<typeof setTimeout> | undefined;
+        // The operating system takes a while to end a killed process on a busy computer.
+        const spy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (pid !== supervised.child.pid || signal !== 'SIGKILL') return kill.call(process, pid, signal);
+            release ??= setTimeout(() => supervised.child.kill('SIGKILL'), 1_500);
+            return true;
+        });
+        try {
+            const disposal = supervised.dispose('caller');
+            if (terminationJoinTimeoutMs === undefined) await expect(disposal).resolves.toBeUndefined();
+            else await expect(disposal).rejects.toMatchObject({ code: 'plugin_exec_termination_incomplete' });
+        } finally {
+            spy.mockRestore();
+            clearTimeout(release);
+            supervised.child.kill('SIGKILL');
+            await supervised.handle.wait();
+        }
+    });
+
     it('reports incomplete termination without manufacturing a terminal process fact', async () => {
         const supervised = spawnSupervisedPluginProcess({
             command: process.execPath,

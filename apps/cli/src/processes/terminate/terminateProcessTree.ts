@@ -27,6 +27,7 @@ export type ProcessTreeOptions = Readonly<{
   /** The whole group is the caller's own work (a service, a setup command): also end members whose parent has ended.
    * Never for Agents and terminals, where a person may leave a program running on purpose. */
   endsWholeProcessGroup?: boolean;
+  untilExit?: AbortSignal;
 }>;
 export type ProcessTreeTerminationInput = Readonly<{
   targets: readonly Readonly<{ pid: number; start?: ProcessStartIdentity }>[];
@@ -44,6 +45,9 @@ export type ProcessTreeTerminationInput = Readonly<{
   authorizeSignal?: () => boolean | Promise<boolean>;
   /** Runner lifecycle owns its existing grace/wait budget; this sends only the first signal. */
   waitForExit?: boolean;
+  /** A process ended by force (POSIX) can take a while to exit on a busy computer: wait for that exit until this signal,
+   * the caller's own deadline, ends the wait. */
+  untilExit?: AbortSignal;
   /** Preserve a pre-exit tree for an existing root-first graceful lifecycle. */
   captureDescendants?: boolean;
   /** Preserve a retained tree for retry when descendants change during admission. */

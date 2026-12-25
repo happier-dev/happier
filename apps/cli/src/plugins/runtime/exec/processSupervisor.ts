@@ -543,12 +543,15 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
             }
             const rootExitGraceMs = typeof input.waitForGracefulRootExitBeforeTreeStop === 'number'
                 ? input.waitForGracefulRootExitBeforeTreeStop : undefined;
+            // Ended by this stop's own deadline, if its caller set one.
+            const exitWait = new AbortController();
+            const untilExit = exitWait.signal;
             const terminationOptions = (graceElapsed = false) => {
-                if (graceElapsed) return { graceMs: PROCESS_TERMINATION_GRACE_MS, firstSignal: 'SIGKILL' as const };
+                if (graceElapsed) return { graceMs: PROCESS_TERMINATION_GRACE_MS, firstSignal: 'SIGKILL' as const, untilExit };
                 const graceMs = holderOwnsStop && rootExitGraceMs !== undefined ? rootExitGraceMs
                     : gracefulStopDeadline === undefined ? PROCESS_TERMINATION_GRACE_MS
                     : Math.max(0, gracefulStopDeadline - Date.now());
-                return { graceMs, ...(graceMs === 0 ? { firstSignal: 'SIGKILL' as const } : {}) };
+                return { graceMs, untilExit, ...(graceMs === 0 ? { firstSignal: 'SIGKILL' as const } : {}) };
             };
             const terminate = async (target: SupervisedPluginChild, graceElapsed = false) => {
                 if (input.terminateProcessTree) return await input.terminateProcessTree(target);
@@ -655,7 +658,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     : await Promise.race([
                         joined.then(() => true),
                         new Promise<false>((resolve) => {
-                            timeoutHandle = setTimeout(() => resolve(false), Math.max(1, joinTimeoutMs));
+                            timeoutHandle = setTimeout(() => { exitWait.abort(); resolve(false); }, Math.max(1, joinTimeoutMs));
                             timeoutHandle.unref?.();
                         }),
                     ]);

@@ -161,6 +161,36 @@ describe('process-tree generation safety', () => {
         expect(rootSignals).toEqual(['SIGTERM']);
         expect(result.status).toBe('complete');
     });
+    it.each([true, false])('waits for a killed process to finish exiting until its caller ends the wait (exits: %s)', async exits => {
+        const root = 4100;
+        const rows = new Map([[process.pid, { parent: 1, start: 10 }], [root, { parent: 1, start: 20 }]]);
+        const callerDeadline = new AbortController();
+        let clock = 1000;
+        let killedAt: number | undefined;
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        const owner = fixture(rows, {
+            wait: async (ms: number) => {
+                clock += ms;
+                if (killedAt === undefined || clock - killedAt < 2_000) return;
+                if (exits) rows.delete(root); else callerDeadline.abort();
+            },
+            kill(_pid: number, signal: NodeJS.Signals) { if (signal === 'SIGKILL') killedAt = clock; },
+        });
+        const result = await owner.terminateTargets({ targets: [{ pid: root }], graceMs: 100, untilExit: callerDeadline.signal });
+        expect(result).toMatchObject(exits ? { status: 'complete', outcomes: [{ pid: root, outcome: 'ended' }] }
+            : { status: 'incomplete', outcomes: [{ pid: root, outcome: 'survived' }] });
+        expect(clock - killedAt!).toBeGreaterThanOrEqual(2_000);
+    });
+    it('stops waiting for a killed process when its exit can no longer be observed', async () => {
+        const root = 4100;
+        const rows = new Map([[process.pid, { parent: 1, start: 10 }], [root, { parent: 1, start: 20 }]]);
+        let killed = false;
+        const owner = fixture(rows, {
+            wait: async () => {}, kill(_pid: number, signal: NodeJS.Signals) { killed ||= signal === 'SIGKILL'; },
+        }, () => killed);
+        await expect(owner.terminateTargets({ targets: [{ pid: root }], graceMs: 1, untilExit: new AbortController().signal }))
+            .resolves.toMatchObject({ status: 'unavailable' });
+    });
     it('never signals a captured member whose principal changes after another member is terminated', async () => {
         const root = 4100;
         const child = 4101;
