@@ -53,6 +53,33 @@ describe('Claude runtime provider account usage recording', () => {
     if (kind === 'native') expect(runtimeAuthIdentity.readFailure(Date.now())).toBeNull();
   });
 
+  it.each(['ambient token', 'native credential', 'materialized token'] as const)('attributes a limit only to the credential used by the request (%s)', async kind => {
+    const files: Record<string, Uint8Array> = {
+      '.claude.json': new TextEncoder().encode(JSON.stringify({ oauthAccount: {
+        accountUuid: 'previous-account', organizationUuid: 'previous-organization',
+      } })),
+    };
+    if (kind === 'native credential') files['.credentials.json'] = new TextEncoder().encode('{}');
+    const launchEnv = {
+      ANTHROPIC_OAUTH_TOKEN: 'setup-fixture',
+      HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+        kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'issued-profile',
+        fallbackProfileId: 'another-profile', generation: 2, credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+      }]),
+      HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(kind === 'ambient token' ? [] : ['ANTHROPIC_OAUTH_TOKEN']),
+    };
+    const identity = createClaudeRuntimeAuthIdentity({ launchEnv, nativeHome: { async readFiles() { return files; } }, logger: { warn() {} } });
+    await identity.captureRequest();
+    const materialized = kind === 'materialized token';
+    expect(identity.readFailure(Date.now())).toMatchObject({
+      groupId: 'pool', profileId: materialized ? 'issued-profile' : null,
+      groupGeneration: materialized ? 2 : null, credentialRevision: materialized ? 'csr_abcdefghijklmnopqrstuv' : null,
+    });
+    if (materialized) expect(identity.readFailure(Date.now())).toMatchObject({
+      sourceProviderAccountId: null, sourceProviderOrganizationId: null,
+    });
+  });
+
   it('does not manufacture a quota snapshot or exhausted issue from a generic 429', async () => {
     const evidence = { type: 'assistant', isApiErrorMessage: true, apiErrorStatus: 429, error: 'rate_limit', utilization: 100 };
     const snapshots: unknown[] = [];

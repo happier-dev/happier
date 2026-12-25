@@ -669,8 +669,10 @@ Claude's plugin-owned usage mapper reads structured reset timing from
 `apiErrorParams.rate_limit_info` and `quotaLimits`, converts epoch seconds to
 milliseconds, and carries the allowance identity into failure classification.
 An explicit usage-limit rejection remains a usage limit even when utilization
-is below 100 percent. Claude's request owner captures native account and credential
-provenance before issuing a request. Its transcript owner separately reads
+is below 100 percent. Claude's request owner captures credential provenance before
+issuing a request. Native credential files supply their own account provenance. For
+an environment-only launch, Happier uses the admitted account and revision carried
+with the materialized token. Its transcript owner separately reads
 `credential_org` attachments; a failure uses the latest organization observation
 at or before its timestamp. Intake resolves that organization through pool-member
 credential identity. Unknown, ambiguous or contradictory evidence remains

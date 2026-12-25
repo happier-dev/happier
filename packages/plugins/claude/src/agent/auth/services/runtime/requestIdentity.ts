@@ -4,7 +4,7 @@ import { readClaudeNativeUsageIdentity } from '../native/accountIdentity.js';
 import { CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME, parseClaudeCodeNativeAuthProvenance } from '../native/provenance.js';
 import { isClaudePrimaryNativeActivity } from '../../../runtime/nativeActivity.js';
 import { mapClaudeRuntimeRateLimitsToUsageObservation, type NormalizedClaudeRuntimeRateLimitsObservation } from './usage.js';
-import { readClaudeConnectedServiceRuntimeServiceFromEnv, readClaudeSubscriptionRuntimeAuthSelectionFromEnv } from './env.js';
+import { hasMaterializedClaudeSubscriptionToken, readClaudeConnectedServiceRuntimeServiceFromEnv, readClaudeSubscriptionRuntimeAuthSelectionFromEnv } from './env.js';
 
 export type ClaudeIssuedRequestIdentity = Readonly<{
   serviceId: string;
@@ -27,6 +27,7 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
 }>) {
   const serviceId = readClaudeConnectedServiceRuntimeServiceFromEnv(input.launchEnv);
   const selection = readClaudeSubscriptionRuntimeAuthSelectionFromEnv(input.launchEnv);
+  const launchTokenSelection = selection && hasMaterializedClaudeSubscriptionToken(input.launchEnv) ? selection : null;
   let issued: ClaudeIssuedRequestIdentity | null = null;
   let issuedUsageIdentity: ReturnType<typeof readClaudeNativeUsageIdentity> | undefined;
   let currentNativeSessionId: string | null = null;
@@ -52,9 +53,17 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
           try { return JSON.parse(new TextDecoder().decode(files[fileId])); }
           catch { return null; }
         };
+        const provenance = parseClaudeCodeNativeAuthProvenance(parse(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME));
+        // A host-materialized launch token carries its admitted selection in the environment.
+        if (launchTokenSelection && !provenance && !files['.credentials.json']) {
+          issued = { ...issued,
+            profileId: launchTokenSelection.kind === 'group' ? launchTokenSelection.activeProfileId : launchTokenSelection.profileId,
+            groupGeneration: launchTokenSelection.kind === 'group' ? launchTokenSelection.generation : null,
+            credentialRevision: launchTokenSelection.credentialRevision };
+          return;
+        }
         issuedUsageIdentity = readClaudeNativeUsageIdentity(parse('.claude.json'), parse('.credentials.json'));
         const native = issuedUsageIdentity.identity;
-        const provenance = parseClaudeCodeNativeAuthProvenance(parse(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME));
         issued = { ...unknownIdentity(),
           profileId: provenance?.credentialProfileId ?? null,
           groupId: provenance?.groupId ?? (selection?.kind === 'group' ? selection.groupId : null),

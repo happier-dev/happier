@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
@@ -94,12 +94,15 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
   const spawn: ExecService['clients']['spawn'] = async (...input) => {
-    logins.push(input[0].launch.env?.CLAUDE_CONFIG_DIR);
+    const env = input[0].launch.env;
+    const login = env?.CLAUDE_CONFIG_DIR;
+    if (useSetupTokens && login) expect(env?.ANTHROPIC_OAUTH_TOKEN).toBe(`setup-${basename(login)}`);
+    logins.push(login);
     return await exec.clients.spawn(...input);
   };
   const { profileCatalog, engineRegistry } = await resolveRunEngine({ ...engine, connectedAccountLaunch: { stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR },
@@ -108,7 +111,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let checkedTransientRefusal = false;
   let host: ExecutionRunHostBridge | null = null;
   const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
-    accountIds: [OWNER, GUEST], readRunHost: () => host, ...(sessionId ? { sessionId } : {}),
+    accountIds: [OWNER, GUEST], readRunHost: () => host, useSetupTokens, ...(sessionId ? { sessionId } : {}),
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -206,10 +209,10 @@ type Computer = Readonly<{
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
 }>;
 
-async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null) {
+async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null, ioMode: 'request_response' | 'streaming' = 'request_response') {
   const started = await ask('execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
     modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass,
-    ioMode: 'request_response', ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
+    ioMode, ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
   const parsed = ExecutionRunStartResponseSchema.safeParse(started);
   if (!parsed.success) throw new Error(`The Run did not start: ${JSON.stringify(started)}`);
   return parsed.data.runId;
@@ -422,6 +425,38 @@ it('changes to the other login at a limit, gives its one result to the person wh
     expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
     await finishWith(ask, engine, runId, 'I repaired the build');
   })), 60_000);
+
+it('continues a streaming Run on the next setup-token account after a timed limit', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { vendor } = engine;
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', null, 'streaming');
+    const finishTurn = async (answer: string) => {
+      await vendor.say(answer);
+      await vendor.finishTurn();
+      await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+        status: 'running', turnInFlight: false,
+        inputTurns: { last: { state: 'completed', result: { kind: 'text', value: answer } } },
+      }), { timeout: 5_000 });
+    };
+    await prompted(ask, engine, runId, 1);
+    await finishTurn('I can work on the build');
+    expect(await ask('execution.run.send', { runId, message: 'Now run the tests', delivery: 'prompt', localInputId: 'limit' })).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 2);
+    const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+    await vendor.replay!([window, { ...assistant, api_error_params: undefined }, { ...result, api_error_params: undefined }]);
+    await vi.waitFor(() => expect({ attempted: computer.daemon.recoveryRequestsAtMs.length, switched: computer.daemon.readChanges(OWNER) })
+      .toEqual({ attempted: 1, switched: ['backup'] }), { timeout: 5_000 });
+    await prompted(ask, engine, runId, 3);
+    expect(vendor.prompts[2]).toMatchObject({ resumed: vendor.prompts[0]!.conversation });
+    expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
+    await finishTurn('The tests pass');
+    expect(await ask('execution.run.send', { runId, message: 'Summarize the result', delivery: 'prompt', localInputId: 'next' })).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 4);
+    expect(vendor.prompts[3]).toMatchObject({ text: 'Summarize the result', conversation: vendor.prompts[0]!.conversation });
+    expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
+    await finishTurn('The build and tests pass');
+  }, undefined, null, true)), 60_000);
 
 // What Claude received after the login changed decides, for each of the person's choices on its own.
 it('adds a message to the running turn after the login changed', () =>

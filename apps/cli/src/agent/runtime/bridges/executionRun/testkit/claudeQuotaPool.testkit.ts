@@ -9,7 +9,7 @@ import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAut
 import { connectedServiceRecoveryScopeKey } from '@/daemon/connectedServices/runtimeRegistry/target';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
-import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues, serializeConnectedServiceMaterializedEnvKeys } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { configuration } from '@/configuration';
@@ -131,6 +131,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     /** The computer's owner first, then everybody else who works there. */
     accountIds: readonly [string, ...string[]];
     sessionId?: string;
+    useSetupTokens?: boolean;
     readRunHost(): ExecutionRunHostBridge | null;
     beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
 }>) {
@@ -177,13 +178,16 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             const selection = pool.readSelection();
             const { activeProfileId, generation, credentialRevision } = selection;
             const login = pool.accountEnvironment(activeProfileId);
-            const credentials = { claudeAiOauth: { accessToken: activeProfileId, refreshToken: activeProfileId, expiresAt: Date.now() + 3_600_000, scopes: [] } };
+            const env = input.useSetupTokens ? { ...login, ANTHROPIC_OAUTH_TOKEN: `setup-${activeProfileId}` } : login;
             await mkdir(login.CLAUDE_CONFIG_DIR, { recursive: true });
-            await writeFile(join(login.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify(credentials));
-            // Claude's limit names its login from this file.
-            await writeFile(join(login.CLAUDE_CONFIG_DIR, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
-                buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 }, payload: credentials, groupId, generation, credentialRevision })));
-            return { env: { ...login,
+            if (!input.useSetupTokens) {
+                const credentials = { claudeAiOauth: { accessToken: activeProfileId, refreshToken: activeProfileId, expiresAt: Date.now() + 3_600_000, scopes: [] } };
+                await writeFile(join(login.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify(credentials));
+                await writeFile(join(login.CLAUDE_CONFIG_DIR, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
+                    buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 }, payload: credentials, groupId, generation, credentialRevision })));
+            }
+            return { env: { ...env,
+                [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: serializeConnectedServiceMaterializedEnvKeys(Object.keys(env))!,
                 [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection])! },
                 producedConnectedAccountPurposes: [], connectedServicesBindings: claudeModelPoolBindings,
                 qualifiedPurposeBindingSnapshot: null, cleanupOnFailure: null, cleanupOnExit: null };

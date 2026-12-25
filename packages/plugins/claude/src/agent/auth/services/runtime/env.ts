@@ -1,4 +1,5 @@
 import {
+    CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
     HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV,
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -233,6 +234,13 @@ function readMaterializedEnvKeys(
     if (key) keys.add(key);
   }
   return keys;
+}
+
+export function hasMaterializedClaudeSubscriptionToken(env: Readonly<Record<string, string>>): boolean {
+  const { setupToken, oauth } = CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1;
+  const materializedKeys = readMaterializedEnvKeys(env);
+  return [setupToken.environmentKey, oauth.accessTokenEnvironmentKey]
+    .some(key => materializedKeys.has(key) && hasNonBlankEnvValue(env, key));
 }
 
 function stripConnectedServiceRuntimeMetadata(env: Record<string, string | undefined>): void {
