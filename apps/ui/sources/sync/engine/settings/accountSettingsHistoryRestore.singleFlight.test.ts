@@ -42,18 +42,19 @@ describe('Account Settings history maintenance requests', () => {
         try {
             observation.connected();
             await observation.binding.readWitness();
+            const connectedReads = reads;
             retainAccountSettingsRawSnapshot(settingsScope, 26, {});
             const scan = () => normalizeAccountSettingsHistoryAfterTransfer({ credentials: context.credentials, encryption: null,
                 settingsScope, destinationAuthority: { activeTransferredRoots: [] },
                 requestContext: { request, isCurrent: context.accountLifetime.isCurrent },
             });
             await expect(scan()).resolves.toEqual({ status: 'complete' });
-            expect(reads).toBe(1);
+            expect(reads).toBe(connectedReads);
             // After a gap, the last admitted Settings version is no longer an observed head.
             observation.disconnected();
             markAccountSettingsHeadUnverified();
             await expect(scan()).resolves.toEqual({ status: 'complete' });
-            expect(reads).toBe(2);
+            expect(reads).toBe(connectedReads + 1);
         } finally {
             observation.dispose('transport-withdrawal');
             context.dispose();

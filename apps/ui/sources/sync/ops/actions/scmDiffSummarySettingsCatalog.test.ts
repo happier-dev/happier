@@ -112,7 +112,7 @@ describe('Summary settings machine catalog admission', () => {
         unavailable = true;
         expect(await reader(settings, '')).toBeNull();
         clearMachineAdministrationTargetObservation(account.accountLifetime.scope, selectionKey);
-        storage.setState({ settings: settingsDefaults });
+        machineAdministrationTargetPreferencesFixture({});
         expect(connected?.isCurrent(settings)).toBe(false);
     });
 });

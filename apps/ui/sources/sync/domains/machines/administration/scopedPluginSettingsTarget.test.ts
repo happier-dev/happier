@@ -45,7 +45,7 @@ describe('useScopedPluginSettingsDaemonTargetBinding', () => {
                 isDataReady: true,
                 profileScope: scope,
                 settingsScope: scope,
-                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': targetA })},
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': targetA }, scope) },
             }));
             await publishMachineInventoryForTest(scope, [machineA, machineB]);
             const hook = await renderHook(() => useScopedPluginSettingsDaemonTargetBinding('plugins.home', {

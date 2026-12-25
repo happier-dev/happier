@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SettingsChange } from '@happier-dev/plugin-sdk/settings';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -106,8 +106,12 @@ describe('Account plugin Settings HTTP issue admission', () => {
                     packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
             } }] } });
         const { sync } = await import('@/sync/sync');
-        const binding = sync.getAccountEncryptionObservationBinding(connection.credentials);
-        expect(binding).not.toBeNull();
+        // The Home's socket connects after the Account is applied.
+        const binding = await vi.waitFor(() => {
+            const current = sync.getAccountEncryptionObservationBinding(connection.credentials);
+            expect(current).not.toBeNull();
+            return current;
+        });
         await binding!.read();
         const beforeSettings = modeReads + currentnessReads;
         const controller = new AbortController();
