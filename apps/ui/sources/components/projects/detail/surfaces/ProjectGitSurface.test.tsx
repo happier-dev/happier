@@ -317,7 +317,7 @@ describe('Project Changes destination', () => {
         await flushHookEffects({ cycles: 20 });
         expect(listRequests).toBe(0);
     });
-    it('restores the chosen file after Git and page/companion remount without accepting hidden-list scroll requests', async () => {
+    it('returns to the chosen file and the scroll it left after Git and page/companion remount without accepting hidden-list scroll requests', async () => {
         const entries = ['src/a.ts', 'src/b.ts'].map((path) => ({ path, previousPath: null, kind: 'modified' as const,
             includeStatus: '', pendingStatus: 'M', hasIncludedDelta: false, hasPendingDelta: true,
             stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false } }));
@@ -345,22 +345,34 @@ describe('Project Changes destination', () => {
             await flushHookEffects();
             expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
         }, { timeout: 5_000 });
+        // The browser reports the scroll that brought the chosen file up, and the rows it shows there.
+        const reviewList = () => screen.findByTestId('scm-review-list')!.props;
+        const showChosenRow = () => act(async () => reviewList().onViewableItemsChanged({ changed: [],
+            viewableItems: [{ index: 1, isViewable: true, item: reviewList().data[1], key: 'src/b.ts' }] }));
+        await act(async () => reviewList().onScroll({ nativeEvent: { contentOffset: { y: 120 } } }));
+        await showChosenRow();
+        const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
+        const expectReturned = async () => {
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.findByType(ChangedFilesReview).props.initialScrollTop).toBe(120);
+            }, { timeout: 5_000 });
+            await showChosenRow();
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+            }, { timeout: 5_000 });
+        };
         await screen.pressByTestIdAsync('project-changes-mode:git');
         expect(readActiveReviewFile(key).activePath).toBeNull();
         expect(requestActiveReviewFile(key, 'src/a.ts')).toBe(false);
         await screen.pressByTestIdAsync('project-changes-mode:review');
         await measureReview(screen);
-        await vi.waitFor(async () => {
-            await flushHookEffects();
-            expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
-        }, { timeout: 5_000 });
+        await expectReturned();
         await act(async () => setVisible(false));
         await act(async () => setVisible(true));
         await measureReview(screen);
-        await vi.waitFor(async () => {
-            await flushHookEffects();
-            expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
-        }, { timeout: 5_000 });
+        await expectReturned();
     });
     it('opens the shared comparison directly and retains its view across Git and host remount', async () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
