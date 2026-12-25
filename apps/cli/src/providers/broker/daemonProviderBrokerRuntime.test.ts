@@ -148,7 +148,7 @@ const connectedPoolSource = {
   poolIncarnation: 'pool-incarnation-1',
 };
 
-type PoolFixture = Readonly<{ active: string; borrowed?: string; strategy?: 'priority' | 'manual';
+type PoolFixture = Readonly<{ active: string; incarnation?: string; borrowed?: string; strategy?: 'priority' | 'manual';
   members: Readonly<Record<string, Readonly<{ status?: 'connected' | 'needs_reauth'; usedUp?: boolean }>>> }>;
 
 const tokenAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
@@ -166,7 +166,7 @@ const resolvePoolFixture = (readPool: () => PoolFixture, leaveSignedOutAccount?:
       configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, scopes: [], providerIdentity: { accountId } })),
   readGroup: async ({ service, groupId }) => {
     const pool = readPool();
-    return QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId }, incarnation: connectedPoolSource.poolIncarnation,
+    return QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId }, incarnation: pool.incarnation ?? connectedPoolSource.poolIncarnation,
       displayName: 'Pool', policy: { v: 2, strategy: pool.strategy ?? 'priority' },
       activeConnectedAccountId: pool.borrowed ? null : pool.active, activeTeamCredentialMemberKey: pool.borrowed, generation: 1,
       runtimeStateRevision: 0, state: {}, createdAt: 0, updatedAt: 0,
@@ -2762,13 +2762,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         isCurrent: async () => true,
       };
     });
-    const observation = { profiles: [], authentication: PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', outcomeReconciliation: 'none',
-      fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
-    }] }) };
-    const readBrokerSelection = async () => borrowed!.after && options.pool!.currentMember() === borrowed!.after
-      ? { displayName: 'Account 1', observation, account: { service: options.pool!.source.target.service, accountId: borrowed!.after } }
-      : { borrowedMemberKey: borrowed!.memberKey };
+    const readBrokerSelection: ReturnType<typeof resolvePoolFixture>['readBrokerSelection'] = async (target, signal) =>
+      borrowed?.after && options.pool?.currentMember() === borrowed.after
+        ? await resolvePoolFixture(() => ({ active: borrowed.after!, members: { [borrowed.after!]: {} } })).readBrokerSelection(target, signal)
+        : { borrowedMemberKey: borrowed!.memberKey };
     const poolSelection = options.poolAccounts ? { readBrokerSelection: resolvePoolFixture(options.poolAccounts, options.leaveSignedOutAccount).readBrokerSelection }
       : borrowed ? { readBrokerSelection } : {};
     const shareAdmission = options.shareAdmission ?? plainShareAdmission();
@@ -2776,8 +2773,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       shareAdmission, machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150,
-      resolveRequestPolicy: options.catalogError || options.readCatalog ? async ({ authority, request, authorizedResource }) => await resolveTeamCredentialBrokerRequestPolicy({
-        authority, machineId: 'broker-machine', signal: request.signal ?? new AbortController().signal, shareAdmission, authorizedResource,
+      resolveRequestPolicy: options.catalogError || options.readCatalog ? async ({ authority, request, authorizedResource, poolRetry }) => await resolveTeamCredentialBrokerRequestPolicy({
+        authority, machineId: 'broker-machine', signal: request.signal ?? new AbortController().signal, shareAdmission, authorizedResource, poolRetry,
         readResource: async () => ({ ...brokerResource, source: brokerSource, revision: 2 }),
         readSourceModelCatalogs: async request => options.readCatalog?.(request) ?? { status: 'error', error: options.catalogError! },
       }) : async () => ({
@@ -3049,6 +3046,20 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(target.upstreamHits()).toBe(0);
   });
 
+  it('refuses requests to a Pool recreated under the same ID', async () => {
+    let incarnation = connectedPoolSource.poolIncarnation;
+    const target = await startTarget(async request => ({
+      ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source: connectedPoolSource,
+      operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true,
+    }), { poolAccounts: () => ({ active: 'first', members: { first: {} }, incarnation }) });
+    expect(await target.infer()).toContain('200 OK');
+    expect(target.upstreamHits()).toBe(1);
+
+    incarnation = 'pool-incarnation-2';
+    expect(await target.infer()).toContain('resource_unavailable');
+    expect(target.upstreamHits()).toBe(1);
+  });
+
   describe('a pool whose record names some of its accounts', () => {
     const memberKey = (connectedAccountId: string) => computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account',
       service: connectedPoolSource.target.service, connectedAccountId });
@@ -3067,9 +3078,18 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const reply = (status: number, body: object) => ({ ok: status < 400, status, statusText: '',
       headers: { 'content-type': 'application/json' }, body: Response.json(body).body });
 
-    it.each(['added-later', 'second'])('uses the account admitted by the signed catalog after the pool moves to %s', async finalActive => {
+    it.each([
+      { initialActive: 'added-later', finalActive: 'added-later', observesSecond: false, fallback: 'unused' },
+      { initialActive: 'added-later', finalActive: 'second', observesSecond: false, fallback: 'unused' },
+      { initialActive: 'second', finalActive: 'second', observesSecond: true, fallback: 'unused' },
+      { initialActive: 'first', finalActive: 'added-later', observesSecond: true, fallback: 'runnable' },
+      { initialActive: 'first', finalActive: 'added-later', observesSecond: true, fallback: 'missing_model' },
+      { initialActive: 'unreadable', finalActive: 'unreadable', observesSecond: false, fallback: 'unused' },
+    ])('uses the signed Pool catalog with active members $initialActive then $finalActive and a $fallback fallback', async ({
+      initialActive, finalActive, observesSecond, fallback,
+    }) => {
       let active = 'first';
-      const readPool = () => ({ active, members: { first: {}, second: {}, 'added-later': {} } });
+      const readPool = () => ({ active, members: { first: {}, second: {}, 'added-later': {}, unreadable: {} } });
       const resolver = resolvePoolFixture(readPool);
       const unused = (): never => { throw new Error('Unexpected credential effect'); };
       const bindingOwner = createConnectedAccountPurposeBindingOwner({
@@ -3086,8 +3106,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           registry: createBrokerProviderRegistry(), resolveSelection: bindingOwner.resolveBindingIntentSelection,
           readBrokerSelection: resolver.readBrokerSelection,
           observeModels: async ({ account }) => {
+            if (account.accountId === 'unreadable') throw new Error('The list could not be read');
             observed.push(account.accountId);
-            return { source: 'dynamic', models: [account.accountId === 'first' ? gpt5 : { id: 'later-model', name: 'Later' }], stale: false };
+            const offersModel = account.accountId === 'first' || (account.accountId === 'second' && fallback === 'runnable');
+            return { source: 'dynamic', models: [offersModel ? gpt5 : { id: 'later-model', name: 'Later' }], stale: false };
           },
         });
         if (request) active = finalActive;
@@ -3095,19 +3117,29 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       };
       const { catalogs: [expected] } = await read();
       expect(expected.rows.map(row => row.descriptor.id)).toEqual(['gpt-5']);
-      active = 'added-later';
+      active = initialActive;
+      const admitted: string[] = [];
       const target = await startTarget(async request => {
-        expect(request.sourceMemberKey).toBe(memberKey('first'));
+        admitted.push(request.sourceMemberKey);
         return { ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source: connectedPoolSource,
-          operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
+          operation: request.authority.payload.consumer, usageEventId: `usage-${admitted.length}`, quotaVisible: true };
       }, { poolAccounts: readPool, sourceRevision: () => expected.sourceRevision,
         readCatalog: read,
+        ...(fallback === 'unused' ? {} : { providerRequest: async () => admitted.at(-1) === memberKey('first')
+          ? reply(429, { error: { code: 'usage_limit_reached' } }) : reply(200, { ok: true }) }),
         shareAdmission: recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1',
-          source: connectedPoolSource, poolAccountIds: ['first', 'second'] })]) });
-      expect(await target.infer()).toContain('200 OK');
-      expect(await target.readEndpoint()).toMatch(/^HTTP\/1\.1 2/u);
+          source: connectedPoolSource, poolAccountIds: ['first', 'second', 'unreadable'] })]) });
+      expect(await target.infer()).toContain(fallback === 'missing_model' ? 'usage_limit_reached' : '200 OK');
+      if (fallback === 'unused') {
+        expect(await target.infer()).toContain('200 OK');
+        expect(await target.readEndpoint()).toMatch(/^HTTP\/1\.1 2/u);
+      }
+      expect(admitted).toEqual([
+        memberKey('first'),
+        ...(fallback === 'runnable' ? [memberKey('second')] : fallback === 'unused' ? [memberKey('first')] : []),
+      ]);
       expect(observed.length).toBeGreaterThan(1);
-      expect(new Set(observed)).toEqual(new Set(['first']));
+      expect(new Set(observed)).toEqual(new Set(observesSecond ? ['first', 'second'] : ['first']));
       expect(active).toBe(finalActive);
     });
 
@@ -3175,6 +3207,15 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(await target.infer()).toContain('share_again_required');
       expect(target.used).toEqual([]);
       expect(active).toBe('added-later');
+    });
+
+    it('does not ask for a new share while every shared account waits for its limit', async () => {
+      const target = await startSharedPool(() => ({ active: 'added-later',
+        members: { 'added-later': {}, 'used-up': { usedUp: true } } }), ['used-up']);
+      const answer = await target.infer();
+      expect(answer).toContain('resource_unavailable');
+      expect(answer).not.toContain('share_again_required');
+      expect(target.used).toEqual([]);
     });
 
     it('asks for a new share when no shared account works', async () => {

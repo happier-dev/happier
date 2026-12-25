@@ -12,6 +12,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
   authority: ProviderBrokerModelRouteGrantPayloadV1;
   signal: AbortSignal;
   authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
+  poolRetry?: Readonly<{ modelId: string; refusedMemberKeys: ReadonlySet<string> }>;
   shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   readResource(resourceId: string, signal: AbortSignal): Promise<TeamCredentialResourceSummaryV1 | null>;
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
@@ -28,12 +29,14 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     machineId: input.machineId, teamId: input.authority.teamId, resourceId: input.authority.resourceId,
     expectedResourceRevision: observation.resourceRevision, source: observation.source,
     application: input.authority.application, refreshPolicy: 'current_only',
-    readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal, pickPoolAccount: pickSharedPoolAccount(share),
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
+    pickPoolAccount: pickSharedPoolAccount(share, input.poolRetry),
+    poolModel: input.poolRetry ? { modelId: input.poolRetry.modelId } : { sourceRevision: input.authority.sourceRevision },
   }).catch(preserveBrokerSourceHealthFailure);
   if (!read) return null;
-  const { resolver: catalog, sourceCatalog: { sourceMember, ...sourceCatalog } } = read;
+  const { resolver: catalog, sourceCatalog } = read;
   return {
-    ...observation, share, sourceMember, sourceRevision: catalog.sourceRevision, application: input.authority.application,
+    ...observation, share, sourceRevision: catalog.sourceRevision, application: input.authority.application,
     ...(sourceCatalog.borrowedEndpointUrl ? { borrowedEndpointUrl: sourceCatalog.borrowedEndpointUrl } : {}),
     ...(observation.source.kind !== 'provider_connection' ? { sourceCatalog } : {}),
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,

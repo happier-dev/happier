@@ -48,6 +48,7 @@ export type ProviderSourceModelCatalogRequest = Readonly<{
   refreshPolicy?: 'current_only';
   forceRefresh?: true;
   pickPoolAccount?: PickPoolAccount;
+  poolModel?: Readonly<{ modelId?: string; sourceRevision?: string }>;
 }>;
 
 export type ProviderSourceModelCatalogResult = Readonly<

@@ -260,8 +260,10 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
 }
 
 /** Selects a usable account for one read-only pool use. Null means no account was selected. */
-export type PickPoolAccount = (pool: Readonly<{ group: QualifiedConnectedAccountGroupV4; accounts: readonly QualifiedConnectedAccountProfileV4[] }>) =>
-  QualifiedConnectedAccountRef | null;
+export type PickPoolAccount = (
+  pool: Readonly<{ group: QualifiedConnectedAccountGroupV4; accounts: readonly QualifiedConnectedAccountProfileV4[] }>,
+  accepts?: (profile: QualifiedConnectedAccountProfileV4) => Promise<boolean>,
+) => QualifiedConnectedAccountRef | null | Promise<QualifiedConnectedAccountRef | null>;
 
 /** Read committed Pool membership; confirmed health rotation belongs to the switch coordinator. */
 export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
@@ -301,8 +303,9 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
     }
     const accounts = await input.listAccounts(service.service, signal, observationOnly);
     signal.throwIfAborted();
-    const keptAccount = group && pickPoolAccount ? pickPoolAccount({ group, accounts: accounts.filter(profile =>
+    const keptAccount = group && pickPoolAccount ? await pickPoolAccount({ group, accounts: accounts.filter(profile =>
       isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now: Date.now() })) }) : runningAccount;
+    signal.throwIfAborted();
     if (group && pickPoolAccount && !keptAccount) return null;
     const selectedRef = target.kind === 'account' ? target.account : keptAccount ? keptAccount
       : group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)

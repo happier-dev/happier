@@ -4657,8 +4657,8 @@ export async function startDaemon(
                         await resolveEligibility(request, currentnessSignal),
                     });
                   },
-                  resolveRequestPolicy: async ({ authority, request, authorizedResource }) => await resolveTeamCredentialBrokerRequestPolicy({
-                    machineId: registeredMachineId, authority, readResource,
+                  resolveRequestPolicy: async ({ authority, request, authorizedResource, poolRetry }) => await resolveTeamCredentialBrokerRequestPolicy({
+                    machineId: registeredMachineId, authority, readResource, poolRetry,
                     shareAdmission: teamCredentialShareAdmission,
                     ...(authorizedResource ? { authorizedResource } : {}),
                     signal: request.signal ?? new AbortController().signal,

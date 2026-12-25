@@ -1,3 +1,4 @@
+import type { TeamCredentialPoolSourceEligibility } from './poolSourceEligibility';
 import { supportsMachineProviderBrokerProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createHash } from "node:crypto";
 import { TeamCredentialBrokerPlacementV1Schema, type TeamCredentialBrokerPlacementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -325,6 +326,9 @@ export type TeamCredentialBrokerPlacementResolution =
     }>
     | TeamCredentialBrokerPlacementFailure;
 
+type TeamCredentialBrokerPlacementWithSourceEligibility = TeamCredentialBrokerPlacementResolution
+    | Readonly<{ ok: false; error: "share_again_required" }>;
+
 /** The Pool's computers a credential can run through now. */
 export function readTeamCredentialBrokerPoolCandidateMachineIds(snapshot: MachinePoolCandidateSnapshot): string[] {
     return snapshot.members.flatMap(member => member.enabled && snapshot.availableMachineIds.has(member.machineId)
@@ -346,6 +350,23 @@ export function selectTeamCredentialBrokerPoolMachine(input: Readonly<{
     })?.machineId ?? null;
 }
 
+type TeamCredentialBrokerPlacementInput = Readonly<{
+    resource: TeamCredentialBrokerPlacementResource;
+    presence: MachineDaemonPresenceInventory;
+    requestKey: string;
+    requiredProtocolVersion?: 1 | 2 | 3 | 4;
+    pinnedMachineId?: string | null;
+    /** Private peer opens filter before source RPC; relay consumers omit it. */
+    poolInitiator?: Readonly<{ machineId: string; endpointId: string }>;
+    poolEligibleMachineIds?: ReadonlySet<string>;
+    poolSourceEligibility?: TeamCredentialPoolSourceEligibility;
+    expectedPoolMachineId?: string;
+    /** Read projections reuse their already acquired canonical Pool snapshot. Launch admission omits this. */
+    poolSnapshotForProjection?: MachinePoolCandidateSnapshot;
+    /** Read projections reuse their batch-loaded Machine row. Launch admission omits this. */
+    prefetchedBrokerMachine?: (TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>) | null;
+}>;
+
 /**
  * Canonical exact-placement resolver for a new credential-broker open.
  * Pool selection ends here: consumers receive one exact Machine, while the
@@ -356,24 +377,18 @@ export function selectTeamCredentialBrokerPoolMachine(input: Readonly<{
  * current resource, source and exact-Machine authority remain independently
  * revalidated by the broker admission owner.
  */
+export function resolveTeamCredentialBrokerPlacementInTx(
+    tx: Tx,
+    input: TeamCredentialBrokerPlacementInput & Readonly<{ poolSourceEligibility?: never }>,
+): Promise<TeamCredentialBrokerPlacementResolution>;
+export function resolveTeamCredentialBrokerPlacementInTx(
+    tx: Tx,
+    input: TeamCredentialBrokerPlacementInput,
+): Promise<TeamCredentialBrokerPlacementWithSourceEligibility>;
 export async function resolveTeamCredentialBrokerPlacementInTx(
     tx: Tx,
-    input: Readonly<{
-        resource: TeamCredentialBrokerPlacementResource;
-        presence: MachineDaemonPresenceInventory;
-        requestKey: string;
-        requiredProtocolVersion?: 1 | 2 | 3 | 4;
-        pinnedMachineId?: string | null;
-        /** Private peer opens filter before source RPC; relay consumers omit it. */
-        poolInitiator?: Readonly<{ machineId: string; endpointId: string }>;
-        poolEligibleMachineIds?: ReadonlySet<string>;
-        expectedPoolMachineId?: string;
-        /** Read projections reuse their already acquired canonical Pool snapshot. Launch admission omits this. */
-        poolSnapshotForProjection?: MachinePoolCandidateSnapshot;
-        /** Read projections reuse their batch-loaded Machine row. Launch admission omits this. */
-        prefetchedBrokerMachine?: (TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>) | null;
-    }>,
-): Promise<TeamCredentialBrokerPlacementResolution> {
+    input: TeamCredentialBrokerPlacementInput,
+): Promise<TeamCredentialBrokerPlacementWithSourceEligibility> {
     const read = readTeamCredentialBrokerPlacement(input.resource);
     if (!read.ok) return { ok: false, error: "resource_unavailable" };
     const placement = read.placement;
@@ -420,16 +435,23 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
             if (candidateMachineIds.length > 0 && compatible.length === 0) return { ok: false, error: 'update_required' };
             candidateMachineIds = compatible;
         }
-        if (input.poolEligibleMachineIds === undefined && input.requiredProtocolVersion === undefined) {
+        const sourceEligibleMachineIds = input.poolSourceEligibility?.eligibleMachineIds ?? input.poolEligibleMachineIds;
+        if (sourceEligibleMachineIds === undefined && input.requiredProtocolVersion === undefined) {
             return { ok: true, broker: null, poolSnapshot, candidateMachineIds };
         }
         selectedMachineId = selectTeamCredentialBrokerPoolMachine({
             snapshot: snapshot.value,
             candidateMachineIds,
-            ...(input.poolEligibleMachineIds ? { sourceEligibleMachineIds: input.poolEligibleMachineIds } : {}),
+            sourceEligibleMachineIds,
             requestKey: input.requestKey,
         });
-        if (selectedMachineId === null) return { ok: false, error: "broker_unavailable", refusalReason: "no_pool_candidates" };
+        if (selectedMachineId === null) {
+            if (candidateMachineIds.length > 0 && candidateMachineIds.every(machineId =>
+                input.poolSourceEligibility?.reasons.get(machineId) === 'share_again_required')) {
+                return { ok: false, error: 'share_again_required' };
+            }
+            return { ok: false, error: "broker_unavailable", refusalReason: "no_pool_candidates" };
+        }
         if (input.expectedPoolMachineId !== undefined && selectedMachineId !== input.expectedPoolMachineId) {
             return { ok: false, error: "broker_unavailable", refusalReason: "pool_selection_changed" };
         }

@@ -46,24 +46,30 @@ export function pickSharedPoolAccount(share: AdmittedTeamCredentialSource, use: 
   modelId?: string; refusedMemberKeys?: ReadonlySet<string> }> = {}): PickPoolAccount | undefined {
   const resourceId = share.poolShareResourceId;
   if (!resourceId) return undefined;
-  return ({ group, accounts }) => {
+  return async ({ group, accounts }, accepts) => {
     const { service } = group.ref;
     const state = buildQualifiedConnectedAccountAuthGroupSwitchState({ group, profiles: accounts });
-    const usable = new Set(accounts.map(account => account.ref.accountId));
-    const members = state.members.filter(({ profileId, enabled }) => enabled && usable.has(profileId)
-      && share.names({ service, accountId: profileId })
-      && !use.refusedMemberKeys?.has(computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: profileId })));
-    const active = group.activeConnectedAccountId;
-    if (active && members.some(member => member.profileId === active)) return { service, accountId: active };
-    const { selected } = selectConnectedServiceAuthGroupCandidate({
-      modelId: use.modelId, nowMs: Date.now(), activeProfileId: null,
-      // A pool set by hand has no rule for who comes next, so its own order decides.
-      policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
-      members,
-      memberStatesByProfileId: state.memberStatesByProfileId,
-    });
-    if (!selected) throw new TeamCredentialShareRefusedError(resourceId, 'source_not_shared');
-    return { service, accountId: selected.profileId };
+    const usable = new Map(accounts.map(account => [account.ref.accountId, account]));
+    const shared = state.members.filter(({ profileId, enabled }) => enabled && usable.has(profileId)
+      && share.names({ service, accountId: profileId }));
+    if (!shared.length) throw new TeamCredentialShareRefusedError(resourceId, 'source_not_shared');
+    let members = shared.filter(({ profileId }) => !use.refusedMemberKeys?.has(computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: profileId })));
+    let next = members.find(member => member.profileId === group.activeConnectedAccountId);
+    while (members.length > 0) {
+      next ??= selectConnectedServiceAuthGroupCandidate({
+        modelId: use.modelId, nowMs: Date.now(), activeProfileId: null,
+        // A pool set by hand has no rule for who comes next, so its own order decides.
+        policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
+        members,
+        memberStatesByProfileId: state.memberStatesByProfileId,
+      }).selected ?? undefined;
+      if (!next) break;
+      const profile = usable.get(next.profileId)!;
+      if (!accepts || await accepts(profile)) return profile.ref;
+      members = members.filter(member => member.profileId !== profile.ref.accountId);
+      next = undefined;
+    }
+    return null;
   };
 }
 

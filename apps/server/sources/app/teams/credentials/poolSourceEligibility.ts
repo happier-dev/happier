@@ -14,6 +14,11 @@ import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/
  * open and the pre-Session Runner selection — uses it so a member is never
  * judged eligible by one path and ineligible by another.
  */
+export type TeamCredentialPoolSourceEligibility = Readonly<{
+    eligibleMachineIds: ReadonlySet<string>;
+    reasons: ReadonlyMap<string, string>;
+}>;
+
 export type TeamCredentialPoolSourceEligibilityReader = (input: Readonly<{
     custodianAccountId: string;
     machineIds: readonly string[];
@@ -30,10 +35,7 @@ export type TeamCredentialPoolSourceEligibilityReader = (input: Readonly<{
     }
     | { scope: "source_any" }
     | { scope: "action_purpose"; purpose: QualifiedConnectedAccountPurposeV1 }
-)>) => Promise<Readonly<{
-    eligibleMachineIds: ReadonlySet<string>;
-    reasons: ReadonlyMap<string, string>;
-}>>;
+)>) => Promise<TeamCredentialPoolSourceEligibility>;
 
 type RpcForwarder = (params: Readonly<{
     userId: string;

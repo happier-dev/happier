@@ -63,6 +63,10 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
         purpose: grant.consumer.purpose, target: source.target, serviceRefs: [service], signal: request.signal,
         pickPoolAccount: pickSharedPoolAccount(request.source),
       });
+      if (source.kind === 'connected_pool'
+        && chosen.resolved.observation?.group?.incarnation !== source.poolIncarnation) {
+        throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_unavailable' });
+      }
       request.source.requireAccount(chosen.resolved.account);
       // The Action gets the one account chosen for this call, not the rest of its pool.
       const selection = source.target.kind === 'account' ? chosen

@@ -1,3 +1,4 @@
+import type { TeamCredentialPoolSourceEligibility } from './poolSourceEligibility';
 import { brokerFailureForBindingRejection } from './brokerBindingFailure';
 export { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
 import { z } from 'zod/mini';
@@ -47,6 +48,8 @@ type ProviderProjectionReader = (input: Readonly<{
     source: TeamCredentialSourceBindingV1;
     agentTargetKey: string;
     application: ProviderBrokerOpenRequestV1['application'];
+    modelId: string;
+    sourceRevision?: string;
 }>) => Promise<unknown>;
 
 type PoolSourceEligibilityReader = (input: Readonly<{
@@ -636,7 +639,7 @@ async function prepareBrokerOpenPlacement(
     tx: Tx,
     input: Pick<TeamCredentialProviderBrokerPreparedInput, 'initiatorPresence' | 'brokerPresence'>,
     authorized: BrokerOpenDurableAuthorization,
-    poolEligibleMachineIds: ReadonlySet<string> | null,
+    poolSourceEligibility: TeamCredentialPoolSourceEligibility | null,
 ): Promise<BrokerOpenPreparationResult> {
     const { request: parsedRequest, resource, pinnedMachineId } = authorized;
     const initiatorEndpoint = authorized.initiatorEndpoint;
@@ -659,7 +662,7 @@ async function prepareBrokerOpenPlacement(
         ].join('\u0000'),
         pinnedMachineId,
         poolInitiator: { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
-        ...(poolEligibleMachineIds === null ? {} : { poolEligibleMachineIds }),
+        ...(poolSourceEligibility === null ? {} : { poolSourceEligibility }),
     });
     if (!placement.ok) {
         return placement.error === 'broker_unavailable'
@@ -965,7 +968,6 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
     if (isFailure(initial)) return initial;
 
     let selectedPoolMachineId: string | null = initial.broker?.machineId ?? null;
-    let poolEligibleMachineIds: ReadonlySet<string> | null = null;
     let preProjection = initial;
     if (initial.resource.brokerPoolId !== null && initial.broker === null) {
         if (!input.readPoolSourceEligibility || initial.poolSnapshot === null) return failure('resource_unavailable');
@@ -988,9 +990,8 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         }).catch(() => null);
         if (signal.aborted) return brokerUnavailable('eligibility_aborted');
         if (!eligibility) return brokerUnavailable('eligibility_read_failed');
-        poolEligibleMachineIds = eligibility.eligibleMachineIds;
         const selected = await prepareBrokerOpenPlacement(
-            db, initialPresence, preauthorized.authorization, poolEligibleMachineIds,
+            db, initialPresence, preauthorized.authorization, eligibility,
         );
         if (isFailure(selected)) return selected;
         const changed = preparationChangeFailure(initial, selected);
@@ -1011,6 +1012,8 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
             source: preProjection.source,
             agentTargetKey: preProjection.request.application.agentTargetKey,
             application: preProjection.request.application,
+            modelId: preProjection.request.modelId,
+            ...(preProjection.poolRequest ? {} : { sourceRevision: preProjection.request.sourceRevision }),
         });
     } catch {
         return unavailableBrokerOpen('provider_catalog_unavailable');

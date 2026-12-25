@@ -12,14 +12,15 @@ import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContri
 import { resolveAgentCatalogObservationSource, type AgentProviderCatalogObservationResult, type AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
-import type { ConnectedAccountCatalogSource } from './connectedAccountCatalog';
+import type { CatalogObservationSource } from './connectedAccountCatalog';
 import type { ProviderSourceModelCatalog } from './sourceCatalog';
 import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 
 export type ObserveConnectedAccountModels = (input: Readonly<{
   account: QualifiedConnectedAccountRef;
   machineId: string;
-  source: ConnectedAccountCatalogSource;
+  source: CatalogObservationSource;
+  exactAccount?: boolean;
   currentOnly: boolean;
   acquireIfMissing?: boolean;
   refresh: boolean;
@@ -40,7 +41,7 @@ export function createConnectedAccountModelObserver(input: Readonly<{
   observe?: ObserveConnectedAccountSourceModels;
   resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
 }>): ObserveConnectedAccountModels {
-  return async ({ account, machineId, source, currentOnly, acquireIfMissing, refresh, signal }) => {
+  return async ({ account, machineId, source, exactAccount, currentOnly, acquireIfMissing, refresh, signal }) => {
     const declared = source.family.catalogObservation;
     if (!declared) return null;
     if ('provider' in declared) {
@@ -58,7 +59,8 @@ export function createConnectedAccountModelObserver(input: Readonly<{
       if (!use) return null;
       const purpose = { consumer: source.provider.identity, purpose: source.family.purpose };
       return input.observe({ machineId, operationId: randomUUID(), consumer: source.provider.identity,
-        purpose, binding: source.selection.binding,
+        purpose, binding: exactAccount
+          ? { purpose, target: { kind: 'account', account } } : source.selection.binding,
         requestAuthUse: { purpose, materialization: use.materialization },
         provider, trigger: refresh ? 'manual_refresh' : 'picker_open', currentOnly, acquireIfMissing,
         ...(input.resolveContributedCatalogParsers ? {

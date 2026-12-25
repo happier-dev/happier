@@ -68,6 +68,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   const source = await input.readSourceModelCatalogs({
     machineId: input.machineId, source: input.source, application: input.application, refreshPolicy: 'current_only',
     pickPoolAccount: input.pickPoolAccount,
+    poolModel: { modelId: input.modelId, sourceRevision: input.sourceRevision },
   }, input.signal).catch(caught => withActionFailureCauseDiagnostic({
     status: 'unavailable' as const,
     reason: isTeamCredentialSourceModelProjectionFailureV1(caught)
@@ -99,6 +100,7 @@ export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonl
   application?: ProviderBrokerSourceApplicationBindingV1;
   refreshPolicy?: 'current_only';
   pickPoolAccount?: ProviderSourceModelCatalogRequest['pickPoolAccount'];
+  poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialModelCatalogResolver[]> {
@@ -110,7 +112,7 @@ async function readTeamCredentialResourceSourceCatalogs(
 ): Promise<readonly Readonly<{ resolver: TeamCredentialModelCatalogResolver; sourceCatalog: ProviderSourceModelCatalog }>[]> {
   input.signal?.throwIfAborted();
   const source = await input.readSourceModelCatalogs({ machineId: input.machineId, source: input.source,
-    application: input.application, refreshPolicy: input.refreshPolicy, pickPoolAccount: input.pickPoolAccount }, input.signal);
+    application: input.application, refreshPolicy: input.refreshPolicy, pickPoolAccount: input.pickPoolAccount, poolModel: input.poolModel }, input.signal);
   if (source.status !== 'success') throw { status: 'unavailable', reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
     || isSharedConnectionRefusalCodeV1(source.error.code) || isTeamCredentialShareProjectionRefusalV1(source.error.code)
     ? source.error.code : 'projection_unavailable', error: source.error };

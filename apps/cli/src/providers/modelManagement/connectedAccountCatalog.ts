@@ -24,7 +24,7 @@ import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } 
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
+import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog, type ProviderSourceModelCatalogRequest } from './sourceCatalog';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createProviderErrorV1, providerErrorFromRpcFailure, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderOperationAbandonedError } from '@/providers/operationLifetime';
@@ -69,6 +69,12 @@ type ConnectedAccountCatalogDeclarationQuery = Readonly<{
   purpose?: string;
 }>;
 
+type CatalogDeclaration = ReturnType<typeof readConnectedAccountCatalogDeclarations>[number];
+export type CatalogObservationSource = Omit<CatalogDeclaration, 'endpoints'> & Readonly<{
+  endpoint: CatalogDeclaration['endpoints'][number];
+  selection: Pick<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>, 'binding' | 'resolved'>;
+}>;
+
 function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogDeclarationQuery) {
   const providers = input.provider ? [input.provider] : input.registry.providersByContributionKey.values();
   const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
@@ -90,13 +96,29 @@ function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogD
 export async function readConnectedAccountCatalogSources(input: ConnectedAccountCatalogDeclarationQuery & Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   pickPoolAccount?: PickPoolAccount;
+  acceptsPoolAccount?: (source: CatalogObservationSource) => Promise<boolean>;
   signal?: AbortSignal;
 }>) {
   const signal = input.signal ?? new AbortController().signal;
   const candidates = readConnectedAccountCatalogDeclarations(input);
   const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
-    const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
-      target: input.target, serviceRefs: [family.service], signal, pickPoolAccount: input.pickPoolAccount }).catch(error => {
+    const purpose = { consumer: provider.identity, purpose: family.purpose };
+    const { pickPoolAccount, acceptsPoolAccount } = input;
+    const selection = await input.resolveSelection({ purpose, target: input.target, serviceRefs: [family.service], signal,
+      pickPoolAccount: pickPoolAccount && acceptsPoolAccount ? pool => pickPoolAccount(pool, async profile => {
+        signal.throwIfAborted();
+        if (readConnectedServiceCredentialKindRefusal(profile.kind, family.credentialKinds, 'provider')) return false;
+        const { group } = pool;
+        const resolved = { account: profile.ref, displayName: group.displayName ?? group.ref.groupId,
+          group: { groupId: group.ref.groupId, generation: group.generation } };
+        for (const endpoint of endpoints) {
+          if (await acceptsPoolAccount({ provider, family, endpoint, requestAuthUses,
+            selection: { resolved, binding: { purpose, target: input.target } },
+          })) return true;
+        }
+        return false;
+      }) : pickPoolAccount,
+    }).catch(error => {
       if (readTeamCredentialShareProviderError(error)) throw error;
       return preserveConnectedAccountSourceHealthFailure(error);
     });
@@ -143,6 +165,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   adapterVersion?: number;
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   pickPoolAccount?: PickPoolAccount;
+  poolModel?: ProviderSourceModelCatalogRequest['poolModel'];
   observeModels?: ObserveConnectedAccountModels;
   readBrokerSelection?: ReadConnectedPoolBrokerSelection;
   readPoolTeamModels?: (target: Parameters<ReadPoolTeamModels>[0]['target'], signal: AbortSignal) => ReturnType<ReadPoolTeamModels>;
@@ -189,7 +212,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   }
   const groups: ConnectedAccountSourceGroup[] = [];
   const selections = new Set<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>>();
-  const observations = new Map<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>,
+  const observations = new Map<CatalogObservationSource['selection'],
     ReturnType<typeof observedConnectedAccountDescriptors>>();
   const declarations = {
     registry: input.registry, target,
@@ -204,116 +227,149 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   // A borrowed slot can advertise only the pool's declared application. The
   // worker's later R1 open decides its entitlement and actual model support.
   const borrowed = active && 'borrowedMemberKey' in active ? active : null;
+  let poolTeamModels: Awaited<ReturnType<ReadPoolTeamModels>> | undefined;
+  const projectSource = async (source: CatalogObservationSource | BorrowedConnectedAccountCatalogSource): Promise<Omit<ConnectedAccountSourceGroup, 'source'> | { error: ProviderErrorV1 } | null> => {
+    const { provider, endpoint, family, selection } = source;
+    const protocol = endpoint.protocol;
+    const application = projectApplicationEndpoint({
+      endpointTemplates: provider.definition.endpointTemplates,
+      implementationIdentity: provider.identity,
+      agentTargetKey: input.request.agentTargetKey,
+      protocol,
+      endpointTemplateId: endpoint.id,
+    });
+    if (!application || (input.request.application && !pluginJsonValuesEqual(application, input.request.application))) return null;
+    const borrowedEndpointUrl = borrowed ? resolveProviderConnectionBrokerDownstreamUrl(input.registry, application) : null;
+    if (borrowed && !borrowedEndpointUrl) return null;
+    const connectionId = connectedAccountCatalogConnectionId(application, target);
+    if (selection && !observations.has(selection)) {
+      let observed: ReturnType<typeof observedConnectedAccountDescriptors> = null;
+      if (input.observeModels && !input.catalogCustodianMachineId) {
+        observed = observedConnectedAccountDescriptors(await input.observeModels({
+          account: selection.resolved.account, machineId: input.request.machineId, source: { ...source, selection },
+          exactAccount: Boolean(input.pickPoolAccount),
+          currentOnly: input.request.refreshPolicy === 'current_only',
+          acquireIfMissing: input.request.sourceCatalog === true && !input.request.forceRefresh,
+          refresh: input.request.forceRefresh === true, signal,
+        }));
+      } else if (family.catalogObservation && input.readModelProjection && input.request.agentTargetKey) {
+        // Launch and guest discovery both use the admitted source-only port.
+        // On the controller, observe the member already resolved on the guest.
+        const observationTarget = input.catalogCustodianMachineId || input.pickPoolAccount
+          ? { kind: 'account' as const, account: selection.resolved.account } : target;
+        const projection = await input.readModelProjection({ machineId: input.catalogCustodianMachineId ?? input.request.machineId,
+          agentTargetKey: input.request.agentTargetKey, connectedAccountTarget: observationTarget,
+          // `application` was projected from this same request key.
+          application: { ...application, agentTargetKey: input.request.agentTargetKey }, sourceCatalog: true, refreshPolicy: input.request.refreshPolicy,
+          ...(input.purpose && observationTarget.kind === 'account'
+            ? { connectedAccountSourcePurpose: { consumer: provider.identity, purpose: family.purpose } } : {}),
+          forceRefresh: input.request.forceRefresh }, signal);
+        if (projection.status === 'error') return { error: { ...projection.error,
+          machineId: input.request.machineId, connectedAccountTarget: target } };
+        const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
+        const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
+        if (group) observed = { descriptors: group.rows.map(row => row.descriptor),
+          stale: group.rows.some(row => row.catalog.stale) };
+      }
+      signal.throwIfAborted();
+      if (!observed && family.catalogObservation) return {
+        error: createProviderErrorV1('provider_catalog_unavailable', {
+          machineId: input.request.machineId, connectedAccountTarget: target,
+        }),
+      };
+      observations.set(selection, observed);
+    }
+    const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
+      descriptors: poolTeamModels.filter(model => model.availability === 'available'
+        && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
+      stale: false,
+    } : null;
+    if (poolTeamModels && !observed?.descriptors.length) return null;
+    // The registry has already admitted these Provider declarations.
+    const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
+      id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
+      ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}),
+    }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
+      compatibilityOverrides: provider.definition.compatibilityOverrides,
+    };
+    const rows: ProviderSourceModelCatalog['rows'] = (observed?.descriptors ?? family.staticModels ?? []).map(descriptor => {
+        const compatibility = projectProviderModelSourceStateV1(sourceFacts, descriptor);
+        return {
+          descriptor,
+          application, sourceFacts,
+          ...(selection ? { gatewaySlots: [selection.binding] } : poolTeamModels
+            ? { gatewaySlots: [{ purpose: { consumer: provider.identity, purpose: family.purpose }, target }] } : {}),
+          sources: { manual: false, static: !observed, probe: Boolean(observed) },
+          confidence: observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
+          compatibility: { ...compatibility, confirmed: false },
+          endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
+        };
+      });
+    const sourceRevision = computeCanonicalDomainSeparatedDigest('happier.connected-source-model-catalog.v1', [
+      JSON.stringify({ implementationIdentity: application.implementationIdentity, endpointTemplateId: application.endpointTemplateId,
+        protocol: application.protocol }), JSON.stringify(target), JSON.stringify(rows.map(row => ({
+        descriptor: row.descriptor, catalog: row.catalog, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
+        sources: row.sources,
+        selectedProtocol: row.compatibility.result.status === 'incompatible' ? null : row.compatibility.result.selectedProtocol,
+      }))),
+      JSON.stringify(selection ? { account: selection.resolved.account, group: selection.resolved.group ?? null } : borrowed),
+      ('sourceRegistryVersion' in provider.definition.catalog ? provider.definition.catalog.sourceRegistryVersion : undefined)
+        ?? 'unversioned-provider-catalog',
+      input.registry.providerActivationOccurrenceIdsByPluginId?.get(provider.identity.pluginId) ?? 'no-provider-activation-occurrence',
+    ]);
+    return {
+      application,
+      ...(borrowedEndpointUrl ? { borrowedEndpointUrl } : {}),
+      connectionId, connectedAccountTarget: target, catalogObserved: observed !== null, providerName: provider.definition.name,
+      connectionName: selection?.resolved.displayName ?? provider.definition.name,
+      connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: 0, sourceRevision,
+      modelLoadAction: 'descriptor_absent', modelLoadPreflightPolicy: null, authorization: { authorized: true },
+      manualModelPolicy: 'catalog-only', supportsFreeformModelIds: false,
+      suppressedConnectedServiceIds: [],
+      rows,
+    };
+  };
+  const poolModel = input.poolModel;
+  const candidateProjections = new Map<string, ReturnType<typeof projectSource>>();
+  const candidateKey = (source: CatalogObservationSource) => JSON.stringify([
+    source.provider.identity, source.family.purpose, source.endpoint.id, source.selection.resolved.account,
+    source.selection.resolved.group,
+  ]);
+  const acceptsPoolAccount = poolModel && input.pickPoolAccount ? async (source: CatalogObservationSource) => {
+    const key = candidateKey(source);
+    let result = candidateProjections.get(key);
+    if (!result) {
+      result = projectSource(source);
+      candidateProjections.set(key, result);
+    }
+    // One account's unreadable list leaves the pool's other accounts to choose from.
+    const group = await result.catch(error => { if (signal.aborted) throw error; return null; });
+    if (!group || 'error' in group || !group.sourceRevision) return false;
+    if (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision) return false;
+    return projectCurrentProviderSourceModelCatalogs([{ ...group, sourceRevision: group.sourceRevision }]).catalogs.some(catalog =>
+      poolModel.modelId === undefined || catalog.rows.some(row => row.descriptor.id === poolModel.modelId));
+  } : undefined;
   const ownSources = borrowed ? []
     : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection,
-      pickPoolAccount: input.pickPoolAccount, signal });
+      pickPoolAccount: input.pickPoolAccount, acceptsPoolAccount, signal });
   // The person's own list: with a shared account active, the pool offers what that share offers.
-  const poolTeamModels = !input.pickPoolAccount && !borrowed && !ownSources.length && target.kind === 'group'
+  poolTeamModels = !input.pickPoolAccount && !borrowed && !ownSources.length && target.kind === 'group'
     ? await input.readPoolTeamModels?.(target, signal) : null;
   const sources = borrowed || poolTeamModels
     ? readConnectedAccountCatalogDeclarations(declarations).flatMap(({ endpoints, ...source }) =>
         endpoints.map(endpoint => ({ ...source, endpoint, selection: null })))
     : ownSources;
   for (const source of sources) {
-      const { provider, endpoint, family, selection } = source;
-      const protocol = endpoint.protocol;
-      const application = projectApplicationEndpoint({
-        endpointTemplates: provider.definition.endpointTemplates,
-        implementationIdentity: provider.identity,
-        agentTargetKey: input.request.agentTargetKey,
-        protocol,
-        endpointTemplateId: endpoint.id,
-      });
-      if (!application || (input.request.application && !pluginJsonValuesEqual(application, input.request.application))) continue;
-      const borrowedEndpointUrl = borrowed ? resolveProviderConnectionBrokerDownstreamUrl(input.registry, application) : null;
-      if (borrowed && !borrowedEndpointUrl) continue;
-      if (selection) selections.add(selection);
-      const connectionId = connectedAccountCatalogConnectionId(application, target);
-      if (selection && !observations.has(selection)) {
-        let observed: ReturnType<typeof observedConnectedAccountDescriptors> = null;
-        if (input.observeModels && !input.catalogCustodianMachineId) {
-          observed = observedConnectedAccountDescriptors(await input.observeModels({
-            account: selection.resolved.account, machineId: input.request.machineId, source: { ...source, selection },
-            currentOnly: input.request.refreshPolicy === 'current_only',
-            acquireIfMissing: input.request.sourceCatalog === true && !input.request.forceRefresh,
-            refresh: input.request.forceRefresh === true, signal,
-          }));
-        } else if (family.catalogObservation && input.readModelProjection && input.request.agentTargetKey) {
-          // Launch and guest discovery both use the admitted source-only port.
-          // On the controller, observe the member already resolved on the guest.
-          const observationTarget = input.catalogCustodianMachineId || input.pickPoolAccount
-            ? { kind: 'account' as const, account: selection.resolved.account } : target;
-          const projection = await input.readModelProjection({ machineId: input.catalogCustodianMachineId ?? input.request.machineId,
-            agentTargetKey: input.request.agentTargetKey, connectedAccountTarget: observationTarget,
-            // `application` was projected from this same request key.
-            application: { ...application, agentTargetKey: input.request.agentTargetKey }, sourceCatalog: true, refreshPolicy: input.request.refreshPolicy,
-            ...(input.purpose && observationTarget.kind === 'account'
-              ? { connectedAccountSourcePurpose: { consumer: provider.identity, purpose: family.purpose } } : {}),
-            forceRefresh: input.request.forceRefresh }, signal);
-          if (projection.status === 'error') return { groups: [], error: { ...projection.error,
-            machineId: input.request.machineId, connectedAccountTarget: target }, isCurrent: async () => !signal.aborted };
-          const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
-          const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
-          if (group) observed = { descriptors: group.rows.map(row => row.descriptor),
-            stale: group.rows.some(row => row.catalog.stale) };
-        }
-        if (signal.aborted || !await selection.isCurrent(signal)) continue;
-        if (!observed && family.catalogObservation) return { groups: [],
-          error: createProviderErrorV1('provider_catalog_unavailable', {
-            machineId: input.request.machineId, connectedAccountTarget: target,
-          }),
-          isCurrent: async () => !signal.aborted };
-        observations.set(selection, observed);
-      }
-      const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
-        descriptors: poolTeamModels.filter(model => model.availability === 'available'
-          && pluginJsonValuesEqual(model.application, application)).map(model => model.descriptor),
-        stale: false,
-      } : null;
-      if (poolTeamModels && !observed?.descriptors.length) continue;
-      // The registry has already admitted these Provider declarations.
-      const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
-        id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
-        ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}),
-      }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
-        compatibilityOverrides: provider.definition.compatibilityOverrides,
-      };
-      const rows: ProviderSourceModelCatalog['rows'] = (observed?.descriptors ?? family.staticModels ?? []).map(descriptor => {
-          const compatibility = projectProviderModelSourceStateV1(sourceFacts, descriptor);
-          return {
-            descriptor,
-            application, sourceFacts,
-            ...(selection ? { gatewaySlots: [selection.binding] } : poolTeamModels
-              ? { gatewaySlots: [{ purpose: { consumer: provider.identity, purpose: family.purpose }, target }] } : {}),
-            sources: { manual: false, static: !observed, probe: Boolean(observed) },
-            confidence: observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
-            compatibility: { ...compatibility, confirmed: false },
-            endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
-          };
-        });
-      const sourceRevision = computeCanonicalDomainSeparatedDigest('happier.connected-source-model-catalog.v1', [
-        JSON.stringify({ implementationIdentity: application.implementationIdentity, endpointTemplateId: application.endpointTemplateId,
-          protocol: application.protocol }), JSON.stringify(target), JSON.stringify(rows.map(row => ({
-          descriptor: row.descriptor, catalog: row.catalog, compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
-          sources: row.sources,
-          selectedProtocol: row.compatibility.result.status === 'incompatible' ? null : row.compatibility.result.selectedProtocol,
-        }))),
-        JSON.stringify(selection ? { account: selection.resolved.account, group: selection.resolved.group ?? null } : borrowed),
-        ('sourceRegistryVersion' in provider.definition.catalog ? provider.definition.catalog.sourceRegistryVersion : undefined)
-          ?? 'unversioned-provider-catalog',
-        input.registry.providerActivationOccurrenceIdsByPluginId?.get(provider.identity.pluginId) ?? 'no-provider-activation-occurrence',
-      ]);
-      groups.push({
-        application, source,
-        ...(borrowedEndpointUrl ? { borrowedEndpointUrl } : {}),
-        connectionId, connectedAccountTarget: target, catalogObserved: observed !== null, providerName: provider.definition.name,
-        connectionName: selection?.resolved.displayName ?? provider.definition.name,
-        connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: 0, sourceRevision,
-        modelLoadAction: 'descriptor_absent', modelLoadPreflightPolicy: null, authorization: { authorized: true },
-        manualModelPolicy: 'catalog-only', supportsFreeformModelIds: false,
-        suppressedConnectedServiceIds: [],
-        rows,
-      });
+    const selection = source.selection;
+    const result = await (selection ? candidateProjections.get(candidateKey({ ...source, selection })) : undefined)
+      ?? await projectSource(source);
+    if (!result) continue;
+    if (selection && !selections.has(selection)) {
+      if (signal.aborted || !await selection.isCurrent(signal)) continue;
+      selections.add(selection);
+    }
+    if ('error' in result) return { groups: [], error: result.error, isCurrent: async () => !signal.aborted };
+    groups.push({ ...result, source });
   }
   return { groups, isCurrent: async () => {
     if (signal.aborted) return false;

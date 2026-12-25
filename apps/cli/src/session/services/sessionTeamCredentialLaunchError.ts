@@ -60,6 +60,7 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
     super(message ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
+        || code === 'share_again_required' || code === 'share_record_unavailable'
       ? describeProviderRefusalV1(createProviderErrorV1(code))
       : `The Team credential could not be used (${code}). Choose an available credential for this Session.`));
     // The runner may fail before its webhook. Its existing stderr cause record

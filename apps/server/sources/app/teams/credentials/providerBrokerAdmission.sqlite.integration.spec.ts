@@ -3918,6 +3918,25 @@ describe('Team credential Provider broker admission', () => {
             });
         }
 
+        for (const consumer of [request.consumer, { kind: 'execution_run' as const, executionRunId: 'refused-pool-run' }]) {
+            await expect(openTeamCredentialProviderBroker({
+                actorAccountId: requester.id, authentication: TEST_AUTHENTICATION, request: { ...request, consumer },
+                initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
+                brokerPresence: { state: 'known', machineIds: availableMachineIds },
+                nowMs: 1, grantId: crypto.randomUUID(),
+                signingKey: { keyId: 'test-home', secretKey: signingKey.secretKey },
+                resolveExecutionRunCurrentness: async () => ({ ok: true, parentSessionId: session.id,
+                    occurrenceId: 'refused-pool-occurrence', intent: 'agent', runtimeState: 'active_turn',
+                    teamCredentialProviderModel: { resourceId: request.resourceId, deliveryMode: 'brokered' as const },
+                }),
+                readPoolSourceEligibility: async ({ machineIds }) => ({
+                    eligibleMachineIds: new Set<string>(),
+                    reasons: new Map(machineIds.map(machineId => [machineId, 'share_again_required'])),
+                }),
+                readProviderProjection: async () => { throw new Error('No eligible source to project'); },
+            })).resolves.toMatchObject({ ok: false, reasonCode: 'share_again_required' });
+        }
+
         const slowTarget = [...runByMachineId.entries()][0];
         if (!slowTarget) throw new Error('expected a Pool target for the slow RPC topology test');
         const [slowExpectedMachineId, slowExecutionRunId] = slowTarget;

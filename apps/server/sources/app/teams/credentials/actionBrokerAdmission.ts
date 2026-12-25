@@ -147,7 +147,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             presence: presence.brokerPresence, requestKey: request.consumer.operationId,
             poolInitiator: { machineId: request.initiatorMachineId, endpointId: initiator.endpointId },
             requiredProtocolVersion: 3,
-            ...(poolEligibility ? { poolEligibleMachineIds: poolEligibility.eligibleMachineIds } : {}),
+            ...(poolEligibility ? { poolSourceEligibility: poolEligibility } : {}),
         });
         if (!placement.ok) return { ok: false as const, reasonCode: placement.error,
             ...('refusalReason' in placement ? { refusalReason: placement.refusalReason } : {}) };

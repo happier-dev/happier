@@ -193,6 +193,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   let currentPoolSource: Readonly<{
     acquired: Extract<TeamCredentialBrokerSourceAcquireResult, { ok: true }>;
     resourceRevision: number;
+    sourceRevision: string | undefined;
   }> | null = null;
   let poolRefreshChain: Promise<void> = Promise.resolve();
   let selectedResult: Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }> | null = null;
@@ -247,7 +248,8 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
         operation,
         source,
         application,
-        sourceRevision,
+        // A Pool retry can admit another member's catalog on this same stream.
+        source.kind === 'connected_pool' ? null : sourceRevision,
       ]);
       if (bindingKey !== null && bindingKey !== nextBindingKey) {
         await close();
@@ -262,6 +264,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
           // Home admitted this request. A live join to that exact member and
           // resource revision can serve it without reopening custody.
           if (admittedSource && current?.resourceRevision === expectedResourceRevision
+            && current.sourceRevision === sourceRevision
             && current.acquired.sourceMemberKey === admittedSource.sourceMemberKey
             && current.acquired.projection.isCurrent()) {
             result = Object.freeze({
@@ -296,7 +299,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             return;
           }
           const previous = currentPoolSource;
-          currentPoolSource = { acquired, resourceRevision: expectedResourceRevision };
+          currentPoolSource = { acquired, resourceRevision: expectedResourceRevision, sourceRevision };
           if (previous) await releaseProjection(previous.acquired);
           result = Object.freeze({
             access: acquired.projection.access,

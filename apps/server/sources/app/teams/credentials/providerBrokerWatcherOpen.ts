@@ -192,7 +192,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
         refusalReason: initiatorPresence === 'unknown' ? 'initiator_presence_unavailable' : 'initiator_offline',
     });
 
-    let poolEligibleMachineIds: ReadonlySet<string> | undefined;
+    let poolSourceEligibility: Awaited<ReturnType<TeamCredentialPoolSourceEligibilityReader>> | undefined;
     const location = readTeamCredentialBrokerPlacement(resource);
     if (location.ok && location.placement?.kind === 'machine_pool') {
         const eligibility = await input.readPoolSourceEligibility({
@@ -208,7 +208,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
             .includes(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
             return { ok: false, reasonCode: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired };
         }
-        poolEligibleMachineIds = eligibility.eligibleMachineIds;
+        poolSourceEligibility = eligibility;
     }
 
     const initiatorAddress = { machineId: request.initiatorMachineId, endpointId: initiator.endpointId };
@@ -222,7 +222,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
         };
         return await resolveTeamCredentialBrokerPlacementInTx(tx, {
             resource, presence: presence.brokerPresence, requestKey: request.caller.occurrenceId,
-            poolInitiator: initiatorAddress, requiredProtocolVersion: 1, poolEligibleMachineIds,
+            poolInitiator: initiatorAddress, requiredProtocolVersion: 1, poolSourceEligibility,
         });
     });
     signal.throwIfAborted();

@@ -802,6 +802,8 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
     teamId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.teamId,
     resourceId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.resourceId,
     poolIncarnation: TeamCredentialConnectedPoolSourceBindingV1Schema.shape.poolIncarnation,
+    modelId: z.optional(ProviderModelIdSchema),
+    sourceRevision: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   })),
   /** Exact Provider purpose saved with a source or selected from the Agent's bindings. */
   connectedAccountSourcePurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
