@@ -140,7 +140,8 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
   listIds(): readonly string[];
   stop?(runId: string): Promise<{ ok: boolean }>;
   waitForChange(runId: string, signal?: AbortSignal): Promise<void>;
-  subscribe(listener: (runId: string) => void): () => void;
+  /** The listener settles once this change has been passed on. */
+  subscribe(listener: (runId: string) => void | Promise<void>): () => void;
 }>): ActionOperationDomainOwner {
   const read = (scope: ActionOperationQueryScope, id: string) => {
     const setup = input.getSetup(id);
@@ -183,10 +184,10 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
       }
     },
     subscribe(subscriber) {
-      return input.subscribe(id => { void subscriber.resolveScope().then(async scope => {
+      return input.subscribe(id => subscriber.resolveScope().then(async scope => {
         const current = scope ? await snapshot(read(scope, id)) : null;
         if (current) subscriber.publishSnapshot(current);
-      }).catch(() => undefined); });
+      }).catch(() => undefined));
     },
   };
 }

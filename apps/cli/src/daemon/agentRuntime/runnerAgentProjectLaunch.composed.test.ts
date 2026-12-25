@@ -244,8 +244,9 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   } }, probeProcessGroup: () => 'absent', stopProcessTree: async () => {},
     config: readDaemonTerminalPtyConfig({}).sessionManager, env: { SHELL: '/bin/bash' }, platform: 'linux' });
   onTestFinished(() => terminalSessions.dispose());
+  const published: Array<{ operationId: string; state: string }> = [];
   const operationRuntime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'custodian',
-    supportsCoreCancellation: () => true,
+    supportsCoreCancellation: () => true, publishSnapshot: ({ operationId, state }) => { published.push({ operationId, state }); },
     custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } });
   const admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) });
@@ -405,6 +406,34 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       // Stopped before anybody answered: its Session's process is told that nothing waits any more.
       expect(questions.at(-1)).toBe(false);
       return 'asked';
+    },
+    /** A Run of the computer owner whose setup runs through, and which then ends; what their App was told about it. */
+    async endBackgroundRun() {
+      const run = { runId: 'ending-run', status: 'running' as 'running' | 'succeeded', startedAtMs: Date.now() };
+      const ending = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
+        requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
+        executionRun: { runId: run.runId, stop: async () => ({ ok: true }), read: async () => ({ callId: 'call', sidechainId: 'side', intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', ...run, ...(run.status === 'running' ? {} : { finishedAtMs: Date.now() }) }) },
+        resolveRuntime: async context => {
+          const own = await factory({ operationRuntime, terminalSessions }, context);
+          return own && { ...own, accountId: 'custodian' };
+        } });
+      onTestFinished(() => ending.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: ending.prepareAgentNativeLaunch });
+      const launching = authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+      void launching.catch(() => {});
+      await expect.poll(() => spawned.length).toBe(1);
+      spawned[0]!.exit(0);
+      await (await launching).release();
+      const states = () => published.flatMap(entry => entry.operationId === run.runId ? [entry.state] : []);
+      await expect.poll(() => states().at(-1)).toBe('running');
+      run.status = 'succeeded';
+      await ending.disposeProjectAgentLaunch();
+      return states;
     },
     async launchRun(isForAnotherPerson: boolean) {
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
@@ -1188,6 +1217,12 @@ it("asks a Session's Run about setup only when its person hasn't answered for th
   expect(await h.startBackgroundRun()).toBe('asked');
   expect(h.spawned).toHaveLength(0);
 });
+
+it('tells the App when a Run that ran the setup has ended', async () => {
+  const h = await harness({ setup: true });
+  const states = await h.endBackgroundRun();
+  await expect.poll(() => states().at(-1)).toBe('succeeded');
+}, 15_000);
 
 it("brings another person's Session back after a crash, and starts its Runs, without the setup steps they skipped", async () => {
   const h = await harness({ setup: true });

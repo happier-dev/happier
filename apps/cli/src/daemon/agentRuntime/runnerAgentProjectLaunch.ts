@@ -43,7 +43,7 @@ function retainRunSetup(input: Readonly<{
     const attach = input.runtime.operationRuntime.attachOwner;
     if (!attach) return undefined;
     let disposed = false;
-    const listeners = new Set<(id: string) => void>();
+    const listeners = new Set<(id: string) => void | Promise<void>>();
     let waits = () => false;
     const publish = () => {
         input.control.onSetupQuestion?.(!disposed && waits());
@@ -77,7 +77,11 @@ function retainRunSetup(input: Readonly<{
         },
     });
     const detach = attach(owner);
-    return { context: setup.context, dispose() { disposed = true; publish(); detach(); listeners.clear(); } };
+    return { context: setup.context, dispose() {
+        // The Run has ended. The App is told how before this owner leaves; the rest of the launch's cleanup doesn't wait for it.
+        void Promise.allSettled([...listeners].map(listener => listener(input.runId)))
+            .then(() => { disposed = true; publish(); detach(); listeners.clear(); });
+    } };
 }
 
 export type RetainedExecutionRunControl = Readonly<{
