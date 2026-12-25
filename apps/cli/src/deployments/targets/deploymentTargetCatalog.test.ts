@@ -59,7 +59,7 @@ function registryFromManifest(manifest: LoadedPlugin['manifest']) {
 }
 
 describe('deployment target catalog at the admitted registry boundary', () => {
-    it('admits the bundled Railway link-only target with exact Git review and finite logs', () => {
+    it('admits the bundled Railway target with service creation, exact Git review and finite logs', () => {
         const pluginId = 'happier.deploy.railway';
         const declarations = getResolvedContributionRegistry().deploymentTargets ?? [];
         const target = readDeploymentTargetV1({ kind: 'plugin', contribution: { pluginId, localId: 'runtime' } }, declarations);
@@ -71,11 +71,11 @@ describe('deployment target catalog at the admitted registry boundary', () => {
             actions: {
                 inspect: { kind: 'plugin' },
                 link: { kind: 'plugin' },
+                create: { kind: 'plugin' },
                 deploy: { kind: 'plugin' },
                 logs: { build: { kind: 'plugin' }, runtime: { kind: 'plugin' } },
             },
         });
-        expect(target).not.toHaveProperty('actions.create');
     });
 
     it('preserves supported output and prerequisite facts from real target manifests through admission and normalization', () => {
