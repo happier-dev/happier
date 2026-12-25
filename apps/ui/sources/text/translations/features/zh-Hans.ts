@@ -22323,7 +22323,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       devicesTitle: '你的机器和设备',
       devicesDescription: '名称和在线状态，用于在你指定的位置启动会话。',
       liveTitle: '你说话时',
-      liveDescription: '对话期间会话发生变化时发送的更新。',
+      liveDescription: '对话期间会话发生变化时发送的更新。在会话之外开始的对话，如果其他会话设为“摘要”或“消息”、“会话摘要”已开启且“屏幕上的内容”为“始终”，会先发送你最新 12 个会话的标题。',
       liveActiveTitle: '来自你所在的会话',
       liveOtherTitle: '来自你的其他会话',
       liveNothing: '不发送',

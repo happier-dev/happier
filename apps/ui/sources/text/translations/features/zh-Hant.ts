@@ -22343,7 +22343,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       devicesTitle: '你的機器和裝置',
       devicesDescription: '名稱和線上狀態，用於在你指定的位置啟動工作階段。',
       liveTitle: '你說話時',
-      liveDescription: '對話期間工作階段變更時傳送的更新。',
+      liveDescription: '對話期間工作階段變更時傳送的更新。在工作階段之外開始的對話，如果其他工作階段設為「摘要」或「訊息」、「工作階段摘要」已開啟且「螢幕上的內容」為「一律」，會先傳送你最新 12 個工作階段的標題。',
       liveActiveTitle: '來自你所在的工作階段',
       liveOtherTitle: '來自你的其他工作階段',
       liveNothing: '不傳送',

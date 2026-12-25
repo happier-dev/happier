@@ -1,4 +1,5 @@
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
+import { resolveVoiceSourceDisclosureV1 } from '@happier-dev/protocol/voice/sourceDisclosureV1';
 import { storage } from '@/sync/domains/state/storage';
 import { formatSessionFull } from '@/voice/context/contextFormatters';
 import { formatVoiceWithheldContentNotice } from '@/voice/context/redactVoiceToolResult';
@@ -10,6 +11,8 @@ import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import { resolveVoiceContextSessionFromState } from './resolveVoiceContextSession';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveVoiceSessionRef } from '@/voice/tools/actionImpl/sessionReference';
+import { collectVoiceSessionRows } from '@/voice/tools/actionImpl/voiceSessionRows';
+import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffectiveVoiceTargetState';
@@ -44,6 +47,20 @@ const OPEN_SESSION_GUIDANCE = {
   on_demand: 'Before you answer or do anything about it, call readCurrentUiContext with {} and use its session.sessionId, every time, because they move around.',
   off: 'You cannot see the screen, so ask which Session they mean.',
 } as const;
+
+/**
+ * The newest Sessions by title, so a name the person says is known as a Session's. Only the titles the
+ * Session list tool would give, from what the App already holds, and only while the screen is shared unasked
+ * and other Sessions may send their summaries by themselves.
+ */
+function formatRecentSessionTitles(state: Readonly<{ settings: unknown }>, privacy: ReturnType<typeof readVoicePrivacySettings>): string {
+  if (privacy.currentUiContextMode !== 'automatic'
+    || !resolveVoiceSourceDisclosureV1({ accountSettings: state.settings }).shareSessionSummary) return '';
+  const lines = collectVoiceSessionRows(state)
+    .flatMap(({ title }) => title ? [`- ${(privacy.shareFilePaths ? title : redactVoicePathLikeString(title)).replace(/\s+/g, ' ')}`] : [])
+    .slice(0, 12);
+  return lines.length > 0 ? `\n\nRecent Sessions by title:\n${lines.join('\n')}` : '';
+}
 
 /**
  * Canonical initial-context resolver for both direct/local Voice startup and
@@ -103,7 +120,8 @@ export function resolveVoiceInitialContext(
         '<session_context>none</session_context>\n' +
         'This conversation is not bound to a Session. When the person says "this", "it" or "here" without a name, they mean the Session open on their screen. '
         + OPEN_SESSION_GUIDANCE[privacy.currentUiContextMode]
-        + ' "Tell it ..." is a message to that Session through sendSessionMessage, never a new Session. If no Session is open there, ask which one they mean; never pick one from a list.',
+        + ' "Tell it ..." is a message to that Session through sendSessionMessage, never a new Session. If no Session is open there, ask which one they mean; never pick one from a list.'
+        + formatRecentSessionTitles(state, privacy),
     };
   }
 
