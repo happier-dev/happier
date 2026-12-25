@@ -41,7 +41,7 @@ describe('doctor repair auth context', () => {
         expect.objectContaining({ serverId: 'home-a', isActive: false, credentialState: 'stored-unverified' }),
       ]));
       expect(result.activeServerUrl).toBe('https://home-b.test');
-      expect(fetchBoundary).toHaveBeenCalledWith(`http://127.0.0.1:${targetServerId ? 43123 : 43999}/v1/account/profile`, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token-home-b' }) }));
+      expect(fetchBoundary).toHaveBeenCalledWith(`http://127.0.0.1:${targetServerId ? 43123 : 43999}/v1/account/profile?projection=self`, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token-home-b' }) }));
       expect(fetchBoundary).toHaveBeenCalledTimes(1);
       expect((await readSettings()).activeServerId).toBe('home-a');
     });
@@ -79,7 +79,7 @@ describe('doctor repair auth context', () => {
       expect(text).toContain(credentialState === 'valid' ? 'happier daemon start' : 'happier auth login');
       expect(text).not.toContain(`--server ${configuration.activeServerId}`);
       expect(text).toContain('happier auth login --server saved');
-      if (credentialState !== 'missing') expect(fetchBoundary).toHaveBeenCalledWith('http://127.0.0.1:43998/v1/account/profile', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer runtime-only-token' }) }));
+      if (credentialState !== 'missing') expect(fetchBoundary).toHaveBeenCalledWith('http://127.0.0.1:43998/v1/account/profile?projection=self', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer runtime-only-token' }) }));
       expect(await readSettings()).toEqual(before);
     });
   });

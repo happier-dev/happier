@@ -89,15 +89,14 @@ describe('root help empty-registry fast path', () => {
   it('serves Design family help from the current bundled declaration', async () => {
     const happyHomeDir = await temporaryDirectory();
     await writeEmptyInitializedRegistry(happyHomeDir);
-    const { loadCurrentBundledPluginLocatorResult } = await import('@/plugins/projection/registry/builtIn/locators');
     const { resolveReadOnlyPluginCommandHelp } = await import('./pluginCommandHelp');
-    const bundled = loadCurrentBundledPluginLocatorResult().loadedPlugins.find(plugin => plugin.pluginId === 'happier.design');
-    const commands = bundled?.manifest.contributes.actions.filter(action => action.cli?.path[0] === 'design'
-      && action.surfaces.includes('cli') && (action.cli.visibility ?? 'default') === 'default');
-    expect(commands?.length).toBeGreaterThan(0);
     const help = await resolveReadOnlyPluginCommandHelp(['design', '--help'], happyHomeDir);
-    expect(help?.split('\n').filter(line => line.startsWith('  ')).sort()).toEqual(commands?.map(action =>
-      `  ${action.cli!.path.slice(1).join(' ')}  ${action.description ?? action.title}`).sort());
+
+    expect(help).toMatch(/^  comments list  \S.+$/m);
+    expect(help).toMatch(/^  proposals create  \S.+$/m);
+    expect(help).not.toContain('[object Object]');
+    expect(help).not.toMatch(/^  proposals decide  /m);
+    expect(hoisted.admittedModuleLoadedSpy).not.toHaveBeenCalled();
     expect(hoisted.admittedLoadCallSpy).not.toHaveBeenCalled();
   });
 

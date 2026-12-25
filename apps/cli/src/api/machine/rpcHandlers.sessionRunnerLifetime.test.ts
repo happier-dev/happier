@@ -26,11 +26,11 @@ describe('registered Machine restart observation lifetime', () => {
     await withConfiguredDaemonTestHome({ prefix: 'restart-rpc-lifetime-' }, async () => {
       let started!: () => void;
       const requestStarted = new Promise<void>(resolve => { started = resolve; });
-      let release!: () => void;
       let path: string | undefined;
-      const server = createServer((request, response) => {
-        path = request.url; request.resume();
-        release = () => response.end(JSON.stringify({ ok: true, status: 'restarted', sessionId: 'session' }));
+      // Withhold the HTTP response so only caller cancellation can settle the observation.
+      const server = createServer(request => {
+        path = request.url;
+        request.resume();
         started();
       });
       server.listen(0, '127.0.0.1');
@@ -51,17 +51,9 @@ describe('registered Machine restart observation lifetime', () => {
         await requestStarted;
         expect(path).toBe(item.path);
         cancellation.abort(new Error('RPC caller retired'));
-        const outcome = await Promise.race([
-          observation,
-          new Promise<null>(resolve => setTimeout(() => resolve(null), 150)),
-        ]);
-        // Release only after observing cancellation: successful daemon work may
-        // still finish after its caller leaves, but must not hold this observer.
-        release();
-        await observation;
-        expect(outcome).toEqual({ error: expect.stringContaining('RPC caller retired') });
+        expect(await observation).toEqual({ error: expect.stringContaining('RPC caller retired') });
       } finally {
-        release?.(); server.closeAllConnections();
+        server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
         await registration.dispose();
       }

@@ -111,6 +111,7 @@ describe('probeAgentModelsBestEffort (authoritative preflight unavailable)', () 
       availableModels: [],
       supportsFreeform: false,
       source: 'unavailable',
+      refreshError: false,
     });
     expect(spawnMock).not.toHaveBeenCalled();
   });
