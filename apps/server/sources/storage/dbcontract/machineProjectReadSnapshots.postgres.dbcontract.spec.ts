@@ -21,8 +21,9 @@ import { resolveMachineSetup } from '@/app/machines/managed/machineSetup';
 import { prepareManagedPolicy } from '@/app/machines/managed/managedMutations';
 
 /** Pause only the Prisma transport after a real statement; all domain owners and SQL run unchanged. */
+/** Commits `write` right after the reader's first statement at `at`, so everything it reads afterwards shows whether it keeps one snapshot. */
 async function acrossCommit<T>(input: {
-    model: 'machine' | 'projectSource' | 'session' | 'managedMachine'; method: 'findUnique' | 'findMany' | 'findFirst';
+    at: '$queryRaw' | Readonly<{ model: 'machine' | 'accessKey' | 'managedMachine'; method: 'findUnique' | 'findMany' | 'findFirst' }>;
     write: (tx: Tx) => Promise<unknown>; read: () => Promise<T>;
 }) {
     let release!: () => void;
@@ -38,35 +39,40 @@ async function acrossCommit<T>(input: {
         db.$transaction = new Proxy(original, {
             apply(target, thisArg, args) {
                 const [run, options] = args;
-                return Reflect.apply(target, thisArg, [async (tx: Tx) => run(new Proxy(tx, {
-                    get(transaction, property, receiver) {
-                        const value = Reflect.get(transaction, property, receiver);
-                        if (property !== input.model) return typeof value === 'function' ? value.bind(transaction) : value;
-                        return new Proxy(value, {
-                            get(delegate, method, delegateReceiver) {
-                                const operation = Reflect.get(delegate, method, delegateReceiver);
-                                if (method !== input.method) return typeof operation === 'function' ? operation.bind(delegate) : operation;
-                                return async (...queryArgs: unknown[]) => {
-                                    const result = await Reflect.apply(operation, delegate, queryArgs);
-                                    if (!observed) {
-                                        const [{ pid, readOnly }] = await tx.$queryRaw<Array<{ pid: number; readOnly: string }>>`
-                                            SELECT pg_backend_pid() AS pid, current_setting('transaction_read_only') AS "readOnly"
-                                        `;
-                                        const [{ count }] = await db.$queryRaw<Array<{ count: number }>>`
-                                            SELECT count(*)::int AS count FROM pg_locks WHERE mode = 'SIReadLock' AND pid = ${pid}
-                                            AND virtualtransaction IN (SELECT virtualtransaction FROM pg_locks
-                                                WHERE pid = ${pid} AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)
-                                        `;
-                                        observed = { locks: count, readOnly };
-                                        release();
-                                        await writer;
-                                    }
-                                    return result;
-                                };
-                            },
-                        });
-                    },
-                })), options]);
+                return Reflect.apply(target, thisArg, [async (tx: Tx) => {
+                    const { at } = input;
+                    const commitAfter = (operation: (...args: unknown[]) => unknown, owner: unknown) => async (...queryArgs: unknown[]) => {
+                        const result = await Reflect.apply(operation, owner, queryArgs);
+                        if (!observed) {
+                            const [{ pid, readOnly }] = await tx.$queryRaw<Array<{ pid: number; readOnly: string }>>`
+                                SELECT pg_backend_pid() AS pid, current_setting('transaction_read_only') AS "readOnly"
+                            `;
+                            const [{ count }] = await db.$queryRaw<Array<{ count: number }>>`
+                                SELECT count(*)::int AS count FROM pg_locks WHERE mode = 'SIReadLock' AND pid = ${pid}
+                                AND virtualtransaction IN (SELECT virtualtransaction FROM pg_locks
+                                    WHERE pid = ${pid} AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)
+                            `;
+                            observed = { locks: count, readOnly };
+                            release();
+                            await writer;
+                        }
+                        return result;
+                    };
+                    return run(new Proxy(tx, {
+                        get(transaction, property, receiver) {
+                            const value = Reflect.get(transaction, property, receiver);
+                            if (property === at) return commitAfter(value, transaction);
+                            if (at === '$queryRaw' || property !== at.model) return typeof value === 'function' ? value.bind(transaction) : value;
+                            return new Proxy(value, {
+                                get(delegate, method, delegateReceiver) {
+                                    const operation = Reflect.get(delegate, method, delegateReceiver);
+                                    if (method === at.method) return commitAfter(operation, delegate);
+                                    return typeof operation === 'function' ? operation.bind(delegate) : operation;
+                                },
+                            });
+                        },
+                    }));
+                }, options]);
             },
         });
         const result = await input.read();
@@ -106,7 +112,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         try {
             await withAuthenticatedTestApp(machinesRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: `/v1/machines/${machine.id}/content-key/transition`, headers: headers(owner.id) });
-                const captured = await acrossCommit({ model: 'machine', method: 'findUnique', read, write: async tx => {
+                const captured = await acrossCommit({ at: { model: 'machine', method: 'findUnique' }, read, write: async tx => {
                     await tx.machine.update({ where: { id: machine.id }, data: { metadata: 'after' } });
                     await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
                 } });
@@ -131,7 +137,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         try {
             const read = () => resolveMachineAdmission({ actorAccountId: recipient.id, machineId: machine.id, requiredRole: 'use' });
-            const { result, observed } = await acrossCommit({ model: 'machine', method: 'findMany', read,
+            const { result, observed } = await acrossCommit({ at: { model: 'machine', method: 'findMany' }, read,
                 write: tx => tx.machineGrant.delete({ where: { id: grant.id } }) });
             expect(result).toMatchObject({ kind: 'admitted', role: 'use', custodianAccountId: owner.id });
             expect(observed).toEqual({ locks: 0, readOnly: 'on' });
@@ -152,7 +158,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         try {
             await withAuthenticatedTestApp(machinesRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: `/v1/machines/${machine.id}/data-key-envelopes`, headers: headers(owner.id) });
-                const captured = await acrossCommit({ model: 'machine', method: 'findUnique', read, write: async tx => {
+                const captured = await acrossCommit({ at: { model: 'machine', method: 'findUnique' }, read, write: async tx => {
                     await tx.machine.update({ where: { id: machine.id }, data: { metadata: 'after' } });
                     await tx.account.update({ where: { id: recipient.id }, data: afterBinding });
                 } });
@@ -175,10 +181,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             await withAuthenticatedTestApp(machinesRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: `/v2/machines/${machine.id}/session-message-replies/pending`, headers: headers(owner.id) });
                 expect((await read()).json()).toEqual({ v: 1, entries: [], nextAfter: null });
-                const captured = await acrossCommit({ model: 'machine', method: 'findMany', read, write: tx =>
+                const captured = await acrossCommit({ at: { model: 'machine', method: 'findMany' }, read, write: tx =>
                     tx.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } }) });
-                // The capture may see the incumbent installation, but its separate current-admission read must refuse it.
-                expect(captured.result.statusCode, captured.result.body).toBe(404);
+                // The computer is admitted and its replies are read in one snapshot; the next request refuses it.
+                expect(captured.result.statusCode, captured.result.body).toBe(200);
                 expect((await read()).statusCode).toBe(404);
                 expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
             });
@@ -192,7 +198,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             await withAuthenticatedTestApp(projectSourceRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: kind === 'list' ? '/v1/projects/sources?serverId=home'
                     : `/v1/projects/sources/${source.id}?serverId=home`, headers: headers(owner.id) });
-                const captured = await acrossCommit({ model: 'projectSource', method: kind === 'list' ? 'findMany' : 'findUnique', read, write: async tx => {
+                const captured = await acrossCommit({ at: '$queryRaw', read, write: async tx => {
                     await tx.projectSource.update({ where: { id: source.id }, data: { name: 'after' } });
                     await tx.account.update({ where: { id: owner.id }, data: { status: 'disabled' } });
                 } });
@@ -221,7 +227,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             return callback.mock.calls[0]?.[0] as unknown;
         };
         try {
-            const captured = await acrossCommit({ model: 'session', method: 'findFirst', read, write: async tx => {
+            const captured = await acrossCommit({ at: { model: 'accessKey', method: 'findUnique' }, read, write: async tx => {
                 await tx.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
                 await tx.accessKey.update({ where: { accountId_machineId_sessionId: { accountId: owner.id, machineId: machine.id, sessionId: session.id } }, data: { data: 'after' } });
             } });
@@ -248,7 +254,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const read = () => dispatchMachineAccessLossCustody({ machineId: machine.id, subjectAccountId: subject.id,
             expectedCustodianAccountId: owner.id, expectedInstallationId: machine.installationId! });
         try {
-            const captured = await acrossCommit({ model: 'machine', method: 'findMany', read, write: async tx => {
+            const captured = await acrossCommit({ at: { model: 'machine', method: 'findMany' }, read, write: async tx => {
                 await tx.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: subject.id, accessLevel: 'view', createdByAccountId: owner.id } });
                 await tx.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
             } });
@@ -269,26 +275,30 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID() } });
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID() } });
-        const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
-        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: 'Preset', launch,
-            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, setup: { scripts: [{ body: 'preset' }] } } });
+        const provider = { pluginId: 'fixture.setup', localId: 'vm' };
+        const contentWithSetup = (body: string) => ({ t: 'plain' as const, v: { v: 1 as const, name: 'Preset',
+            launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} }, setup: { scripts: [{ body }] } } });
+        const storedLaunch = (body: string) => ({ contentEncryptionMode: 'plain' as const, content: contentWithSetup(body), recipients: [] });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: 'Preset', launch: storedLaunch('preset'),
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId! } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, admittedActionRequestId: randomUUID(), admittedInput: {},
-            presetId: preset.id, presetRevision: preset.revision, launch, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            allocation: 'bound', enrolledMachineId: guest.id, resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'native' } },
-            machineSetup: { setup: { scripts: [{ body: 'before' }] }, state: 'pending' } } });
+            presetId: preset.id, presetRevision: preset.revision, launch: storedLaunch('before'), retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            allocation: 'bound', enrolledMachineId: guest.id, resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native' } },
+            machineSetup: { state: 'pending' } } });
         const read = () => resolveMachineSetup({ actorAccountId: owner.id, custodianAccountId: owner.id, creationManagedId: row.id,
             input: { homeId, machineId: guest.id, sources: [
-                { kind: 'accountPreset', presetId: preset.id, presetRevision: preset.revision, setup: { scripts: [{ body: 'before' }] } },
+                { kind: 'accountPresetOpaque', presetId: preset.id, presetRevision: preset.revision, contentEncryptionMode: 'plain' },
                 { kind: 'direct', setup: {} },
             ] } });
         try {
-            const captured = await acrossCommit({ model: 'machine', method: 'findUnique', read, write: async tx => {
-                await tx.managedMachine.update({ where: { id: row.id }, data: { machineSetup: { setup: { scripts: [{ body: 'after' }] }, state: 'pending' } } });
+            const captured = await acrossCommit({ at: { model: 'machine', method: 'findUnique' }, read, write: async tx => {
+                await tx.managedMachine.update({ where: { id: row.id }, data: { launch: storedLaunch('after') } });
                 await tx.account.update({ where: { id: owner.id }, data: { status: 'disabled' } });
             } });
             expect(captured.result).toEqual({ sources: [
-                { kind: 'accountPreset', presetId: preset.id, presetRevision: preset.revision, setup: { scripts: [{ body: 'before' }] } },
+                { kind: 'accountPresetOpaque', presetId: preset.id, presetRevision: preset.revision, contentEncryptionMode: 'plain',
+                    presetContent: { content: contentWithSetup('before'), recipientEnvelope: null } },
                 { kind: 'direct', setup: {} },
             ], creation: { managedId: row.id, preset: { id: preset.id, revision: preset.revision } } });
             await expect(read()).rejects.toMatchObject({ code: 'permission_denied' });
@@ -310,7 +320,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const read = () => recoverMachineAccessLossCustody({ machineId: machine.id,
             expectedCustodianAccountId: owner.id, expectedInstallationId: machine.installationId! });
         try {
-            const captured = await acrossCommit({ model: 'machine', method: 'findMany', read, write: tx =>
+            const captured = await acrossCommit({ at: { model: 'machine', method: 'findMany' }, read, write: tx =>
                 tx.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } }) });
             expect(forward.mock.calls[0]?.[0]).toMatchObject({ machineAdmission: { installationId: machine.installationId } });
             forward.mockClear();
@@ -335,14 +345,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, admittedActionRequestId: randomUUID(),
             admittedInput: { currentAdmission: { kind: 'policy', request: input } }, launch,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
-        const read = () => prepareManagedPolicy({ custodianAccountId: owner.id, input });
+        const read = (requestId = input.requestId) => prepareManagedPolicy({ custodianAccountId: owner.id, input: { ...input, requestId } });
         try {
-            const captured = await acrossCommit({ model: 'managedMachine', method: 'findFirst', read, write: async tx => {
+            const captured = await acrossCommit({ at: { model: 'managedMachine', method: 'findFirst' }, read, write: async tx => {
                 await tx.managedMachine.update({ where: { id: rowId }, data: { launch: { ...launch, name: 'after' } } });
                 await tx.machine.update({ where: { id: controller.id }, data: { revokedAt: new Date() } });
             } });
             expect(captured.result).toMatchObject({ machine: { id: rowId, launch: { name: 'before' } } });
-            await expect(read()).rejects.toMatchObject({ code: 'controller_retired' });
+            // A repeated question gets the answer that was already given; a new one meets the retired controller.
+            await expect(read()).resolves.toMatchObject({ replayed: true });
+            await expect(read(randomUUID())).rejects.toMatchObject({ code: 'controller_retired' });
             expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
         } finally {
             await db.managedMachine.delete({ where: { id: rowId } });
