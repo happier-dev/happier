@@ -256,7 +256,9 @@ it('derives isolated source daemon projections while keeping committed-output ch
     await expect(buildSourceRuntimeBundle({ repoDir: repoRoot, outputDir: join(repoRoot, 'strict-runtime'), component: 'daemon' }))
       .rejects.toThrow(/Missing required plugin manifest|Bundled plugin package validation failed|generated output differs/u);
     writeFileSync(generatorPath, generatorSource);
-    rmSync(locator);
+    // The committed locator is stale: it doesn't know the fixture plugin yet.
+    const staleLocator = renderCliBundledPluginManifestEntriesTs({ pluginPackages: [] });
+    writeFileSync(locator, staleLocator);
     const runtime = await buildSourceRuntimeBundle({ repoDir: repoRoot, outputDir: join(repoRoot, 'runtime'), component: 'daemon' });
     const loaded = spawnSync(process.execPath, ['--input-type=module', '--eval', `
       import assert from 'node:assert/strict';
@@ -279,7 +281,7 @@ it('derives isolated source daemon projections while keeping committed-output ch
     `], { encoding: 'utf8', env: { ...process.env, ...runtime.env, NODE_OPTIONS: '' } });
     expect(loaded.status, loaded.stderr).toBe(0);
     expect(readFileSync(assetPath, 'utf8')).toBe(staleBytes);
-    expect(existsSync(locator)).toBe(false);
+    expect(readFileSync(locator, 'utf8')).toBe(staleLocator);
 
     for (const root of brokenRoots) rmSync(root, { recursive: true, force: true });
     writeFileSync(assetPath, asset.out);

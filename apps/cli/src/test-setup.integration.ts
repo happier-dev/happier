@@ -9,7 +9,6 @@ import { setup, type CliTestBuildMode } from './test-setup'
  * or of the CLI itself (`cli`).
  */
 export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[] | 'cli'>> = {
-  'scripts/build-owned/generateBundledPluginEntries.integration.test.ts': ['@happier-dev/agents'],
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/daemon/hsetup.sshTrust.real.integration.test.ts': 'cli',
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
