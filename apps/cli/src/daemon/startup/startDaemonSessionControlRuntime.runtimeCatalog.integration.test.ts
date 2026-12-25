@@ -635,13 +635,10 @@ const dispatchActivityNotificationAsyncMock = vi.hoisted(() => vi.fn(async () =>
 })));
 const getActiveAccountSettingsSnapshotMock = vi.hoisted(() => vi.fn<
     () => Readonly<{
-        settings: AccountSettings | null;
+        settings: AccountSettings;
         settingsSecretsReadKeys: readonly Uint8Array[];
     }> | null
->(() => ({
-    settings: null,
-    settingsSecretsReadKeys: [],
-})));
+>(() => null));
 type FetchSessionByIdCompatMockResult = {
     id: string;
     metadata: string;
@@ -9543,8 +9540,9 @@ describe('startDaemonSessionControlRuntime', () => {
             settingsSecretsReadKeys: [],
         }));
         getActiveAccountSettingsSnapshotMock.mockReset();
+        // A daemon that has read its Account's settings always holds an object; here the person set nothing.
         getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
-            settings: null,
+            settings: AccountSettingsSchema.parse({}),
             settingsSecretsReadKeys: [],
         }));
         // A value a case queued but never used must not answer the next case.
