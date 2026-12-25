@@ -235,8 +235,8 @@ describe('action operations machine presence cost contracts', () => {
             storage.getState().applyMachines([machine2], true, { sourceServerId: homeId2 });
             actionOperationStore.mergeSnapshots({ serverId: homeId, snapshots: [snapshot1], snapshotComplete: true });
             actionOperationStore.mergeSnapshots({ serverId: homeId2, snapshots: [snapshot2], snapshotComplete: true });
-            actionOperationStore.setMachineObservation({ serverId: homeId, accountId: 'account-1', machineId: 'm1' }, 'available');
-            actionOperationStore.setMachineObservation({ serverId: homeId2, accountId: 'account-2', machineId: 'm2' }, 'available');
+            actionOperationStore.setMachineObservation({ serverId: homeId, machineId: 'm1' }, 'available');
+            actionOperationStore.setMachineObservation({ serverId: homeId2, machineId: 'm2' }, 'available');
         });
 
         let commits = 0;
@@ -370,8 +370,8 @@ describe('action operations machine presence cost contracts', () => {
             storage.getState().applyMachines([machine2], true, { sourceServerId: homeId2 });
             actionOperationStore.mergeSnapshots({ serverId: homeId, snapshots: [snapshot1], snapshotComplete: true });
             actionOperationStore.mergeSnapshots({ serverId: homeId2, snapshots: [snapshot2], snapshotComplete: true });
-            actionOperationStore.setMachineObservation({ serverId: homeId, accountId: 'account-1', machineId: 'm1' }, 'available');
-            actionOperationStore.setMachineObservation({ serverId: homeId2, accountId: 'account-2', machineId: 'm2' }, 'available');
+            actionOperationStore.setMachineObservation({ serverId: homeId, machineId: 'm1' }, 'available');
+            actionOperationStore.setMachineObservation({ serverId: homeId2, machineId: 'm2' }, 'available');
         });
 
         let paneCommits = 0;

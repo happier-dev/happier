@@ -3556,7 +3556,7 @@ describe('managed Machine detail', () => {
         });
         if (creatorOnly) {
             expect(minted).toHaveLength(1);
-            expect(nativeCarriers[0]?.executionAuthorization.binding).toMatchObject({ accountId: 'owner',
+            expect(nativeCarriers[0]?.executionAuthorization?.binding).toMatchObject({ accountId: 'owner',
                 custodianAccountId: 'foreign-owner', actionId: 'machines.managed.delete',
                 managedAdmission: { actionId: 'machines.managed.delete', authority: 'creator_recovery' } });
             await screen.unmount();

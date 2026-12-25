@@ -135,7 +135,7 @@ async function createHarness() {
     conflictOnce: false,
     writes: [] as Array<{ key: string; value: string | null; version: number }>,
   };
-  const modalAlertSpy = vi.fn((..._args: unknown[]) => {});
+  const modalAlertSpy = vi.fn<typeof import('@/modal').Modal.alert>();
   const sessionSpawnNewActionBoundarySpy = vi.fn(async (_input: SessionSpawnNewInputV2): Promise<SessionSpawnNewResultV1> => ({
     type: 'error',
       code: 'machine_offline',
@@ -454,7 +454,7 @@ async function installSessionActionHttpBoundary(
   const boundary = await createSessionCreationActionHttpBoundary({
     account, machineId: 'm1', machine: context.storageState.machineListByServerId[context.scope.serverId]?.find(machine => machine.id === 'm1'),
     tokenEpoch: 0, ...(custodian ? { custodian } : {}),
-    prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', mode: accountMode, ctx: null },
+    prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', credentials: account.credentials, admittedAccountEncryptionMode: accountMode },
       { serverId: profile.serverIdentityId, serverHttpBaseUrl: profile.serverUrl }, {
         spawnConnectedServicesList: (input, executionContext) => listSpawnConnectedServicesForActions({ ...input, signal: executionContext?.signal }),
       }),
@@ -963,6 +963,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       machineId: 'controller', actionId: 'machines.managed.acquire', tokenEpoch: 0,
       execute: async input => {
         const start = ManagedAcquireInputV1Schema.parse(input).agentStart;
+        if (start && 'workflowRun' in start) throw new Error('Expected an authored Session start');
         expect(start).toBeDefined();
         if (delayedRetry) {
           if (!start?.creationKey) throw new Error('Missing managed Start creation key');
@@ -1886,8 +1887,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
     const providerError = createProviderErrorV1('provider_not_enabled_on_machine');
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({ ok: true as const,
-      result: { type: 'error' as const, code: 'spawn_failed' as const, retryable: false, providerError } }));
+    const executeSpawnAction = vi.fn<import('@/sync/ops/actions/sessionSpawnNewAction').SessionSpawnNewActionExecutor>().mockResolvedValue({ ok: true,
+      result: { type: 'error', code: 'spawn_failed', retryable: false, providerError } });
     const host = { params: {}, demanded: true, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, executeSpawnAction };
     const target = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
     let endpointTemplateId = 'gateway-a';
@@ -3109,7 +3110,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
     try {
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      const [title, , buttons = []]: [string?, string?, (readonly { text: string; onPress?: () => void }[])?] = context.modalAlertSpy.mock.calls.at(-1) ?? [];
+      const [title, , buttons = []] = context.modalAlertSpy.mock.calls.at(-1) ?? [];
       expect(title).toBe(t('machineAgents.requesterCredentialRequired', { agent: 'Codex', machine: 'm1' }));
       const choose = buttons.find(button => button.text === t('machineAgents.chooseAccountOrKey'));
       expect(Boolean(choose), JSON.stringify(context.modalAlertSpy.mock.calls)).toBe(offered);

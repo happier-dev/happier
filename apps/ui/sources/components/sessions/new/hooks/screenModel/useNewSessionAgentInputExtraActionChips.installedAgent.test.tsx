@@ -49,7 +49,7 @@ const BASE_PARAMS = {
     targetServerId: null,
     targetServerName: 'Server A',
     externalSessionsFeatureEnabled: false,
-    directUnavailable: 'agent',
+    directUnavailable: 'agent' as const,
     transcriptStorage: 'persisted' as const,
     selectedMachineIsWindows: false,
     windowsRemoteSessionLaunchMode: null,

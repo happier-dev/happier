@@ -158,8 +158,10 @@ describe('recipient template page', () => {
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-create-reason')).not.toBeNull());
         // The picker this page hands to its machine chip.
         const popover: NonNullable<React.ComponentProps<typeof AgentInput>['machinePopover']> = screen.findByType<typeof AgentInput>(AgentInput).props.machinePopover!;
+        const renderContent = popover.renderContent;
+        if (typeof renderContent !== 'function') throw new Error('Expected machine popover content');
         const picker = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-            {popover.renderContent({ maxHeight: 600, requestClose: () => {} })}</InjectedAuthProvider>);
+            {renderContent({ maxHeight: 600, requestClose: () => {} })}</InjectedAuthProvider>);
         await vi.waitFor(() => {
             const { groups } = picker.findByType<typeof NewSessionMachineSelectionContent>(NewSessionMachineSelectionContent).props;
             expect(groups?.flatMap(group => group.machines.map(machine => machine.id)).sort()).toEqual(['locked-box', 'own-box']);

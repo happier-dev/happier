@@ -66,7 +66,7 @@ function storePlainArtifact(serverId: string, id: string, title: string, header:
         id,
         title,
         isDecrypted: true,
-        header,
+        header: { ...header, title },
         body: JSON.stringify(body),
         ownerAccountId: ACCOUNT_ID,
         access: 'owner',

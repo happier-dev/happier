@@ -102,7 +102,8 @@ describe('SessionListSearchChrome', () => {
         );
         const viewOptions = dropdownMenuSpy.mock.calls
             .map(([props]) => props as { items?: Array<{ id: string; testID?: string }>; onSelect?: (id: string) => unknown })
-            .findLast((props) => props.items?.some((item) => item.id.startsWith('layout:')));
+            .reverse()
+            .find((props) => props.items?.some((item) => item.id.startsWith('layout:')));
         const filter = viewOptions?.items?.find((item) => item.testID === 'session-list-view-filter');
         expect(filter).toBeDefined();
         await act(async () => { await viewOptions?.onSelect?.(filter!.id); });

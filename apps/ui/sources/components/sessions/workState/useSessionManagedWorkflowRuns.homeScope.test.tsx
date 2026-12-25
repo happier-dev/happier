@@ -63,6 +63,7 @@ beforeEach(async () => {
     homeA = await home.addHome({ name: 'Managed Home A', serverUrl: 'https://managed-home-a.test', accountId });
     homeB = await home.addHome({ name: 'Managed Home B', serverUrl: 'https://managed-home-b.test', accountId, active: false });
     if (run.origin.kind !== 'direct') throw new Error('Managed Home fixture requires direct Run provenance');
+    if (!run.machineId) throw new Error('Expected a Machine for the Workflow Run');
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -102,6 +103,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { useContextManagedWorkflowRuns } = await import('@/components/workflows/run/useContextManagedWorkflowRuns');
         const addressedRun = { ...run, state: 'running' as const, origin: { kind: 'direct' as const } };
+        if (!run.machineId) throw new Error('Expected a Machine for the Workflow Run');
         const materialized = await materializeWorkflowAcceptedSnapshotV1({
             definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
                 document: { text: 'Wait', references: [], attachments: [] } }] }),

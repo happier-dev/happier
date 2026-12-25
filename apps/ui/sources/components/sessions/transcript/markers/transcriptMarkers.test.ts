@@ -14,7 +14,7 @@ import {
   projectTranscriptTurnEnds,
 } from './transcriptMarkers';
 
-const viewer = { serverId: 'home', accountId: 'viewer' };
+const viewer = { v: 1, profile: null, serverId: 'home', accountId: 'viewer' } satisfies TranscriptAccountActor;
 const user = (seq: number, accountActor?: TranscriptAccountActor): Message => ({
   kind: 'user-text',
   id: `m${seq}`,

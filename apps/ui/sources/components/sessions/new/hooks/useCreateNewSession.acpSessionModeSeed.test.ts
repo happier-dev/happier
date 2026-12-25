@@ -835,12 +835,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       if (!invocation) throw new Error('Expected the requester invocation');
       const executor = createActionExecutorWithEmptyAutomationPort({
         listContributedActionDefinitions: () => [{
-          kindVersion: 1, id: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelStart}`, title: 'Start', description: 'Start',
+          kindVersion: 1, inputHints: null, id: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelStart}`, title: 'Start', description: 'Start',
           safety: 'safe', sideEffectClass: 'write', placements: [], slash: null, bindings: null, examples: null,
           surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false, plugin: true },
           sessionTarget: { field: 'sessionId', cardinality: 'one' }, inputSchema: { type: 'object' },
         }],
-        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: scope.serverId, sessionId } }),
+        resolveSessionReference: async ({ sessionId }) => sessionId
+          ? { kind: 'unique', address: { serverId: scope.serverId, sessionId } } : { kind: 'none' },
         sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, sessionIds),
         invokeContributedAction: async ({ context }) => {
           requesters.push(context.actionRequestAttributionV1?.requester);

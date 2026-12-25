@@ -102,7 +102,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
     await account.createArtifactDocument({ artifactId: alternate.contentArtifactId,
       header: { kind: 'deployment-target-link.v1', title: 'Alternate database' }, body: JSON.stringify(alternateContent) });
   }
-  type Template = NonNullable<typeof detail.content.previewTemplate>;
+  type Template = NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']>['previewTemplate'];
   const previous: Template = { v: 1, enabled: true, forkPreviews: 'off',
     repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' },
     runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [{
@@ -143,7 +143,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
   const render = (key = 'original') => <PreviewTemplateRows key={key}
     detail={{ ...detail, content: { ...detail.content }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
     controller={controller} demand={{ mounted: true, visible: true, focused: true }} machineName={id => id}
-    lifetime={account.accountLifetime} previewAvailability={setup ? 'eligible' : 'on'}
+    lifetime={account.accountLifetime} previewAvailability={setup ? 'off' : 'on'}
     inspect={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId).inspectPlatformTarget}
     prepareDefaults={async () => ({ values: { previewDatabase: 'branch', retainPreviousDeployments: 3 },
       sources: { previewDatabase: 'project' } })}
@@ -162,7 +162,11 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       }
       expect(saved).toEqual([]);
     };
-    if (setup) await act(async () => screen.root.findByType(Switch).props.onValueChange(true));
+    if (setup) await act(async () => {
+      const change = screen.root.findByType(Switch).props.onValueChange;
+      if (!change) throw new Error('Expected the preview switch to accept changes');
+      change(true);
+    });
     await waitForHomeGovernance(async () => { await act(async () => {});
       expect(picker().props.items).toHaveLength(alternateAvailable ? 2 : 1);
     });

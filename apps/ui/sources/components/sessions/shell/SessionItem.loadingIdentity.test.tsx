@@ -210,7 +210,7 @@ describe('SessionItem loading identity', () => {
             />,
         );
 
-        expect(rowViewModel.sessionStatus.bucket).toBe('working');
+        expect(rowViewModel.sessionStatus?.bucket).toBe('working');
         // No title is coming from a background Run, so the row says its folder.
         expect(Boolean(screen.findByTestId('session-list-title-loading-sess_awaiting_title'))).toBe(ownTurn);
         expect(screen.getTextContent().includes('workspace-is-not-the-title')).toBe(!ownTurn);
@@ -239,7 +239,7 @@ describe('SessionItem loading identity', () => {
             showServerBadge: false, showPinnedServerBadge: false,
         });
         if (!rowViewModel) throw new Error('Expected the projected Session row');
-        expect(rowViewModel.sessionStatus.bucket).toBe('needs_you');
+        expect(rowViewModel.sessionStatus?.bucket).toBe('needs_you');
         const screen = await renderScreen(
             <SessionItem
                 session={session}
@@ -275,7 +275,7 @@ describe('SessionItem loading identity', () => {
             showServerBadge: false, showPinnedServerBadge: false,
         });
         if (!rowViewModel) throw new Error('Expected the projected Session row');
-        expect(rowViewModel.sessionStatus.bucket).not.toBe('working');
+        expect(rowViewModel.sessionStatus?.bucket).not.toBe('working');
         const screen = await renderScreen(
             <SessionItem
                 session={session}

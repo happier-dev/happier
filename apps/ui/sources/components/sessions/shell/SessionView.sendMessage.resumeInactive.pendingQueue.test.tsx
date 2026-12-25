@@ -821,7 +821,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
 
     it('puts the person\'s waiting messages into the new draft in order, and leaves them waiting until it is sent', async () => {
         const waiting = (localId: string, patch: Partial<PendingMessage> = {}): PendingMessage => ({ ...durablePendingRow(localId, 'enqueue'),
-            text: localId, accountActor: { serverId: runtime.serverId, accountId: 'account-a' }, ...patch });
+            text: localId, accountActor: { v: 1, profile: null, serverId: runtime.serverId, accountId: 'account-a' }, ...patch });
         updateSession({ active: false, activeAt: 300, lastRuntimeIssue: conversationGone, pendingActivationAuthorization: {
             requestId: 'never-taken', requestedAt: 302, status: 'failed', failureCode: 'runtime_start_failed' } });
         const messages = [
@@ -831,7 +831,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             waiting('with-file', { ...refusedRow, text: 'Read this\n\n[files]\n/tmp/target/notes.txt', displayText: 'Read this',
                 rawRecord: { role: 'user', content: { type: 'text', text: 'Read this' }, meta: { happier: { kind: 'attachments.v1',
                     payload: { attachments: [{ name: 'notes.txt', path: '/tmp/target/notes.txt', sizeBytes: 3 }] } } } } }),
-            waiting('from-somebody-else', { accountActor: { serverId: runtime.serverId, accountId: 'account-b' } }),
+            waiting('from-somebody-else', { accountActor: { v: 1, profile: null, serverId: runtime.serverId, accountId: 'account-b' } }),
             waiting('never-taken', { pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' }),
         ];
         storage.getState().applyPendingSnapshot('s1', { discarded: [], messages });
@@ -2588,7 +2588,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         'shows the retained Resume explanation and exact Technical details for %s', async code => {
         await stoppedSession();
         const message = 'Retained managed Provider authority could not be reauthorized';
-        const actionCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+        const actionCause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
             errorCode: code, httpStatus: null };
         resumeResponse = async () => ({ type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: message,
             errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message,
@@ -2953,18 +2953,21 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it.each([
-        ['the Home', { lifecycleStateReason: 'machine_access_withdrawn' as const }],
-        ['the runner', { metadata: { lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } }],
-    ])('gives the message box back once the withdrawn computer is in the list again, recorded by %s', async (_recorder, recorded) => {
+    it.each(['the Home', 'the runner'])('gives the message box back once the withdrawn computer is in the list again, recorded by %s', async (recorder) => {
         setMachineOnline(true);
         const screen = await renderSessionView();
         try {
             await act(async () => {
                 storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
                 storage.getState().markMachineListSettled(runtime.serverId);
-                updateSession({ active: false, ...recorded,
-                    ...('metadata' in recorded ? { metadata: { ...currentSession().metadata!, ...recorded.metadata } as Session['metadata'] } : {}) });
+                const lifecycleStateReason = 'machine_access_withdrawn';
+                if (recorder === 'the Home') {
+                    updateSession({ active: false, lifecycleStateReason });
+                } else {
+                    const metadata = currentSession().metadata;
+                    if (!metadata) throw new Error('Expected session metadata');
+                    updateSession({ active: false, metadata: { ...metadata, lifecycleState: 'stopped', lifecycleStateReason } });
+                }
             });
             expect(screen.findByTestId('session-requester-access-removed')).toBeTruthy();
             expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);

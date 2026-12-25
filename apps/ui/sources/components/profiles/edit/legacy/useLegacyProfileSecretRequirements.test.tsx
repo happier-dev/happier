@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { createRenderCommitCounter, renderHook, useRenderCommitCounter } from '@/dev/testkit';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
@@ -211,10 +211,10 @@ describe('useLegacyProfileSecretRequirements', () => {
 
     it('authors a new V2 inline draft without a row and preserves captured clone overrides', async () => {
         storage.setState({ settingsScope: scope });
-        const profile = { v: SESSION_PRESET_BODY_VERSION, id: '93cc32f2-1811-4661-b62a-e9a99b7d7eec', name: 'Deploy',
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: '93cc32f2-1811-4661-b62a-e9a99b7d7eec', name: 'Deploy',
             extraEnvironmentVariables: [{ name: 'DEPLOY_TOKEN', value: '', isSecret: true }],
             defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
-            createdAt: 1, updatedAt: 1 };
+            createdAt: 1, updatedAt: 1 });
         const inline = await renderHook(() => useLegacyProfileSecretRequirements({ profile, profileName: profile.name,
             environmentVariables: profile.extraEnvironmentVariables }));
         expect(inline.getCurrent().readPrivateSecretBindingsForSave()).toEqual({});

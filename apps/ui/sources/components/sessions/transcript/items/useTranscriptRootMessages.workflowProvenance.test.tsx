@@ -66,6 +66,7 @@ async function storedPage(runs: readonly ReturnType<typeof createWorkflowRunSumm
     const rootProgressByRunId: Record<string, { index: ReturnType<typeof createWorkflowInvocationIndexFixture>; contentEnvelope: string }> = {};
     for (const run of runs) {
         if (run.origin.kind !== 'direct') throw new Error('Transcript fixture requires direct Run provenance');
+        if (!run.machineId) throw new Error('Expected a Machine for the Workflow Run');
         const materialized = await materializeWorkflowAcceptedSnapshotV1({
             definition: createWorkflowDefinitionFixture({ blocks: ['before-one', 'before-two', 'wait'].map(id => ({
                 kind: 'wait', id, document: { text: 'Continue', references: [], attachments: [] },
@@ -143,7 +144,7 @@ describe('first-display workflow provenance', () => {
         for (let chunk = 0; chunk < 12; chunk += 1) {
             get().applyMessages('s1', [{
                 id: `chunk-${chunk}`, createdAt: 1001 + chunk, localId: null,
-                isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'echo' }],
+                isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'echo', uuid: `chunk-${chunk}`, parentUUID: null }],
             }]);
             expect(get().sessionMessages.s1.workflowPromptMessageIds).toBe(membership);
         }

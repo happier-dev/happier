@@ -486,7 +486,8 @@ describe('useActionApprovalContinuation', () => {
         } });
         const now = Date.now();
         const recordKey = { providerId: 'openai', accountSubjectId: account.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
-        const projectedAccount = () => projectUsagePlans([ConnectedServiceQuotaGetResultV1Schema.parse({
+        const projectedAccount = () => {
+            const projected = projectUsagePlans([ConnectedServiceQuotaGetResultV1Schema.parse({
             source: { ref: account, bindingKind: 'account' },
             current: { v: 1, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: 'openai',
                 accountSubject: { kind: 'providerSubject', id: account.accountId }, observedAtMs: now, fetchedAtMs: now,
@@ -494,7 +495,10 @@ describe('useActionApprovalContinuation', () => {
                 subscription: { status: 'unavailable', renewal: 'unknown', observedAtMs: now, staleAfterMs: 3_600_000,
                     enteredMonthlyPrice: readConnectedSubscriptionMonthlyPriceV1(record, account) } },
             pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
-        })], now).accounts[0]!;
+        })], now).accounts[0];
+            if (!projected?.source) throw new Error('Expected an owned plan account');
+            return { ...projected, source: projected.source };
+        };
         const refreshed = vi.fn();
         const { useAuth } = await import('@/auth/context/AuthContext');
         let refreshAuth!: ReturnType<typeof useAuth>['refreshFromActiveServer'];
@@ -854,7 +858,7 @@ describe('useActionApprovalContinuation', () => {
             { actionId: 'teams.identity.connections.list', onSucceeded: firstResult, onFailed: firstFailure },
             { actionId: 'teams.directory.sources.list', onSucceeded: secondResult, onFailed: secondFailure },
         ] as const;
-        const actionInput = { v: 1, teamId: 'team-1' };
+        const actionInput = { v: 1 as const, teamId: 'team-1' };
         await harness.requireUiApproval(serverId, reads[0].actionId);
         const { createIdentityAdministrationClient } = await import('@/components/settings/teams/identity/identityAdministrationClient');
         const review = await mountActionReviewHost();

@@ -177,6 +177,7 @@ describe('buildTranscriptTurnUnits', () => {
             items: [item], getMessageById: lookupIn(messagesById), isGroupExpanded: collapsedAlways,
             collapsedPreviewCount: 0, quietWorkflowTurnIds: new Set(['turn:habit']), toolCalls: 'hidden',
         });
+        if (item.kind !== 'turn') throw new Error('Expected a transcript turn');
         expect(hidden).toEqual([{
             ...item, turn: { ...item.turn, content: [{ kind: 'message', messageId: 'reply' }] },
             toolStepsMessageId: 'reply',

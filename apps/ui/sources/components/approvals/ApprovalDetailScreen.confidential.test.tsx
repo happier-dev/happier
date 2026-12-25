@@ -501,7 +501,7 @@ describe('confidential approval human continuation', () => {
             resolveSession: () => null, resolveOriginRunId: () => null });
         const model: InboxModel = {
             invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
-            source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
+            source: { isDataReady: true, audienceScopes: new Map(), sessionsById: {}, sessionListRowsByServerId: {},
                 ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
             openApprovals: [artifact], openUsageNotices: [], friendRequests: [],
             ...createInboxAttentionFixture(),

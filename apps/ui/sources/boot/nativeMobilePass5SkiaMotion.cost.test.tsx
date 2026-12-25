@@ -122,6 +122,7 @@ describe('W31-Q Native Mobile Pass 5 — Skia Canvases, Bot/Orbit Motion & Media
     it('HomeOrbitBotMoon + 6 TrailDots pass explicit useAnimatedStyle deps and memoize TrailDot across unchanged moon updates', async () => {
         const moon = {
             id: 'bot-1',
+            key: 'bot-1',
             size: 28,
             angle: 0.4,
             speed: 0.5,
@@ -198,7 +199,7 @@ describe('W31-Q Native Mobile Pass 5 — Skia Canvases, Bot/Orbit Motion & Media
         const size = { width: 390, height: 844 };
         const focus = { x: 0.5, y: 0.5 };
         const haze = { layers: WALLPAPER_HAZE_LAYERS, veil: null, ink: 'theme' as const };
-        const job = { look: 'original', theme: 'light', page: [245, 245, 245] as [number, number, number] };
+        const job: React.ComponentProps<typeof WallpaperHaze>['job'] = { look: 'original', theme: 'light', page: [245, 245, 245] };
 
         function Host(props: Readonly<{ tick: number }>) {
             return (

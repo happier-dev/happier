@@ -176,7 +176,9 @@ it('offers the latest eligible join per Home and retires it after an Action dism
         runtimeAccountId: scope.accountId, expectedAccountId: scope.accountId,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) } as const;
     const plan = await renderHook(() => useTeamSetupPlan(execute, context));
-    const source = { id: 'repo', revision: 1, name: 'Repo' };
+    const source: NonNullable<Parameters<ReturnType<typeof useTeamSetupPlan>['run']>[0]['selection']>['sources'][number] = {
+        id: 'repo', revision: 1, name: 'Repo', owner: { kind: 'team', teamId: a.address.teamId },
+    };
     const prepared = await plan.getCurrent().prepare({ target: { serverId, homeId: serverId, machineId: workspace.machineId },
         repositories: [{ id: source.id, input: { source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } } }],
         isCurrent: () => true });

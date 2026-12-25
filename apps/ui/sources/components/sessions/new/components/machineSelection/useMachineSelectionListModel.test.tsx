@@ -743,7 +743,7 @@ describe('useMachineSelectionListModel', () => {
         const managed = model.rootStep.sections.find((section) => section.id === 'managed-machines');
         const published = model.rootStep.sections.find((section) => section.id === 'temporary-computer');
         expect(managed?.kind).toBe('static');
-        expect(published?.title).toBe(purpose === 'session' ? 'newSession.temporaryComputer.publishedTitle' : undefined);
+        expect(published).toBeUndefined();
         if (managed?.kind !== 'static') throw new Error('expected a managed recipe section');
         expect(managed.options.map((row) => row.id)).toEqual([
             'managed-machine:server-a:preset:recipe:3', 'managed-machine:server-a:one-off',
@@ -815,10 +815,8 @@ describe('useMachineSelectionListModel', () => {
         const onSelect = vi.fn();
         const offer: ManagedMachineSelectionOffer = { id: 'managed-machine:server-a:one-off', homeId: 'server-a', title: 'One-off', onSelect };
         const base = buildParams(fixture, handlers);
-        const rendered = await renderHook(
-            (props: BuildMachineSelectionListModelParams) => useMachineSelectionListModel(props),
-            { initialProps: { ...base, managedMachines: [offer] } },
-        );
+        const initialProps: BuildMachineSelectionListModelParams = { ...base, managedMachines: [offer] };
+        const rendered = await renderHook(useMachineSelectionListModel, { initialProps });
         const section = rendered.getCurrent().rootStep.sections.find((candidate) => candidate.id === 'managed-machines');
         if (section?.kind !== 'static') throw new Error('expected a managed recipe section');
         const oldOption = section.options[0]!;

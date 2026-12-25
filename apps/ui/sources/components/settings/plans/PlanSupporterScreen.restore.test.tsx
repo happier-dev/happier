@@ -568,7 +568,11 @@ describe('Dev Purchases', () => {
             const screen = await renderScreen(<PurchasesDevScreen />);
             try {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain('Purchase Product'));
-                await act(async () => screen.root.findByType(TextInput).props.onChangeText(productId));
+                await act(async () => {
+                    const change = screen.root.findByType(TextInput).props.onChangeText;
+                    if (!change) throw new Error('Expected an editable product field');
+                    change(productId);
+                });
                 full = true;
                 await pressTestInstanceAsync(screen.findAllByType(Item).find(node => node.props.title === 'Purchase'), 'Purchase');
                 expect(Modal.alert).toHaveBeenCalledWith('Purchase Failed', t('planSurface.planFullRefusal'));
@@ -611,7 +615,11 @@ describe('Dev Purchases', () => {
             try {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain('Purchase Product'));
                 const productEntry = () => screen.root.findByType(TextInput);
-                await act(async () => productEntry().props.onChangeText(productId));
+                await act(async () => {
+                    const change = productEntry().props.onChangeText;
+                    if (!change) throw new Error('Expected an editable product field');
+                    change(productId);
+                });
                 await pressTestInstanceAsync(screen.findAllByType(Item).find(node => node.props.title === 'Purchase'), 'Purchase');
                 expect(homes.requestsFor('/v1/billing/referral-offer')).toEqual([
                     expect.objectContaining({ input: { planId: 'plus', store: 'app_store' }, token: expect.any(String) }),

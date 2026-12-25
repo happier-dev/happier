@@ -146,7 +146,7 @@ describe('Deploy Setup "Looked after by" (lab f-d3/f-d5)', () => {
     homes.answer(serverId, '/v1/account/plan', { body: plan('free') });
     function Draft() {
       const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
-      return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+      return <DeploymentEnvironmentDraft actions={createDeploymentActions(account.accountLifetime)} lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
         definitionKind="compose" phone={false} onDiscard={() => {}} onApprovalRequested={() => {}} onSaved={() => {}} />;
     }
     const screen = await renderScreen(<Draft />);

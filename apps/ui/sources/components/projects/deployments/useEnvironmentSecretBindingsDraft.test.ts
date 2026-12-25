@@ -87,6 +87,7 @@ describe('Environment Variables consumer draft', () => {
                 const input = DeploymentActionInputSchemasV1['deployments.bindings.set'].parse(operand);
                 savedInputs.push(input);
                 // The host-side Save produces this refusal before either artifact can be written.
+                if (!('set' in input)) throw new Error('Expected a binding patch');
                 if (input.set.some(binding => binding.purpose === 'variable' && binding.name === 'APP_TOKEN')) {
                     return refusal;
                 }
@@ -103,7 +104,9 @@ describe('Environment Variables consumer draft', () => {
         await act(async () => { await hook.getCurrent().save().catch((cause: unknown) => {
             expect(cause).toMatchObject({ code: 'secret_missing', details: { key: 'APP_TOKEN' } });
         }); });
-        expect(savedInputs[0]?.providerVariables).toEqual(choices);
+        const [savedInput] = savedInputs;
+        if (!savedInput || !('providerVariables' in savedInput)) throw new Error('Expected provider variable choices');
+        expect(savedInput.providerVariables).toEqual(choices);
         expect(hook.getCurrent().canSave).toBe(true);
         expect(hook.getCurrent().editor.rows.map(row => row.binding)).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: 'APP_MODE', source: { kind: 'value', value: 'edited' } }),
@@ -187,7 +190,11 @@ describe('Environment Variables consumer draft', () => {
         const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
         const hook = await renderHook(() => useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id,
             lifetime, snapshot: ready(detail), bindingTarget: 'previewTemplate',
-            setBindings: (patch, operation, base) => actions.setPreviewBindings(base.environment, base.content.previewTemplate!, patch, operation) }));
+            setBindings: (patch, operation, base) => {
+                const template = base.content?.previewTemplate;
+                if (!template) throw new Error('Expected the existing preview template');
+                return actions.setPreviewBindings(base.environment, template, patch, operation);
+            } }));
         await act(async () => { expect(hook.getCurrent().editor.put(blueprint)).toEqual({ ok: true }); });
         await act(async () => { expect(await hook.getCurrent().save().catch((cause: unknown) => {
             if (boundaryFailure) throw boundaryFailure;

@@ -34,6 +34,7 @@ async function renderHistoryRow(savedBy: SavedBy, input: Readonly<{ people?: Rec
     const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget: {
         kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' },
     } } });
+    if (!run.machineId) throw new Error('Expected a Machine for the Workflow Run');
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
         effects: { resolveTargetAvailability: async () => true },
         context: { source: { kind: 'automation', automationId: 'automation-1', definitionId: 'definition-1',

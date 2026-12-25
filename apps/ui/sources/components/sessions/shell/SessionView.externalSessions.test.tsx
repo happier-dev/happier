@@ -1424,9 +1424,6 @@ describe('SessionView (direct sessions)', () => {
           <SessionView
             id="s1"
             routeServerId="server-canonical"
-            paneUrlState={renderSequence === 0
-              ? null
-              : { key: `unrelated-shell-render-${renderSequence}` } as any}
           />
         </AppPaneProvider></InjectedAuthProvider>
       );
@@ -3307,10 +3304,11 @@ describe('SessionView (direct sessions)', () => {
     { where: 'the home folder on another computer', machineId: 'machine-2', suggested: '/home/machine' },
     { where: 'the home folder when nobody knows the computer', machineId: undefined, suggested: '/home/machine' },
   ])('suggests a conversation linked in 0.2 $where', async ({ machineId, suggested }) => {
-    const metadata = { ...storageState.sessions.s1!.metadata! as Record<string, any>, path: '/repo/project', machineId };
+    const session = storageState.sessions.s1;
+    if (!session?.metadata) throw new Error('Expected session metadata');
     // Released 0.2 links record the folder, never the home folder.
-    delete metadata.homeDir;
-    storageState.sessions.s1 = { ...storageState.sessions.s1!, metadata } as any;
+    const { homeDir: _homeDir, ...metadata } = session.metadata;
+    storageState.sessions.s1 = { ...session, metadata: { ...metadata, path: '/repo/project', machineId } };
     storageState.machines['machine-1'] = createMachineFixture({
       id: 'machine-1', metadata: { ...createMachineFixture().metadata!, homeDir: '/home/machine' },
     });

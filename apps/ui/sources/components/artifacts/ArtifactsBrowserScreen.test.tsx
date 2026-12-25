@@ -599,7 +599,7 @@ describe('Artifacts browser row operations', () => {
         const confirmation = createDeferred<boolean>();
         vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false).mockReturnValueOnce(confirmation.promise);
         vi.mocked(router.push).mockClear();
-        let removal: Promise<void> | undefined;
+        let removal: ReturnType<ReturnType<typeof hook.getCurrent>['remove']> | undefined;
         try {
             // docs/actions.md: the person's own UI press answers Ask; the native destructive review remains.
             // Contract introduced by 02102e614e1, not a durable approval Artifact for the same person.

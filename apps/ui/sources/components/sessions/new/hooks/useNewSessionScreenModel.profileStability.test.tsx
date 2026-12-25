@@ -148,7 +148,7 @@ describe('remembered launch profile through real New Session state', () => {
         await beforeEdit.unmount();
 
         // A permission belongs to the Agent on screen, also when nobody chose that Agent.
-        await act(async () => launcher().handlePermissionModeChange('acceptEdits'));
+        await act(async () => launcher().handlePermissionModeChange?.('acceptEdits'));
         const permitted = await renderScreen(<>{launcher().composerBottomContent}</>);
         expect(Boolean(permitted.findByTestId('new-session-save-as-preset'))).toBe(true);
         await permitted.unmount();
@@ -169,7 +169,7 @@ describe('remembered launch profile through real New Session state', () => {
 
         const homeCalls = network.httpRequests.length;
         const daemonCalls = network.requests.length;
-        await act(async () => launcher().handlePermissionModeChange('read-only'));
+        await act(async () => launcher().handlePermissionModeChange?.('read-only'));
         expect(launcher().permissionMode).toBe('read-only');
         expect(launcher().selectedProfileId).toBe(profileId);
         const edited = await renderScreen(<>{launcher().composerBottomContent}</>);
@@ -191,7 +191,7 @@ describe('remembered launch profile through real New Session state', () => {
             if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
             return current.simpleProps;
         };
-        await act(async () => emptyLauncher().handlePermissionModeChange('read-only'));
+        await act(async () => emptyLauncher().handlePermissionModeChange?.('read-only'));
         const unsaved = await renderScreen(<>{emptyLauncher().composerBottomContent}</>);
         await unsaved.pressByTestIdAsync('new-session-save-as-preset');
         expect(readNewSessionDraftFromRepository({ scope, draftId: 'nothing-written' }))
@@ -213,7 +213,9 @@ describe('remembered launch profile through real New Session state', () => {
         const opened = await renderScreen(<>{projectLauncher().composerBottomContent}</>);
         expect(Boolean(opened.findByTestId('new-session-save-as-preset'))).toBe(false);
         await opened.unmount();
-        await act(async () => projectLauncher().handlePermissionModeChange('read-only'));
+        const changePermissionMode = projectLauncher().handlePermissionModeChange;
+        if (!changePermissionMode) throw new Error('Expected the Project launcher permission picker');
+        await act(async () => changePermissionMode('read-only'));
         const changed = await renderScreen(<>{projectLauncher().composerBottomContent}</>);
         expect(Boolean(changed.findByTestId('new-session-save-as-preset'))).toBe(true);
         await changed.unmount();
@@ -289,7 +291,7 @@ describe('remembered launch profile through real New Session state', () => {
             if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
             return current.simpleProps;
         };
-        expect(projection.getCurrent().inputs?.pluginProjectionV2?.agentsById?.claude?.capabilities.nativeSandbox).toEqual({ off: true });
+        expect(projection.getCurrent().inputs?.pluginProjectionV2?.agentsById?.claude?.capabilities?.nativeSandbox).toEqual({ off: true });
         expect(simple().selectedMachineId).toBe('studio');
         expect(simple().agentPickerSelectedOptionId).toBe(explicitTargetKey);
         await act(async () => { await vi.waitFor(() => expect(simple().nativeSandbox?.value).toBe('off')); });

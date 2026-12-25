@@ -23,7 +23,7 @@ function setOptionalFeatures(enabled: boolean) {
     features: {
       providers: { enabled: false },
       connectedServices: { quotas: { enabled }, accountGroups: { enabled } },
-      teams: { enabled: false, credentialResources: { enabled: false } },
+      teams: { enabled: false, credentialResources: { enabled: false, externalApi: { enabled: false } } },
     },
   }) } });
 }

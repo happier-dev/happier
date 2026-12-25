@@ -264,8 +264,8 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         // the sentence form ("this Home"), never the title form that opens a line ("This Home").
         const { resolveHomeDisplayLabel, resolveHomeSentenceLabel } = await import('@/components/settings/server/homeDisplayName');
         expect(resolveHomeSentenceLabel(selected, selected.id)).not.toBe(resolveHomeDisplayLabel(selected, selected.id));
-        expect(translate.mock.calls.filter(([key]) => key === 'welcome.serverUnavailableBody').at(-1)?.[1])
-            .toEqual({ serverUrl: resolveHomeSentenceLabel(selected, selected.id) });
+        expect(translate.mock.calls.filter(([key]) => key === 'welcome.serverUnavailableBody').at(-1))
+            .toEqual(['welcome.serverUnavailableBody', { serverUrl: resolveHomeSentenceLabel(selected, selected.id) }]);
     });
 
     it('re-observes the exact saved Home features on Retry and recovers without borrowing focus', async () => {

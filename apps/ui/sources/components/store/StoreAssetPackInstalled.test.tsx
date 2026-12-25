@@ -62,7 +62,8 @@ it('matches a listing from its copy header without reading another pack body alr
     // Warm the same Account inventory the Expression picker or Design would already have hydrated.
     expect(await readInstalledAssetPacks()).toHaveLength(2);
     const store = getStorage();
-    const artifact = store.getState().artifacts[otherPack]!;
+    const artifact = store.getState().artifacts[otherPack];
+    if (!artifact?.isDecrypted) throw new Error('Expected an open asset pack');
     const body = artifact.body;
     expect(body).toBe(JSON.stringify(pack));
     let bodyReads = 0;

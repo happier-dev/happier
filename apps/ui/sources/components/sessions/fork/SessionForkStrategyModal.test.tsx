@@ -619,7 +619,7 @@ describe('SessionForkStrategyModal', () => {
             const commandBridge = useCurrentUiContextCommandBridge();
             open = () => { openSessionForkStrategyModal({ commandBridge, request: { ...REQUEST, serverId },
                 availability: { native: true, replay: true, configure: true, nativeUnavailableReason: null },
-                navigate: vi.fn(), navigation: { push: routerPushMock }, configureNewSession: vi.fn() }); };
+                navigate: vi.fn(), navigation: { push: routerPushMock }, machineName: 'Fork machine', configureNewSession: vi.fn() }); };
             return null;
         }
         await renderMountedCurrentUiContext(<Opener />, { withModalProvider: true });

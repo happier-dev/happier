@@ -47,7 +47,7 @@ import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -223,7 +223,7 @@ let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
 let reviewCostConsent: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
-let projectWorkspaceRefs: Parameters<typeof createPlainProjectAccountRowListFixture>[0]['workspaceRefs'] = [];
+let projectWorkspaceRefs: NonNullable<Parameters<typeof createPlainProjectAccountRowListFixture>[0]>['workspaceRefs'] = [];
 let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<Response>) | null = null;
 const creationAudienceRequests: string[] = [];
 let reviewCostEngineId = 'claude';
@@ -382,14 +382,15 @@ async function loadProjectRows() {
  * root, so the stamped checkout's root and the Session's path differ.
  */
 async function openSessionInAcceptedCheckout(path: string, workspaceId: string) {
-    const [{ createServer }, { publishAcceptedSessionProject }, { runWithServerHttpBaseUrl }, { projectAdmittedSessionOwnerCompatibilityViewV1 }] = await Promise.all([
+    const [{ createServer }, { publishAcceptedSessionProject }, { runWithServerHttpBaseUrl }, { projectAdmittedSessionOwnerCompatibilityViewV1, SessionOwnerMetadataV1Schema }] = await Promise.all([
         import('node:http'),
         import('../../../../../../cli/src/session/metadata/publishAcceptedSessionProject'),
         import('../../../../../../cli/src/api/client/serverHttpBaseUrl'),
         import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
     ]);
     const current = getStorage().getState().sessions.session_1!;
-    const metadata = { ...current.metadata!, path };
+    const { MetadataSchema } = await import('@happier-dev/session-core/state');
+    const metadata = MetadataSchema.parse({ ...current.metadata, path });
     const patches: Array<{ sharedMetadata: { ciphertext: string; expectedVersion: number }; ownerMetadata: { v: object }; agentState: { expectedVersion: number } }> = [];
     const server = createServer((request, response) => {
         const chunks: Buffer[] = [];
@@ -413,9 +414,9 @@ async function openSessionInAcceptedCheckout(path: string, workspaceId: string) 
     } finally { await new Promise(resolve => server.close(resolve)); }
     expect(patches).toHaveLength(1);
     const published = projectAdmittedSessionOwnerCompatibilityViewV1({
-        sharedMetadata: JSON.parse(patches[0]!.sharedMetadata.ciphertext), ownerMetadata: patches[0]!.ownerMetadata.v });
+        sharedMetadata: JSON.parse(patches[0]!.sharedMetadata.ciphertext), ownerMetadata: SessionOwnerMetadataV1Schema.parse(patches[0]!.ownerMetadata.v) });
     expect(published).toMatchObject({ path, workspaceId });
-    getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...current, metadata: { ...metadata, ...published } } } }));
+    getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...current, metadata: MetadataSchema.parse({ ...metadata, ...published }) } } }));
 }
 /** The words of the sheet's Shared with row, or none when the sheet draws no row. */
 function audienceText() {
@@ -2149,7 +2150,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
     it('starts a quote-seeded detached fallback when the exact Machine does not support detached conversations', async () => {
         detachedScopeSupported = false;
-        const navigate = vi.fn<AskSelectionTargetContext['navigateToNewSession']>();
+        const navigate = vi.fn<NonNullable<AskSelectionTargetContext['navigateToNewSession']>>();
         const openDetailsTab = vi.fn();
         const quote = 'src/app.ts:3\n```\nselected code\n```';
         expect(await askSelectionQuote({ workspaceScope: { serverId, machineId: 'machine_1', rootPath: '/repo' },
@@ -2171,7 +2172,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('starts a quote-seeded detached fallback through the persisted Account Session preference without opening a Run', async () => {
         const scope = { serverId, accountId: 'account_1' };
         saveAccountSettings(scope, { ...getStorage().getState().settings, filesAskWithoutSessionTarget: 'session' }, 1);
-        const navigate = vi.fn<AskSelectionTargetContext['navigateToNewSession']>();
+        const navigate = vi.fn<NonNullable<AskSelectionTargetContext['navigateToNewSession']>>();
         const openDetailsTab = vi.fn();
         const quote = 'src/app.ts:3\n```\nselected code\n```';
         expect(await askSelectionQuote({ workspaceScope: { serverId, machineId: 'machine_1', rootPath: '/repo' },
@@ -2939,7 +2940,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const content = await renderChipContent('execution-run-start-route');
             await content.pressByTestIdAsync('execution-run-route-choice.choose');
             await content.pressByTestIdAsync('execution-run-route-choice.model');
-            return modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
+            const config = modal.show.mock.calls.at(-1)?.[0];
+            const select = config?.props?.onSelect;
+            if (typeof select !== 'function') throw new Error('Expected a model picker selection handler');
+            return select;
         }
         const claude = () => canonicalTargetKey('claude');
         it('opens the real native model rows from Choose for this run and submits the tapped exact choice', async () => {
@@ -2996,8 +3000,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const picker = await chooseModelRow();
             const first = { agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'same-name' };
             const second = { agentTargetKey: claude(), providerConnectionId: 'pc_b', modelId: 'same-name' };
-            await act(async () => picker.props.onSelect(first));
-            await act(async () => picker.props.onSelect(second));
+            await act(async () => picker(first));
+            await act(async () => picker(second));
             await send();
             expect(emittedStarts[0]).toMatchObject({ modelSelection: second });
             expect(emittedStarts[0]).not.toHaveProperty('modelId');
@@ -3006,7 +3010,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await mount();
             const picker = await chooseModelRow();
             const native = { agentTargetKey: claude(), providerConnectionId: null, modelId: 'claude-native' };
-            await act(async () => picker.props.onSelect(native));
+            await act(async () => picker(native));
             await send();
             expect(emittedStarts[0]).toMatchObject({ modelSelection: native, connectedServices: null });
         });
@@ -3017,7 +3021,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 const foot = () => screen.findByTestId('execution-run-start-foot')?.props.children as string;
                 expect(foot()).toContain(t('runPage.menu.selectionInherited'));
                 const picker = await chooseModelRow();
-                await act(async () => picker.props.onSelect({ agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'm' }));
+                await act(async () => picker({ agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'm' }));
                 expect(foot()).not.toContain(t('runPage.menu.selectionInherited'));
             } finally {
                 windowState.width = 1024;
@@ -3031,7 +3035,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         it('returns to following the session when Inherit is chosen again', async () => {
             await mount();
             const picker = await chooseModelRow();
-            await act(async () => picker.props.onSelect({ agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'm' }));
+            await act(async () => picker({ agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'm' }));
             const content = await renderChipContent('execution-run-start-route');
             await content.pressByTestIdAsync('execution-run-route-choice.inherit');
             await send();
@@ -3042,7 +3046,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await mount({ intent: 'delegate' });
             const picker = await chooseModelRow();
             const ref = { agentTargetKey: claude(), providerConnectionId: 'pc_a', modelId: 'same-name' };
-            await act(async () => picker.props.onSelect(ref));
+            await act(async () => picker(ref));
             await send();
             expect(emittedStarts[0]).toMatchObject({ intent: 'delegate', modelSelection: ref });
         });

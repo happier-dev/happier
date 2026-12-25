@@ -597,7 +597,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       expect(columnPresented(reopened.tree)).toBe(false);
     } finally {
       await reopened.unmount();
-      deleteServerFeaturesSnapshot(serverId);
+      deleteServerFeaturesSnapshot({ serverId });
     }
   });
 

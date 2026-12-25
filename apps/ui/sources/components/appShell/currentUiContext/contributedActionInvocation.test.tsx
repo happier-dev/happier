@@ -102,7 +102,7 @@ it('settles an absent captured Account declaration after census despite an unrel
     function Shell() {
         const defaults = useAppShellPluginUiProjection(value => value);
         return <AppShellPluginUiProjectionValueProvider publication={publication}
-            value={{ ...defaults, accountLifetime: lifetime, serverId: lifetime.scope.serverId }} />;
+            value={{ ...defaults, accountLifetime: lifetime, serverId: lifetime.scope.serverId }} children={null} />;
     }
     const screen = await renderScreen(<Shell />);
     const controller = new AbortController();
@@ -135,7 +135,9 @@ it.each([
     const authored = definePlugin({ id: 'example.cold-account-action', version: '1.0.0', actions: {
         start: { title: 'Start', surfaces: ['ui'], readOnly: true,
             execution: { target: 'account', account: execution },
-            inputSchema: defineProtocolObject(declarationSource === 'portable' ? { sessionId: defineProtocolString() } : {}, { policy: 'closed' }),
+            inputSchema: declarationSource === 'portable'
+                ? defineProtocolObject({ sessionId: defineProtocolString() }, { policy: 'closed' })
+                : defineProtocolObject({}, { policy: 'closed' }),
             run: async () => { throw new Error('The browser should dispatch to the Account Machine'); },
         },
     } });

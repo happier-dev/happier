@@ -234,8 +234,8 @@ describe('BrowserLaunchpad', () => {
         if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();
     });
     it.each([false, true])('says once, in the shared words, that its Machine is out of reach (F-1) while retained rows=%s', async (retainRows) => {
-        const machineReachability = { unreachable: true, machineName: 'Studio', lastSeenAt: null, announced: false,
-            runtime: { online: false, status: 'offline' as const, label: 'Offline', nextAction: 'retry' as const, showStatus: true } };
+        const machineReachability = { unreachable: true, machineName: 'Studio', announced: false,
+            runtime: { online: false, unreachableFromHome: true, lastSeenAt: null, status: 'offline' as const, label: 'Offline', nextAction: 'retry' as const, showStatus: true } };
         const screen = await renderScreen(<BrowserLaunchpad
             rows={retainRows ? rows.filter((row) => row.section === 'recent') : []}
             platform="web"

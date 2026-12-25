@@ -1492,7 +1492,7 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => {
         findAgentInput(second).props.onChangeText('a newer draft');
         storage.getState().updateSessionPermissionMode('s1', 'yolo');
-      }, { timeout: 20000 });
+      });
       if (chooseNewerMode) {
         // Choosing the same value after another choice must still protect its newer revision.
         await act(async () => { findAgentInput(second).props.onPermissionModeChange('default'); });
@@ -4913,7 +4913,7 @@ describe('SessionView (direct sessions)', () => {
     // The Machine settled the request; what it spent and what failed afterwards travel beside the result.
     const diagnostics = { ...(notUsed ? { diagnosticCode: 'codex_reset_credit_not_used' } : {}),
       ...(lifecycleErrorCode ? { recoveryLifecycleErrorCode: lifecycleErrorCode } : {}) };
-    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue({ ok: true, status: 'ready', sessionId: 's1',
+    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue({ ok: true, status: 'ready',
       ...(Object.keys(diagnostics).length ? { diagnostics } : {}) });
 
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
@@ -5028,9 +5028,14 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl ?? null).toBeNull();
 
     await act(async () => {
-      storage.getState().applySessions([createSessionFixture({ ...storage.getState().sessions.s1,
+      const current = storage.getState().sessions.s1;
+      if (!current?.metadata) throw new Error('Expected Direct Session metadata');
+      storage.getState().applySessions([createSessionFixture({ ...current,
         active: false, presence: now + 1, activeAt: now + 1, thinking: false, thinkingAt: now + 1,
-        latestTurnStatus: 'cancelled', latestTurnStatusObservedAt: now + 1, lifecycleStateReason: 'stopped' })]);
+        latestTurnStatus: 'cancelled', latestTurnStatusObservedAt: now + 1,
+        metadata: writeSessionExplicitStopV1ToMetadata(current.metadata,
+          { v: 1, cause: 'explicit_stop', requestId: 'direct-stop', requestedAtMs: now + 1 }),
+      })]);
     });
     await settleDirectSessionView();
     expect(findAgentInput(screen).props.showAbortButton).toBe(false);
@@ -5948,7 +5953,9 @@ describe('SessionView (direct sessions)', () => {
     expect(picker.props.selected).toEqual(connected);
     const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
     const brokeredKey = sessionModelSelectionKey(connected);
-    await act(async () => { picker.props.onToggleFavorite(connected); });
+    const toggleFavorite = picker.props.onToggleFavorite;
+    if (!toggleFavorite) throw new Error('Expected the model picker to support favorites');
+    await act(async () => { toggleFavorite(connected); });
     const readSavedFavorite = () => readSessionComposerModelFavorites(address).find(entry => entry.key === brokeredKey);
     await waitForHomeGovernance(() => expect(readSavedFavorite()).toMatchObject({ current: true, requiresRestart: false }));
 
@@ -6607,7 +6614,7 @@ describe('SessionView (direct sessions)', () => {
     const noAnswer = () => SessionModelTransitionResultV1Schema.parse({ ok: false, status: 'owner_unavailable',
       activeSelection: null, requestedSelection: chosen, reason: 'rpc_timeout' });
 
-    async function chooseWithoutAnswer(ref: typeof chosen) {
+    async function chooseWithoutAnswer(ref: Parameters<typeof sessionModelSelectionKey>[0]) {
       const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
       storageState.sessions.s1 = { ...storageState.sessions.s1,
         latestTurnStatus: 'completed', latestTurnStatusObservedAt: 12,
@@ -9946,6 +9953,7 @@ describe('SessionView (direct sessions)', () => {
 
     await act(async () => {
       const current = storage.getState().sessions.s1!;
+      if (!current.metadata) throw new Error('Expected session metadata');
       storage.getState().applySessions([{ ...current, metadata: { ...current.metadata, startedBy: 'terminal',
         externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
           kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing' },
@@ -10119,6 +10127,7 @@ describe('SessionView (direct sessions)', () => {
     })));
     await act(async () => {
       const current = storage.getState().sessions.s1!;
+      if (!current.metadata) throw new Error('Expected session metadata');
       storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
         externalSessionOperationPresentationV1: { v: 1, operationId: 'takeover-operation-1', revision: 3,
           kind: 'takeover_persisted', status: 'failed', phase: 'finalizing' },

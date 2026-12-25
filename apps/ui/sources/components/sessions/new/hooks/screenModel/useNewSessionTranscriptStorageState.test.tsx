@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { renderHook } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, renderHook } from '@/dev/testkit';
 
 import { useNewSessionTranscriptStorageState } from './useNewSessionTranscriptStorageState';
 
-const separateUsers = { platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } };
+const separateUsers: Parameters<typeof createMachineMetadataFixture>[0] = { platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } };
 const asTheOwner = { platform: 'linux', agentIsolation: { enabled: false } };
 
 describe('useNewSessionTranscriptStorageState', () => {
@@ -17,7 +17,8 @@ describe('useNewSessionTranscriptStorageState', () => {
             hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
             profileMap: new Map(), selectedProfileId: null,
             newSessionDefaultPersistenceModeV1: 'direct', newSessionDefaultPersistenceModeByTargetKeyV1: {},
-            resolvedBackendTargets: [], agentType: 'claude', selectedMachineId: 'machine-1', computerStays: true, machine,
+            resolvedBackendTargets: [], agentType: 'claude', selectedMachineId: 'machine-1', computerStays: true,
+            machine: createMachineFixture({ ...machine, metadata: createMachineMetadataFixture(machine.metadata) }),
             backendTarget: { kind: 'backend', backendId: 'claude' }, externalSessionsFeatureEnabled: true,
         }));
         expect(hook.getCurrent()).toMatchObject({ directUnavailable, transcriptStorage, requestedTranscriptStorage: 'direct' });

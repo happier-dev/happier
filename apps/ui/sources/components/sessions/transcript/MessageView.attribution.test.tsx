@@ -572,7 +572,7 @@ describe('MessageView Account attribution', () => {
         expect(screen.findHostByTestId(testId)?.props.accessibilityLabel).toBe(label);
         expect(screen.findHostByTestId('transcript-account-attribution:producer-message')).toBeNull();
         const externalQuote = screen.findHostByTestId('transcript-external-input:producer-message');
-        if (provenance.kind === 'pluginSession' && provenance.contentProvenance === 'original') {
+        if (provenance.kind === 'pluginSession' && 'contentProvenance' in provenance && provenance.contentProvenance === 'original') {
             expect(externalQuote).not.toBeNull();
             expect(externalQuote?.props.accessibilityLabel).toBe('message.externalInput');
         } else {

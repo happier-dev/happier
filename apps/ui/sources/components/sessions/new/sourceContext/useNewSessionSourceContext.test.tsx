@@ -72,9 +72,10 @@ afterEach(async () => {
 
 describe('useNewSessionSourceContext', () => {
     it('says that messages which could not move stay in the source Session', async () => {
-        const harness = await renderHook(({ someStay, takenOut }: { someStay: boolean; takenOut?: true }) => useNewSessionSourceContext({
+        const initialProps: { someStay: boolean; takenOut?: true } = { someStay: true };
+        const harness = await renderHook(({ someStay, takenOut }) => useNewSessionSourceContext({
             ...DRAFT, continued: { sourceContext: { ...SOURCE_CONTEXT, continuation: true }, waiting: { someStay, messages: [{ localId: 'a', text: 'a', takenOut }] } },
-            targetServerId: 'server_1' }), { initialProps: { someStay: true } });
+            targetServerId: 'server_1' }), { initialProps });
         expect(harness.getCurrent().carriedOver).toContain('session.sourceContext.someWaitingStay:{"session":"Refactor the fork modal"}');
         expect(harness.getCurrent().carriedOver).not.toContain('movedHere');
         // A start that failed after the message left: the form says where it is now.

@@ -161,11 +161,7 @@ describe('SessionView read cursor on blur', () => {
 
     it('bounds the blur read mark to the seq visible when leaving the session', async () => {
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -202,11 +198,7 @@ describe('SessionView read cursor on blur', () => {
 
     it('keeps a deferred blur mark bound to the Home observed before focus changes', async () => {
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -243,11 +235,7 @@ describe('SessionView read cursor on blur', () => {
 
     it('uses the previous session seq when a focused session view switches sessions', async () => {
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -285,11 +273,7 @@ describe('SessionView read cursor on blur', () => {
         applyVisibleFixtureSeq(4);
 
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -338,11 +322,7 @@ describe('SessionView read cursor on blur', () => {
             surfaceFocused: true,
         };
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -386,11 +366,7 @@ describe('SessionView read cursor on blur', () => {
         applyVisibleFixtureSeq(2);
 
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {
@@ -431,11 +407,7 @@ describe('SessionView read cursor on blur', () => {
         applyVisibleFixtureSeq(10);
 
         const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
-        const hook = await renderHook((props: {
-            address: { serverId: string; sessionId: string };
-            visibleReadSeq: number | null;
-            surfaceFocused: boolean;
-        }) => {
+        const hook = await renderHook<null, Parameters<typeof useSessionViewedLifecycle>[0]>((props) => {
             useSessionViewedLifecycle(props);
             return null;
         }, {

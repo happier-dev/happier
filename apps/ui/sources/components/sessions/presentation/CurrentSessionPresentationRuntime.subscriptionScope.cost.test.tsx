@@ -116,7 +116,7 @@ describe('CurrentSessionPresentationRuntime subscription scope cost contract', (
         const scope = { serverId, accountId: 'acct-host-echo' };
         activeScopeState.value = scope;
         storage.setState({ profileScope: scope, sessions: {} });
-        const hostState = (hostNonce: string) => ({
+        const hostState = (hostNonce: string): NonNullable<Parameters<typeof createSessionFixture>[0]>['agentState'] => ({
             [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: { v: 1, hostNonce, revision: 1, statuses: [], widgets: [] },
         });
         storage.getState().applySessions([createSessionFixture({ id: sessionId, active: true, serverId,

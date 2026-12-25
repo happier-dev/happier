@@ -10,6 +10,7 @@ import { PluginProjectedActionV2Schema, PluginProjectionV2Schema } from '@happie
 import type { EffectiveInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import * as railway from '../../../../../../packages/plugins/deploy-railway/src/index.js';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { act, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -66,7 +67,7 @@ const fields = [
     widget: 'select', visible: true, required: true, disabled: false },
 ] as const satisfies readonly EffectiveInputField[];
 const credential = { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'railway-connection' };
-const published = [{ manifest: railway.manifest }];
+const published = [{ manifest: PluginPortableReleaseManifestV1Schema.parse(railway.manifest) }];
 
 it.each(['blank', 'duplicate', 'duplicate environment', 'available', 'standalone form'] as const)('handles %s in the declared choice creator', async (scenario) => {
   network.resetRequests();

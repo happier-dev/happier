@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { CustomModalChromeConfig } from '@/modal';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationCancelV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -96,7 +97,7 @@ vi.mock('@/components/ui/lists/ExpandableItem', () => ({
 
 type ProgressModalComponent = React.ComponentType<Record<string, unknown> & {
     onClose?: () => void;
-    setChrome?: (chrome: unknown) => void;
+    setChrome?: (chrome: CustomModalChromeConfig | null) => void;
     operation?: ActionOperationSnapshotV1;
 }>;
 
@@ -185,7 +186,7 @@ describe('observed session handoff progress presentation', () => {
             .toContain('sessionHandoff.progress.completedMessage');
         if (kind !== 'none') expect(screen.findByTestId('session-handoff-workspace-outcome')).toBeTruthy();
         const chrome = setChrome.mock.calls.at(-1)?.[0];
-        if (!chrome || !React.isValidElement(chrome.footer)) throw new Error("Expected a handoff footer element");
+        if (!chrome || !('footer' in chrome) || !React.isValidElement(chrome.footer)) throw new Error("Expected a handoff footer element");
         const footer = await renderScreen(chrome.footer);
         expect(footer.findByTestId('action-operation-done')).toBeTruthy();
         presentation.close();

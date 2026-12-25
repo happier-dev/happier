@@ -24,7 +24,7 @@ it('says why a disabled Send cannot be used when it has the focus, and still ref
     document.body.appendChild(container);
     const root = createRoot(container);
     try {
-        await act(async () => { root.render(<AgentInputSubmitButton testID="send" sessionId="s1" disabled hasSendableContent
+        await act(async () => { root.render(<AgentInputSubmitButton testID="send" sessionId="s1" dictationStatus="idle" disabled hasSendableContent
             submitAccessibilityLabel={REASON} submitDisabledReason={REASON} onSend={onSend} />); });
         const send = container.querySelector<HTMLElement>('[data-testid="send"]')!;
         expect(send.getAttribute('aria-disabled')).toBe('true');

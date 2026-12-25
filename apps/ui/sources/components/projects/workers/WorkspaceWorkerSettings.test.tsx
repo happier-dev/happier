@@ -182,8 +182,9 @@ describe('Workspace worker settings through the preference Actions', () => {
     const backAddress = reader.readCurrentUiContext()!.commands[0]!.id;
     const invoke = async (address: string) => {
       const resolved = reader.resolveCurrentUiCommand(address)!;
-      if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-      await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+      const command = resolved.command;
+      if (command.kind !== 'hostLocal') throw new Error('expected_local');
+      await act(async () => { await command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
     };
     await invoke(backAddress);
     await screen.pressByTestIdAsync('workers.back');

@@ -307,7 +307,7 @@ describe('ActionSettingsDetailView', () => {
             (picker.props.onChange as (id: string | null) => void)(id);
         };
         await React.act(async () => { choose(row.id); });
-        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles['shop-prod']).toBe(row.id));
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles?.['shop-prod']).toBe(row.id));
         await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
             actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1,
                 actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } } },
@@ -315,7 +315,7 @@ describe('ActionSettingsDetailView', () => {
         vi.mocked(Modal.alert).mockClear();
         await React.act(async () => { choose(null); });
         expect(Modal.alert).toHaveBeenCalledTimes(1);
-        expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles['shop-prod']).toBe(row.id);
+        expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles?.['shop-prod']).toBe(row.id);
     });
 
     it.each(['list', 'loosening notice', 'Machine change', 'Machine removal'] as const)(
@@ -469,7 +469,7 @@ describe('ActionSettingsDetailView', () => {
             target={{ kind: 'profile', id: 'unread-profile' }} />);
         expect(screen.findByTestId('settings-actions:action:review.start:profile-read')).not.toBeNull();
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:cli')).toBe(false);
-        expect(renderedProps(SegmentedTabBar).some((bar) => bar.testIDPrefix?.startsWith('settings-actions:action:review.start:target:'))).toBe(false);
+        expect(renderedProps(SegmentedTabBar).some((bar) => typeof bar.testIDPrefix === 'string' && bar.testIDPrefix.startsWith('settings-actions:action:review.start:target:'))).toBe(false);
         await screen.unmount();
     });
 
@@ -720,7 +720,7 @@ describe('ActionSettingsDetailView', () => {
     });
 
     it('edits per-Machine agent preferences through the policy owner for an Action that declares Machine scope', async () => {
-        const actionId = 'session.spawn_new';
+        const actionId: React.ComponentProps<typeof ActionSettingsDetailContent>['actionId'] = 'session.spawn_new';
         const prefix = `settings-actions:action:${actionId}:machines`;
         const scopedRows = () => account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences ?? [];
         administrationTargetSelection.controller.setMachines([

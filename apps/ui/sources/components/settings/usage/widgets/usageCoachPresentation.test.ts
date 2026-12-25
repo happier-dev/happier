@@ -24,9 +24,9 @@ it('says Coach failed once accounting failed, even while its preferences are sti
   const { readUsageCoachState } = await import('./usageCoachPresentation');
   const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
   const query = normalizeUsageQuery({ includeSessionEvidence: true });
-  const slice = (accounting: 'error' | 'pending') => ({ key: 'k', requestedQuery: query, shownQuery: query, pending: true, sources: [
+  const slice = (accounting: 'error' | 'pending'): Parameters<typeof readUsageCoachState>[0] => ({ key: 'k', requestedQuery: query, shownQuery: query, pending: true, sources: [
     { source: 'accounting', status: accounting, ...(accounting === 'error' ? { errorCode: 'usage_query_failed' } : {}) },
-    { source: 'how_you_work', status: 'pending' }, { source: 'how_you_work:coach', status: 'pending' }] }) as const;
+    { source: 'how_you_work', status: 'pending' }, { source: 'how_you_work:coach', status: 'pending' }] });
   expect(readUsageCoachState(slice('error'))).toBe('failed');
   expect(readUsageCoachState(slice('pending'))).toBe('reading');
 });

@@ -135,7 +135,7 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
     });
 
     it('says a stopped Session can only be read, to a person who can read but not write in it', () => {
-        const withAccess = (accessLevel: 'view' | 'edit') => ({ ...createSessionFixture({ active: false }), access: { v: 1 as const, level: accessLevel,
+        const withAccess = (accessLevel: 'view' | 'edit'): ReturnType<typeof createSessionFixture> => ({ ...createSessionFixture({ active: false }), access: { v: 1 as const, level: accessLevel,
             sources: [{ kind: 'direct' as const, shareId: 'share' }],
             capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel, canApprovePermissions: false }] }) } });
         // A recipient holds no owner facts, so whether the Session can resume is unknown to them.

@@ -295,7 +295,9 @@ describe('projectWork', () => {
     });
 
     it.each([['waiting', 'waiting', 1], ['running', undefined, 0]] as const)('counts a Run and its own setup steps once (%s)', (status, asks, needsYou) => {
-        const operation = { serverId: 'home', snapshot: { version: 1, operationId: 'delegate', revision: 1, actionId: 'execution.run.start', title: 'Start execution run',
+        const operation: NonNullable<WorkProjectionInput['actionOperations']>[number] = {
+            serverId: 'home', observation: 'available', isUnavailableProjection: false,
+            snapshot: { version: 1, operationId: 'delegate', revision: 1, actionId: 'execution.run.start', title: 'Start execution run',
             state: 'running', scope: { accountId: 'account', machineId: 'machine', sessionId: 'lead' }, createdAt: 1, cancellation: 'supported',
             domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace', cwd: '/repo' },
             ...(asks ? { setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'digest', reviewedEffect: { commands: ['setup'] } } } : {}),

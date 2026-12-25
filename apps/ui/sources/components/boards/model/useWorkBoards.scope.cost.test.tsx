@@ -92,12 +92,12 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
         });
 
         let latestSummaries: ReturnType<typeof useWorkBoardSummaries> = [];
-        let latestBoard: ReturnType<typeof useWorkBoard> = null;
+        const boardView: { current: ReturnType<typeof useWorkBoard> } = { current: null };
         let profilerCommits = 0;
 
         function Harness({ boardId }: Readonly<{ boardId: string | null }>) {
             latestSummaries = useWorkBoardSummaries();
-            latestBoard = useWorkBoard(boardId);
+            boardView.current = useWorkBoard(boardId);
             return null;
         }
 
@@ -119,8 +119,8 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
         const screen = await renderScreen(<Tree boardId={boardAId} />);
         try {
             await vi.waitFor(() => {
-                expect(latestBoard?.id).toBe(boardAId);
-                expect(latestBoard?.name).toBe('Board A Initial');
+                expect(boardView.current?.id).toBe(boardAId);
+                expect(boardView.current?.name).toBe('Board A Initial');
                 expect(latestSummaries.map((item) => item.id)).toEqual([boardAId]);
             });
 
@@ -142,6 +142,7 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
 
             // Control 2: Changed-row positive control — board revision update immediately refreshes mounted board.
             const currentA = storage.getState().artifacts[boardAId];
+            const latestBoard = boardView.current;
             if (!currentA?.isDecrypted || !latestBoard) {
                 throw new Error('Expected Board A in storage and mounted view');
             }
@@ -162,7 +163,7 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
             await act(async () => {
                 storage.getState().applyArtifacts([updatedRowA]);
             });
-            await vi.waitFor(() => expect(latestBoard?.name).toBe('Board A Renamed'));
+            await vi.waitFor(() => expect(boardView.current?.name).toBe('Board A Renamed'));
             expect(profilerCommits).toBeGreaterThan(0);
 
             // Control 3: Scope / Home / Account switch retires Account A cleanly and loads Account B with 0 stale rows.
@@ -184,8 +185,8 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
 
             await screen.update(<Tree boardId={boardBId} />);
             await vi.waitFor(() => {
-                expect(latestBoard?.id).toBe(boardBId);
-                expect(latestBoard?.name).toBe('Board B Initial');
+                expect(boardView.current?.id).toBe(boardBId);
+                expect(boardView.current?.name).toBe('Board B Initial');
                 expect(latestSummaries.map((item) => item.id)).toEqual([boardBId]);
             });
 
@@ -207,7 +208,7 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
                 storage.getState().deleteArtifact(boardBId);
             });
             await vi.waitFor(() => {
-                expect(latestBoard).toBeNull();
+                expect(boardView.current).toBeNull();
                 expect(latestSummaries).toEqual([]);
             });
 
@@ -230,8 +231,8 @@ describe('useWorkBoards artifact subscription scope cost contract', () => {
                 ),
             ).toMatchObject({ ok: true });
             await vi.waitFor(() => {
-                expect(latestBoard?.id).toBe(boardBId);
-                expect(latestBoard?.name).toBe('Board B Recovered');
+                expect(boardView.current?.id).toBe(boardBId);
+                expect(boardView.current?.name).toBe('Board B Recovered');
                 expect(latestSummaries.map((item) => item.id)).toEqual([boardBId]);
             });
 

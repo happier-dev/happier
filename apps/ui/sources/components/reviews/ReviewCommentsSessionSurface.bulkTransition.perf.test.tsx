@@ -61,7 +61,6 @@ const { ReviewCommentsSessionSurface } = await import('./ReviewCommentsSessionSu
 
 function makeComment(overrides: Partial<ReviewCommentV1> & Pick<ReviewCommentV1, 'id'>): ReviewCommentV1 {
     return buildReviewCommentFixture({
-        id: overrides.id,
         threadId: overrides.threadId ?? overrides.id,
         reviewId: overrides.reviewId,
         projectId: overrides.projectId ?? 'project-1',

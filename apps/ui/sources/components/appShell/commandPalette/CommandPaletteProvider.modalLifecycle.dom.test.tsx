@@ -321,7 +321,7 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
 });
 
 it('opens a user-bound destination through Workspace while its rail placement is overflow', async () => {
-    const [{ navigationPlacementPatch, resolveNavigationPlacements }, { buildAppRailEntries, buildAppRailPlacementItems }] = await Promise.all([
+    const [{ NavigationSurfacePlacementsV1Schema, navigationPlacementPatch, resolveNavigationPlacements }, { buildAppRailEntries, buildAppRailPlacementItems }] = await Promise.all([
         import('@/sync/domains/settings/navigationPlacement'), import('@/components/navigation/shell/appRail/appRailModel'),
     ]);
     const restoreLocks = installBrowserStorageLockBoundary();
@@ -339,7 +339,7 @@ it('opens a user-bound destination through Workspace while its rail placement is
         disconnect = await homes.restoreActiveConnection();
         route.pathname = '/'; route.params = {};
         const preferences = { orderedIds: [], placements: { projects: 'overflow' as const } };
-        storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', preferences) }, { source: 'ui' });
+        storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(navigationPlacementPatch('appRail', preferences)) }, { source: 'ui' });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false } });
         const placements = resolveNavigationPlacements(buildAppRailPlacementItems(buildAppRailEntries(catalog), false), preferences);

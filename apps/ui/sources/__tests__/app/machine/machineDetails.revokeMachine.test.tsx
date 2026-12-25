@@ -51,7 +51,7 @@ const {
     routerBackSpy,
     routerMock,
 } = vi.hoisted(() => ({
-    confirmSpy: vi.fn<typeof import('@/modal').Modal.confirm>(async () => true),
+    confirmSpy: vi.fn<typeof import('@/modal').Modal.confirm>().mockResolvedValue(true),
     showSpy: vi.fn<typeof import('@/modal').Modal.show>(() => 'replacement-picker-modal'),
     machineState: {
         currentMachine: null as unknown as Machine,

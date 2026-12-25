@@ -317,9 +317,7 @@ describe('machineServiceIcon (D5-2)', () => {
       const name = machineServiceIcon({
         authority: 'machine',
         lifecyclePurpose: 'infrastructure',
-        environmentId: null,
-        nativeInstance: null,
-        identity: { kind: 'infrastructure', serviceId },
+        identity: { kind: 'infrastructure', machineId: 'machine-1', serviceId },
       });
       expect(Object.prototype.hasOwnProperty.call(ICON_REGISTRY, name), `Unregistered icon name: ${name}`).toBe(true);
     }

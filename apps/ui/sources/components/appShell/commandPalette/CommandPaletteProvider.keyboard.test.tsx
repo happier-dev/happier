@@ -159,7 +159,7 @@ describe('CommandPaletteProvider keyboard shortcuts', () => {
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
         const { notifyShellColumnActionOwnersChanged, registerShellColumnActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
         // A phone's page: one column, no arrangement to switch.
-        let owner = { present: true, visible: true, available: true, arrangementAvailable: false };
+        let owner = { present: true, visible: true, available: true, arrangementAvailable: false, setVisible: vi.fn() };
         const unregister = registerShellColumnActionOwner('main', () => owner);
         try {
             await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);

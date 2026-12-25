@@ -60,7 +60,7 @@ it.each([
         preview={preview} serverId={home} testID="governance-review" />);
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(visible()));
-        if ('absent' in testCase) expect(screen.getTextContent()).not.toContain(testCase.absent());
+        if (testCase.absent) expect(screen.getTextContent()).not.toContain(testCase.absent());
         if ('hidden' in testCase) expect(screen.getTextContent()).not.toContain(testCase.hidden);
     } finally { await screen.unmount(); }
 });

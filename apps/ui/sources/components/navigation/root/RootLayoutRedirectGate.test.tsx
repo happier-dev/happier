@@ -48,7 +48,7 @@ const replaceSpy = vi.hoisted(() => vi.fn());
 const authState = {
     isAuthenticated: true,
 };
-const runtimeFetchSpy = vi.hoisted(() => vi.fn(async () => new Response('', { status: 503 })));
+const runtimeFetchSpy = vi.hoisted(() => vi.fn(async (_input: unknown, _init: unknown) => new Response('', { status: 503 })));
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/system/runtimeFetch')>(),
     runtimeFetch: runtimeFetchSpy,

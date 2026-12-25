@@ -272,8 +272,9 @@ describe('Over SSH', () => {
       serverIdentity: { serverIdentityId: 'srv_gateway_ssh' },
       guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
     } });
-    const features = { ...base, capabilities: { ...base.capabilities, auth: { ...base.capabilities.auth,
-      methods: [{ id: 'mtls', actions: [{ id: 'login', enabled: true, mode: 'keyless' as const }] }] } } };
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const features = FeaturesResponseSchema.parse({ ...base, capabilities: { ...base.capabilities, auth: { ...base.capabilities.auth,
+      methods: [{ id: 'mtls', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] }] } } });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     harness.answer(serverId, '/v1/features', { body: features });
     harness.answer(serverId, '/v1/features/authenticated', { body: features });

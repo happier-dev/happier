@@ -832,8 +832,9 @@ describe('My plugins presented demand and shared Add continuation', () => {
         const bodies = new Set<string>();
         boundary.rpc.mockImplementation(async request => {
             if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return rpc(request);
-            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
-            if (!sectionRead) return projection.manifest;
+            const describe = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (!('sectionRead' in describe) || !describe.sectionRead) return projection.manifest;
+            const { sectionRead } = describe;
             bodies.add(sectionRead.digest);
             for (const digest of sectionRead.includeDigests ?? []) bodies.add(digest);
             return projection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);

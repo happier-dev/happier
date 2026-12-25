@@ -42,7 +42,7 @@ afterEach(async () => {
 
 describe('MessageView workflow provenance subscription scope cost contract', () => {
     it('keeps AppWorkflowMessageProvenanceAttribution at 0 selector reads and 0 renders across 20 unrelated workflow run and invocation updates while updating on own run/invocation changes', async () => {
-        const home = upsertServerProfile({ serverUrl: 'https://wave1-msg-provenance.test', name: 'Provenance Home' });
+        const home = await upsertServerProfile({ serverUrl: 'https://wave1-msg-provenance.test', name: 'Provenance Home' });
         createdHomeIds.push(home.id);
         storage.setState({ profileScope: { serverId: home.id, accountId: 'viewer-wave1' } });
 

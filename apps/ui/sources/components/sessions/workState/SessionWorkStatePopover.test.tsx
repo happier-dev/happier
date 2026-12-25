@@ -172,7 +172,7 @@ describe('SessionWorkStatePopover', () => {
         const projection = projectWork({
             sessionId: 'lead', serverId: 'home', accountId: 'account',
             reportSessions: [], agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
-            actionOperations: [{ serverId: 'home', snapshot, observation: 'available', unseen: false }],
+            actionOperations: [{ serverId: 'home', snapshot, observation: 'available', isUnavailableProjection: false }],
             describeAgentStatus: () => 'Running',
             describeProgress: ({ completed, total }) => `${completed} of ${total}`,
         });

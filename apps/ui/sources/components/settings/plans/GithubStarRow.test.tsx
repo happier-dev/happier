@@ -100,8 +100,7 @@ async function renderRow(accountId: string, machines: readonly MachineReply[]) {
 
 /** Every string the row paints, in order. */
 function texts(screen: Awaited<ReturnType<typeof renderScreen>>): string {
-    return screen.root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity)
-        .filter((value) => typeof value === 'string').join(' | ');
+    return screen.getTextContent();
 }
 
 async function press(screen: Awaited<ReturnType<typeof renderScreen>>) {

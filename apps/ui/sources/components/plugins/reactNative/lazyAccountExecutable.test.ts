@@ -87,7 +87,8 @@ it('leaves descriptors unevaluated, shares real evaluation, and exposes exact pa
         const options: import('@happier-dev/plugin-sdk/resources').PluginDynamicResourceInvocationOptionsV1 = {
             signal: new AbortController().signal, context: { kind: 'global' },
             resources: { describe() { throw new Error('Unused'); }, read: async () => { throw new Error('Unused'); },
-                watch: async () => { throw new Error('Unused'); } },
+                watch: async () => { throw new Error('Unused'); },
+                invokeDemand: async () => { throw new Error('Unused'); }, notifyDemands: async () => { throw new Error('Unused'); } },
             readAction: async () => { throw new Error('Unused'); }, observeAction: async () => { throw new Error('Unused'); },
         };
         expect(await runtime.read(options)).toBe(JSON.stringify(options.context));

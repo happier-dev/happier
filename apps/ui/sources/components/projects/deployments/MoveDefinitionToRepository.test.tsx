@@ -44,6 +44,7 @@ async function renderStoredEnvironment(serverId: string, detail: ReturnType<type
     const { accountLifetime } = account;
     const { environment } = detail;
     const scope = { ...accountLifetime.scope, serverId: environment.serverId, projectSourceId: environment.projectSourceId };
+    if (!detail.content) throw new Error('Expected deployment content');
     const path = `/v1/deployments/environments/${environment.id}`;
     await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
         header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });

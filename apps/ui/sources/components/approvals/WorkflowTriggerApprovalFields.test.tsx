@@ -25,7 +25,7 @@ const definitionId = '00000000-0000-4000-8000-000000000274';
 const command = (id: string, value: string) => ({ kind: 'action' as const, id, actionId: 'machines.command.run' as const,
     input: { command: { kind: 'literal' as const, value } } });
 
-async function renderRequest(actionId: string, actionArgs: Record<string, unknown>) {
+async function renderRequest(actionId: string, actionArgs: import('./approvalFieldRows').ApprovalFieldsRequest['actionArgs']) {
     const accountId = 'trigger-approval-account';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');

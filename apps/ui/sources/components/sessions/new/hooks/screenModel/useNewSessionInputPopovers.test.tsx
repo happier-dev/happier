@@ -114,8 +114,9 @@ async function mountMachinePopoverContent(
 ): Promise<{ props: Record<string, any>; unmount: () => Promise<void> }> {
     const renderContent = config.renderContent;
     if (typeof renderContent !== 'function') throw new Error('Expected machine popover renderContent');
+    const renderPopover = renderContent;
     function PopoverHost() {
-        return <>{renderContent({ maxHeight: 420, requestClose })}</>;
+        return <>{renderPopover({ maxHeight: 420, requestClose })}</>;
     }
     const screen = await renderScreen(<PopoverHost />);
     const props = observedMachineContentProps.at(-1);

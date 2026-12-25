@@ -208,7 +208,7 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
     it('counts hunk deltas in buildCommitProposal without calling parseUnifiedDiffHunks per hunk occurrence', () => {
         const FILE_COUNT = 4;
         const HUNKS_PER_FILE = 25;
-        const files: ScmComparisonFile[] = Array.from({ length: FILE_COUNT }, (_, f) => ({
+        const files = Array.from({ length: FILE_COUNT }, (_, f): ScmComparisonFile => ({
             path: `src/comp-${f}.ts`,
             changeKind: 'modified',
             binary: false,
@@ -333,7 +333,7 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
 
         let renderer!: ReturnType<typeof create>;
         await act(async () => {
-            renderer = create(React.createElement(ReviewsListHost, { surface: 'home' }));
+            renderer = create(<ReviewsListHost surface="home" />);
         });
         expect(hostCollectionState.rowActionHookCalls).toBe(ROW_COUNT);
         const initialAnatomy = hostCollectionState.anatomies.at(-1);
@@ -352,7 +352,7 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
                 setSearchQuery,
             };
             await act(async () => {
-                renderer.update(React.createElement(ReviewsListHost, { surface: 'home' }));
+                renderer.update(<ReviewsListHost surface="home" />);
             });
         }
 
@@ -374,7 +374,7 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
             setSearchQuery,
         };
         await act(async () => {
-            renderer.update(React.createElement(ReviewsListHost, { surface: 'home' }));
+            renderer.update(<ReviewsListHost surface="home" />);
         });
         expect(hostCollectionState.rowActionHookCalls).toBe(ROW_COUNT);
 

@@ -451,6 +451,7 @@ describe('useSessionListRenderModels', () => {
             showEmptyState: false,
             query: {
                 active: true,
+                hasContinuation: false,
                 statesByServerId: { 'home-a': makeQueryState(phase) },
                 byServerId: {},
                 source: [],

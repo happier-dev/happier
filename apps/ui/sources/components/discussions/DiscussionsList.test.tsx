@@ -382,7 +382,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const manifest = PluginManifestV2Schema.parse(plugin.manifest);
         const pluginUiProjection = normalizePluginInstalledUiDeclarations(
             projectPluginPortableUiDeclarationsV1(manifest), undefined, {
-                id: manifest.id, displayName: manifest.displayName, version: manifest.version,
+                id: manifest.id, displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback, version: manifest.version,
                 enabled: true, source: { kind: 'bundled', locator: manifest.id },
             },
         );
@@ -592,12 +592,13 @@ describe('DiscussionsList and its Session anchor consumer', () => {
             expect(filterVisible()).toBe(true);
             const editor = () => readMountedCollectionFilter(screen.root, filterTrigger);
             await presentCollectionFilterValues(screen.root, filterTrigger, 'state');
-            const options = () => editor().model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
+            const options = () => editor().model.availableFields.find((field: { id: string }) => field.id === 'state')?.valueOptions;
             expect(options()).toEqual(expect.arrayContaining([
                 expect.objectContaining({ value: 'active', count: 2 }), expect.objectContaining({ value: 'archived', count: 1 }),
             ]));
             const attention = editor().model.availableFields.find((field: { id: string }) => field.id === 'attention');
-            expect(attention.valueOptions[0].count).toBeUndefined();
+            expect(attention?.valueOptions[0]).toHaveProperty('value');
+            expect(attention?.valueOptions[0]?.count).toBeUndefined();
             expect(discussionApi.list.mock.calls.length).toBe(reads);
         } finally { vi.unstubAllGlobals(); }
     });

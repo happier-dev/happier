@@ -185,7 +185,7 @@ describe('Promote', () => {
         if (artifact === 'image') return imageUnavailable;
         await held.promise;
         return rebuildRefused;
-      }, result => result === imageUnavailable || result === rebuildRefused ? result : null);
+      }, result => result === imageUnavailable ? imageUnavailable : result === rebuildRefused ? rebuildRefused : null);
       await open();
       await waitForRow(screen, destinationRow);
       await screen.pressByTestIdAsync(destinationRow);

@@ -160,6 +160,7 @@ const persistedDraft = vi.hoisted(() => ({
     };
     automationDraft: NewSessionAutomationDraft;
     updatedAt: number;
+    continuedSession?: unknown;
     backendTarget?: { kind: 'builtInAgent'; agentId: string };
     access?: import('@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1').SessionInitialAccessDraftV1 | null;
     primaryTeamId?: string | null;
@@ -1550,7 +1551,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         onTestFinished(() => use(null));
         use('codex');
         adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-            input: 'Say hello', selectedMachineId: newComputer ? null : persistedDraft.selectedMachineId, selectedPath: '/repo/custom',
+            input: 'Say hello', agentType: 'codex', agentTarget: null, selectedMachineId: newComputer ? null : persistedDraft.selectedMachineId, selectedPath: '/repo/custom',
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
             ...(newComputer ? { managedMachineSelection: createManagedMachineSelectionDraft({
                 selection: { kind: 'preset', homeId: scope.serverId, id: 'docker', revision: 1 },
@@ -2453,9 +2454,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             sourceSessionId: 'session-source',
             forkPoint: { type: 'seq', upToSeqInclusive: 12 },
         } as const;
-        const draft: { continuedSession?: unknown } = persistedDraft;
-        draft.continuedSession = { sourceContext };
-        try { await renderNewSessionScreenModel(() => {}); } finally { delete draft.continuedSession; }
+        persistedDraft.continuedSession = { sourceContext };
+        try { await renderNewSessionScreenModel(() => {}); } finally { delete persistedDraft.continuedSession; }
 
         const signature = JSON.parse(String(useCreateNewSessionArgsRef.current?.launchIntentSignature));
         expect(signature.sourceContext).toEqual(sourceContext);

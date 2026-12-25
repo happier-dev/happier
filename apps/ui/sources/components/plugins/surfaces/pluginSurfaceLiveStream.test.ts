@@ -108,9 +108,9 @@ describe('mounted live stream viewing', () => {
         viewing.dispose();
     });
     it.each([
-        ['another source occurrence', (settled: ApprovalRequest) => settled.execution?.ok ? { ...settled,
+        ['another source occurrence', (settled: ApprovalRequest): ApprovalRequest => settled.execution?.ok ? { ...settled,
             execution: { ...settled.execution, result: { admitted: true, sourceId: source.sourceId, sourceOccurrenceId: 'screen-2' } } } : settled],
-        ['another invocation', (settled: ApprovalRequest) => settled.v === 2 ? { ...settled,
+        ['another invocation', (settled: ApprovalRequest): ApprovalRequest => settled.v === 2 ? { ...settled,
             executionOriginV1: { ...settled.executionOriginV1, requestId: 'foreign-request' } } : settled],
     ] as const)('refuses an approved record for %s', async (_case, alterSettled) => {
         const { viewing, requests } = owner('approve', undefined, alterSettled);

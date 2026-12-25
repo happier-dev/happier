@@ -226,7 +226,7 @@ describe('Session › Allowed › Actions', () => {
     const { resolveCredentialActionAdmissionV1, resolveCredentialActionChoiceV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
     const { isSessionApprovalConsentEligibleV1 } = await import('@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1');
     const { readApiTokenGrantActionCatalog } = await import('@/components/settings/apiTokens/grant/apiTokenGrantCatalog');
-    const { actionPicker } = await import('@/text/translations/features/actionPicker.en');
+    const { actionPicker: { actionPicker } } = await import('@/text/translations/features/actionPicker.en');
     const key = readApiTokenGrantActionCatalog();
     const spec = listActionSpecs().find((candidate) => resolveCredentialActionChoiceV1(candidate) === 'person_only'
       && candidate.surfaces.agent === true && isSessionApprovalConsentEligibleV1(candidate.id) && key.byId.has(candidate.id))!;

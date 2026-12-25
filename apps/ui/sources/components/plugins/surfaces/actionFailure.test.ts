@@ -53,12 +53,12 @@ import { createPluginSurfaceActionFailurePayload } from './actionFailure';
 
 it('presents the authored unavailable Action refusal with its request ID', () => {
     const result = projectClientActionInvocationFailure({
-        status: 'unavailable', code: 'credential_scope_denied', message: 'Choose another credential', retryable: true,
+        status: 'unavailable', code: 'credential_scope_denied', message: 'Choose another credential',
         data: { requestId: 'issued-unavailable-refusal', effectAttempted: false, remediation: { kind: 'retry' } },
     }, { readOnly: false }, {});
     const payload = readPluginSurfaceHostApiErrorPayload(createPluginSurfaceActionFailurePayload(result));
     expect(payload).toMatchObject({ message: 'Choose another credential', requestId: 'issued-unavailable-refusal', effectAttempted: false,
-        remediation: { kind: 'retry' }, retryable: true });
+        remediation: { kind: 'retry' } });
     const presented = presentActionExecutionFailure({ ...result, errorCode: result.reason });
     expect(presented.reason).toContain('Choose another credential');
     expect(presented.technicalDetails).toContainEqual(expect.objectContaining({

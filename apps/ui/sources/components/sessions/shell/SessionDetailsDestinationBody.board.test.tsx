@@ -193,8 +193,7 @@ describe('Session Details destination Board composition', () => {
                 pathname={!sessionRouteHandoff || continuity.width === 390 ? '/session/s1/details' : '/session/s1'} focused visible phone={continuity.width === 390}
                 navigation={{ push: () => {}, replace: () => {}, back: () => {}, setParams: () => {} }}>
                 <PresentationProbe />
-                {!sessionRouteHandoff || continuity.width === 390 ? <SessionDetailsDestinationBody /> : <SessionView id="s1" routeServerId={runtime.serverId}
-                    paneUrlState={{ details: { kind: 'board' } }} />}
+                {!sessionRouteHandoff || continuity.width === 390 ? <SessionDetailsDestinationBody /> : <SessionView id="s1" routeServerId={runtime.serverId} />}
             </DestinationInstanceHost>
         </runtime.Wrapper>;
         const screen = await renderScreen(destination());

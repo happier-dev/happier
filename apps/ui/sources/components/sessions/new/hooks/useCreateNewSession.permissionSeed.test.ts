@@ -563,12 +563,13 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     const { useCreateNewSession: useCreateNewSessionOwner } = await import('./useCreateNewSession');
     type UseCreateNewSessionTestParams = Omit<Parameters<typeof useCreateNewSessionOwner>[0], 'resolveSavedSecretReference'> & Readonly<{
         resolveSavedSecretReference?: Parameters<typeof useCreateNewSessionOwner>[0]['resolveSavedSecretReference'];
+        secrets?: readonly NonNullable<ReturnType<Parameters<typeof useCreateNewSessionOwner>[0]['resolveSavedSecretReference']>['secret']>[];
     }>;
     const useCreateNewSession = (params: UseCreateNewSessionTestParams) => useCreateNewSessionOwner({
         ...params,
         draftScope: params.draftScope ?? { serverId: 'server-a', accountId },
         resolveSavedSecretReference: params.resolveSavedSecretReference ?? ((ref) => {
-            const secret = params.secrets.find((candidate) => candidate.id === ref) ?? null;
+            const secret = params.secrets?.find((candidate) => candidate.id === ref) ?? null;
             return {
                 ref,
                 kind: 'personal' as const,
@@ -1827,8 +1828,9 @@ describe('useCreateNewSession permission seeding', () => {
         const { createActionSettingsProvider } = await import('../../../../../../cli/src/settings/actionsSettingsProvider');
         const { prepareSessionCreationTarget } = await import('../../../../../../cli/src/session/creation/prepareSessionCreationTarget');
         const { createScmBackendRegistry } = await import('../../../../../../cli/src/scm/registry');
-        const { createGitBackend } = await import('../../../../../../../packages/plugins/scm-git/src/backend');
-        const { runWithRealGitScmRuntime } = await import('../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
+        const { createRegisteredScmBackendAdapter } = await import('../../../../../../cli/src/scm/pluginBackends/registeredScmBackendAdapter');
+        const { createGitScmBackendRuntimeRegistration } = await import('../../../../../../../packages/plugins/scm-git/src/backend');
+        const { createScmHostingProviderRuntimeServicesForTest } = await import('../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
         const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema } = await import('@happier-dev/protocol');
         const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
@@ -1846,7 +1848,15 @@ describe('useCreateNewSession permission seeding', () => {
         let physicalLaunchDirectory: string | undefined;
         const originalNoticeKeys = new Set(readPresentationNotices().map(notice => notice.key));
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-plain' })).toString('base64url')}.signature`, encryption: null };
-        const scmRegistry = createScmBackendRegistry([createGitBackend()]);
+        const registration = createGitScmBackendRuntimeRegistration();
+        if (!registration.runtime) throw new Error('Expected the Git backend runtime');
+        const scmRegistry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.backend.git/git',
+            executableDefinition: registration.runtime,
+            registration,
+            hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(),
+        })]);
         // Home HTTP/persistence and the physical runner are genuine boundaries.
         // Every checkout, preparation and final spawn-result mapper stays real.
         const readHome = async (url: string) => {
@@ -1919,7 +1929,7 @@ describe('useCreateNewSession permission seeding', () => {
                 sessionSpawnDirectTargetTransport: { machineId: 'm1',
                     readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
                     prepare: async request => {
-                        prepared = await runWithRealGitScmRuntime(() => prepareSessionCreationTarget({ request, scmRegistry }));
+                        prepared = await prepareSessionCreationTarget({ request, scmRegistry });
                         return prepared;
                     },
                     spawnedSession: { spawn: async request => {
@@ -2183,7 +2193,7 @@ describe('useCreateNewSession permission seeding', () => {
                     authoringDraft: {
                         ...buildAutomationAuthoringDraft({ prompt: 'PROMPT', modelMode: 'default' as ModelMode,
                             permissionMode: 'default' as PermissionMode, automation: createScheduleAutomationDraft({ name: 'Cloud' }) }),
-                        automation: null, directoryKind: 'managed' as const, checkoutIntent: undefined,
+                        automation: null, directoryKind: 'managed' as const,
                         executionTarget: { kind: 'machine' as const, target: controller },
                         sessionPlacement, providerEnvironment,
                     },

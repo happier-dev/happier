@@ -51,7 +51,7 @@ const summaryCases = {
     widget_inputs_reset: [{ kind: 'widget_inputs_reset', instanceId: 'widget-1' }, 'This will reset what a widget uses.'],
     widget_size: [{ kind: 'widget_size', instanceId: 'widget-1', size: 'medium' }, 'This will change a widget’s size.'],
     group_create: [{ kind: 'group_create', groupId: 'group-1', instanceIds: ['widget-1'] }, 'This will add the group “Unavailable” with Unavailable.'],
-    group_add: [{ kind: 'group_add', group: { kind: 'group', id: 'group-1', width: 'full',
+    group_add: [{ kind: 'group_add', group: { kind: 'group', id: 'group-1', width: 'full', frameStyle: 'card', dividers: 'hairline',
         children: [{ kind: 'widget', instance: summaryWidget }] } }, 'This will add a group to Home.'],
     group_ungroup: [{ kind: 'group_ungroup', instanceId: 'group-1' }, 'This will ungroup the widgets and keep them on Home.'],
     group_set: [{ kind: 'group_set', instanceId: 'group-1', width: 'full' }, 'This will change a group’s appearance.'],

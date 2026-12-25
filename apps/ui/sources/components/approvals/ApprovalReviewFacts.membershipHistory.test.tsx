@@ -28,11 +28,13 @@ const cases = TEAM_MEMBERSHIP_HISTORY_ACTION_IDS_V1.flatMap(actionId => ([
     { actionId, state: 'unreadable Group', target: { kind: 'group', teamGroupId: groupId, accountId }, id: groupId, name: null },
 ] as const));
 
+import { ResolveSessionAccessPrincipalsRequestV1Schema, type SessionAccessPrincipalSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+
 it.each(cases)('reads $state in $actionId', async ({ actionId, state, target, id, name }) => {
     const home = await harness.addHome({ name: 'Review Home', serverUrl: 'https://membership-review.test', accountId: 'reviewer', teamsEnabled: true });
     await harness.selectHomes([home]);
     harness.answer(home, 'POST /v1/session-access/principals/resolve', {
-        select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects.flatMap(subject => {
+        select: input => ({ body: { v: 1, principals: ResolveSessionAccessPrincipalsRequestV1Schema.parse(input).subjects.flatMap<SessionAccessPrincipalSummaryV1>(subject => {
             if (subject.kind === 'team') return [{ ...subject, teamId, name: 'Research' }];
             if (subject.kind === 'account') return [{ ...subject, accountId, ...account }];
             return state === 'readable Group' ? [{ ...subject, teamId, groupId, teamName: 'Research',

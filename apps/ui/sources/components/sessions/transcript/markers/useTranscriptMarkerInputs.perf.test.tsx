@@ -15,7 +15,7 @@ const getSessionTargetWindowState = vi.fn(() => ({
 
 vi.mock('@/sync/sync', () => ({
   sync: {
-    getSessionTargetWindowState: (...args: unknown[]) => getSessionTargetWindowState(...args),
+    getSessionTargetWindowState: () => getSessionTargetWindowState(),
   },
 }));
 
@@ -39,7 +39,7 @@ describe('useTranscriptMarkerInputs performance contracts', () => {
   });
 
   it('publishes the retained ready marker only when creation settles, without rendering active progress pushes', async () => {
-    const session = createSessionFixture({ id: 'creation-destination', seq: 0, sessionTurns: [] });
+    const session = createSessionFixture({ id: 'creation-destination', seq: 0 });
     const viewer = { serverId: 'creation-home', accountId: 'requester' };
     const turnEnds = Object.freeze([]);
     storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
@@ -108,7 +108,7 @@ describe('useTranscriptMarkerInputs performance contracts', () => {
       seq: 10,
       sessionTurns: [{ turnId: 'turn-1' }],
     } as unknown as Session;
-    const turnEnds = [{ turnId: 'turn-1', endSeq: 5, durationMs: 1200 }] as const;
+    const turnEnds = [{ turnId: 'turn-1', startSeq: null, promptSeqs: [], nextTurnStartSeq: null, outcome: 'worked', endSeq: 5, durationMs: 1200, endedAtMs: 1200 }] as const;
 
     const hook = await renderHook(
       (props: { session: Session; tick: number }) => {

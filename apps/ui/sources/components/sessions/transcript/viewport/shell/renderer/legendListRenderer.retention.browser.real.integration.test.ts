@@ -64,7 +64,7 @@ describe('installed web transcript retention', () => {
                 const reading = { row, offset, renders: counts[row.dataset.testid!.replace('message-', '')], frames, measurements, stopped: false };
                 function sample() {
                     if (reading.stopped) return;
-                    frames.push(row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset);
+                    frames.push(reading.row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset);
                     requestAnimationFrame(sample);
                 }
                 requestAnimationFrame(sample);

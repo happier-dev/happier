@@ -51,7 +51,7 @@ installHomeGovernanceBoundaries(home);
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
 const { machineProcessesStore } = await import('@/sync/domains/machines/processes/machineProcessesStore');
-await import('@/sync/ops/actions/defaultActionExecutor');
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const { MachineVitalsOverview } = await import('./MachineVitalsOverview');
 const { MachineAlertsRow } = await import('./MachineAlertsRow');
 const { MachineUsingTheMost } = await import('./MachineUsingTheMost');
@@ -325,7 +325,7 @@ async function observeGuardMemoryReturn() {
             const roots = browserPresent ? [root] : [];
             const snapshot = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 4,
                 rows: browserPresent ? [{ pid: root.pid, ppid: null, start: root.start, principal, name: 'browser',
-                    memory: { bytes: 25, kind: 'rss' }, cpuTimeUs: 0 }] : [],
+                    memory: { bytes: 25, kind: 'rss' as const }, cpuTimeUs: 0 }] : [],
             } as const;
             const rows = resolveProcessOwnership({ snapshot, roots, daemonScopeKey: '123456789abc', platform: 'darwin', daemonPrincipal: principal });
             return { ownership: createProcessOwnershipReadFixture({ snapshot, roots, rows }, { platform: 'darwin', bootTimeMs: undefined }),

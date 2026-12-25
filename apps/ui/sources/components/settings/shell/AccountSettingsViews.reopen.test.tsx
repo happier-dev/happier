@@ -106,8 +106,13 @@ it('restores independent Coordination defaults after changing a mounted switch',
     const homeRule = 'settings-coordination-suggest-home-rule';
     const answersWorkerQuestions = 'settings-coordination-answers-worker-questions';
     expect(findSwitch(screen, projectRule).props.value).toBe(true);
-    await act(async () => { findSwitch(screen, projectRule).props.onValueChange(false); });
-    await act(async () => { findSwitch(screen, answersWorkerQuestions).props.onValueChange(true); });
+    await act(async () => {
+        const changeProjectRule = findSwitch(screen, projectRule).props.onValueChange;
+        const changeWorkerQuestions = findSwitch(screen, answersWorkerQuestions).props.onValueChange;
+        if (!changeProjectRule || !changeWorkerQuestions) throw new Error('Expected editable coordination settings');
+        changeProjectRule(false);
+        changeWorkerQuestions(true);
+    });
     await settings.expectPersisted({ coordinationCoordinatorSuggestProjectRule: false,
         coordinationCoordinatorSuggestHomeRule: true, coordinationCoordinatorAnswersWorkerQuestions: true });
 

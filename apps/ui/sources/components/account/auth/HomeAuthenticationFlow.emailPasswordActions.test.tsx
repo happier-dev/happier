@@ -42,7 +42,7 @@ async function renderEntry(
     options: Readonly<{ mailboxProven?: boolean; admission?: NativeAccountAdmissionV1; openChosenAction?: boolean }> = {},
 ) {
     const fixture = createDirectoryHttpFixture();
-    const capabilities = projectAuthEntryMethodCapabilities(AuthEntryProjectionV1Schema.parse({
+    const projection = AuthEntryProjectionV1Schema.parse({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
         actions: actions.map((row) => ({
             kind: 'authenticate', methodId: 'email_password', action: row.action, mode: row.mode,
@@ -50,7 +50,9 @@ async function renderEntry(
             ...(row.passwordReset ? { passwordReset: row.passwordReset } : {}),
             origin: 'home', presentation: { displayName: 'Email and password' },
         })),
-    }));
+    });
+    if (projection.state !== 'ready') throw new Error('Expected a ready Home auth entry');
+    const capabilities = projectAuthEntryMethodCapabilities(projection);
     screen = await renderScreen(<AuthProvider initialCredentials={null}>
         <HomeAuthenticationFlow
             target={{ kind: 'descriptor', descriptor: fixture.home.connectionDescriptor, authority: 'current_connection' }}

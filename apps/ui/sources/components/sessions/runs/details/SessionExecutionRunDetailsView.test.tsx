@@ -1873,7 +1873,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const receipts: Awaited<ReturnType<typeof enqueuePendingMessageByAuthenticatedMachine>>[] = [];
         admitSentMessage = async (input) => {
             const { sessionId, localId, message, messageMeta, recipient, requestedAction } = SessionSendUserTextInputSchema.parse(input);
-            if (!sessionId || !localId || !message || recipient?.kind !== 'execution_run' || !requestedAction) {
+            if (typeof sessionId !== 'string' || !localId || !message || recipient?.kind !== 'execution_run' || !requestedAction) {
                 throw new Error('Expected an exact Run input from the App');
             }
             const result = await enqueuePendingMessageByAuthenticatedMachine({

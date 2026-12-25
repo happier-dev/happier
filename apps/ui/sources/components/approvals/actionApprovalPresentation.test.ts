@@ -45,7 +45,7 @@ describe('the shared Action approval presentation owner', () => {
     it.each(['full', 'restricted'] as const)('says what a Workflow an Agent asked for brings to another person\'s computer (%s access)', access => {
         const shown = readApprovalPreviewSummary({ summary: 'Start workflow', requesterCredentialDisclosure: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass: access } }, {
-            actionId: 'workflow.run.start', actionArgs: {}, executionOriginV1: { caller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 },
+            actionId: 'workflow.run.start', actionArgs: {}, executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId: 'workflow.run.start', requestId: 'workflow-start', caller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 },
                 target: { kind: 'machine', machineId: 'devbox' } } });
         expect(shown?.includes(t('machineRequester.fullSignIn', { machine: 'devbox', retention: 'run' }))).toBe(access === 'full');
         expect(shown?.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(access === 'restricted');

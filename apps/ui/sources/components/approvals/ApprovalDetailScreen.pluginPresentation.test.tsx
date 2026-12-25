@@ -128,7 +128,7 @@ it('restarts the selected Capture service once after the held Configure executes
     // The remote daemon commits the effect. Publish its Artifact through the same sync store as a push.
     enabled = true;
     const approval = storage.getState().artifacts[artifactId];
-    if (!approval) throw new Error('Expected the open Configure Artifact');
+    if (!approval?.isDecrypted) throw new Error('Expected the decrypted open Configure Artifact');
     await act(async () => storage.getState().updateArtifact({ ...approval, headerVersion: approval.headerVersion + 1,
         bodyVersion: (approval.bodyVersion ?? 1) + 1, header: buildTargetActionApprovalArtifactHeaderV1(executed),
         body: JSON.stringify(executed) }));

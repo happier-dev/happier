@@ -15,6 +15,7 @@ import { MachineAgentInventoryItemSchema, type CapabilitiesDescribeResponse } fr
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
@@ -526,7 +527,7 @@ describe('real execution Run launch admission', () => {
             if (path === '/v1/actions/review.start/execution-authorization') {
                 mintStarted = true;
                 if (renewWhilePending) await releaseMint.promise;
-                return await handleReviewStart(new URL(String(url)), init);
+                return await handleReviewStart(new URL(String(url)), init) ?? Response.json({ error: 'not_found' }, { status: 404 });
             }
             if (path === '/v1/actions/review.start') {
                 if (renewWhilePending) {
@@ -534,7 +535,7 @@ describe('real execution Run launch admission', () => {
                     startedWithSuccessor.push(correctBearer);
                     if (!correctBearer) return Response.json({ error: 'invalid_token' }, { status: 401 });
                 }
-                return await handleReviewStart(new URL(String(url)), init);
+                return await handleReviewStart(new URL(String(url)), init) ?? Response.json({ error: 'not_found' }, { status: 404 });
             }
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
@@ -652,7 +653,7 @@ describe('real execution Run launch admission', () => {
     it("names the person's own Provider for a Session with its model on somebody else's Machine", async () => {
         const { input, session: hostSession } = await launchFixture();
         const agentTargetKey = 'agent:happier.agent.opencode/opencode';
-        const chosen = { agentTargetKey, providerConnectionId: 'pc_own', modelId: 'own-model' };
+        const chosen = ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId: 'pc_own', modelId: 'own-model' });
         const owner = createSessionOwnerMetadataV1({ metadata: {
             ...buildScopedSessionBirthMetadata('machine-shared', {
                 directory: { kind: 'path', path: '/work/shared' }, modelSelection: { v: 1, updatedAt: 1, ref: chosen },

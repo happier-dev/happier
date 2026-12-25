@@ -80,6 +80,7 @@ describe('Home mounted size Action adapter', () => {
                     inputSchema: { type: 'object', properties: { period: { type: 'string', enum: ['Today'] } } },
                 }), readContext: async () => ({}),
                 readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
+                resolveOptions: async () => [],
             }),
         }));
         const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'widgets.group.inputs.set': ['ui'] } });

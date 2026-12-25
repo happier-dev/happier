@@ -769,7 +769,9 @@ describe('SessionParticipantComposer', () => {
         });
 
         await act(async () => {
-            await input().onSend();
+            const send = input().onSend;
+            if (!send) throw new Error('Expected the participant composer to support Send');
+            await send();
             await flushHookEffects({ cycles: 4, turns: 2 });
         });
         expect(submitPreparedMessage).toHaveBeenCalledTimes(2);
@@ -1680,9 +1682,10 @@ describe('SessionParticipantComposer', () => {
     ])('empties the box at Send and keeps the words typed meanwhile when the Send is $answer ($recipient)', async ({ recipient, answer }) => {
         useUniqueIdsAfterComposer();
         const sending = createDeferred<void>();
-        syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
+        syncSubmitMessageSpy.mockImplementationOnce(async (...args) => {
             await sending.promise;
-            (args[4] as { onOutboundHandoff?: () => void }).onOutboundHandoff?.();
+            args[4]?.onOutboundHandoff?.({ persistence: 'pending', localId: 'first-input-1' });
+            return acceptedSubmission;
         });
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
         await renderScreen(<SessionParticipantComposer sessionId="s1" serverId="server-1" canSendMessages recipient={recipient} />);
