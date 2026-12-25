@@ -941,7 +941,7 @@ describe('AgentStateRequestStore', () => {
         const session = new FakeSession();
         const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
         const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'happier.channels', sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42', admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'session' } as const;
-        const retained = { tool: 'Bash', arguments: {}, createdAt: 1, owner: { kind: 'plugin', pluginId: 'provider.codex', sourceAuthority: { ...sourceAuthority, retired: true } } };
+        const retained = { tool: 'Bash', arguments: {}, createdAt: 1, owner: { kind: 'plugin' as const, pluginId: 'provider.codex', sourceAuthority: { ...sourceAuthority, retired: true } } };
         session.agentState.requests!.retained = retained;
         expect(store.readOutstandingRequest('retained')?.owner).toEqual({ kind: 'plugin', pluginId: 'provider.codex', sourceAuthority });
         await store.cancelRequestsByOwner({ owner: { kind: 'plugin', pluginId: 'provider.codex' }, reason: 'Plugin stopped', requestIds: ['retained'] });

@@ -1,3 +1,5 @@
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import * as z from 'zod/mini';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -359,8 +361,9 @@ describe('configured Event source writer consistency', () => {
       revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 });
     const lease = await fixture.host.acquirePluginRuntimeRegistryLease();
     // This fixture supplies only catalog/materialization data at the installed-registry boundary; no executable is invoked.
-    const acquire = async () => ({ ...lease, source: 'active', durableRevision: 1,
-      resolveCurrentPluginMaterializationRef: () => fixture.caller }) as PluginRuntimeRegistryLease;
+    const installed = await resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}), pluginIds: [] });
+    const acquire = async (): Promise<PluginRuntimeRegistryLease> => ({ ...lease, registry: { ...installed, contributes: lease.registry.contributes },
+      source: 'active', durableRevision: 1, resolveCurrentPluginMaterializationRef: () => fixture.caller });
     const deps = createDaemonDeploymentActionDeps({ ...fixture.host, accountArtifacts: artifacts, acquirePluginRuntimeRegistryLease: acquire,
       resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
       runtime: { async acquire() { throw new Error('Link enrollment does not execute native services'); } } });

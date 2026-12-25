@@ -17,10 +17,10 @@ const link = (id: string, deletedAtMs?: number) => createDeploymentTargetLinkHea
 const domain = (id: string, targetLinkId: string) => DeploymentDomainHeaderV1Schema.parse({ v: 1, id, environmentId: environment.id,
     targetLinkId, revision: 1, state: 'active', createdByAccountId: 'owner', contentArtifactId: `${id}-content`,
     contentHeaderVersion: 1, contentBodyVersion: 1, createdAtMs: 1, updatedAtMs: 1 });
-const check = (checkId: string, targetLinkId: string, config: object = {}): HealthCheckSourceConfigV1['checks'][number] => ({ checkId,
+const check = (checkId: string, targetLinkId: string, config: HealthCheckSourceConfigV1['checks'][number]['config'] = {}): HealthCheckSourceConfigV1['checks'][number] => ({ checkId,
     kind: { pluginId: caller.pluginId, localId: 'http' }, config, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
     binding: { kind: 'domain', domainId: checkId, targetLinkId, condition: 'domain_probe_failed' } });
-const port = (config: object): HealthCheckSourceConfigV1['checks'][number] => ({ ...check('port', ''), config, binding: { kind: 'healthCheck' } });
+const port = (config: HealthCheckSourceConfigV1['checks'][number]['config']): HealthCheckSourceConfigV1['checks'][number] => ({ ...check('port', ''), config, binding: { kind: 'healthCheck' } });
 
 /** "shop" answers and "opening-hours" fails, so a mixed-up result is visible. */
 function checksOf(checks: HealthCheckSourceConfigV1['checks'], input: Readonly<{ domains: readonly ReturnType<typeof domain>[];
@@ -62,6 +62,7 @@ function checksOf(checks: HealthCheckSourceConfigV1['checks'], input: Readonly<{
 }
 
 const runtime = environment.runtimeTargetLinkId;
+if (!runtime) throw new Error('fixture_runtime_target_link_missing');
 const reachable = { endpoint: 'https://port.example.test/', expectStatus: 200 };
 
 it('settles the check of a removed address by itself and reads every other check of the Environment', async () => {

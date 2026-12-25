@@ -928,6 +928,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       machineId,
       resolveAccountEncryption: async () => ({ kind: 'available', witness: encryptionWitness }),
       isAcceptedAuthorizationCurrent: async () => true,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       storage: wrappedStorage,
       onCommittedTransition: vi.fn(),
       workspaceScm: {

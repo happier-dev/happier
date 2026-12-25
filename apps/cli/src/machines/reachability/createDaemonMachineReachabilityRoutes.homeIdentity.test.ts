@@ -190,7 +190,6 @@ describe('daemon machine setup operation canonical Home identity projection', ()
             observation,
             checkedAt: 1,
           }),
-          dispose: () => {},
         },
       },
       getMachineClient: () => ({
@@ -360,7 +359,6 @@ describe('daemon machine setup operation canonical Home identity projection', ()
       observer: {
         read: () => observation,
         inspect: async () => ({ observation, checkedAt: 1 }),
-        dispose: () => {},
       },
       captureMetadataPort: () => port,
       runActionOperation: operations.runActionOperation,

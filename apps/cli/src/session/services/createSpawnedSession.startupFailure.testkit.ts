@@ -13,7 +13,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogKeyV1Sc
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
-import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { normalizeSpawnSessionNonceResolution, type SpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import type { TrackedSession } from '@/daemon/types';
 import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -76,7 +76,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     let admittedInputs = 0;
     const admittedLocalIds: unknown[] = [];
     let creationTag: string | undefined;
-    let nativeStartupFailure: Extract<SpawnSessionResult, { type: 'error' }> | null = null;
+    let nativeStartupFailure: Extract<SpawnSessionNonceResolution, { status: 'error' }> | null = null;
     const unknownRequests: string[] = [];
     let publishedIssue: SessionRuntimeIssueV1 | null = null;
     let publicationFailure: unknown;
@@ -236,8 +236,10 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
             spawnedSession: { spawn: async (request, options) => {
                 try {
                     const result = await daemonTransport.spawn(request, options);
-                    if (settlementKind === 'nonce' && result.type === 'error') {
-                        nativeStartupFailure = result;
+                    if (settlementKind === 'nonce' && result && typeof result === 'object' && 'type' in result && result.type === 'error') {
+                        const refusal = normalizeSpawnSessionNonceResolution({ ...result, status: 'error' });
+                        if (refusal.status !== 'error') throw new Error('Expected a readable native startup refusal');
+                        nativeStartupFailure = refusal;
                         return { success: true, status: 'pending', sessionIdStatus: 'pending', spawnNonce: request.spawnNonce };
                     }
                     return result;
@@ -249,9 +251,8 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 resolveSpawnSessionByNonce: async () => {
                     nonceReads += 1;
                     if (settlementKind === 'returned') return { status: 'success', sessionId };
-                    if (!nativeStartupFailure?.errorCode) throw new Error('Missing native startup settlement');
-                    return { status: 'error', errorCode: nativeStartupFailure.errorCode,
-                        errorMessage: nativeStartupFailure.errorMessage, agentId: nativeStartupFailure.agentId, errorDetail: nativeStartupFailure.errorDetail };
+                    if (!nativeStartupFailure) throw new Error('Missing native startup settlement');
+                    return nativeStartupFailure;
                 } },
         } }));
     const actionInput = { creationKey: 'native-exit', executionTarget: { serverId: 'fixture-home', machineId },

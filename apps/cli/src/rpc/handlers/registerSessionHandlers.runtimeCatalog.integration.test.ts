@@ -1,4 +1,5 @@
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import * as credentialPersistence from '@/persistence';
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
@@ -97,7 +98,7 @@ function createRegistry() {
     }]);
     return createResolvedContributionRegistry({
         agents: [],
-        occurrenceIdsByPluginId: { 'runtime.plugin': 'runtime-plugin-occurrence' },
+        occurrenceIdsByPluginId: { 'runtime.plugin': createPluginRuntimeOccurrenceId('runtime-plugin-occurrence') },
         uiRenderersV2: [{
             provenance: 'external',
             source: { kind: 'path' },

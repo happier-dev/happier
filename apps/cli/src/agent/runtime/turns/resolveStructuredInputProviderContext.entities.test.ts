@@ -24,6 +24,7 @@ it('resolves current entity titles through real Actions and projects folders wit
       if (!row.access) throw new Error('fixture_access_missing');
       return { ...row, access: row.access };
     },
+    create: async input => { await transport.create(input); },
     list: unused, update: async input => await transport.update(input), delete: boundary.transport.delete }, encodeListCursor: row => row.artifactId,
     assertDefinitionWriteAllowed: unused });
   await transport.create({ artifactId: definitionId,

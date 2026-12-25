@@ -142,6 +142,8 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                 serverId,
                 serverHttpBaseUrl: homeOrigin,
                 machineId: 'controller-1',
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                runtime: { async acquire() { throw new Error('Finding a preview acquires no native runtime'); } },
                 acquirePluginRuntimeRegistryLease: async () => ({
                     registry: { contributes } as never,
                     source: 'active',

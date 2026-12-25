@@ -71,8 +71,9 @@ describe('workspace file export custody', () => {
         return { ...candidate, url: url.toString() };
       });
       const destinationPath = join(root, 'received');
-      await requestDirectPeerTransferToFile({ transferId: blob.transferId, endpointCandidates, destinationPath,
-        envelope: bindTransferEnvelope(carrierAdmission) });
+      const envelope = bindTransferEnvelope(carrierAdmission);
+      if (envelope.format === 'unavailable') throw new Error(envelope.errorCode);
+      await requestDirectPeerTransferToFile({ transferId: blob.transferId, endpointCandidates, destinationPath, envelope });
       expect((await readFile(destinationPath)).equals(bytes)).toBe(true);
     } finally { await proxy?.close(); await lifecycle.stop(); await handle?.close(); await rm(root, { recursive: true, force: true }); }
   });

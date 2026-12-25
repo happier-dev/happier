@@ -339,8 +339,8 @@ describe('PermissionRequestCoordinator', () => {
     it('retires persisted plugin requests after local waiters have disappeared', async () => {
         const session = new FakeSession();
         const persistedRequests = {
-            retained: { tool: 'Bash', arguments: {}, createdAt: 1, owner: { kind: 'plugin', pluginId: 'plugin-a' } },
-            neighbor: { tool: 'Bash', arguments: {}, createdAt: 2, owner: { kind: 'plugin', pluginId: 'plugin-b' } },
+            retained: { tool: 'Bash', arguments: {}, createdAt: 1, owner: { kind: 'plugin' as const, pluginId: 'plugin-a' } },
+            neighbor: { tool: 'Bash', arguments: {}, createdAt: 2, owner: { kind: 'plugin' as const, pluginId: 'plugin-b' } },
         };
         session.agentState.requests = persistedRequests;
         const { coordinator } = createHarness(session);

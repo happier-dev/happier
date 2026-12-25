@@ -1,3 +1,4 @@
+import type { CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { join } from 'node:path';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -335,9 +336,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   callWorkspaceTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor, context: RpcHandlerContext) => Promise<unknown>;
   callWorkspacePrepareBetween?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspacePrepareBetween'];
   requesterMachineAdmissionBoundary?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['requesterMachineAdmissionBoundary'];
-  callWorkspaceSeedExport?: (descriptor: Readonly<{ machineId: string;
-    request: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncSeedExportPrepareV1;
-    signal?: AbortSignal }>, context: RpcHandlerContext) => Promise<unknown>;
+  callWorkspaceSeedExport?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceSeedExport'];
 }>) {
   const { socketIo } = options;
   const selectedContentPolicy = { ...contentPolicyInput,
@@ -1235,11 +1234,11 @@ export async function composeInstalledBindTargetTransport(
       }
       const release = b.target.phase === 'release';
       // Home keeps the temporary carrier key for its own grant; the receiver gets the signed route without it.
-      const { carrierPublicKey: _carrierPublicKey, ...deliveredSeed } = seed ?? {};
+      const deliveredSeed = seed && (({ carrierPublicKey: _carrierPublicKey, ...delivered }) => delivered)(seed);
       const admission = seed ? sourceRouting.sourceContext!.machineAdmission : release ? { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage' as const, encryptionMode: 'plain' as const } : targetAdmission;
       const incoming = { ...raw, method: raw.method, params: raw.params,
-        workspaceSyncSeedRouting: seed ? deliveredSeed : undefined, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
+        workspaceSyncSeedRouting: deliveredSeed, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
         machineAdmission: admission, callerAuthority: release ? 'present_user' as const : sourceRouting.sourceContext!.callerAuthority,
         ...(!release ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
@@ -1342,9 +1341,7 @@ export async function composeInstalledBindTargetTransport(
       ...(options.sourceExecution ? { workspaceSyncSourceExecution: options.sourceExecution } : {}),
       privateKey: installedAt(fixture.sourceRef.machineId).privateKey, daemonToken: fixture.credentials.token,
       serverHttpBaseUrl: 'https://bind-child-home.invalid' }) };
-  return { call, callSeed: async (descriptor: Readonly<{ machineId: string;
-    request: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncSeedExportPrepareV1;
-    signal?: AbortSignal }>, context: RpcHandlerContext) => {
+  return { call, callSeed: async (descriptor: Parameters<CallWorkspaceSyncSeedExport>[0], context: RpcHandlerContext) => {
       const machineId = fixture.targetRef.machineId;
       const client = clients.get(machineId);
       if (!client) throw new Error('The installed physical target seed sender is unavailable');

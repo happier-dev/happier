@@ -1,3 +1,4 @@
+import { openAccountUpdatesSocket } from '@/api/session/sharedAccountUpdatesSocket';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import axios from 'axios';
@@ -122,7 +123,8 @@ it('keeps unrelated writes quiet and releases frozen Workflow input after a new 
                 publishSessionFollowWakeInvalidation(sessionId, workflowOriginMayHaveChanged);
             },
             transport: { serverId: 'context-wake-home', serverUrl: home,
-                createAccountUpdatesSocket: () => accountSocket,
+                createAccountUpdatesSocket: () => openAccountUpdatesSocket('context-wake', () => ({ socket: accountSocket,
+                    transport: createSocketTransportAdapter(accountSocket) })),
                 createSessionSocketTransport: () => ({ socket: sessionSocket, transport: createSocketTransportAdapter(sessionSocket) }) },
         });
         // Production bindModeQueue attaches a provider consumer. That attachment

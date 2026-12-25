@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
+import { AutomationSourceSelectorIdV1Schema, PluginJsonValueV2Schema, PluginNotificationChannelContributionV2Schema } from '@happier-dev/protocol';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { x25519 } from '@noble/curves/ed25519';
@@ -65,7 +65,8 @@ function routeChatPluginActions(options: Readonly<{
     if (action.pluginId !== context.plugin.id || action.localId !== CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 || !deliver) {
       throw new Error(`Unexpected Action ${action.pluginId}/${action.localId}`);
     }
-    return deliver(StrictJsonValueSchema.parse(input), { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution } });
+    return deliver(StrictJsonValueSchema.parse(input), { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution,
+      occurrenceId: 'chat-plugin', sourceCustody: { kind: 'development', registeredRootId: 'chat-plugin' } } });
   } };
 }
 
@@ -494,8 +495,8 @@ describe('committed service health receiver admission', () => {
         const parsed = parsePluginManifest(healthChannel.manifest);
         if (!parsed.ok) throw new Error('Expected the provider manifest');
         const pluginId = parsed.manifest.id;
-        const definition = parsed.manifest.contributes.notificationChannels.find(channel => channel.id === 'alerts');
-        if (!definition) throw new Error('Expected the provider notification declaration');
+        const definition = PluginNotificationChannelContributionV2Schema.parse(
+          parsed.manifest.contributes.notificationChannels.find(channel => channel.id === 'alerts'));
         const pluginNotifications = createStablePluginNotificationsOwner({ categories: [], channels: [{
           provenance: 'external', source: { kind: 'path' }, pluginId, definition,
         }], activateChannel: async () => {}, readChannel: () => ({ occurrenceId: 'controller-current', isCurrent: () => true,
@@ -505,7 +506,7 @@ describe('committed service health receiver admission', () => {
         });
         vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockImplementation(() =>
           createEphemeralPluginRuntimeRegistryLease({ ...emptyRuntime, pluginNotifications }));
-        const channels = [{ channelId: `${pluginId}/alerts`, destination: StrictJsonValueSchema.parse(healthChannel.destination) }];
+        const channels = [{ channelId: `${pluginId}/alerts`, destination: PluginJsonValueV2Schema.parse(healthChannel.destination) }];
         // Save a distinct check after the shared push control has recovered.
         const watched = { ...subject, serviceId: 'instance/main', composeService: 'main' };
         const commit = (phase: 'open' | 'recovered', title: string) => runWithServerHttpBaseUrl(baseUrl, () => store.writeNotice({

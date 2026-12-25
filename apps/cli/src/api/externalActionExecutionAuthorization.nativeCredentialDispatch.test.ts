@@ -244,6 +244,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
           initialInput: { status: 'accepted', localId: 'original-input' } } };
       } });
     // A token's start carries nobody's sign-in, so it hands out no Team key, just as before.
+    if (!('authentication' in root.binding)) throw new Error('Expected the root to carry a sign-in');
     const { authentication: _signIn, ...signedByToken } = root.binding;
     const token = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...signedByToken,
       principalId: 'token-principal', credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1 } });

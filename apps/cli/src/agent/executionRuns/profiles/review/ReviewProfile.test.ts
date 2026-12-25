@@ -16,8 +16,7 @@ import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/re
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { captureScmComparison, deleteCapturedScmComparison, hostScmComparisonShelf, runWithScmComparisonShelf } from '@/scm/comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
-import { createScmBackendRegistry } from '@/scm/registry';
-import { createGitBackend } from '../../../../../../../packages/plugins/scm-git/src/backend';
+import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exactCommitRelease.testkit';
 import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 
 /**
@@ -64,7 +63,7 @@ describe('ReviewProfile', () => {
           git('config', `branch.${branch}.merge`, 'refs/heads/review-base');
         }
         const before = { head: git('rev-parse', 'HEAD'), status: git('status', '--porcelain'), index: git('write-tree') };
-        const registry = createScmBackendRegistry([createGitBackend()]);
+        const registry = createDeploymentGitRegistry();
         const patch = await ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath,
           ...(baseSelection === 'default' ? { sessionId: 'attached-review-session' } : {}),
           resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
@@ -167,7 +166,7 @@ describe('ReviewProfile', () => {
       let comparisonId: string | undefined;
       try {
         const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' },
-          registry: createScmBackendRegistry([createGitBackend()]) });
+          registry: createDeploymentGitRegistry() });
         comparisonId = captured.comparison.id;
         const start: ExecutionRunProfileStartParams = { sessionId: null, runId: 'review', callId: 'review-call',
           sidechainId: 'review-call', intent: 'review', backendId: 'claude',

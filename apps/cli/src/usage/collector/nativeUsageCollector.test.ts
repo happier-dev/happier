@@ -1,3 +1,4 @@
+import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1458,7 +1459,7 @@ describe('consented native accounting collector', () => {
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
-        const source = isClaude ? { kind: 'claudeConfig', configDir: directory } : { kind: 'codexHome', home: 'user', homePath: directory };
+        const source: ExternalSessionsSource = isClaude ? { kind: 'claudeConfig', configDir: directory } : { kind: 'codexHome', home: 'user', homePath: directory };
         const contribution = isClaude ? createClaudeExternalSessionsContribution({ env: { NODE_ENV: 'test', CLAUDE_CONFIG_DIR: directory } })
             : createCodexExternalSessionsContribution({ env: { NODE_ENV: 'test', CODEX_HOME: directory } });
         const home = new Map<string, number>();
@@ -1484,6 +1485,7 @@ describe('consented native accounting collector', () => {
                     const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
                     for (const event of events) {
                         const { externalKey } = UsageEventIngestRequestSchema.parse(event);
+                        if (!externalKey) throw new Error('Expected the replay identity of a native row');
                         home.set(externalKey, (home.get(externalKey) ?? 0) + 1);
                     }
                     return { ok: true, data: { acknowledgedCount: events.length } };

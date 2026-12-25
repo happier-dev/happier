@@ -10,7 +10,7 @@ import { startExecutionRun, stopExecutionRun, waitForExecutionRun } from './exec
 
 it.each(['throw', 'response'] as const)('reports unavailable run hosts through start and stop (%s)', async kind => {
     for (const operation of [startExecutionRun, stopExecutionRun,
-        (params: Parameters<typeof startExecutionRun>[0]) => waitForExecutionRun({ ...params, runId: 'run', timeoutMs: null, condition: 'terminal' })]) {
+        (params: Extract<Parameters<typeof startExecutionRun>[0], { mode: 'plain' }>) => waitForExecutionRun({ ...params, runId: 'run', timeoutMs: null, condition: 'terminal' })]) {
         callSessionRpc.mockReset();
         if (kind === 'throw') callSessionRpc.mockRejectedValueOnce(markRpcRequestDisposition(
             new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), 'notSent'));

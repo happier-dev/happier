@@ -78,7 +78,7 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
         scopeKey,
       }),
     };
-    const trackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon' as const, happySessionId: sessionId, pid: process.pid, requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: requesterRuntime };
+    const trackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon' as const, happySessionId: sessionId, pid: process.pid, requesterWorkAttributionV1: attribution };
     const trackedSessionsByKey = new Map([
       [trackedSession.trackingKey, trackedSession],
     ]);

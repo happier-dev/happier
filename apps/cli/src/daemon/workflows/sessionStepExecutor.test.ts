@@ -3805,7 +3805,6 @@ describe('workflow Session step executor', () => {
     const failureCause = { phase, errorClass: 'HttpStatusError' as const, errorCode: 'access_removed', httpStatus: 403 };
     const execute = createWorkflowSessionStepExecutor({
       credentials: {} as never,
-      machineAdmissionTransport: vi.fn(),
       prepareConversation: async () => ({ kind: 'workflow_session_conversation', existing: { sessionId: 'session-1', machineId: 'machine-1', directory: '/repo' } }),
       materializeConversation: async () => ({ sessionId: 'session-1', machineAdmissionTransport: vi.fn() }),
       sessionInput: { enqueue: async () => ({ status: 'rejected', code: 'session_input_target_unavailable', failureCause }), observe: vi.fn(), cancel: vi.fn() },

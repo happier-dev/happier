@@ -317,7 +317,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, cannotBeContinued: true,
       prepareStep: async ({ step: current }) => {
         if (current.id === 'work') throw createActionExecuteFailureError({ ok: false, errorCode: 'account_unavailable', error: 'Sign in to the account again.' });
-        return undefined;
+        return {};
       },
       executeStep: async ({ step: current }) => {
         ran.push(current.id);

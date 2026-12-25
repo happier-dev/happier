@@ -244,7 +244,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
         directory: process.cwd(),
         spawnNonce: 'workflow:opt2:success',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         machineAdmissionTransport: vi.fn(),
       },
       onObservation: async operation => {

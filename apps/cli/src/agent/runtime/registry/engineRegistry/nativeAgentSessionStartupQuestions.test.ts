@@ -119,7 +119,7 @@ describe('native startup question permission composition', () => {
         const input = { questions: [{ question: 'Proceed?' }] };
         fixture.state().completedRequests!.original = { tool: 'AskUserQuestion', arguments: input,
             owner: { kind: 'plugin', pluginId: 'happier.agent.claude', runtimeId: 'claude' },
-            source: 'custom_native_dialog', status: 'canceled', reason: 'Native dialog stopped', completedAt: Date.now() };
+            source: 'custom_native_dialog', status: 'canceled', reason: 'Native dialog stopped', createdAt: Date.now(), completedAt: Date.now() };
         const writesBeforeRequest = fixture.stateWrites();
         const pending = fixture.services.sessions.current!.permissions.requestDecision({
             requestId: 'custom-retry', toolName: 'AskUserQuestion', source: 'custom_native_dialog', input,
