@@ -5,7 +5,7 @@ import type { StdioOptions } from 'node:child_process';
 import { hostname } from 'node:os';
 
 import type { CommandContext } from '@/cli/commandRegistry';
-import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
+import { resolveRunnableInvoker } from '@/cli/runtime/resolveRunnableInvoker';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import {
     cmd,
@@ -278,6 +278,7 @@ async function listInstalledAgentIds(): Promise<readonly string[]> {
  */
 function printNoCodingAgentWarning(): void {
     const recommendedIds = getAgentCliSetupRecommendedIds();
+    const happier = resolveRunnableInvoker();
     const out = createOutputBuilder();
     out.line(warn('No coding agent found on this computer.'));
     out.blank();
@@ -285,11 +286,11 @@ function printNoCodingAgentWarning(): void {
     if (recommendedIds.length > 0) {
         out.blank();
         for (const agentId of recommendedIds) {
-            out.line(`  ${cmd(`happier agents install ${agentId}`)}`);
+            out.line(`  ${cmd(`${happier} agents install ${agentId}`)}`);
         }
     }
     out.blank();
-    out.line(`  See them all with ${cmd('happier agents list')}, or choose interactively with ${cmd('happier agents setup')}.`);
+    out.line(`  See them all with ${cmd(`${happier} agents list`)}, or choose interactively with ${cmd(`${happier} agents setup`)}.`);
     out.blank();
     out.line('This computer is connected, but you still need a coding agent before starting a session.');
     out.line('  App: Settings → Agents → CLI & Authentication');
@@ -306,7 +307,7 @@ async function printSetupAgentReadiness(
         // Advisory, so a check that cannot run must not fail a setup that otherwise
         // succeeded — but it must not be silent either.
         const out = createOutputBuilder();
-        out.line(neutral(`Could not check which coding agents are installed. Run ${cmd('happier agents list')} to check.`));
+        out.line(neutral(`Could not check which coding agents are installed. Run ${cmd(`${resolveRunnableInvoker()} agents list`)} to check.`));
         console.log(out.render());
         return;
     }
@@ -322,7 +323,7 @@ async function printSetupAgentReadiness(
     out.line(ok('Computer connected. Coding agent installed.'));
     out.line('Start your first session:');
     out.line(`  App: New session → this computer → choose a project`);
-    out.line(`  CLI: ${cmd(`happier ${cliSubcommand}`)}`);
+    out.line(`  CLI: ${cmd(`${resolveRunnableInvoker()} ${cliSubcommand}`)}`);
     out.line('Agent installation and sign-in are separate. Manage both in the app:');
     out.line('  Settings → Agents → CLI & Authentication');
     console.log(out.render());
@@ -552,7 +553,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     const out = createOutputBuilder();
     out.line(ok('Setup complete.'));
     if (startsWithoutService) {
-        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${cmd(`${resolveInvokerName() ?? 'happier'} daemon start`)} then.`));
+        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${cmd(`${resolveRunnableInvoker()} daemon start`)} then.`));
     }
     if (!input.quiet) console.log(out.render());
     if (!input.quiet) {

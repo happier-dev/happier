@@ -17,6 +17,7 @@ import {
 } from "@/persistence";
 import { generateWebAuthUrl } from "@/api/webAuth";
 import { sanitizeServerIdForFilesystem } from "@/server/serverId";
+import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
 import type { CliHomeCertificateMethod } from "@/auth/cliHomeCertificateSignIn";
@@ -675,23 +676,14 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
     }
 
     await printTerminalMobilePairing(terminalLinks.mobileUrl);
-    console.log('Prefer a browser? Cancel and run this command again, then choose Web browser.');
 
-    return await waitForAuthentication(params);
+    return await waitForAuthentication(params, 'compact', {
+        offer: 'Prefer a browser? Press Enter to use a browser instead.',
+        show: () => openTerminalWebLink(terminalLinks.webUrl),
+    });
 }
 
-/**
- * Handle web authentication flow
- */
-async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
-    console.log('\nConnect this computer\n');
-    console.log(`Home: ${configuration.serverUrl}\n`);
-    printServerUrlReachabilityHint(configuration.serverUrl);
-    console.log(`${PHONE_APPROVAL_NOTE}\n`);
-    console.log('If you already have a Happier account on another device, sign in with that same account.\n');
-
-    const terminalLinks = buildInteractiveTerminalConnectLinks(params);
-    const webUrl = terminalLinks.webUrl;
+async function openTerminalWebLink(webUrl: string): Promise<void> {
     const noOpenRaw = (process.env.HAPPIER_NO_BROWSER_OPEN ?? '').toString().trim();
     const noOpen = Boolean(noOpenRaw) && noOpenRaw !== '0' && noOpenRaw.toLowerCase() !== 'false';
     if (!noOpen) {
@@ -715,10 +707,26 @@ async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<Termin
     console.log(`\n${COPY_LINK_INTO_BROWSER_PROMPT}`);
     console.log(webUrl);
     console.log('');
-    console.log('Sign in to the same Happier account you use on your other devices, then approve this computer.');
-    console.log('Prefer the mobile app? Cancel and run this command again, then choose Mobile app.\n');
+}
 
-    return await waitForAuthentication(params, 'planet');
+/**
+ * Handle web authentication flow
+ */
+async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
+    console.log('\nConnect this computer\n');
+    console.log(`Home: ${configuration.serverUrl}\n`);
+    printServerUrlReachabilityHint(configuration.serverUrl);
+    console.log(`${PHONE_APPROVAL_NOTE}\n`);
+    console.log('If you already have a Happier account on another device, sign in with that same account.\n');
+
+    const terminalLinks = buildInteractiveTerminalConnectLinks(params);
+    await openTerminalWebLink(terminalLinks.webUrl);
+    console.log('Sign in to the same Happier account you use on your other devices, then approve this computer.');
+
+    return await waitForAuthentication(params, 'planet', {
+        offer: 'Prefer the mobile app? Press Enter to use your phone instead.',
+        show: () => printTerminalMobilePairing(terminalLinks.mobileUrl),
+    });
 }
 
 /**
@@ -727,9 +735,12 @@ async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<Termin
 async function waitForAuthentication(
     params: InteractiveTerminalAuthContext,
     appearance: 'compact' | 'planet' = 'compact',
+    /** The other way to approve this same request, shown when the person asks for it. */
+    otherWay?: Readonly<{ offer: string; show: () => Promise<void> }>,
 ): Promise<TerminalClaim | null> {
     const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
-    const steps = createStepPrinter({ appearance });
+    if (otherWay && process.stdin.isTTY) console.log(`${otherWay.offer}\n`);
+    let steps = createStepPrinter({ appearance });
     const print = (...args: unknown[]): void => {
         steps.pause();
         console.log(...args);
@@ -747,6 +758,13 @@ async function waitForAuthentication(
     };
 
     process.on('SIGINT', handleInterrupt);
+    const stopListeningForOtherWay = otherWay ? onTerminalEnter(() => {
+        steps.pause();
+        // A code on screen must stay put, so the wait goes on in one line below it.
+        steps = createStepPrinter();
+        void otherWay.show().finally(() => { if (waiting) steps.start('Waiting for authentication'); });
+    }) : null;
+    let waiting = true;
 
     try {
         const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
@@ -978,6 +996,8 @@ async function waitForAuthentication(
             await waitForNextPoll();
         }
     } finally {
+        waiting = false;
+        stopListeningForOtherWay?.();
         steps.pause();
         process.off('SIGINT', handleInterrupt);
     }

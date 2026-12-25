@@ -163,6 +163,40 @@ describe('terminal auth wait bound', () => {
         }
     }, 60_000);
 
+    it.each([
+        ['web', 'use your phone', 'happier://terminal'],
+        ['mobile', 'use a browser', 'http://example.test/terminal/connect'],
+    ] as const)('changes from %s to the other way on Enter without a new request', async (method, offer, shown) => {
+        envScope.patch({ HAPPIER_AUTH_METHOD: method, HAPPIER_AUTH_WAIT_TIMEOUT_MS: '1500', HAPPIER_AUTH_POLL_INTERVAL_MS: '20' });
+        restoreTty?.();
+        restoreTty = setStdioTtyForTest({ stdin: true, stdout: false });
+        let requests = 0;
+        const app = pendingRelay();
+        app.addHook('onRequest', async request => { if (request.method === 'POST') requests += 1; });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        envScope.patch({ HAPPIER_SERVER_URL: origin });
+        vi.resetModules();
+        const { doAuth } = await import('./auth');
+        const listenersBefore = process.stdin.listenerCount('data');
+        const output = captureConsoleText();
+        try {
+            const waiting = doAuth();
+            await vi.waitFor(() => expect(output.text()).toContain(`Press Enter to ${offer} instead`), { timeout: 10_000 });
+            const before = output.text();
+            expect(before).not.toContain(shown);
+            await vi.waitFor(() => expect(process.stdin.listenerCount('data')).toBe(listenersBefore + 1));
+            process.stdin.emit('data', Buffer.from('\n'));
+            await vi.waitFor(() => expect(output.text()).toContain(shown), { timeout: 10_000 });
+            await expect(waiting).resolves.toBeNull();
+            expect(requests).toBe(1);
+            // The next setup step reads the same terminal.
+            expect(process.stdin.listenerCount('data')).toBe(listenersBefore);
+        } finally {
+            output.restore();
+            await app.close().catch(() => {});
+        }
+    }, 60_000);
+
     it('keeps waiting when the Home cannot be reached for a moment', async () => {
         const app = fastify({ logger: false });
         let polls = 0;

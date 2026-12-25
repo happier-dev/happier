@@ -1,18 +1,18 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
-import type { SyncInstalledFirstPartyShimsResult } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveInstalledFirstPartyComponentPaths, type SyncInstalledFirstPartyShimsResult } from '@happier-dev/cli-common/firstPartyRuntime';
 import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
 import type { ActiveServerStoredTokenValidationResult } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { captureConsoleLogAndMuteStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { reconcileCreatedPersonalHome } from './home/createLocalPersonalHome';
 import { handleHomeCommand, type HomeCommandDeps } from './home';
 import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cliAccountServiceSetupEntry';
@@ -89,6 +89,7 @@ describe('happier setup', () => {
     'HAPPIER_ACTIVE_SERVER_ID',
     'HAPPIER_NONINTERACTIVE',
     'HAPPIER_BUILD_DEFAULT_PROFILE_JSON',
+    'HAPPIER_CLI_INVOKER_NAME',
     'PATH',
     'HOME',
   ] as const;
@@ -2132,6 +2133,7 @@ function withoutAgentCliPathOverrides(): () => void {
         HAPPIER_ACTIVE_SERVER_ID: undefined,
         // Agent CLI resolution reads PATH, HOME and HAPPIER_HOME_DIR; pointing all
         // three at an empty temp tree is what makes "nothing installed" real here.
+        HAPPIER_CLI_INVOKER_NAME: 'happier',
         PATH: '',
         HOME: homeDir,
       });
@@ -2162,6 +2164,42 @@ function withoutAgentCliPathOverrides(): () => void {
       expect(text).toContain('Setup complete.');
     });
   }, 180_000);
+
+  it.skipIf(process.platform === 'win32')('ends with commands that work in this terminal while its PATH misses Happier', async () => {
+    await withTempDir('happier-setup-off-path-', async (homeDir) => {
+      envScope.patch({
+        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_SERVER_URL: 'https://relay.example.test',
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_CLI_INVOKER_NAME: 'happier',
+        PATH: '',
+        HOME: homeDir,
+      });
+      reloadConfiguration();
+      const [shim] = resolveInstalledFirstPartyComponentPaths({
+        componentId: 'happier-cli', channel: configuration.publicReleaseRing, processEnv: process.env,
+      }).shimPaths;
+      await mkdir(dirname(shim!), { recursive: true });
+      await writeFile(shim!, '#!/bin/sh\n', { mode: 0o755 });
+      const run = async (): Promise<string> => {
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        output.logs.length = 0;
+        await handleSetupCommand(['--relay-url', 'https://relay.example.test', '--skip-daemon', '--skip-providers'], {
+          applyServerSelectionFromArgs: async (args) => args,
+          readCredentialsFn: async () => ({ encryption: { type: 'legacy', secret: new Uint8Array([1]) }, token: 't' } as any),
+          readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async () => '',
+          runHappyCliStepFn: async () => 0,
+          listInstalledAgentIdsFn: async () => ['codex'],
+        });
+        return stripAnsi(output.logs.join('\n'));
+      };
+      expect(await run()).toContain(`CLI: ${shim} codex`);
+      envScope.patch({ PATH: dirname(shim!) });
+      expect(await run()).toContain('CLI: happier codex');
+    });
+  });
 
   it('does not warn about a missing coding agent when one resolves', async () => {
     await withTempDir('happier-setup-agent-present-', async (homeDir) => {
