@@ -363,7 +363,7 @@ describe('Account Profile transfer (SQLite)', () => {
         } finally { await app.close(); }
     });
 
-    it('qualifies Team secret access with the actual route principal during preparation and activation', async () => {
+    it('qualifies Team secret and Preset access with the actual route principal during preparation and activation', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
@@ -388,11 +388,17 @@ describe('Account Profile transfer (SQLite)', () => {
             storedContent: { t: 'plain', v: { v: 1, name: 'Team token', kind: 'token', value: 'private-fixture' } }, teamGrants: [team.id] })))
             .toMatchObject({ ok: true });
         const reference = formatSharedSavedSecretRefV1(resourceId);
-        const saved = { ...record, secretBindings: { TOKEN: reference } };
-        const inventory = [{ kind: 'account_row', id: record.id, revision: 0 }, { kind: 'saved_secret', id: resourceId, revision: 1 }];
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'launch-profile.v1',
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: record.id, name: 'Example' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: record.definition.profile, secretBindings: {} }) })),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const saved = { ...record, definition: { kind: 'artifact', artifactId: artifact.id }, secretBindings: { TOKEN: reference } };
+        const inventory = [{ kind: 'account_row', id: record.id, revision: 0 },
+            { kind: 'artifact', id: artifact.id, revision: { headerVersion: 1, bodyVersion: 1 } }, { kind: 'saved_secret', id: resourceId, revision: 1 }];
         const proof = { v: 1, phase: 'prepared', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory };
         const prepare = { operation: 'prepare', sourceSettingsVersion: 0, expectedRevision: 'absent', inventory,
             imports: [{ operation: 'import', id: record.id, expectedRevision: 'absent', content: { t: 'plain', v: saved },
+                artifactRevision: { artifactId: artifact.id, headerVersion: 1, bodyVersion: 1 },
                 referencedSavedSecretIds: [reference], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] }], content: { t: 'plain', v: proof } };
         const activate = { operation: 'activate', sourceSettingsVersion: 0, expectedRevision: 0, inventory,
             content: { t: 'plain', v: { ...proof, phase: 'active' } } };

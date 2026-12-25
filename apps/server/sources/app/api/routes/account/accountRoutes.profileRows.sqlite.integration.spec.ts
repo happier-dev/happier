@@ -29,6 +29,7 @@ import { inTx } from '@/storage/inTx';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
+import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
@@ -356,6 +357,37 @@ describe('Account Profile rows (SQLite)', () => {
         expect(await save(outsider!.id, { ...own, secretBindings: {} }, [])).toMatchObject({ status: 'invalid-reference' });
         expect(await db.userKVStore.count({ where: { accountId: outsider!.id } })).toBe(0);
         expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ body: shared.body, bodyVersion: 1 });
+    });
+
+    it.each(['owned by', 'shared with'] as const)("keeps a record for a Preset %s a Team only with the sign-in this Team asks for", async relation => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
+        const [owner, member] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        await db.accountIdentity.create({ data: { accountId: member!.id, provider: 'email', providerUserId: `${member!.id}@example.test`, profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId: member!.id, credential: { v: 1, kind: 'plain_password_hash',
+            hash: await hashPasswordMaterial(new TextEncoder().encode(`profile rows fixture ${member!.id}`)) } } });
+        const team = await db.team.create({ data: { name: 'Restricted preset team', authenticationPolicy: { v: 1, mode: 'restricted', accepted: evidence } } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member!.id, role: 'member' } });
+        const id = 'restricted-preset', artifactId = randomUUID(), resourceId = randomUUID(), ref = formatSharedSavedSecretRefV1(resourceId);
+        const profile = { ...record.definition.profile, id, envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: false }] };
+        await db.artifact.create({ data: { id: artifactId, kind: 'launch-profile.v1',
+            ...(relation === 'owned by' ? { ownerTeamId: team.id, teamEncryptionMode: 'plain' as const } : { accountId: owner!.id,
+                grants: { create: { principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner!.id } } }),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: id, name: profile.name })), headerVersion: 1,
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }) })), bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: member!.id, resourceId, displayName: 'Own', kind: 'token', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Own', kind: 'token', value: 'fixture-private' } } }))).toMatchObject({ ok: true });
+        const own = ProfileRecordV1Schema.parse({ ...record, id, definition: { kind: 'artifact', artifactId }, secretBindings: { TOKEN: ref } });
+        const save = (authenticationEvidence: typeof evidence | undefined) => mutateProfileRows({ accountId: member!.id,
+            authentication: { env: process.env, authenticationAuthority: 'present_user', authenticationEvidence },
+            mutations: [{ id, operation: 'create', expectedRevision: 'absent', content: { t: 'plain', v: own }, referencedSavedSecretIds: [ref],
+                savedSecretRevisions: [{ resourceId, expectedRevision: 1 }], artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }] });
+        try {
+            expect(await save(undefined)).toMatchObject({ status: 'invalid-reference' });
+            expect(await save(evidence)).toMatchObject({ status: 'updated', rows: [{ id, revision: 0 }] });
+        } finally { harness.resetEnv(); }
     });
 
     it('copies a sign-in Preset owned by the Team only while its member can open it', async () => {

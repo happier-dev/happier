@@ -1492,8 +1492,8 @@ async function readArtifactBatchPublicationsInTx(tx: Tx, artifactIds: readonly s
 }
 
 /** A finite parent page opens its exact Artifact bodies without loading recipient censuses. */
-export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[]) {
-    const rows = await readArtifactBatchRowsInTx(tx, actorAccountId, [...new Set(artifactIds)], true, true);
+export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string, artifactIds: readonly string[], authentication?: SessionAccessAuthentication) {
+    const rows = await readArtifactBatchRowsInTx(tx, actorAccountId, [...new Set(artifactIds)], true, true, authentication);
     const publications = await readArtifactBatchPublicationsInTx(tx, rows.map(row => row.id));
     const reads = new Map<string, ArtifactFullReadResult>();
     for (const row of rows) {

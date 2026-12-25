@@ -1116,7 +1116,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             accountId: other.id, transfers: [proof] }))).resolves.toEqual({ status: 'invalid' });
     });
 
-    it.each(['body', 'header', 'access', 'unchanged', 'team-access', 'team-unchanged'] as const)('admits only the captured explicitly selected foreign Artifact (%s)', async changed => {
+    it.each(['body', 'header', 'access', 'unchanged', 'team-access', 'team-unchanged', 'team-signed-in', 'team-not-signed-in'] as const)('admits only the captured explicitly selected foreign Artifact (%s)', async changed => {
         const sourceSettings = JSON.stringify({ t: 'plain', v: { secrets: [{ id: 'source-secret', name: 'Token', kind: 'token',
             encryptedValue: { _isSecretValue: true, value: 'private' }, createdAt: 1, updatedAt: 1 }] } });
         const owner = await db.account.create({ data: { encryptionMode: 'plain', settings: sourceSettings }, select: { id: true } });
@@ -1130,9 +1130,19 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(body) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
-        const teamOwned = changed === 'team-access' || changed === 'team-unchanged';
+        const teamOwned = changed.startsWith('team-');
+        const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
+        const restricted = changed === 'team-signed-in' || changed === 'team-not-signed-in';
+        if (restricted) {
+            harness.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+            await db.accountIdentity.create({ data: { accountId: owner.id, provider: 'email', providerUserId: `${owner.id}@example.test`, profile: {} } });
+            await db.accountPasswordCredential.create({ data: { accountId: owner.id, credential: { v: 1, kind: 'plain_password_hash',
+                hash: await hashPasswordMaterial(new TextEncoder().encode(`census fixture ${owner.id}`)) } } });
+        }
         if (teamOwned) {
-            const team = await db.team.create({ data: { name: `Preset ${changed}` } });
+            const team = await db.team.create({ data: { name: `Preset ${changed}`,
+                ...(restricted ? { authenticationPolicy: { v: 1, mode: 'restricted', accepted: evidence } } : {}) } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
             await db.artifact.update({ where: { id: artifactId }, data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain',
                 header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }), body: bytes({ body: JSON.stringify(body) }) } });
@@ -1162,6 +1172,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: owner.id,
             source: { kind: 'personal-saved-secret', secretId: 'source-secret' } });
         const result = await inTx(tx => promoteSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
+            ...(restricted ? { authentication: { env: process.env, authenticationAuthority: 'present_user' as const,
+                ...(changed === 'team-signed-in' ? { authenticationEvidence: evidence } : {}) } } : {}),
             displayName: 'Token', kind: 'token', encryptionMode: 'plain',
             storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'private' } },
             expectedSettingsVersion: 0, nextSettings: { t: 'plain', v: {} }, referenceCensus,
@@ -1170,7 +1182,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 referencedSavedSecretIds: [formatSharedSavedSecretRefV1(resourceId)], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }],
                 artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }],
         }));
-        if (changed === 'unchanged' || changed === 'team-unchanged') {
+        if (changed === 'unchanged' || changed === 'team-unchanged' || changed === 'team-signed-in') {
             expect(result).toEqual({ ok: true, value: { resourceId, settingsVersion: 1 } });
             expect(await db.savedSecretResource.findUnique({ where: { id: resourceId }, include: { accountGrants: true, teamGrants: true, groupGrants: true } }))
                 .toMatchObject({ ownerAccountId: owner.id, revision: 1, accountGrants: [], teamGrants: [], groupGrants: [] });

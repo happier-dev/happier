@@ -33,6 +33,7 @@ import {
 import type { ProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { profileTransferDomain, readProfileTransferControlInTx, profileTransferControlReadResponseV1 } from './profileTransferControl';
 import { readArtifactsForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
@@ -268,7 +269,8 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         if (artifactId) neededArtifactIds.add(artifactId);
     }
     const preloadedArtifacts = neededArtifactIds.size > 0
-        ? await readArtifactsForCallerInTx(tx, input.accountId, [...neededArtifactIds])
+        ? await readArtifactsForCallerInTx(tx, input.accountId, [...neededArtifactIds],
+            sessionAccessAuthenticationFromTeamOperation(input.authentication))
         : new Map<string, Awaited<ReturnType<typeof readArtifactsForCallerInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
     let nextPlainSettings: AccountSettingsStoredContentEnvelope | null = null;
     try {

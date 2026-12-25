@@ -15,6 +15,7 @@ import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
+import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 
 /** The standing of an API token that decides whose request its message is. */
 type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null }>;
@@ -142,6 +143,12 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
             : {}),
     };
+}
+
+/** The sign-in of the request a Team operation carries, for the resource reads it makes. Without one there is none. */
+export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined {
+    return authentication?.authenticationAuthority && { env: authentication.env ?? process.env,
+        authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };
 }
 
 /** Exact credential facts captured at this socket's latest authenticated admission. */

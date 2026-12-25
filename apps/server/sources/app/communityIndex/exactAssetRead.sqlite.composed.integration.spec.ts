@@ -15,6 +15,7 @@ import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerD
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
+import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
@@ -223,7 +224,8 @@ describe('exact pack assets through the server API', () => {
     });
 
     it.each(['shared with', 'owned by'] as const)('serves only the pinned asset to a reader of a Plain Artifact pack %s the Team', async (relation) => {
-        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false', HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = (role: string) => db.account.create({ data: { publicKey: `asset-private-${relation}-${role}`, encryptionMode: 'plain' } });
         const [owner, reader, outsider] = await Promise.all([account('owner'), account('reader'), account('outsider')]);
         const team = await db.team.create({ data: { name: 'Private Pack Team' } });
@@ -272,8 +274,19 @@ describe('exact pack assets through the server API', () => {
             expectUnavailable(await app.inject({ url: messageAsset(packId, '1', 'v2-only'), headers: readerHeaders }));
             expectUnavailable(await app.inject({ url: messageAsset(packId, '2', 'wave'), headers: readerHeaders }));
             expectUnavailable(await app.inject({ url: storeAsset(packId, '1', 'wave'), headers: readerHeaders }));
-            await db.teamMembership.delete({ where: { id: membership.id } });
+            // The Team asks for a certain sign-in: being a member alone no longer opens the picture.
+            const evidence = [{ kind: 'home_method' as const, methodId: 'email_password' }];
+            await db.accountIdentity.create({ data: { accountId: reader.id, provider: 'email', providerUserId: `${reader.id}@example.test`, profile: {} } });
+            await db.accountPasswordCredential.create({ data: { accountId: reader.id, credential: { v: 1, kind: 'plain_password_hash',
+                hash: await hashPasswordMaterial(new TextEncoder().encode(`asset fixture ${reader.id}`)) } } });
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted: evidence } } });
+            const signedIn = bearer(await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new', authenticationEvidence: evidence }));
             expectUnavailable(await app.inject({ url, headers: readerHeaders }));
+            const admitted = await app.inject({ url, headers: signedIn });
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.rawPayload.equals(wave)).toBe(true);
+            await db.teamMembership.delete({ where: { id: membership.id } });
+            expectUnavailable(await app.inject({ url, headers: signedIn }));
         }, { authentication: 'real' });
     });
 

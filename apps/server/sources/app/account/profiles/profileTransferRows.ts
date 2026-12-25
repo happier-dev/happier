@@ -22,6 +22,7 @@ import {
     readReservedAccountScopedKvRowMutationConflict,
 } from '@/app/kv/reservedAccountScopedKvRow';
 import { readArtifactsForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { profileRecordDomain, mutateProfileRowsInTx, profileMutationsCaptureSharedResources } from './profileRows';
 import { profileTransferDomain, readProfileTransferControlInTx, markProfileTransferChangedInTx } from './profileTransferControl';
@@ -76,7 +77,8 @@ async function verifyProfileTransferInventoryInTx(tx: Tx, input: Readonly<{
         return { status: 'inventory-incomplete' };
     }
     const artifactReads = artifactEntries.length > 0
-        ? await readArtifactsForCallerInTx(tx, input.accountId, artifactEntries.map(entry => entry.id))
+        ? await readArtifactsForCallerInTx(tx, input.accountId, artifactEntries.map(entry => entry.id),
+            sessionAccessAuthenticationFromTeamOperation(input.authentication))
         : new Map();
     for (const entry of artifactEntries) {
         // The Artifact owner checks current ownership/grants, visibility, mode and recipient key readiness.

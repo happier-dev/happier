@@ -67,6 +67,7 @@ import { openPlainAccountSettingsDbValue } from '@/app/encryption/accountSetting
 import { advanceProfileReferenceGuardInTx, mutateProfileRowsInTx, validateProfileReferenceCensusInTx } from '@/app/account/profiles/profileRows';
 import { readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferControl';
 import { readArtifactForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
@@ -3059,7 +3060,7 @@ async function readSavedSecretCatalogCensusInTx(tx: Tx, input: Readonly<{
 
 /** The Account fence serializes Settings, Profile CRUD and this resource write. */
 export async function readSavedSecretReferenceCensusInTx(tx: Tx, input: Readonly<{
-    accountId: string; expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1;
+    accountId: string; authentication?: TeamOperationAuthenticationContext; expectedSettingsVersion: number; referenceCensus: SavedSecretReferenceCensusV1;
 }>): Promise<SavedSecretResourceServiceResult<{
     rows: readonly ProfileRowV1[]; settingsContent: AccountSettingsStoredContentEnvelope | null;
     profileControl: ProfileTransferControlV1 | null;
@@ -3107,7 +3108,8 @@ export async function readSavedSecretReferenceCensusInTx(tx: Tx, input: Readonly
             reachedArtifacts.add(artifactId);
             const captured = capturedArtifacts.get(artifactId);
             if (!captured) { artifactFailure = 'references_conflict'; return null; }
-            const current = await readArtifactForCallerInTx(tx, { actorAccountId: input.accountId, artifactId });
+            const current = await readArtifactForCallerInTx(tx, { actorAccountId: input.accountId, artifactId,
+                authentication: sessionAccessAuthenticationFromTeamOperation(input.authentication) });
             if (!current.ok || current.artifact.headerVersion !== captured.headerVersion
                 || current.artifact.bodyVersion !== captured.bodyVersion) {
                 artifactFailure = 'references_conflict'; return null;

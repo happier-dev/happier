@@ -10,7 +10,7 @@ import { resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSo
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -18,12 +18,6 @@ import { AutomationStoredContentReadError } from './automationStoredContentRead'
 
 const approvalProfileStoredKinds = ArtifactCoarseKindV1Schema.options.map(kind =>
     encodeArtifactKindV1({ kind, kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 }));
-
-/** Server work without a request credential has none: a running Automation goes on as admitted. */
-function sessionAuthentication(authentication: DeploymentAuthentication | undefined): SessionAccessAuthentication | undefined {
-    return authentication?.authenticationAuthority && { env: authentication.env ?? process.env,
-        authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };
-}
 
 /** The trigger writer consumes one server decision; a caller header never grants reach. */
 export async function resolveAutomationActionReachInTx(tx: Tx, input: Readonly<{
@@ -33,7 +27,7 @@ export async function resolveAutomationActionReachInTx(tx: Tx, input: Readonly<{
         | Readonly<{ mode: 'e2ee'; subjectKind?: string | null; subjectKey?: string | null;
             claimedReachesOthers?: boolean }>;
 }>): Promise<boolean> {
-    const authentication = sessionAuthentication(input.authentication);
+    const authentication = sessionAccessAuthenticationFromTeamOperation(input.authentication);
     if (input.definition.mode === 'e2ee') {
         const { subjectKind, subjectKey } = input.definition;
         if (subjectKey && subjectKind === 'machine') {
@@ -165,12 +159,12 @@ export async function resolveAutomationActionSubjectAccessInTx(tx: Tx, input: Re
         case 'approvalProfile': {
             if (await readCurrentServerIdentityId(process.env, tx) !== subject.serverId) return false;
             const access = await resolveArtifactAccessInTx(tx, { actorAccountId: input.accountId,
-                artifactId: subject.profileId, authentication: sessionAuthentication(input.authentication) });
+                artifactId: subject.profileId, authentication: sessionAccessAuthenticationFromTeamOperation(input.authentication) });
             return access !== null && (input.capability === 'read' || hasResourceAccessLevelV1(access.level, 'edit'));
         }
         case 'session': {
             if (await readCurrentServerIdentityId(process.env, tx) !== subject.serverId) return false;
-            const authentication = sessionAuthentication(input.authentication);
+            const authentication = sessionAccessAuthenticationFromTeamOperation(input.authentication);
             if (!authentication) return false;
             const access = await resolveSessionAccessForOperation(tx, { accountId: input.accountId,
                 sessionId: subject.sessionId, capability: input.capability === 'read' ? 'readTranscript' : 'editSessionRecords', authentication });

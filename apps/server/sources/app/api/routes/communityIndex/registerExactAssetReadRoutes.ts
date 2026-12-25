@@ -12,6 +12,7 @@ import { readPlainArtifactRevisionBlob } from '@/app/artifacts/artifactBlobServi
 import type { PublishedCommunityAssetMemberReadResult, readCommunityIndexListingMediaInTx } from '@/app/communityIndex/read';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeLoginEligibilityEnv } from '@/app/home/settings/requestHomeEnv';
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
 
@@ -23,10 +24,10 @@ type ReadPublishedAssetMember = (tx: Tx, input: Readonly<{
     ifNoneMatch?: string | string[] | undefined;
 }>) => Promise<PublishedCommunityAssetMemberReadResult>;
 
-async function readPlainArtifactPack(accountId: string, packId: string, version: string): Promise<RegistryAssetPackPayloadV1 | null> {
+async function readPlainArtifactPack(accountId: string, authentication: SessionAccessAuthentication, packId: string, version: string): Promise<RegistryAssetPackPayloadV1 | null> {
     const bodyVersion = readRegistryAssetArtifactVersionV1(version);
     if (bodyVersion === null) return null;
-    const bytes = await readPlainArtifactRevisionBlob({ actorAccountId: accountId, artifactId: packId,
+    const bytes = await readPlainArtifactRevisionBlob({ actorAccountId: accountId, authentication, artifactId: packId,
         bodyVersion, plainKind: ASSET_PACK_ARTIFACT_KIND_V1 });
     return bytes ? decodeRegistryAssetPackBodyV1(bytes) : null;
 }
@@ -70,7 +71,8 @@ export function registerExactAssetReadRoutes(
                     const auth = await verifyRequestPrincipal({ authorizationHeader: request.headers.authorization,
                         allowLegacyHomeToken: true, readEnv: () => readRequestHomeLoginEligibilityEnv(request) });
                     const pack = auth.status === 'verified' && !isRestrictedAuthTokenDeniedForRoute({ authTokenKind: auth.principal.kind })
-                        ? await readPlainArtifactPack(auth.principal.accountId, packId, version)
+                        ? await readPlainArtifactPack(auth.principal.accountId, readSessionAccessAuthenticationFromRequest({
+                            authAuthority: auth.principal.authority, authTokenAuthenticationEvidence: auth.principal.authenticationEvidence }), packId, version)
                         : null;
                     const member = readRegistryAssetMemberBytesV1(pack, { version, assetId });
                     if (!member) return reply.code(404).send({ kind: 'unavailable' });
