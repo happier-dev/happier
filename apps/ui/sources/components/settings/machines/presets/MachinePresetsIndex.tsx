@@ -40,11 +40,13 @@ import {
 } from '../collection/machineCollectionModel';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinesSettingsInventory } from '../machinesSettingsViewModel';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePresetsMissingAccount } from '../managed/useMachinePresetsUsingAccount';
+import { useMachinePresetsWithoutCloudRuns } from '../managed/usePresetsWithoutCloudRuns';
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetTableItem } from './presetTable';
+import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetNeed, type PresetTableItem } from './presetTable';
 import { projectManagedPresetAllocationCounts } from '../managed/hostMachineSandboxes';
 import { projectSandboxPresetHostCounts } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -101,13 +103,18 @@ export function MachinePresetsIndex() {
     return result;
   }, [managedEntries, managedByServerId, presetInventory.presetsByServerId, visibleMachineGroups]);
   // Only the Home in focus keeps its connected accounts at hand; another Home's presets say it on their own page.
-  const missingAccount = useMachinePresetsMissingAccount(activeServerId, activeServerId ? presetInventory.presetsByServerId[activeServerId] : undefined);
-  const needsAccountKeys = React.useMemo(() => new Set([...missingAccount].map(presetId =>
-    machinePresetCollectionRowKey({ serverId: activeServerId!, presetId }))), [activeServerId, missingAccount]);
+  const activePresets = activeServerId ? presetInventory.presetsByServerId[activeServerId] : undefined;
+  const missingAccount = useMachinePresetsMissingAccount(activeServerId, activePresets);
+  const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
+  const withoutCloudRuns = useMachinePresetsWithoutCloudRuns(binding?.scope ?? null, activePresets);
+  // Without its account it creates nothing at all, so that is said first.
+  const needsByKey = React.useMemo(() => new Map(([['cloudRuns', withoutCloudRuns], ['account', missingAccount]] as const)
+    .flatMap(([need, presetIds]) => [...presetIds].map(presetId =>
+      [machinePresetCollectionRowKey({ serverId: activeServerId!, presetId }), need] as const))), [activeServerId, missingAccount, withoutCloudRuns]);
   return (
     <MachinePresetsPage
       inUseByKey={inUseByKey}
-      needsAccountKeys={needsAccountKeys}
+      needsByKey={needsByKey}
       sections={sections}
       states={presetInventory.statesByServerId}
       grouped={showMachinesGroupedByServer}
@@ -125,8 +132,8 @@ export function MachinePresetsPage(props: Readonly<{
   activeServerId: string | null | undefined;
   /** Each preset's In use count, keyed as its row; absent while its inventory hasn't settled. */
   inUseByKey?: ReadonlyMap<string, number>;
-  /** The presets whose connected account is gone, keyed as their rows. */
-  needsAccountKeys?: ReadonlySet<string>;
+  /** What a preset's page asks for, keyed as its row. */
+  needsByKey?: ReadonlyMap<string, PresetNeed>;
   refresh?: () => void;
 }>) {
   const router = useRouter();
@@ -213,9 +220,9 @@ export function MachinePresetsPage(props: Readonly<{
     React.useMemo(
       () =>
         sections.flatMap((section) =>
-          section.rows.map((row) => toItem(row, section.key, props.inUseByKey, props.needsAccountKeys)),
+          section.rows.map((row) => toItem(row, section.key, props.inUseByKey, props.needsByKey)),
         ),
-      [props.inUseByKey, props.needsAccountKeys, sections],
+      [props.inUseByKey, props.needsByKey, sections],
     ),
     readKey,
   );
@@ -475,14 +482,15 @@ function toItem(
   row: MachinePresetCollectionRow,
   sectionKey: string,
   inUseByKey: ReadonlyMap<string, number> | undefined,
-  needsAccountKeys?: ReadonlySet<string>,
+  needsByKey?: ReadonlyMap<string, PresetNeed>,
 ): PresetTableItem & { sectionKey: string } {
   const key = machinePresetCollectionRowKey(row);
   const inUse = inUseByKey?.get(key);
+  const needs = needsByKey?.get(key);
   return {
     key,
     ...(inUse === undefined ? {} : { inUse }),
-    ...(needsAccountKeys?.has(key) ? { needsAccount: true } : {}),
+    ...(needs ? { needs } : {}),
     sectionKey,
     serverId: row.serverId,
     preset: row.preset,

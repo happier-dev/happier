@@ -463,6 +463,30 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
+    it.each([['e2ee', true], ['plain', false], ['deleted', false]] as const)('says that a schedule can’t start on a preset whose cloud runs ended with encryption, and leads there (%s)', async (key, ended) => {
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, 'cloud-key');
+        const entry = { source: 'shared_resource', ref: formatSharedSavedSecretRefV1('cloud-key'), relationship: 'owner', ownerAccountId: accountId,
+            name: 'Cloud', kind: 'token', encryptionMode: key, revision: 4, materialStatus: 'ready', audience: { accounts: [], teams: [], groups: [] },
+            capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } };
+        harness.answer(home.serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: key === 'deleted' ? [] : [entry] } });
+        const { router } = await import('expo-router');
+        const push = vi.spyOn(router, 'push');
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            if (!ended) {
+                await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.armedState')));
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+                expect(row.getTextContent()).not.toContain(t('machinePresets.cloudRunsEndedByEncryption'));
+                return;
+            }
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(t('machinePresets.cloudRunsEndedByEncryption')));
+            await row.pressByTestIdAsync('custody-preset');
+            expect(push).toHaveBeenCalledWith(`/settings/machines/presets/${presetId}?serverId=${home.serverId}`);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('asks for each AI account a step uses that the Home may not read yet, once, and says before the save which step has none it could use', async () => {
         const home = await createArmingHome();
         storeHostedEscrow(home.serverId, true);

@@ -14,6 +14,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { t } from '@/text';
 
 import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
+import { useCloudRunsEndedByEncryption } from './usePresetsWithoutCloudRuns';
 
 const CLOUD_RUNS_CONSENT = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
 const NOTHING_CHOSEN = () => undefined;
@@ -65,6 +66,7 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     // The Home uses that key as it is saved now, also under a new name or value; only one its own list no longer has is lost.
     const lost = value !== null && read.status === 'ready' && !read.choices.some(choice => choice.resourceId === value.resourceId);
     const allowed = (atSave ? atSave.wanted : value !== null) && !lost;
+    const endedByEncryption = useCloudRunsEndedByEncryption(props.lifetime.scope, lost ? value : null);
     const title = t('machinePresets.cloudRuns');
     const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
     const disabled = props.disabled === true || saving || !allowed && (read.status !== 'ready' || signInEnds !== null);
@@ -78,7 +80,9 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
             title={t('machinePresets.cloudRunsSignInEnds', { account: signInEnds })}
             action={{ label: t('machinePresets.cloudRunsUseToken'), onPress: props.onUseToken }} /> : null}
         {lost && !saving ? <SurfaceStateCard testID={`${props.testID}.lost`} size="line" kind="unavailable"
-            title={t('session.startFailure.cause.credential_unavailable')} diagnosticCode="credential_unavailable" /> : null}
+            {...(endedByEncryption ? { title: t('machinePresets.cloudRunsEndedByEncryption'),
+                ...(disabled ? {} : { action: { label: title, onPress: () => change(true) } }) }
+                : { title: t('session.startFailure.cause.credential_unavailable'), diagnosticCode: 'credential_unavailable' })} /> : null}
         <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={atSave ? atSave.failed : saveFailed} retry={retry} />
     </>;
     if (props.presentation === 'flow') return <>

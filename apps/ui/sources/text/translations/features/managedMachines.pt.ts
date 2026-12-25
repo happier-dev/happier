@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "Não foi possível permitir as execuções na nuvem.",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} é um início de sessão pelo navegador. Expira ao fim de algum tempo e não pode ser renovado enquanto os seus dispositivos estão desligados.`,
         cloudRunsUseToken: "Usar um token de API",
+        cloudRunsEnded: "Execuções na nuvem paradas",
+        cloudRunsEndedByEncryption: "As execuções agendadas não podem usar esta predefinição desde que a encriptação foi ativada. Permita novamente as execuções na nuvem.",
         prepareSection: "Preparar antecipadamente",
         prepareSectionHelp: "Opcional: as máquinas novas arrancam mais depressa. O fornecedor pode cobrar por guardar a imagem.",
         prepareSectionHelpLocal: "Opcional: as máquinas novas arrancam mais depressa.",

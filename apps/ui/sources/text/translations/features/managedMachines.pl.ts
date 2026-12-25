@@ -624,6 +624,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "Nie udało się zezwolić na uruchomienia w chmurze.",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} to logowanie przez przeglądarkę. Po pewnym czasie wygasa i nie można go odnowić, gdy Twoje urządzenia są wyłączone.`,
         cloudRunsUseToken: "Użyj tokena API",
+        cloudRunsEnded: "Uruchomienia w chmurze zatrzymane",
+        cloudRunsEndedByEncryption: "Zaplanowane uruchomienia nie mogą używać tego szablonu, odkąd włączono szyfrowanie. Zezwól ponownie na uruchomienia w chmurze.",
         prepareSection: "Przygotuj z wyprzedzeniem",
         prepareSectionHelp: "Opcjonalnie: nowe maszyny uruchamiają się szybciej. Dostawca może pobierać opłatę za przechowywanie obrazu.",
         prepareSectionHelpLocal: "Opcjonalnie: nowe maszyny uruchamiają się szybciej.",

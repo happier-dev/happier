@@ -19,6 +19,9 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { readHomeRunnableProviderAccount } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
+import { useCloudRunsEndedByEncryption } from '@/components/settings/machines/managed/usePresetsWithoutCloudRuns';
+import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -31,6 +34,7 @@ import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/stor
 import { getSavedSecretCatalogSnapshot, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
@@ -102,7 +106,7 @@ export type TriggerCustody = Readonly<{
   description: string;
   /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
-  action: Readonly<{ id: 'allow' | 'retry' | 'save'; title: string; loading: boolean; onPress: () => void }> | null;
+  action: Readonly<{ id: 'allow' | 'retry' | 'save' | 'preset'; title: string; loading: boolean; onPress: () => void }> | null;
 }>;
 
 /** While the Account has not let its Home hold encrypted Workflows: what it would mean, and the choice. */
@@ -276,6 +280,8 @@ export function useTriggerPresetCustody(props: Readonly<{
   const presetId = placement?.kind === 'preset' && placement.homeId === profile?.serverIdentityId ? placement.presetId : '';
   const { state: { value: preset } } = useMachinePreset(scope?.serverId ?? '', presetId);
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
+  const router = useRouter();
+  const cloudRunsEnded = useCloudRunsEndedByEncryption(scope, preset?.hostedProviderSecretRef);
   const requester = useWorkflowRequesterDisclosure({ machineId: props.target?.machineId, accountLifetime: props.accountLifetime, retention: 'trigger' });
   const savedArm = props.arming && !props.off ? props.arming : undefined;
   const requested = !armPlacement || !profile ? null : readPlacementKind(armPlacement);
@@ -317,6 +323,10 @@ export function useTriggerPresetCustody(props: Readonly<{
   const refusal = stepRefusal ?? (signIns.computerSignInEnds
     ? t('workflows.triggers.custody.computerSignInEnds', { account: signIns.computerSignInEnds }) : signIns.unusableStep
     ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
+  // The preset's own page holds the permission; nothing here gives it again.
+  if (cloudRunsEnded && scope) return { value: t('machinePresets.cloudRunsEnded'), description: t('machinePresets.cloudRunsEndedByEncryption'), cannotStart: true,
+    action: { id: 'preset', title: t('machinePresets.openPreset'), loading: false,
+      onPress: () => { runGuardedNavigation(() => router.push(machinePresetCollectionHref({ serverId: scope.serverId, presetId }) as never)); } } };
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
     const failingSteps = [...new Set((props.kept?.context?.armedWorkflow?.failingSteps ?? []).map(workflowFailingStepName))].map(name => `“${name}”`);

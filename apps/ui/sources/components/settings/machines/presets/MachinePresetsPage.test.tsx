@@ -52,15 +52,16 @@ it('a failed read says so and never claims there are no presets', async () => {
     expect(screen.findByTestId('machine-presets.empty')).toBeNull();
 });
 
-it.each([390, 1440])('says on its row that a preset needs an account, at %i px', async width => {
+it.each([[390, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'], [1440, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'],
+    [390, 'cloudRuns', 'machinePresets.cloudRunsEnded'], [1440, 'cloudRuns', 'machinePresets.cloudRunsEnded']] as const)('says on its row what a preset needs, at %i px (%s)', async (width, need, word) => {
     probe.width = width;
     const rows = ['gone', 'fine'].map(id => ({ serverId: 'home-a', presetId: id, title: id, audience: 'Yours',
         preset: createPlainManagedMachinePresetFixture({ id, homeId: 'home', revision: 1, name: id, owner: { kind: 'account', accountId: 'owner' },
             launch: { provider: { pluginId: 'custom.compute', localId: 'cloud' }, schemaVersion: 1, name: 'Guest', choices: {} } }) }));
     const screen = await renderScreen(<MachinePresetsPage grouped={false} activeServerId="home-a"
         sections={[{ ...section, rows } as never]} states={{ 'home-a': { loading: false, value: [] } as never }}
-        needsAccountKeys={new Set([machinePresetCollectionRowKey({ serverId: 'home-a', presetId: 'gone' })])} />);
+        needsByKey={new Map([[machinePresetCollectionRowKey({ serverId: 'home-a', presetId: 'gone' }), need]])} />);
     onTestFinished(() => screen.unmount());
     expect(screen.getTextContent()).toContain('fine');
-    expect(screen.getTextContent().split('settingsPlugins.surfaces.setupNeedsAccount')).toHaveLength(2);
+    expect(screen.getTextContent().split(word)).toHaveLength(2);
 });

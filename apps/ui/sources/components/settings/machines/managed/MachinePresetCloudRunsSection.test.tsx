@@ -29,7 +29,7 @@ afterEach(async () => {
     home = null;
 });
 
-async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; signIn?: 'oauth' | 'token'; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
+async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; signIn?: 'oauth' | 'token'; encrypted?: string; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
     const listed: unknown[] = [];
     home = await createSecretSettingsTestHarness({ mode: input.mode, settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
         const intercepted = input.intercept?.(path, init);
@@ -42,6 +42,7 @@ async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links
     if (input.signIn) storage.setState({ profileScope: home.scope, profile: AccountProfileSchema.parse({ id: home.scope.accountId, connectedAccountsV4: [{
         ref: account, kind: input.signIn, displayName: 'Work', revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`, status: 'connected',
         authenticationModeId: null, configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null }] }) });
+    if (input.encrypted) await home.addOwnerResource('e2ee', input.encrypted);
     const context = await captureLazyActionAccountContext(home.scope.serverId);
     const changed = vi.fn();
     const useToken = vi.fn();
@@ -88,6 +89,30 @@ it('reads as off once the saved permission was withdrawn, and turning it off nev
         expect(home!.updates).toHaveLength(0);
         expect(home!.deletes).toHaveLength(0);
     } finally { await current.dispose(); }
+});
+
+it('says that turning encryption on ended cloud runs, and allows them again only when pressed', async () => {
+    const view = await open({ mode: 'e2ee', value: { resourceId: 'link', resourceRevision: 2 }, encrypted: 'link' });
+    try {
+        await view.settle(() => expect(view.screen.getTextContent()).toContain(t('machinePresets.cloudRunsEndedByEncryption')));
+        expect(view.screen.getTextContent()).not.toContain(t('session.startFailure.cause.credential_unavailable'));
+        expect(view.toggle().value).toBe(false);
+        expect(home!.creations).toHaveLength(0);
+        await view.screen.pressByTestIdAsync('runs.lost-action');
+        await view.settle(() => expect(view.changed).toHaveBeenCalledTimes(1));
+        expect(home!.creations).toHaveLength(1);
+        expect(view.changed).toHaveBeenCalledWith({ resourceId: home!.creations[0]!.resourceId, resourceRevision: 1 });
+    } finally { await view.dispose(); }
+});
+
+it('keeps the ordinary sentence for a permission that is gone for another reason on an encrypted Account', async () => {
+    const view = await open({ mode: 'e2ee', value: { resourceId: 'link', resourceRevision: 2 } });
+    try {
+        await view.settle(() => expect(view.screen.getTextContent()).toContain(t('session.startFailure.cause.credential_unavailable')));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(view.screen.getTextContent()).not.toContain(t('machinePresets.cloudRunsEndedByEncryption'));
+        expect(view.screen.findByTestId('runs.lost-action')).toBeNull();
+    } finally { await view.dispose(); }
 });
 
 it.each([['got a new name or key since', 5], ['is as it was saved', 2]])('shows on, and can be turned off, while the Home still uses a key that %s', async (_, resourceRevision) => {

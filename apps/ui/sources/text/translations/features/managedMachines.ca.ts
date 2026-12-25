@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "No s’han pogut permetre les execucions al núvol.",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} és un inici de sessió del navegador. Caduca al cap d’un temps i no es pot renovar mentre els teus dispositius estan apagats.`,
         cloudRunsUseToken: "Fes servir un testimoni d’API",
+        cloudRunsEnded: "Execucions al núvol aturades",
+        cloudRunsEndedByEncryption: "Les execucions programades no poden fer servir aquest preajust des que es va activar el xifratge. Torna a permetre les execucions al núvol.",
         prepareSection: "Prepara per avançat",
         prepareSectionHelp: "Opcional: les màquines noves s’inicien més ràpid. El proveïdor pot cobrar per conservar la imatge.",
         prepareSectionHelpLocal: "Opcional: les màquines noves s’inicien més ràpid.",

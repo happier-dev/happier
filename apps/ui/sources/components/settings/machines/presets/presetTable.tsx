@@ -35,6 +35,8 @@ import {
  * Isolation page (lab ideas-1118-platform scenes 6 and 7, approved as one table spec). Each fact has one cell owner
  * here, so both tables say the image, the size and where it comes from in the same words.
  */
+export type PresetNeed = 'account' | 'cloudRuns';
+
 export type PresetTableItem = Readonly<{
   key: string;
   serverId: string;
@@ -51,8 +53,8 @@ export type PresetTableItem = Readonly<{
     | Readonly<{ kind: 'team'; teamId: string; knownName?: string }>;
   /** A note that ends line 2 (the sandbox type is no longer offered here). */
   note?: string;
-  /** The connected account it creates with is gone: it can't create until another one is chosen. */
-  needsAccount?: boolean;
+  /** What its page asks for: another connected account to create with, or cloud runs allowed again since encryption was turned on. */
+  needs?: PresetNeed;
   /** What uses it now: machines created from it, or sandboxes running; `undefined` while its owner delivers no fact. */
   inUse?: number;
   /** The Sandboxes table's Runs in cell ("On devbox", a cloud place). */
@@ -244,7 +246,7 @@ export function usePresetTableAnatomy(
         const keyPending = describePresetTableKeyPending(item);
         return keyPending ? <Text numberOfLines={2} style={styles.cell}>{keyPending.reason}</Text>
           : layout?.fieldColumns ? (
-          item.needsAccount ? <PresetNeedsAccount /> : <PresetPlaceLine item={item} />
+          item.needs ? <PresetNeedLine need={item.needs} /> : <PresetPlaceLine item={item} />
         ) : (
           <PresetPhoneLine item={item} host={host} />
         );
@@ -254,7 +256,7 @@ export function usePresetTableAnatomy(
       // image is quiet; its Rebuild stays on the preset's page. The "…" keeps one slot on every row's end.
       accessibilityLabel: (item) => {
         const keyPending = describePresetTableKeyPending(item);
-        return [keyPending?.title ?? item.title, item.needsAccount ? t('settingsPlugins.surfaces.setupNeedsAccount') : null,
+        return [keyPending?.title ?? item.title, item.needs ? describePresetNeed(item.needs) : null,
           keyPending?.reason ?? readPresetTableImage(item).word, item.note]
           .filter(Boolean)
           .join(', ');
@@ -382,9 +384,13 @@ function PresetPlaceLine(props: Readonly<{ item: PresetTableItem }>) {
   );
 }
 
-/** The row's second line while its account is gone; choosing another is on the preset's page, which the row opens. */
-function PresetNeedsAccount() {
-  return <Status presentation="inline" tone="warning" indicator={false} label={t('settingsPlugins.surfaces.setupNeedsAccount')} />;
+function describePresetNeed(need: PresetNeed): string {
+  return t(need === 'account' ? 'settingsPlugins.surfaces.setupNeedsAccount' : 'machinePresets.cloudRunsEnded');
+}
+
+/** The row's second line while something is missing; the step is on the preset's page, which the row opens. */
+function PresetNeedLine(props: Readonly<{ need: PresetNeed }>) {
+  return <Status presentation="inline" tone="warning" indicator={false} label={describePresetNeed(props.need)} />;
 }
 
 function PresetPlaceText(
@@ -432,7 +438,7 @@ function PresetPhoneLine(
         <PresetPlaceLine item={props.item} />
       )}
       <Text style={styles.quiet}>·</Text>
-      {props.item.needsAccount ? <PresetNeedsAccount /> : image.tone === 'quiet' ? (
+      {props.item.needs ? <PresetNeedLine need={props.item.needs} /> : image.tone === 'quiet' ? (
         <Text numberOfLines={1} style={styles.cell}>{image.word}</Text>
       ) : (
         <Status

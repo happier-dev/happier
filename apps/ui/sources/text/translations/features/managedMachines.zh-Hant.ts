@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "無法允許雲端執行。",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} 是透過瀏覽器登入的。登入會在一段時間後過期，你的裝置關閉時無法續期。`,
         cloudRunsUseToken: "使用 API 權杖",
+        cloudRunsEnded: "雲端執行已停止",
+        cloudRunsEndedByEncryption: "開啟加密後，排程執行無法再使用此預設。請重新允許雲端執行。",
         prepareSection: "預先準備",
         prepareSectionHelp: "選用：新機器啟動更快。提供者可能會對保留映像收費。",
         prepareSectionHelpLocal: "選用：新機器啟動更快。",

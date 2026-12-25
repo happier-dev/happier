@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "无法允许云端运行。",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} 是通过浏览器登录的。登录会在一段时间后过期，你的设备关闭时无法续期。`,
         cloudRunsUseToken: "使用 API 令牌",
+        cloudRunsEnded: "云端运行已停止",
+        cloudRunsEndedByEncryption: "开启加密后，计划运行无法再使用此预设。请重新允许云端运行。",
         prepareSection: "提前准备",
         prepareSectionHelp: "可选：新机器启动更快。提供商可能会对保留镜像收费。",
         prepareSectionHelpLocal: "可选：新机器启动更快。",

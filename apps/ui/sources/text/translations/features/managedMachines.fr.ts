@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "Impossible d’autoriser les exécutions dans le cloud.",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} est une connexion par navigateur. Elle expire au bout d’un moment et ne peut pas être renouvelée quand vos appareils sont éteints.`,
         cloudRunsUseToken: "Utiliser un jeton API",
+        cloudRunsEnded: "Exécutions dans le cloud arrêtées",
+        cloudRunsEndedByEncryption: "Les exécutions planifiées ne peuvent plus utiliser ce préréglage depuis l’activation du chiffrement. Autorisez de nouveau les exécutions dans le cloud.",
         prepareSection: "Préparer à l’avance",
         prepareSectionHelp: "Facultatif : les nouvelles machines démarrent plus vite. Le fournisseur peut facturer la conservation de l’image.",
         prepareSectionHelpLocal: "Facultatif : les nouvelles machines démarrent plus vite.",

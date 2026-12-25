@@ -623,6 +623,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsFailed: "Не удалось разрешить облачные запуски.",
         cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} — это вход через браузер. Через некоторое время он истекает, и его нельзя продлить, пока ваши устройства выключены.`,
         cloudRunsUseToken: "Использовать токен API",
+        cloudRunsEnded: "Облачные запуски остановлены",
+        cloudRunsEndedByEncryption: "Запланированные запуски не могут использовать этот пресет с тех пор, как было включено шифрование. Снова разрешите облачные запуски.",
         prepareSection: "Подготовить заранее",
         prepareSectionHelp: "Необязательно: новые машины запускаются быстрее. Провайдер может взимать плату за хранение образа.",
         prepareSectionHelpLocal: "Необязательно: новые машины запускаются быстрее.",
