@@ -1643,7 +1643,7 @@ describe('executeSpawnSessionRequest', () => {
     // Dummy credentials: one injected into the Agent env, one written into a runtime-home secretEntries file.
     const envCredential = 'dummy-connected-env-api-key';
     const fileCredential = 'dummy-runtime-home-oauth-token';
-    vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockReturnValueOnce(true);
+    vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockReturnValue(true);
     vi.mocked(resolveConnectedServiceAuthForSpawn).mockResolvedValueOnce({
       env: { OPENAI_API_KEY: envCredential },
       secretValues: [envCredential, fileCredential],
@@ -1928,6 +1928,8 @@ describe('executeSpawnSessionRequest', () => {
       expect(commitRefusal).toBeNull();
       events.push('child-commit');
       expect(input.sanitizeDiagnosticText?.('child echoed secret')).toBe('child echoed [REDACTED]');
+      // The runner masks the Provider's key in what the Agent writes.
+      expect(takeSessionLaunchSecretValues({ ...input.extraEnvForChildWithMessage })).toEqual(['secret']);
       expect(input.trackedSpawnOptions).toMatchObject({ providerBindingMetadataV1: sessionBindingMetadata });
       const handoff = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...input.extraEnvForChildWithMessage }]);
       expect(handoff).toMatchObject({ sessionBindingMetadata });

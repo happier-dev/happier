@@ -1,4 +1,11 @@
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
+import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
+import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
@@ -30,7 +37,7 @@ import {
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
-import { sessionProcessEnvironment, readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment, readHostedSessionScope, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '../sessionEncryption/requesterSessionCustody';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -5470,6 +5477,37 @@ describe('Custom ACP fresh daemon launch composition', () => {
   const memberKey = 'sk-ant-member-picked-account';
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
   const teamKey = 'sk-ant-team-shared-work';
+  /** Its Agent repeats a value it was started with, in its answer, a tool's output and an error. The real start's
+   *  environment goes through the runner's own registration and transcript writer: nothing stored or logged has the value. */
+  async function expectNeverStored(launched: NodeJS.ProcessEnv | undefined, secret: string) {
+    await runInHostedSessionScope({ environment: { ...launched } }, async () => {
+      const sessionId = 'agent-repeats-its-sign-in';
+      const rows: unknown[] = [];
+      const store: Parameters<typeof createRuntimeFailureTranscriptProjector>[0]['session']['enqueueAgentMessageCommitted'] =
+        async (provider, body, { localId, meta }) => {
+          rows.push(buildDurableOutboundSessionMessagePayload({ mode: 'plain' },
+            { content: buildAcpAgentMessageEnvelope({ provider, body, meta }), sessionId, localId }));
+          return { persisted: true, delivered: true, committedSequence: rows.length };
+        };
+      const lease = beginSessionLaunchSecretRedaction(takeSessionLaunchSecretValues(sessionProcessEnvironment()));
+      try {
+        await store('claude', { type: 'message', message: `answer ${secret} end` }, { localId: 'answer' });
+        await store('claude', { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: `tool ${secret} end` } }, { localId: 'tool' });
+        await createRuntimeFailureTranscriptProjector({ provider: 'claude', providerName: 'Claude',
+          session: { sessionId, enqueueAgentMessageCommitted: store } })(AgentSessionRuntimeEventV1Schema.parse({ kind: 'turn-failed',
+          sessionId, sequence: 1, emittedAtMs: 1, turnId: 'turn', diagnostic: { code: 'agent_session_error', severity: 'error',
+            message: `error ${secret} end`, details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+              providerErrorMessage: `error ${secret} end` } } } }));
+        // A kept value shows as <kept>, so that a failure never prints it.
+        const seen = [...rows.map(row => JSON.stringify(row)), redactBugReportSensitiveText(`log ${secret} end`)].join('\n')
+          .replaceAll(secret, '<kept>');
+        expect(seen).not.toContain('<kept>');
+        for (const place of ['answer', 'tool', 'error', 'log']) expect(seen).toMatch(new RegExp(`${place} \\[redacted\\] end`, 'iu'));
+      } finally {
+        lease.close();
+      }
+    });
+  }
   async function launchWithPickedAccount(input: Readonly<{ grant: 'served' | 'missing' | 'withheld';
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true;
     /** The start picks a Team's model; its Home records the pick unless it says otherwise. */
@@ -5738,6 +5776,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it("launches another person's Session with the account they picked, never the Machine owner's", async () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served' });
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
+    await expectNeverStored(launched, memberKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
@@ -5750,6 +5789,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain('the-preset-own-key');
     const other = await launchWithPickedAccount({ grant: 'served', presetKeyName: 'PROJECT_API_KEY' });
     expect(other.launched?.PROJECT_API_KEY, JSON.stringify(other.result)).toBe('the-preset-own-key');
+    await expectNeverStored(other.launched, 'the-preset-own-key');
   });
 
   it("tells another person's Session when the sign-in it was lent ends", async () => {
@@ -5800,6 +5840,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it("launches a member's Session with their direct Team pick, never the Machine owner's account", async () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served', pick: 'team direct' });
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(teamKey);
+    await expectNeverStored(launched, teamKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // The grant read carries the Team material; nothing reads the Machine owner's Account.
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
@@ -5838,7 +5879,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // requester bootstrap). The daemon reads their picked account from their Home as them.
   // A post-quantum member's start uses the Session grant above; a classic encrypted member's
   // start is refused at the Home until their first-use upgrade makes them post-quantum.
-  async function launchPlainMemberWithOwnSignIn() {
+  async function launchPlainMemberWithOwnSignIn(selection: 'profile' | 'group' = 'profile') {
     const member = 'df38-member';
     const sessionId = 'cmemberownsignin000000001';
     const attribution = { serverId: 'df38-home', accountId: member, machineId: 'df38-machine', installationId: 'member-installation' };
@@ -5853,7 +5894,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
-      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId: account.accountId } } };
+      'happier.agent.claude/anthropic': selection === 'group'
+        ? { source: 'connected' as const, selection, groupId: 'member-pool', profileId: account.accountId }
+        : { source: 'connected' as const, selection, profileId: account.accountId } } };
     // Every Home read: path and whose sign-in made it.
     const homeReads: string[] = [];
     const bearer = (config: AxiosRequestConfig | undefined) => {
@@ -5894,6 +5937,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
         homeReads.push(`${path}:${bearer(config)}`);
         if (bearer(config) !== 'member') return homeResponse({ error: 'not_found' }, 404);
         if (path === '/v4/connect/qualified/configuration') return homeResponse(null, 404);
+        const pool = () => QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'member-pool' },
+          incarnation: 'member-pool-1', displayName: 'Pool', policy: {}, activeConnectedAccountId: account.accountId, generation: 1,
+          runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, connectedAccountId: account.accountId, state: {}, createdAt: 1, updatedAt: 1 }] });
+        if (path === '/v4/connect/qualified/group') return homeResponse({ group: pool() });
+        if (path === '/v4/connect/qualified/groups') return homeResponse({ service, groups: [pool()] });
         if (path === '/v4/connect/qualified/accounts') return homeResponse(QualifiedConnectedAccountListResponseV4Schema.parse({
           service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
             credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] }] }));
@@ -5963,13 +6012,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   }
 
-  it("starts a plain member's Session on this Full Machine with the account they picked, read as them", async () => {
-    const { result, launched, homeReads } = await launchPlainMemberWithOwnSignIn();
+  it.each(['profile', 'group'] as const)("starts a plain member's Session on this Full Machine with the %s they picked, read as them", async selection => {
+    const { result, launched, homeReads } = await launchPlainMemberWithOwnSignIn(selection);
     // The member's own sign-in reads their account from their Home; the Agent gets their key, never the owner's.
     expect({ key: launched?.ANTHROPIC_API_KEY, homeReads }, JSON.stringify(result)).toEqual({ key: memberKey,
-      homeReads: expect.arrayContaining(['birth:member', '/v4/connect/qualified/credential:member']) });
+      homeReads: expect.arrayContaining(['birth:member', '/v4/connect/qualified/credential:member',
+        ...(selection === 'group' ? ['/v4/connect/qualified/group:member'] : [])]) });
     expect(homeReads.filter(read => read.endsWith(':owner'))).toEqual([]);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
+    await expectNeverStored(launched, memberKey);
   }, 120_000);
 
   // A daemon prepares every launch under its own credentials. When the ambient

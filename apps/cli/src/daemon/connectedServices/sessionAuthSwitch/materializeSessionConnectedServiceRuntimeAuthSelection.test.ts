@@ -48,6 +48,9 @@ import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { resolveSessionConnectedServiceSwitchContinuity } from './continuity';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SessionTranscriptRuntimeUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
+import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
+import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 function qualifiedApiForRecord(record: ReturnType<typeof buildConnectedServiceCredentialRecord>) {
   const service = resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId(record.serviceId);
@@ -426,6 +429,26 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       expect(writtenAtRegistration.length).toBeGreaterThan(0);
       expect(writtenAtRegistration).not.toContain(true);
       await expect(readFile(credentialsFile, 'utf8')).resolves.toContain('dummy-switched-access');
+
+      // The Agent repeats the new account's value: the Session that registered it stores none of it.
+      // The local channel between daemon and runner has its own test (localSessionRpcChannel.test.ts).
+      await runAddedHostedSession({ environment: process.env, workingDirectory: root, end: () => {} }, async () => {
+        const repeated = 'before dummy-switched-access after';
+        const rows = () => [{ type: 'message', message: repeated }, { type: 'message', message: `Claude turn failed: ${repeated}` },
+          { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: repeated } }].map(data =>
+          JSON.stringify(buildDurableOutboundSessionMessagePayload({ mode: 'plain' },
+            { content: { role: 'agent', content: { type: 'acp', agentId: 'claude', data } }, sessionId, localId: 'row' })));
+        for (const row of rows()) expect(row).toContain(repeated);
+        const registerInRunner = bindToHostedSessionScope((values: readonly string[]) => {
+          for (const value of values) registerSessionTranscriptSecret(value);
+        });
+        await materializeSessionConnectedServiceRuntimeAuthSelection({ ...base,
+          registerSessionTranscriptSecrets: async ({ values }) => registerInRunner(values) });
+        for (const row of rows()) {
+          expect(row).not.toContain('dummy-switched-access');
+          expect(row).toContain('before [redacted] after');
+        }
+      });
 
       // The runner that writes this Session's transcript is unreachable: the switch is refused with
       // its typed cause, and the home keeps the previous credential.
