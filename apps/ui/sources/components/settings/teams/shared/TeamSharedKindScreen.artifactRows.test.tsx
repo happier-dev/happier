@@ -6,7 +6,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { teamDirectoryQueryKeyV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PROMPT_BUNDLE_ARTIFACT_KIND_V2, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROMPT_BUNDLE_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import {
   act,
@@ -420,7 +420,7 @@ describe('Team shared Artifact rows', () => {
 
   it.each([
     ['projectDocuments', { kind: 'markdown', title: 'Selected notes' }],
-    ['prompts', { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Selected prompt' }],
+    ['prompts', { kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, bundleSchemaId: 'bundle.generic_v1', title: 'Selected prompt' }],
     ['reviews', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'on-two-homes', title: 'Selected review' }],
     ['otherArtifacts', { kind: 'markdown', title: 'Another shared document' }],
   ] as const)('opens a %s row with the selected Home', async (kind, header) => {

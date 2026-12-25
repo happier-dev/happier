@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ApprovalProfileArtifactV1Schema } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
@@ -22,7 +23,7 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -123,20 +124,47 @@ afterEach(() => {
 });
 
 describe('Team overview: Shared with this Team', () => {
-  const catalog = ['workflows', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'designs', 'botTemplates']
-    .map(kind => `team-overview-shared:${kind}`);
+  /** One page of the Home's Artifact list, as this Account opens it. */
+  const artifactPage = (headers: ReadonlyArray<Record<string, unknown>>) => ({
+    items: headers.map((header, index) => createPlainArtifactHttpFixture({
+      id: `artifact-${index}`, title: null, header, rawHeader: header, isDecrypted: true,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'account-ada')),
+    nextCursor: null, hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
+  });
 
-  it.each(['page', 'pane'] as const)('opens an empty Roles list with the ordinary Team-scoped New action in the %s', async (surface) => {
+  it('lists a shared Doc apart from a shared Preset and leaves out the kinds nobody shared', async () => {
+    const serverId = await addHome([
+      { kind: 'sessions', status: 'available', count: 3 },
+      { kind: 'workflows', status: 'available', count: 0 },
+      { kind: 'otherArtifacts', status: 'available', count: 3 },
+    ]);
+    harness.answer(serverId, '/v1/artifacts', { body: artifactPage([
+      { kind: 'markdown', title: 'Payments runbook' },
+      { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'Fast' },
+      { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, title: 'Careful' },
+    ]) });
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen).filter(id => id.startsWith('team-overview-shared:'))).toEqual([
+      'team-overview-shared:sessions', 'team-overview-shared:otherArtifacts', 'team-overview-shared:presets',
+    ]));
+    const count = (kind: string) => screen.findByTestId(`team-overview-shared:${kind}`)?.props.accessibilityLabel;
+    expect(count('otherArtifacts')).toBe(t('teams.overview.shared.countA11y', { kind: t('teams.overview.shared.kinds.otherArtifacts'), count: 1 }));
+    expect(count('presets')).toBe(t('teams.overview.shared.countA11y', { kind: t('profiles.title'), count: 2 }));
+    await screen.unmount();
+  });
+
+  it.each(['page', 'pane'] as const)('opens the shared Roles with the ordinary Team-scoped New action in the %s', async (surface) => {
     detailsPane.available = surface === 'pane';
-    const serverId = await addHome([]);
+    const serverId = await addHome([{ kind: 'otherArtifacts', status: 'available', count: 1 }]);
     harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
       capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
     }) });
     const artifactQueries: URLSearchParams[] = [];
     harness.answer(serverId, '/v1/artifacts', { select: (_input, request) => {
-      artifactQueries.push(new URL(request.url).searchParams);
-      return { body: { items: [], nextCursor: null, hasUnclassified: false,
-        coverage: { status: 'complete', unclassifiedCount: 0 } } };
+      const query = new URL(request.url).searchParams;
+      if (query.has('kinds')) artifactQueries.push(query);
+      return { body: artifactPage([{ kind: ROLE_ARTIFACT_KIND_V1, title: 'Reviewer' }]) };
     } });
     const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
 
@@ -152,7 +180,7 @@ describe('Team overview: Shared with this Team', () => {
     } else {
       expect(routerPush).not.toHaveBeenCalled();
     }
-    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-kind-empty'));
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-kind-row:artifact-0'));
     expect(artifactQueries).toHaveLength(1);
     const [query] = artifactQueries;
     expect(query.get('sharedWithTeamId')).toBe('team-1');
@@ -329,13 +357,10 @@ describe('Team overview: Shared with this Team', () => {
     const listed = ids(screen).filter((id) =>
       id.startsWith('team-overview-shared:'),
     );
-    // The catalog stays discoverable while the remaining kinds report actual shared resources.
     expect(listed).toEqual([
       'team-overview-shared:sessions',
-      'team-overview-shared:workflows',
       'team-overview-shared:machines',
       'team-overview-shared:credentials',
-      ...catalog.slice(1),
     ]);
     // The retired inventories are gone: nothing is listed twice.
     expect(
@@ -369,16 +394,6 @@ describe('Team overview: Shared with this Team', () => {
           row.path.includes('/credential-resources'),
       ),
     ).toEqual([]);
-  });
-
-  it('says what Bot templates give a Team, never the name of a template field', async () => {
-    const serverId = await addHome([]);
-    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
-    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-shared:botTemplates'));
-    const row = screen.findByTestId('team-overview-shared:botTemplates')!;
-    expect(row.props.accessibilityLabel).toContain(t('botTemplates.storeTitle'));
-    expect(row.props.accessibilityLabel).toContain(t('botTemplates.storeDescription'));
-    await screen.unmount();
   });
 
   it('opens a kind list beside the overview where a pane fits, named with its count, and keeps shipped pages pushed', async () => {
@@ -498,7 +513,7 @@ describe('Team overview: Shared with this Team', () => {
     );
     expect(
       ids(screen).filter((id) => id.startsWith('team-overview-shared:')),
-    ).toEqual(catalog);
+    ).toEqual([]);
   });
 
   it('draws the Team section from the Team at once and holds the never-seen shared section at the empty card\'s shape', async () => {

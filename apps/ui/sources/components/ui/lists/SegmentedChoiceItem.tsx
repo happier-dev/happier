@@ -44,12 +44,6 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
     compact?: boolean;
     /** `inherited`: the value follows a default and draws as an outlined thumb (R8). Default `set`. */
     valueSource?: 'set' | 'inherited';
-    /**
-     * `false` when the page says each unavailable option's prerequisite where it is fixed (its own section's
-     * line beside that section's "+"): the row's line is then the chosen option's description alone, and each
-     * unavailable segment still announces its reason after its name. Default `true`.
-     */
-    reasonsInRow?: boolean;
     /** `item` (default): configuration page row. `flow`: HappierField with 14/20 medium label for flow sheets. */
     presentation?: 'item' | 'flow';
     /** Flow field only: the choice is shown at full ink and cannot be changed right now (`HappierField readOnly`, R4-2). */
@@ -73,7 +67,7 @@ export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
  * the one segmented control, whose default tab semantics belong to view switches.
  */
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
-    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, presentation = 'item', readOnly, ...itemProps } = props;
+    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, presentation = 'item', readOnly, ...itemProps } = props;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     // The shared row rule (plugin-ui): which segments are unavailable and what the row says about them.
@@ -90,7 +84,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
     // A composed title (a label node) names the group through the row's accessible name.
     const title = typeof itemProps.title === 'string' ? itemProps.title : itemProps.accessibilityLabel;
     const description = row.description ?? itemProps.subtitle;
-    const unavailableReasons = reasonsInRow ? row.unavailableReasons : [];
+    const { unavailableReasons } = row;
     const subtitle = unavailableReasons.length === 0
         ? description
         : typeof description === 'string' || description == null

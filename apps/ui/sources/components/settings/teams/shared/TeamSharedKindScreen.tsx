@@ -60,11 +60,10 @@ import { teamArtifactCreatePath } from '../teamsRoutes';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import {
   TEAM_SHARED_KIND_PRESENTATION,
+  TEAM_SHARED_PAGE_SIZE as PAGE_SIZE,
+  readExactTeamSharedKind,
   type TeamSharedListKind,
 } from './teamSharedKindPresentation';
-
-/** One page of a kind's own list (the owners page; this page only asks for the next one). */
-const PAGE_SIZE = 50;
 
 type KindRow = Readonly<{
   key: string;
@@ -167,7 +166,8 @@ function TeamSharedKindHeader(props: Readonly<{
   return (
     <TeamSectionPageHeader
       title={props.title}
-      description={!presentation.description && row?.status === 'available'
+      // The Home counts Docs and files together with Presets, Roles and Skills, which have lists of their own.
+      description={!presentation.description && row?.status === 'available' && kind !== 'otherArtifacts' && kind !== 'prompts'
         ? t('teams.overview.summary.credentialsShared', { count: row.count })
         : props.description}
       // Only a kind with a share flow passes actions: an action that renders nothing still gives the phone header an
@@ -531,8 +531,11 @@ function ArtifactsList({
   const rows = React.useMemo(() => {
     const now = Date.now();
     // Locked rows do not expose the private header fields needed to identify a bundle subtype.
-    const matches = openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
-      row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
+    const matches = kinds === undefined
+      // A bucket's own list holds what no exact kind's list shows (an ordinary Doc or file).
+      ? list.rows.filter(row => readExactTeamSharedKind(kind, row) === null)
+      : openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
+        row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
     return matches.map((row): KindRow => {
       // A workflow's name is authored in its definition metadata; other kinds carry a header title.
       const authored = kind === 'workflows'
@@ -557,7 +560,7 @@ function ArtifactsList({
             : artifactViewRoute(row.artifactId, { serverId }),
       };
     });
-  }, [kind, list.rows, openedCoarseKind, phone, serverId]);
+  }, [kind, kinds, list.rows, openedCoarseKind, phone, serverId]);
   return <KindList address={context.address} icon={icon} state={pagedState(list, rows)} />;
 }
 

@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -24,7 +25,7 @@ import type { TeamSectionContext } from './teamSectionContext';
 import { teamReadFailureLabel } from './teamMutationPresentation';
 import { TeamReadFailureRows } from './TeamReadFailureRows';
 import { useTeamReadFailureAction } from './useTeamReadFailureAction';
-import { TEAM_SHARED_CATALOG_KINDS, TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind, type CatalogTeamKind } from './shared/teamSharedKindPresentation';
+import { TEAM_SHARED_KIND_PRESENTATION, TEAM_SHARED_PAGE_SIZE, readExactTeamSharedKind, readTeamSharedListKind, type ExactTeamKind } from './shared/teamSharedKindPresentation';
 import { teamCredentialsPath, teamSessionsPath, teamSharedCollectionPath, teamSharedKindPath } from './teamsRoutes';
 
 /**
@@ -36,13 +37,36 @@ const LOADING_ROWS = 1;
 
 export type TeamSharedOverviewRow =
   | TeamSharedResourceSummaryRowV1
-  | Readonly<{ kind: CatalogTeamKind; status: 'catalog' }>;
+  | Readonly<{ kind: ExactTeamKind; status: 'available'; count: number }>
+  /** Shared, but more than one page: how many of this exact kind isn't known here. */
+  | Readonly<{ kind: ExactTeamKind | SplitBucket; status: 'uncounted' }>;
 
-/** One object per kind, so a new count redraws its own row and leaves the uncounted ones still. */
-const CATALOG_ROW_BY_KIND = new Map(TEAM_SHARED_CATALOG_KINDS.map(kind => [kind, { kind, status: 'catalog' } as const]));
+/** The Home counts these as one; their first page tells a Doc from a Preset, a Role or a Skill. */
+type SplitBucket = 'otherArtifacts' | 'prompts';
+type BucketPage = Readonly<{ rows: readonly Readonly<{ header: Readonly<Record<string, unknown>> }>[]; hasMore: boolean }>;
 
 export function teamSharedOverviewRowKey(row: TeamSharedOverviewRow): string {
-  return row.status === 'catalog' ? row.kind : teamSharedResourceSummaryRowKeyV1(row);
+  return 'collection' in row ? teamSharedResourceSummaryRowKeyV1(row) : row.kind;
+}
+
+/** One counted bucket as the kinds people know. Until its page is here it stays the one row the Home counted. */
+function splitBucketRows(row: TeamSharedOverviewRow, bucket: SplitBucket, page: BucketPage | undefined): readonly TeamSharedOverviewRow[] {
+  if (!page || page.rows.length === 0) return [row];
+  const counts = new Map<ExactTeamKind | SplitBucket, number>();
+  for (const record of page.rows) {
+    const kind = readExactTeamSharedKind(bucket, record) ?? bucket;
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return [...counts].map(([kind, count]) => page.hasMore ? { kind, status: 'uncounted' } : { kind, status: 'available', count });
+}
+
+/** The bucket's first page, read only when the Home counted something in it. */
+function useSplitBucketPage(context: TeamSectionContext, summary: TeamSharedSummaryState, bucket: SplitBucket): BucketPage {
+  const shared = summary.kinds.some(row => row.kind === bucket && row.status === 'available' && row.count > 0);
+  const { rows, hasMore } = useTeamSharedArtifacts({
+    scope: context.scope, address: context.address, teamResourceKind: bucket, enabled: shared, pageSize: TEAM_SHARED_PAGE_SIZE,
+  });
+  return React.useMemo(() => ({ rows, hasMore }), [rows, hasMore]);
 }
 
 /** Sessions and Credentials keep their shipped Team pages; every other listed kind opens its own Team list. */
@@ -88,6 +112,9 @@ export const TeamSharedResourcesSection = React.memo(
     const { address } = context;
     const destinationOf = React.useCallback((row: TeamSharedOverviewRow) => kindDestination(row, address), [address]);
     const open = React.useCallback((destination: KindDestination) => push(destination), [push]);
+    const otherArtifacts = useSplitBucketPage(context, summary, 'otherArtifacts');
+    const prompts = useSplitBucketPage(context, summary, 'prompts');
+    const bucketPages = React.useMemo(() => ({ otherArtifacts, prompts }), [otherArtifacts, prompts]);
     const openBeside = besidePage?.onOpen;
     const onOpenRow = React.useMemo(() => openBeside ? (row: TeamSharedOverviewRow) => {
       if (!opensTeamSharedKindList(row)) return false;
@@ -95,7 +122,7 @@ export const TeamSharedResourcesSection = React.memo(
       return true;
     } : undefined, [openBeside, context.team.name]);
     return (
-      <TeamSharedResourcesView teamName={context.team.name} serverId={address.serverId} address={address} summary={summary}
+      <TeamSharedResourcesView teamName={context.team.name} serverId={address.serverId} address={address} summary={summary} bucketPages={bucketPages}
         destinationOf={destinationOf} onOpen={open} onOpenRow={onOpenRow} selectedKey={besidePage?.openKey ?? null} />
     );
   },
@@ -117,6 +144,7 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
     serverId: string;
     address?: TeamAddress;
     summary: TeamSharedSummaryState;
+    bucketPages?: Readonly<Record<SplitBucket, BucketPage>>;
     destinationOf: (row: TeamSharedOverviewRow) => KindDestination | null;
     onOpen: (destination: KindDestination) => void;
     /** Opens the row's list beside the page instead; false leaves the row to `onOpen`. */
@@ -127,20 +155,17 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
 ) {
     const language = usePreferredLanguage();
     const failureAction = useTeamReadFailureAction(props.address);
-    const { rows, hasListedSummaryRows } = React.useMemo(() => {
-      const listed = props.summary.kinds.filter(isListed);
-      const rows: TeamSharedOverviewRow[] = [...listed];
-      for (const kind of TEAM_SHARED_CATALOG_KINDS) {
-        if (!listed.some(row => row.kind === kind)) rows.push(CATALOG_ROW_BY_KIND.get(kind)!);
-      }
-      rows.sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order);
-      return { rows, hasListedSummaryRows: listed.length > 0 };
-    }, [props.summary.kinds]);
+    const { bucketPages } = props;
+    const rows = React.useMemo(() => props.summary.kinds.filter(isListed)
+      .flatMap((row): readonly TeamSharedOverviewRow[] => row.status === 'available' && (row.kind === 'otherArtifacts' || row.kind === 'prompts')
+        ? splitBucketRows(row, row.kind, bucketPages?.[row.kind]) : [row])
+      .sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order),
+    [props.summary.kinds, bucketPages]);
     const hasAnswer = props.summary.status === 'ready' || props.summary.status === 'refreshing';
     const failurePrefix = 'team-overview-shared-failed';
     const loadingWithNothing = isTeamSharedResourcesSummaryPending(props.summary);
     // Last-known kinds stay in place while a refresh runs, including "nothing shared yet".
-    const empty = (hasAnswer || props.summary.kinds.length > 0) && !hasListedSummaryRows;
+    const empty = (hasAnswer || props.summary.kinds.length > 0) && rows.length === 0;
 
     return (
       <ItemGroup
@@ -236,7 +261,6 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
       />
     );
   }
-  const subtitle = collection?.pluginId ?? (presentation.description ? t(presentation.description) : undefined);
   const count = row.status === 'available' ? row.count : undefined;
   return (
     <Item
@@ -244,7 +268,7 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
       showDivider={showDivider}
       icon={<Icon name={presentation.icon} />}
       title={title}
-      subtitle={subtitle}
+      subtitle={collection?.pluginId}
       accessibilityLabel={count === undefined ? undefined : t('teams.overview.shared.countA11y', { kind: label, count })}
       detail={count === undefined ? undefined : String(count)}
       mode={destination ? 'interactive' : 'info'}

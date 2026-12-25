@@ -567,12 +567,12 @@ describe('TeamAuthenticationSettingsScreen', () => {
         expect(routerPushMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/directory`);
     });
 
-    it('says the New members row\'s chosen consequence alone, and each blocked mode\'s prerequisite where it is added', async () => {
+    it('says under the New members row why a mode cannot be chosen, and where its prerequisite is added', async () => {
         const screen = await renderAuthentication();
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-authentication-directory')).not.toBeNull());
-        // One row, one decision, one description: the chosen mode's consequence, never "Directory: …".
         const admission = screen.findAllByType(Item).find((node) => node.props.testID === 'team-admission-mode');
-        expect(admission?.props.subtitle).toBe('teams.authentication.policy.admissionInviteOnlyDescription');
+        expect(admission?.props.subtitle).toContain('teams.authentication.policy.admissionInviteOnlyDescription');
+        expect(admission?.props.subtitle).toContain('teams.authentication.policy.admissionUnavailableReason.directorySourceRequired');
         // Each blocked mode still announces its own reason after its name.
         expect(screen.findByTestId('team-admission-mode:provisioned')?.props.accessibilityLabel)
             .toContain('teams.authentication.policy.admissionUnavailableReason.directorySourceRequired');

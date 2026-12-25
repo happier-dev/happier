@@ -41,6 +41,7 @@ export const en = {
         approvalUntitled: 'Approve an action',
         mentionedYou: "Mentioned you",
         newMessage: "New message",
+        newMessages: ({ count }: { count: number }) => count === 1 ? '1 new message' : `${count} new messages`,
     },
     popover: {
         updates: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),

@@ -7,6 +7,7 @@ import {
     PROMPT_DOC_ARTIFACT_KIND_V2,
     ROLE_ARTIFACT_KIND_V1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+    deriveArtifactCoarseKindV1,
     type ArtifactCoarseKindV1,
     type ArtifactTeamResourceKindV1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -76,7 +77,7 @@ const SUMMARY_KINDS: Readonly<Record<TeamShareableResourceKindV1, TeamSharedKind
 };
 
 const EXACT_KINDS = {
-    documents: { icon: 'file-text', title: 'artifacts.browser.kinds.document', order: 14,
+    documents: { icon: 'file-text', title: 'artifacts.browser.kinds.prompt', order: 14,
         description: 'promptLibrary.surface.promptsLinkDescription',
         artifact: { teamResourceKind: 'prompts', kinds: [PROMPT_DOC_ARTIFACT_KIND_V2] },
         create: { href: promptCollectionDraftHref('doc') } },
@@ -104,12 +105,27 @@ const EXACT_KINDS = {
         create: 'botTemplate' },
 } as const satisfies Readonly<Record<string, TeamSharedKindPresentation>>;
 
-type ExactTeamKind = keyof typeof EXACT_KINDS;
-export type CatalogTeamKind = 'workflows' | ExactTeamKind;
-export const TEAM_SHARED_CATALOG_KINDS: readonly CatalogTeamKind[] = [
-    'workflows',
-    ...Object.keys(EXACT_KINDS) as ExactTeamKind[],
-];
+export type ExactTeamKind = keyof typeof EXACT_KINDS;
+const EXACT_TEAM_KINDS = Object.keys(EXACT_KINDS) as readonly ExactTeamKind[];
+
+/** One page of a kind's own list. The overview reads the same first page, so opening a list from it reads nothing again. */
+export const TEAM_SHARED_PAGE_SIZE = 50;
+
+/**
+ * The exact kind (a Preset, a Role, a Skill) of a record in one of the Home's artifact buckets, or `null` when the
+ * bucket's own list is its place: an ordinary Doc or file, and a locked record whose header this Account can't read.
+ */
+export function readExactTeamSharedKind(
+    bucket: ArtifactTeamResourceKindV1,
+    row: Readonly<{ header: Readonly<Record<string, unknown>> }>,
+): ExactTeamKind | null {
+    const { header } = row;
+    return EXACT_TEAM_KINDS.find((kind) => {
+        const { teamResourceKind, kinds, openedCoarseKind }: TeamSharedArtifactQuery = EXACT_KINDS[kind].artifact;
+        return teamResourceKind === bucket && kinds?.includes(String(header.kind)) === true
+            && (openedCoarseKind === undefined || deriveArtifactCoarseKindV1(header) === openedCoarseKind);
+    }) ?? null;
+}
 
 export const TEAM_SHARED_KIND_PRESENTATION: Readonly<Record<TeamShareableResourceKindV1 | ExactTeamKind, TeamSharedKindPresentation>> = {
     ...SUMMARY_KINDS,
@@ -122,7 +138,7 @@ export type TeamSharedListKind = Exclude<TeamShareableResourceKindV1, 'sessions'
 const PAGE_ELSEWHERE = new Set<TeamShareableResourceKindV1>(['sessions', 'credentials', 'accountCollections']);
 const LIST_KINDS: ReadonlySet<string> = new Set([
     ...TEAM_SHAREABLE_RESOURCE_KINDS_V1.filter(kind => !PAGE_ELSEWHERE.has(kind)),
-    ...TEAM_SHARED_CATALOG_KINDS,
+    ...EXACT_TEAM_KINDS,
 ]);
 
 export function readTeamSharedListKind(value: string | undefined): TeamSharedListKind | null {
