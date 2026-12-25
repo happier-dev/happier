@@ -393,24 +393,20 @@ function recordResponseInput(attempt: Attempt, input: ResponseInput, opensRespon
   if (continuation && (input.origin === 'person' || input.personTurnSeq !== undefined) && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
     && newest === attempt.pendingResponseInput && newest.personTurnSeq !== input.personTurnSeq) input = newest;
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
+  // Context the App adds opens no reply, so the next one still answers whoever asked last.
+  if (!opensResponse) return;
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
   // An unanswered backchannel and a cancelled request leave no pending input
   // to attribute to the next response.
   const unanswered = !attempt.responseRequested && attempt.pendingResponseInput?.audioItemId !== undefined;
   const pending = unanswered || attempt.pendingResponseInput?.stopped ? null : attempt.pendingResponseInput;
-  if (opensResponse) {
-    if (continuation || input.audioItemId === undefined || attempt.responseRequested) attempt.replyAwaited = true;
-    // response.created has no opening-input identity. Overlapping distinct
-    // inputs therefore cannot grant person authority to either response.
-    attempt.pendingResponseInput = pending && pending !== input ? {
-      origin: pending.origin === 'before_person_input' || input.origin === 'before_person_input'
-        ? 'before_person_input' : 'synthetic',
-    } : input;
-  } else if (pending && pending.origin !== 'before_person_input') {
-    // Context does not open a response, but cannot leave an older pending
-    // person's authority available for a host-triggered response.
-    attempt.pendingResponseInput = { origin: 'synthetic' };
-  }
+  if (continuation || input.audioItemId === undefined || attempt.responseRequested) attempt.replyAwaited = true;
+  // response.created has no opening-input identity. Overlapping distinct
+  // inputs therefore cannot grant person authority to either response.
+  attempt.pendingResponseInput = pending && pending !== input ? {
+    origin: pending.origin === 'before_person_input' || input.origin === 'before_person_input'
+      ? 'before_person_input' : 'synthetic',
+  } : input;
   if (!continuation) attempt.currentTurnInput = input;
 }
 

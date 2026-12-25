@@ -2967,6 +2967,42 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it.each([
+    { name: 'the service does not name its replies', named: false, opensResponse: false, says: true, expected: { turnOrigin: 'person', personTurnSeq: 1 } },
+    { name: 'the reply has not begun', named: true, opensResponse: false, says: true, expected: { turnOrigin: 'person', personTurnSeq: 1 } },
+    { name: 'the App asks for a reply of its own', named: true, opensResponse: true, says: true, expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },
+    { name: 'the App asks for a reply of its own and replies have no name', named: false, opensResponse: true, says: true, expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },
+    { name: 'the person has said nothing', named: false, opensResponse: false, says: false, expected: { turnOrigin: 'before_person_input', personTurnSeq: undefined } },
+  ])('keeps the request with the person when the App adds context and $name', async ({ named, opensResponse, says, expected }) => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const turns: unknown[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: () => ({
+        run: async ({ turnOrigin, personTurnSeq }) => { turns.push({ turnOrigin, personTurnSeq }); return { status: 'submitted' as const }; },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'context-while-asked' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    if (says && named) await emit({ type: 'input_audio_committed', itemId: 'tell it to run the tests' });
+    if (says) await emit({ type: 'input_transcript_finished', ...(named ? { itemId: 'tell it to run the tests' } : {}) });
+    await controller.sendClientControl({}, { turnOrigin: 'synthetic', opensResponse });
+    if (named) await emit({ type: 'response_created', responseId: 'r1' });
+    await emit(named ? { type: 'tool_calls', responseId: 'r1', calls: [] }
+      : { type: 'tool_calls', calls: [{ v: 1, responseId: 'sdk-1', callId: 'c1', toolName: 'action_execute', order: 0, arguments: {} }] });
+    expect(turns).toEqual([expected]);
+    await controller.stop();
+  });
+
   it('hears the next words while what the last ones may look at is still being gathered', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const heard: string[] = [];
