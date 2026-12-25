@@ -4,7 +4,7 @@ import { createTestAcpRuntime as createAcpRuntime } from '@/testkit/backends/acp
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { Metadata, UserMessage } from '@/api/types';
+import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -1940,6 +1940,115 @@ describe('runPermissionModePromptLoop', () => {
     expect(runtime.sendPrompt).not.toHaveBeenCalled();
     expect(runtime.sendPromptWithMeta).toBeUndefined();
     expect(readySpy).toHaveBeenCalledTimes(1);
+  });
+
+  describe('the first message to a session opened before it', () => {
+    async function runFirstMessage(openedIn: PermissionMode, options: { initialResumeId?: string; failSecondOpening?: boolean } = {}) {
+      const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({ overrides: { onUserMessage: () => undefined } });
+      session.__setMetadata(createPromptLoopMetadata({ permissionMode: openedIn, permissionModeUpdatedAt: 1 }));
+      const state = createPermissionModeQueueState({ session, initialPermissionMode: openedIn });
+      let nativeMode: PermissionMode | null = null;
+      let openings = 0;
+      const runtime = Object.assign(createRuntime(), {
+        // The provider takes the permission mode only when its session is opened.
+        startOrLoad: vi.fn(async (_opts: { resumeId?: string; importHistory?: boolean }) => {
+          openings += 1;
+          if (options.failSecondOpening && openings === 2) throw new Error('The provider is away');
+          nativeMode = state.getCurrentPermissionMode() ?? 'default';
+          return {};
+        }),
+      });
+      const sent: Array<{ text: string; nativeMode: PermissionMode | null }> = [];
+      runtime.sendPrompt = vi.fn(async (text: string) => { sent.push({ text, nativeMode }); });
+      let started = false;
+      let ready = false;
+      await runPermissionModePromptLoop({
+        providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined,
+        session, messageQueue: state.messageQueue, permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any, runtime,
+        ...(options.initialResumeId ? { initialResumeId: options.initialResumeId } : {}),
+        createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+        messageBuffer: new MessageBuffer(), shouldExit: () => ready,
+        getAbortSignal: () => new AbortController().signal, keepAlive: () => {}, setThinking: () => {},
+        sendReady: () => { ready = true; },
+        currentPermissionModeUpdatedAt: 1,
+        getCurrentPermissionMode: () => state.getCurrentPermissionMode() ?? 'default',
+        setCurrentPermissionMode: state.setCurrentPermissionMode,
+        setCurrentPermissionModeUpdatedAt: state.setCurrentPermissionModeUpdatedAt,
+        onAfterStart: async () => {
+          if (started) return;
+          started = true;
+          state.setCurrentPermissionMode('default');
+          state.messageQueue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default', appendSystemPrompt: 'APPEND' });
+        },
+        startRuntimeBeforeFirstPrompt: true,
+        resolveFreshSessionSystemPrompt: async ({ baseOverride }) => baseOverride ?? '',
+        formatPromptErrorMessage: String,
+      });
+      return { runtime, sent };
+    }
+
+    it.each([
+      { name: 'a new session opened in full access', openedIn: 'yolo', text: 'APPEND\n\nfirst', restarts: 1 },
+      { name: 'a resumed session opened in full access', openedIn: 'yolo', initialResumeId: 'saved', text: 'first', restarts: 1 },
+      { name: 'a new session when nothing was changed', openedIn: 'default', text: 'APPEND\n\nfirst', restarts: 0 },
+    ] as const)('runs in its own permission mode: $name', async ({ openedIn, text, restarts, ...options }) => {
+      const { runtime, sent } = await runFirstMessage(openedIn, options);
+
+      expect(sent).toEqual([{ text, nativeMode: 'default' }]);
+      expect(runtime.reset).toHaveBeenCalledTimes(restarts);
+      if (restarts) expect(runtime.startOrLoad).toHaveBeenLastCalledWith({ resumeId: 'resume-from-runtime', importHistory: false });
+    });
+
+    it('runs in its own permission mode in a new session when the old one cannot be opened again', async () => {
+      const { sent } = await runFirstMessage('yolo', { initialResumeId: 'saved', failSecondOpening: true });
+
+      expect(sent).toEqual([{ text: 'APPEND\n\nfirst', nativeMode: 'default' }]);
+    });
+
+    it.each(['a changed permission mode', '/clear'])('keeps the chosen agent and effort after %s', async (cause) => {
+      const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({ overrides: { onUserMessage: () => undefined } });
+      session.__setMetadata(createPromptLoopMetadata({
+        permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+        acpSessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'plan' },
+        acpConfigOptionOverridesV1: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { updatedAt: 2, value: 'high' } } },
+      }));
+      const messageQueue = createModeQueue();
+      // The provider gets agent and effort only with each prompt, from what the runtime remembers.
+      let chosen: { agent?: string; effort?: unknown } = {};
+      const sent: Array<Readonly<{ text: string; agent?: string; effort?: unknown }>> = [];
+      const runtime = Object.assign(createRuntime(), {
+        reset: vi.fn(async () => { chosen = {}; }),
+        sendPrompt: vi.fn(async (text: string) => { sent.push({ text, ...chosen }); }),
+        setSessionMode: async (agent: string) => { chosen.agent = agent; },
+        setSessionModel: async () => {},
+        setSessionConfigOption: async (_id: string, effort: unknown) => { chosen.effort = effort; },
+      });
+      let pushed = false;
+      await runPermissionModePromptLoop({
+        providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined,
+        session, messageQueue, permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any, runtime,
+        createOverrideSynchronizer: (isStarted) => createRuntimeOverrideSynchronizers({ session, runtime, isStarted }),
+        messageBuffer: new MessageBuffer(), shouldExit: () => sent.length === 1,
+        getAbortSignal: () => new AbortController().signal, keepAlive: () => {}, setThinking: () => {}, sendReady: () => {},
+        currentPermissionModeUpdatedAt: 1,
+        getCurrentPermissionMode: () => 'yolo',
+        setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+        onAfterStart: async () => {
+          if (pushed) return;
+          pushed = true;
+          if (cause === '/clear') messageQueue.push({ text: '/clear', localId: 'clear' }, { permissionMode: 'yolo' });
+          else messageQueue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+        },
+        onAfterReset: async () => {
+          if (cause === '/clear') messageQueue.push({ text: 'first', localId: 'first' }, { permissionMode: 'yolo' });
+        },
+        startRuntimeBeforeFirstPrompt: true,
+        formatPromptErrorMessage: String,
+      });
+
+      expect(runtime.reset).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([{ text: 'first', agent: 'plan', effort: 'high' }]);
+    });
   });
 
   it('restarts when mode hash changes and replays the pending message', async () => {
