@@ -157,6 +157,7 @@ export function offersAccountPluginRealm(actionId: string, knownExecutionPlaceme
 export function createDaemonExternalActionExecution({
   prepareInstalledRequester,
   readGuestHomeHostIdentity,
+  readHostedSessionMetadata,
   consumeConnectedServiceRecoveryCredit,
   params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry, resolveTransitionConnectedServiceAdmission, restartSessionWithConnectedAccount,
 }: Readonly<{
@@ -170,6 +171,7 @@ export function createDaemonExternalActionExecution({
       releaseAccount: () => Promise<void>;
     }>,
   ) => Promise<unknown>;
+  readHostedSessionMetadata?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['readHostedSessionMetadata'];
   readGuestHomeHostIdentity?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readGuestHomeHostIdentity'];
   prepareInstalledRequester?: (accountId: string, signal?: AbortSignal, machineAdmission?: NonNullable<ActionExecutorContext['machineAdmission']>) =>
     ReturnType<typeof prepareRequesterSessionBootstrap>;
@@ -1357,6 +1359,7 @@ resolveServerFeaturesSnapshot?: () =>
       > = await trace('daemon.cli_factory', () => createCliActionExecutorFromCredentials({
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
+        readHostedSessionMetadata,
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
           const ingress = resolveRequesterIngress(executionContext);

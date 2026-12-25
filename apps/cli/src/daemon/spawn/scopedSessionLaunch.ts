@@ -77,10 +77,10 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
       ...(secretReferenceOverlay || teamCredentialBindings ? { picks: { ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
-        ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}),
-      limits: { allowedTools: allowedTools ?? null, unlistedTools: unlistedTools ?? null, nativeSandbox: nativeSandbox ?? null,
-        workspaceWrites: workspaceWrites ?? null, approvalProfileId: approvalProfileId ?? null,
-        approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? null } } : {}) };
+        ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}),
+    limits: { allowedTools: allowedTools ?? null, unlistedTools: unlistedTools ?? null, nativeSandbox: nativeSandbox ?? null,
+      workspaceWrites: workspaceWrites ?? null, approvalProfileId: approvalProfileId ?? null,
+      approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? null } };
 }
 
 /**

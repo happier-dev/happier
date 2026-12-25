@@ -489,6 +489,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
+  readHostedSessionMetadata?: Parameters<typeof createCliActionDeps>[0]['readHostedSessionMetadata'];
   consumeConnectedServiceRecoveryCredit?: Parameters<typeof createCliActionDeps>[0]['consumeConnectedServiceRecoveryCredit'];
   openTeamCredentialQuotaTunnel?: Parameters<typeof createCliActionDeps>[0]['openTeamCredentialQuotaTunnel'];
   executeTeamCredentialBrokerAction?: Parameters<typeof CreateCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
@@ -1068,6 +1069,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
       openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
       resolveTransitionConnectedServiceAdmission: params.resolveTransitionConnectedServiceAdmission,
+      readHostedSessionMetadata: params.readHostedSessionMetadata,
       ...(params.providerPreparedSavedSecret ? { providerPreparedSavedSecret: params.providerPreparedSavedSecret } : {}),
       ...(params.projectModelsForAccount ? { projectModelsForAccount: params.projectModelsForAccount } : {}),
       ...(params.executeProviderForAccount ? { executeProviderForAccount: params.executeProviderForAccount } : {}),

@@ -45,8 +45,9 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
+import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget, type ReadHostedSessionMetadata } from '@/session/actions/resolveCliActionCallerSession';
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -147,6 +148,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   readAccountEncryptionMode?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol').AccountEncryptionCurrentnessResponse['mode']>;
   /** Existing observation of this daemon's bound Home, distinct from its local profile. */
   resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
+  readHostedSessionMetadata?: ReadHostedSessionMetadata;
+  /** What the kept signed start of this Session set. A Session sealed for its person's own devices has no other source here. */
+  startLimits?: Pick<NonNullable<ScopedSessionRequester['limits']>, 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>;
   /** The installed daemon producer, independent of optional public-API proof. */
   machineId?: string;
   /** This Session belongs to another Account than this Machine's owner. */
@@ -268,6 +272,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const admitted: {
       sessionOwnerRead?: AdmittedSessionOwnerRead & Readonly<{ session: RawSessionRecord }>;
       sessionOwnerMetadata?: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+      /** Folder and birth, which stay as the Session started. */
+      sessionStart?: Readonly<Record<string, unknown>>;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
       accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
@@ -291,8 +297,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             admitted.accountEncryptionMode = accountEncryptionMode;
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });
             admitted.sessionOwnerMetadata = metadata;
-            admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata, witness.causalPermissionAuthority),
-              approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true } : null;
+            admitted.sessionStart = metadata ?? params.readHostedSessionMetadata?.(authority.sessionId);
+            const profile = metadata ?? (params.startLimits
+              ? { ...params.startLimits, approvalProfileId: params.startLimits.approvalProfileId ?? undefined } : null);
+            admitted.approvalProfile = profile ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(profile, witness.causalPermissionAuthority),
+              approvalProfileTeamOrGroupDerived: profile.approvalProfileTeamOrGroupDerived === true } : null;
           }
           return !authority.signal?.aborted && await authority.isCurrent() ? null : 'runtime_authority_unavailable';
         }, authority.signal);
@@ -303,7 +312,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const isCallerCurrent = async (): Promise<boolean> => !authority.signal?.aborted && await authority.isCurrent();
     if (callerRefusal) return refuse(callerRefusal, authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
     if (admitted.approvalProfile === null) {
-      return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      return { ok: false, errorCode: 'approval_context_unavailable',
+        error: "This computer can't read which approvals this Session needs, so its Happier tools don't work. Stop it and start a new Session." };
     }
     const reviewCommentPrincipal = operation.reviewCommentPrincipal;
     if (reviewCommentPrincipal && (reviewCommentPrincipal.actor.kind !== 'agent'
@@ -311,7 +321,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       || reviewCommentPrincipal.currentIntent !== undefined || reviewCommentPrincipal.proof !== undefined)) {
       return { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
     }
-    const placement = readSessionCreationCorrespondence(admitted.sessionOwnerMetadata)?.recipe.inPlaceWorkspace;
+    const placement = readSessionCreationCorrespondence(admitted.sessionStart)?.recipe.inPlaceWorkspace;
     if (operationSurface === 'agent' && SESSION_WORKSPACE_FILE_ACTIONS.has(operation.actionId)) {
       if (operation.actionId === 'workspace.files.exec' && placement?.agent !== 'controller') {
         return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
@@ -325,7 +335,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           || (input.machineId !== undefined && input.machineId !== machineId)
           || (input.rootPath !== undefined && input.rootPath !== workspace.rootPath
             // The tool layer fills an omitted root with the Session's own directory, where a controller Agent runs.
-            && input.rootPath !== admitted.sessionOwnerMetadata?.path)
+            && input.rootPath !== admitted.sessionStart?.path)
           || (input.workspace !== undefined && !sameStrictJsonValue(input.workspace, workspace))) {
           return { ok: false, errorCode: 'workspace_target_unavailable', error: 'workspace_target_unavailable' };
         }
@@ -623,12 +633,12 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         : needsCallerWorkspace && credentials
         ? await readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? undefined
           : await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveCliActionCallerWorkflowTarget({
-          credentials, context,
+          credentials, context, readHostedSessionMetadata: params.readHostedSessionMetadata,
           ...(repositoryWorkflow ? {
             boundSessionId: authority.sessionId,
             readBoundSession: async () => {
               const session = admitted.sessionOwnerRead?.session;
-              const metadata = admitted.sessionOwnerMetadata;
+              const metadata = admitted.sessionStart;
               if (!session || !metadata) return null;
               return {
                 ...projectCliRawSessionCallerFacts(session, metadata),
@@ -778,7 +788,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       && external.authorization.binding.requestId === operation.requestId
       && sameStrictJsonValue(external.authorization.binding.sessionActionOrigin, sessionActionOrigin)
       ? external.authorization.binding.sessionActionSource : undefined;
-    const sessionFolder = admitted.sessionOwnerMetadata?.machineId === params.machineId ? admitted.sessionOwnerMetadata?.path : undefined;
+    const sessionFolder = admitted.sessionStart?.machineId === params.machineId ? admitted.sessionStart?.path : undefined;
     const readsUsageAppCalls = isUsageAppCallsReadParentActionIdV1(operation.actionId);
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {

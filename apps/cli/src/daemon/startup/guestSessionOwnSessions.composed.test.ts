@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
@@ -22,6 +22,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
@@ -189,14 +190,18 @@ async function runGuestComputer(fixture: Home, guest: Awaited<ReturnType<typeof 
   return stops;
 }
 
-async function createSession(home: Home['home'], input: Readonly<{ accountId: string; machineId: string; active?: boolean; recipientPublicKey?: Uint8Array }>) {
+async function createSession(home: Home['home'], input: Readonly<{ accountId: string; machineId: string; active?: boolean; recipientPublicKey?: Uint8Array; ownerSecret?: Uint8Array }>) {
   const metadata = createTestMetadata({ machineId: input.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
   const owner = createSessionOwnerMetadataV1({ metadata });
   if (!owner.ok) throw new Error('Invalid Session fixture');
   const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: input.accountId } });
   const key = input.recipientPublicKey ? randomBytes(32) : null;
   const { id } = await db.session.create({ data: { tag: randomUUID(), active: input.active ?? false, accountId: input.accountId,
-    ...(key ? { encryptionMode: 'e2ee', metadata: encryptSessionPayload({ ctx: { encryptionKey: key, encryptionVariant: 'dataKey' }, payload: metadata }) }
+    ...(key ? { encryptionMode: 'e2ee', metadata: encryptSessionPayload({ ctx: { encryptionKey: key, encryptionVariant: 'dataKey' },
+      payload: input.ownerSecret ? projectSessionSharedMetadataV1({ metadata }) : metadata }),
+      ...(input.ownerSecret ? { metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: input.ownerSecret },
+        ownerMetadata: owner.ownerMetadata, randomBytes: nacl.randomBytes })) } : {}) }
       : encryptionMode === 'e2ee' ? { encryptionMode: 'plain', metadata: JSON.stringify(metadata) }
       : { encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
         ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)) }) } });
@@ -233,7 +238,9 @@ async function runSession({ home, cleanups }: Home, input: Readonly<{ token: str
 async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<typeof addGuest>>) {
   const { home, serverId, features, cleanups } = fixture;
   const accountId = guest?.accountId ?? home.accountId;
-  const sessionId = await createSession(home, { accountId, machineId: home.machineId, active: true });
+  // An encrypted guest's device seals the Session it starts: this computer opens neither its key's envelope nor the guest's own record of it.
+  const sessionId = await createSession(home, { accountId, machineId: home.machineId, active: true,
+    ...(guest?.keys && guest.secret ? { recipientPublicKey: guest.keys.publicKey, ownerSecret: guest.secret } : {}) });
   let credentials = guest?.credentials ?? fixture.ownerCredentials;
   let bootstrap: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>['admitted'] | undefined;
   if (guest) {
@@ -275,7 +282,11 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     async (sessionCredentials, _serverHttpBaseUrl, request, signal) => DiscussionAgentPublisherResponseV1Schema.parse(
       await callSessionRpc({ token: sessionCredentials.token, sessionId, method: `${sessionId}:${SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1}`,
         request, timeoutMs: null, mode: 'plain', ...(signal ? { signal } : {}) }));
+  // The Session's process reported its folder and Agent to the computer it runs on.
+  const reported = createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
+  const readHostedSessionMetadata = (id: string) => id === sessionId ? reported : undefined;
   const createExecutor = createDaemonExternalActionExecution({
+    readHostedSessionMetadata,
     params: { machineId: home.machineId, serverId, serverBaseUrl: home.baseUrl, credentials: fixture.ownerCredentials,
       getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: () => features, resolveCurrentMachineExecutionOriginContext },
     requiresPortableSessionSpawnServerIdentity: () => false,
@@ -298,6 +309,8 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   const execute = createDaemonSessionAccountActionExecutor({
     token: credentials.token, credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
     readAccountEncryptionMode: async () => guest?.encryptionMode ?? 'plain', anotherAccountSession: guest !== undefined,
+    ...(guest?.encryptionMode === 'e2ee' ? { startLimits: { approvalProfileId: null, approvalProfileTeamOrGroupDerived: null } } : {}),
+    readHostedSessionMetadata,
     resolveServerFeaturesSnapshot: () => features,
     postAgentDiscussionMessage: (request, witness, options) => relayDiscussionAgentPublication(credentials, home.baseUrl, { request, witness }, options?.signal),
     prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({

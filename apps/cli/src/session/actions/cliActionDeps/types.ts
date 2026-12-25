@@ -263,6 +263,7 @@ export type CliActionDepsParams = Readonly<{
   /** Shared by the preview and target lifecycle of one daemon decision. */
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
+  readHostedSessionMetadata?: import('../resolveCliActionCallerSession').ReadHostedSessionMetadata;
   consumeConnectedServiceRecoveryCredit?: import('../connectedServiceActionDeps').ConsumeConnectedServiceActionRecoveryCredit;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */

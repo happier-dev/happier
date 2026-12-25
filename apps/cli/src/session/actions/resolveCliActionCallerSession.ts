@@ -61,6 +61,9 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
   };
 }
 
+/** What a Session running on this computer reported here at its start. Its stored record may open only on its person's devices. */
+export type ReadHostedSessionMetadata = (sessionId: string) => Readonly<Record<string, unknown>> | undefined;
+
 type CallerSessionFacts = Readonly<{
   metadata: Readonly<Record<string, unknown>> | null;
   workDepth: unknown;
@@ -114,6 +117,7 @@ export async function resolveCliActionCallerSession(params: Readonly<{
   boundSessionId?: string;
   reviewedWorkspaceSessionId?: string;
   readBoundSession?: () => Promise<CallerSessionFacts | null>;
+  readHostedSessionMetadata?: ReadHostedSessionMetadata;
   callSessionRpcForTransport?: CliSessionActionTransport['callSessionRpcForTransport'];
   resolveTransportForSession: (sessionId: string, signal?: AbortSignal) => Promise<Extract<ResolveSessionTransportContextResult, { ok: true }> | Readonly<{ ok: false }>>;
 }>): Promise<(CallerSessionFacts & Readonly<{ sessionId: string }>) | null> {
@@ -134,11 +138,15 @@ export async function resolveCliActionCallerSession(params: Readonly<{
   const usesReviewedWorkspace = params.context.actionCaller?.kind === 'host'
     && sessionId === params.reviewedWorkspaceSessionId;
   if (params.context.actionCaller?.kind !== 'session' && !isBoundSession && !usesReviewedWorkspace) return null;
+  if (!params.credentials) return null;
   const transport = await params.resolveTransportForSession(sessionId, params.context.signal);
-  if (!transport.ok || transport.sessionId !== sessionId || transport.rawSession.id !== sessionId || !params.credentials) return null;
-  if (usesReviewedWorkspace && transport.rawSession.effectiveAccess?.level !== 'owner') return null;
-  const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-    accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
+  const hosted = params.readHostedSessionMetadata?.(sessionId);
+  const rawSession = transport.ok ? transport.rawSession : hosted ? await fetchSessionById({ reason: 'session-action',
+    token: params.credentials.token, sessionId, ...(params.context.signal ? { signal: params.context.signal } : {}) }) : null;
+  if (!rawSession || rawSession.id !== sessionId || transport.ok && transport.sessionId !== sessionId) return null;
+  if (usesReviewedWorkspace && rawSession.effectiveAccess?.level !== 'owner') return null;
+  const metadata = (transport.ok ? tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
+    accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession }) : null) ?? hosted;
   if (!metadata) return null;
   const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
   const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
@@ -147,7 +155,7 @@ export async function resolveCliActionCallerSession(params: Readonly<{
     && typeof source.sourceTurnId === 'string' ? source.sourceTurnId : undefined;
   const readSelectionResponse = async (runId?: string) => {
     params.context.signal?.throwIfAborted();
-    return turnId && params.callSessionRpcForTransport ? await readSessionAgentStartSelection({ transport, turnId, runId,
+    return turnId && transport.ok && params.callSessionRpcForTransport ? await readSessionAgentStartSelection({ transport, turnId, runId,
       callSessionRpcForTransport: params.callSessionRpcForTransport, signal: params.context.signal }) : null;
   };
   const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> =>
@@ -162,7 +170,7 @@ export async function resolveCliActionCallerSession(params: Readonly<{
       return answer?.runLimits ? { hostSessionId: sessionId, callingRunId, callingRunDepth: caller.starterDepth,
         readAppliedChildSelection: () => answer.selection, limits: answer.runLimits } : null;
     } : undefined;
-  return { sessionId, ...projectCliRawSessionCallerFacts(transport.rawSession, metadata),
+  return { sessionId, ...projectCliRawSessionCallerFacts(rawSession, metadata),
     backendTarget, ...(!isBoundSession && caller?.kind === 'session' ? { readAppliedChildSelection } : {}),
     ...(readCallingRun ? { readCallingRun } : {}) };
 }

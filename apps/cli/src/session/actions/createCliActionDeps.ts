@@ -580,6 +580,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const callerSessionResolution = (context: ActionExecutorContext, readPause = false): Parameters<typeof resolveCliActionCallerSession>[0] => ({
     context, credentials: params.credentials, boundSessionId: params.sessionId, resolveTransportForSession, callSessionRpcForTransport,
+    readHostedSessionMetadata: params.readHostedSessionMetadata,
     readBoundSession: async () => {
       const metadata = await readCurrentSessionMetadata(context.signal);
       const sessionId = params.sessionId;

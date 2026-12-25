@@ -13220,7 +13220,10 @@ export async function startDaemonSessionControlRuntime(
       ...(signal ? { signal } : {}),
     });
   };
+  const readHostedSessionMetadata = (sessionId: string) =>
+    findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)?.happySessionMetadataFromLocalWebhook;
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
+    readHostedSessionMetadata,
     prepareInstalledRequester,
     restartSessionWithConnectedAccount,
     consumeConnectedServiceRecoveryCredit: async ({ sessionId, request, context }) => {
@@ -13346,6 +13349,8 @@ export async function startDaemonSessionControlRuntime(
             token: credentials.token,
             credentials,
             requesterRuntime,
+            startLimits: findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), authority.sessionId)?.scopedSessionRequester?.limits,
+            readHostedSessionMetadata,
             // A requester's mode was admitted with its bootstrap; the daemon's own Account reads its currentness.
             readAccountEncryptionMode: async signal => requesterRuntime?.bootstrap.accountEncryptionMode
               ?? (await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token,

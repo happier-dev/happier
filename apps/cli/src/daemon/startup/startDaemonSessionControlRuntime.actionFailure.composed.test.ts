@@ -1,11 +1,16 @@
+import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol';
 import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { readScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reloadConfiguration } from '@/configuration';
@@ -167,4 +172,47 @@ it('refuses the Agent of a Session without its person’s sign-in before the Mac
   await execute('session.stop', { sessionId: 'owner-other-session' });
   expect(homePaths).toContain(`/v2/sessions/${h.sessionId}`);
   expect(h.nativeEffects()).toBe(0);
+}, 120_000);
+
+it.each([['e2ee', 'session.spawn_new'], ['e2ee', 'review.start'], ['plain', 'session.spawn_new']] as const)("runs the tools of a guest's new Session with the approval profile it started with (%s Account, %s)", async (mode, actionId) => {
+  const home = 'srv_session_action_guest_tools';
+  let running = false;
+  const sealed = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    material: { type: 'legacy', secret: randomBytes(32) }, ownerMetadata: { v: 1, workspace: { path: '/repo', host: 'guest' } }, randomBytes });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
+    externalActionAccountId: 'custodian', homeServerIdentityId: home,
+    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    readAdditionalHttpResponse: async url => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v2/sessions') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      // An encrypted guest's own record of the Session opens only on their devices.
+      return running && mode === 'e2ee' && pathname === '/v2/sessions/project-session' ? { status: 200, data: { session: createSessionRecordFixture({
+        id: 'project-session', encryptionMode: mode, metadata: 'c2VhbGVk', metadataLayoutVersion: 1,
+        ownerMetadata: sealed, dataEncryptionKey: 'c2VhbGVk', share: null }) } } : undefined;
+    },
+  });
+  h.tracked.requesterSessionRuntimeContext = { ...h.requester, bootstrap: { ...h.requester.bootstrap, accountEncryptionMode: mode } };
+  running = true;
+  const { serverId, accountId, machineId, installationId } = h.f.bootstrap.attribution;
+  // What this computer keeps of the start the guest's Home signed.
+  h.tracked.scopedSessionRequester = readScopedSessionRequester({ token: 'installed-token', options: { spawnActionContext: {
+    externalActionExecutionAuthorization: { v: 1, token: 'home-signed-start', binding: { actionId,
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', accountId, custodianAccountId: 'custodian',
+      serverIdentityId: serverId, machineId, installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId }, restrictedTarget: true } } } } });
+  if (!h.tracked.scopedSessionRequester) throw new Error('Expected the kept start');
+  const list = async () => await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: 'session.list',
+    requestId: h.operationBase().requestId, input: { limit: 10 },
+    witness: { turnId: 'list-turn', inputId: 'list-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+      agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' },
+  });
+  const response = await list();
+  expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: { ok: true } } });
+  if (mode === 'plain') return;
+  // A Session this computer kept no start for says what to do.
+  h.tracked.scopedSessionRequester = { ...h.tracked.scopedSessionRequester, limits: undefined };
+  expect(await list()).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: 'approval_context_unavailable',
+    error: expect.stringMatching(/start a new session/iu) } } });
 }, 120_000);
