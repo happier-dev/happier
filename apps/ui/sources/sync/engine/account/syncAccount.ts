@@ -51,7 +51,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { fetchAccountEncryptionMode, getCachedAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createEncryptionFromAuthCredentials, holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import {
@@ -189,9 +190,10 @@ export async function fetchHomeNotificationSettings(
         });
         const encryptionMode = await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' });
         const accountMode = encryptionMode.mode === 'plain' ? 'plain' : 'e2ee';
-        const encryption = accountMode === 'e2ee'
-            ? await createEncryptionFromAuthCredentials(credentials)
-            : null;
+        // Settings a Home hasn't re-sealed since a recovery-key replacement need the Account's key history.
+        const encryption = accountMode !== 'e2ee' ? null : holdsReplacedAccountKeys(credentials)
+            ? await resolveScopedAccountEncryption({ serverId: resolveServerProfileScopeId(home), serverUrl: home.serverUrl, credentials })
+            : await createEncryptionFromAuthCredentials(credentials);
         const baseline = await readAccountSettingsBaseline({
             request,
             credentials,

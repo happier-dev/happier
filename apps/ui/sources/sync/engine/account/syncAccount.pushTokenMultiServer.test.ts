@@ -1,4 +1,6 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -7,8 +9,11 @@ import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/acco
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { resolveLocalNotificationPreferenceDelta } from '@/components/settings/notifications/localNotificationPreferences';
+import { encodeBase64 } from '@/encryption/base64';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -1031,6 +1036,41 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
                 url: 'https://live-b.example.test/v1/push-tokens/ExponentPushToken%5Blive-read%5D',
             })]);
         expect(calls.some(({ url, init }) => !url.includes('live-a') && !url.includes('live-b') && (init?.method === 'POST' || init?.method === 'DELETE'))).toBe(false);
+    });
+
+    it('registers at a never-opened Home whose Settings are still sealed to the replaced recovery key', async () => {
+        vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false });
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: 'ExponentPushToken[replaced-key]' });
+        const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w5z';
+        const serverUrl = 'https://replaced-key.example.test';
+        const accountId = 'account-replaced-key';
+        const previousSecret = new Uint8Array(32).fill(51);
+        const currentSecret = new Uint8Array(32).fill(52);
+        const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+        const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(currentSecret, 'base64url'),
+            recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey } satisfies AuthCredentials;
+        const settings = sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(previousSecret) },
+            payload: { preferredLanguage: 'de' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
+            randomBytes: size => new Uint8Array(size).fill(23),
+        });
+        const home = await serverProfiles.adoptHomeProfile({ source: 'manual', descriptor: { v: 1, homeServerIdentityId: homeId,
+            canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+        runtimeFetchMock.mockImplementation(async ({ url }: { url: string }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json({ ...rotated.currentness, accountScopedWriteV2At: 12, settingsVersion: 7 });
+            if (pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1) return Response.json(rotated.historyResponse);
+            if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'encrypted', c: settings }, version: 7 });
+            return Response.json({ success: true });
+        });
+
+        await registerPushTokenIfAvailable({ credentials: null, log: { log: vi.fn() } });
+
+        const registrations = runtimeFetchMock.mock.calls.map(([request]) => request as { url: string; init?: RequestInit })
+            .filter(({ url, init }) => url.startsWith(serverUrl) && url.endsWith('/v1/push-tokens') && init?.method === 'POST');
+        expect(registrations).toHaveLength(1);
     });
 
     it('falls back to the Home-scoped cached setting for an offline Home while the focused Home stays enabled', async () => {
