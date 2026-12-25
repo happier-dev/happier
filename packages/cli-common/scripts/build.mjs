@@ -7,8 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { copyDirectoryContents } from '../../../scripts/workspaces/copyDirectoryContents.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
-import { requiresTypeScriptAdmission } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
-import { resolveRemoteCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { createPackageDistBuildPlan } from './packageDistBuildPlan.mjs';
 import {
   cleanupPackageDistBuildArtifacts,
@@ -150,12 +148,10 @@ export async function buildPackageDistAtomically(options = {}) {
     return await buildPackageDistUnderLock(options, scope);
   }
   const scriptPath = fileURLToPath(import.meta.url);
-  const repoDir = resolve(dirname(scriptPath), '../../..');
   const { runWorkspaceBuildAdmission } = await import(
     '../../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs'
   );
   const result = await runWorkspaceBuildAdmission({
-    repoDir,
     command: process.execPath,
     // The worker reads package.json from packageDir. The exports map alone
     // can push a serialized manifest past the Windows command-line limit.
@@ -164,10 +160,6 @@ export async function buildPackageDistAtomically(options = {}) {
     })}`],
     locks: [{ path: lockPath, kind: 'workspace', timeoutMs: lockTimeoutMs,
       pollIntervalMs: lockPollMs, staleAfterMs: lockTimeoutMs }],
-    admissionClass: resolveRemoteCommandPolicy([process.execPath, scriptPath], {
-      cwd: relative(repoDir, packageDir).replaceAll('\\', '/'),
-    }).heavyClass,
-    admissionRequired: requiresTypeScriptAdmission({ env: commandEnv }),
     cwd: packageDir,
     env: commandEnv,
     signal: options.signal,

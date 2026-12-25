@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { watch } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch as watchFiles, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -22,7 +21,6 @@ import { ensureWorkspacePackagesBuiltByName, isWorkspacePackageOutputCurrent } f
 import { parseWorkspaceBuildArgs } from './ensureWorkspacePackagesBuiltCli.mjs';
 import { sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
-import { readSlotAddress } from '../../apps/stack/scripts/utils/proc/admission_socket.mjs';
 
 const runner = fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url));
 const serverRunner = fileURLToPath(new URL('../../apps/server/scripts/runTypeScriptCli.mjs', import.meta.url));
@@ -235,10 +233,6 @@ test(`source-only workspace exports need no declaration publication (${finite ? 
   const setup = await fixture(t, { exitCode: 0, compilerBody: `
     const fs = require('node:fs');
     const path = require('node:path');
-    const { readSlotAddress } = require(${JSON.stringify(fileURLToPath(new URL('../../apps/stack/scripts/utils/proc/admission_socket.mjs', import.meta.url)))});
-    const slots = fs.readdirSync(process.env.FIXTURE_NATIVE_ROOT)
-      .filter(name => readSlotAddress(process.env.FIXTURE_NATIVE_ROOT, name));
-    if (slots.length !== 1) throw new Error('reader must own only its compiler reservation');
     if (process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD || process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) throw new Error('reader retained publication custody');
     for (const name of ['first', 'middle', 'last']) {
       const dir = path.join(process.cwd(), 'packages', name);
@@ -267,13 +261,11 @@ test(`source-only workspace exports need no declaration publication (${finite ? 
     },
   }));
   const compilerArgs = finite ? finiteNames.flatMap(name => ['--project', `tsconfig.${name}.json`]) : ['-p', 'tsconfig.json'];
-  const compilerReservations = finite ? finiteNames.length : 1;
   for (const app of ['cli', 'ui', 'server']) {
     await mkdir(join(setup.root, 'apps', app), { recursive: true });
     await writeFile(join(setup.root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
   }
   const names = ['first', 'middle', 'last'];
-  const admissionRoot = setup.admission.admissionRoot;
   for (const [index, name] of names.entries()) {
     const dir = join(setup.root, 'packages', name);
     await mkdir(join(dir, 'src'), { recursive: true });
@@ -283,7 +275,7 @@ test(`source-only workspace exports need no declaration publication (${finite ? 
       main: './dist/index.js', exports: { '.': { 'happier-source': './src/index.ts', default: './dist/index.js' } }, scripts: { build: 'node compile.mjs' },
       ...(index ? { dependencies: { [`@fixture/${names[index - 1]}`]: 'workspace:*' } } : {}) }));
     // Only the compiler/package-manager process is substituted; graph, input
-    // capture, native admission and publication custody use the real owners.
+    // capture and publication custody use the real owners.
     await writeFile(join(dir, 'compile.mjs'), "throw new Error('source typecheck attempted package-dist publication');\n");
   }
   const pnpm = join(setup.root, 'pnpm.mjs');
@@ -295,32 +287,18 @@ const result=spawnSync('/bin/sh',['-c',manifest.scripts[args[1]]],{env:process.e
 process.exitCode=result.status??1;
 `);
   const check = async (firstSource = 'export const ready = true;\n') => {
-    const admissions = new Set();
-    const observer = watch(admissionRoot, (event, name) => {
-      if (event === 'rename' && name && readSlotAddress(admissionRoot, String(name))) admissions.add(String(name));
-    });
-    try {
-      const { child, stderr } = setup.start([runner, ...compilerArgs], { env: {
-        npm_execpath: pnpm, FIXTURE_NATIVE_ROOT: admissionRoot, FIXTURE_FIRST_SOURCE: firstSource,
-      } });
-      assert.deepEqual(await once(child, 'close'), [0, null], stderr());
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(alive(Number(await readFile(setup.pidFile, 'utf8'))), false, 'the compiler process is terminal');
-      await waitUntil(async () => {
-        const status = await setup.admission.brokerStatus();
-        return status.activeCount === 0 && status.waitingCount === 0;
-      }, 'terminal compiler reservations and waiters must be released');
-      return admissions.size;
-    } finally { observer.close(); }
+    const { child, stderr } = setup.start([runner, ...compilerArgs], { env: { npm_execpath: pnpm, FIXTURE_FIRST_SOURCE: firstSource } });
+    assert.deepEqual(await once(child, 'close'), [0, null], stderr());
+    assert.equal(alive(Number(await readFile(setup.pidFile, 'utf8'))), false, 'the compiler process is terminal');
   };
-  assert.equal(await check(), compilerReservations, 'missing dependency outputs require only compiler reservations');
-  assert.equal(await check(), compilerReservations, 'a repeated source check requires only compiler reservations');
+  await check();
+  await check();
   await writeFile(join(setup.root, 'packages/first/src/index.ts'), 'export const ready = false;\n');
-  assert.equal(await check('export const ready = false;\n'), compilerReservations, 'a dependency source change requires no publication reservation');
+  await check('export const ready = false;\n');
   const firstManifest = join(setup.root, 'packages/first/package.json');
   await writeFile(firstManifest, JSON.stringify({ ...JSON.parse(await readFile(firstManifest, 'utf8')), scripts: {} }));
   const missing = setup.start([runner, ...compilerArgs], { env: {
-    npm_execpath: pnpm, FIXTURE_NATIVE_ROOT: admissionRoot, FIXTURE_FIRST_SOURCE: 'export const ready = false;\n',
+    npm_execpath: pnpm, FIXTURE_FIRST_SOURCE: 'export const ready = false;\n',
   } });
   assert.deepEqual(await once(missing.child, 'close'), [0, null], missing.stderr());
   assert.doesNotMatch(missing.stderr(), /unknown.*class|invalid.*class/i);
@@ -702,13 +680,12 @@ test('package build cancellation while queued releases its waiter and preserves 
         exitWithCommandResult({ status: error.exitCode, signal: error.signal });
       }`;
     const { child, stderr, stdout } = setup.start(['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await waitUntil(async () => (await setup.admission.brokerStatus()).waitingCount === 1,
+    await waitUntil(() => stderr().includes('Workspace publication lease is busy'),
       () => `build did not queue: ${stderr()}`);
     const exited = once(child, 'exit');
     child.kill('SIGTERM');
     assert.deepEqual(await exited, [null, 'SIGTERM']);
     assert.deepEqual(JSON.parse(stdout().toString()), { status: null, signal: 'SIGTERM' });
-    assert.equal((await setup.admission.brokerStatus()).waitingCount, 0);
     assert.equal(callerHoldsWorkspaceBundleLock(lockPath, heldLockValue), true);
     await assert.rejects(readFile(setup.pidFile), { code: 'ENOENT' });
     assert.equal(await readFile(join(setup.root, 'dist', 'index.js'), 'utf8'), 'last-green');

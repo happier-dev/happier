@@ -9,6 +9,7 @@ import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../..
 import { appendBoundedTail, formatFailureDiagnostic, getForegroundCommandResult, spawnForegroundCommand } from './proc.mjs';
 import { callerHoldsDependencyConsumption, callerHoldsDependencyResourceBlocking, resolveDependencyRefreshLockPath, resolveLockedInstallEnv, withDependencyConsumption, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from './jsonOwnerFileLock.mjs';
+import { workspaceBuildStartsDirectly } from './workspace_build_start.mjs';
 
 const workerPath = fileURLToPath(import.meta.url);
 const sourceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -72,12 +73,6 @@ export async function tryWorkspaceBuildResources({ locks = [], env = process.env
   return result;
 }
 
-/** The startup worker owns this policy for its entire finite construction,
- * including nested compiler leaves. Routing markers alone grant no exemption. */
-export function isWorkspaceBuildStartup({ env = process.env, devStartup = false } = {}) {
-  return devStartup || env.HAPPIER_WORKSPACE_BUILD_STARTUP === '1';
-}
-
 export async function hasInheritedPackageBuildCustody(env) {
   const { callerHoldsWorkspaceBundleLock } = await import('../../../../../packages/cli-common/workspaceBundleLock.mjs');
   let leases;
@@ -91,47 +86,34 @@ export async function hasInheritedPackageBuildCustody(env) {
   });
 }
 
-/** Finite build transport. The native owner decides capacity; this adapter
- * supplies only its existing canonical workspace leases and process boundary.
- */
-export function resolveWorkspaceBuildAdmissionInvocation({ command, args = [], locks = [],
-  repoDir = sourceRoot, launcherPath = resolve(repoDir, 'apps/stack/bin/hstack-exec'), env = process.env,
-  admissionClass = 'package-dist', admissionRequired = true, devStartup = false,
-  inheritedAdmission = false, waitForAdmission = true }) {
-  if (inheritedAdmission) {
-    const workerArgs = [workerPath, '--inherited-resources', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args];
-    return { command: process.execPath, args: workerArgs };
-  }
-  if (isWorkspaceBuildStartup({ env, devStartup })) {
-    // Keep startup on its selected host. The worker coordinates Linux
-    // capacity and publication custody before it starts the producer.
-    const workerArgs = [workerPath, '--dev-startup', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args];
-    return { command: process.execPath, args: workerArgs };
-  }
-  return process.platform === 'win32' || !admissionRequired
-    ? { command: process.execPath, args: [workerPath, '--standalone', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args] }
-    : { command: '/bin/sh', args: [launcherPath, '--heavyweight-admission', `--class=${admissionClass}`,
-      `--machine=${env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
-      `--workspace-locks=${JSON.stringify(locks)}`,
-      ...(waitForAdmission ? [] : ['--no-wait']), '--', command, ...args] };
+const launcherPath = resolve(sourceRoot, 'apps/stack/bin/hstack-exec');
+
+/** How a finite build starts: hstack-exec waits for free memory and limits it, then the worker below holds the
+ * locks of the output folders while the command runs. */
+export function resolveWorkspaceBuildInvocation({ command, args = [], locks = [], env = process.env,
+  startsAtOnce = false, launcher = launcherPath }) {
+  const direct = workspaceBuildStartsDirectly({ env, startsAtOnce });
+  return { command: direct ? process.execPath : launcher,
+    args: [...(direct ? [] : ['--large', '--', process.execPath]), workerPath, JSON.stringify(locks), '--', command, ...args],
+    // Commands below this one belong to the same run.
+    env: { ...env, HSTACK_RUNNING: env.HSTACK_RUNNING || (direct ? 'here' : '') } };
 }
 
-export async function runWorkspaceBuildAdmission({ command, args = [], locks = [], cwd = process.cwd(),
-  repoDir = sourceRoot, launcherPath = resolve(repoDir, 'apps/stack/bin/hstack-exec'), env = process.env,
-  signal, admissionClass = 'package-dist', admissionRequired = true, devStartup = false,
-  inheritedAdmission = false, waitForAdmission, disk,
+export async function runWorkspaceBuildAdmission({ command, args = [], locks = [], cwd = process.cwd(), launcherPath: launcher,
+  env = process.env, signal, startsAtOnce = false,
   stdio = 'inherit', onStdout, onStderr, captureStdout = true, captureStderr = true, stderrTail = false }) {
   // A worker whose result file is its outcome can still end before writing it
-  // (an admission refusal, a crash, a signal). Its cause is on stderr: keep
-  // streaming it to this process and retain a bounded tail for the error.
+  // (a crash, a signal). Its cause is on stderr: keep streaming it to this
+  // process and retain a bounded tail for the error.
   const tailsStderr = stderrTail && (stdio === 'inherit' || (Array.isArray(stdio) && stdio[2] === 'inherit'));
   if (tailsStderr) stdio = Array.isArray(stdio) ? [stdio[0], stdio[1], 'pipe'] : ['inherit', 'inherit', 'pipe'];
-  const launch = (invocation, env, signal) => new Promise(resolveResult => {
+  const invocation = resolveWorkspaceBuildInvocation({ command, args, locks, env, startsAtOnce, launcher });
+  return await new Promise(resolveResult => {
     const child = spawnForegroundCommand(invocation.command, invocation.args, {
-      cwd, env, signal, stdio, ownedProcessGroup: true,
+      cwd, env: invocation.env, signal, stdio, ownedProcessGroup: true,
     });
-    // Native admission settles interruption with a numeric shell status. Keep
-    // the caller's actual signal distinct from an ordinary numeric child exit;
+    // The worker settles interruption with a numeric status. Keep the
+    // caller's actual signal distinct from an ordinary numeric child exit;
     // foreground custody still owns forwarding and waits for the tree to close.
     let callerSignal = null;
     const handlers = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(name =>
@@ -158,30 +140,14 @@ export async function runWorkspaceBuildAdmission({ command, args = [], locks = [
         ...(tailsStderr ? { stderrTail: tail, stderrTailTruncated: tailTruncated } : {}), ...(error ? { error } : {}) });
     });
   });
-  if (disk) {
-    const { runHostAdmittedTask } = await import('./admission_client.mjs');
-    return await runHostAdmittedTask({ className: admissionClass, locks, repoDir, env, signal, ...disk },
-      (env, signal) => launch({ command, args }, isWorkspaceBuildStartup({ env, devStartup })
-        ? { ...env, HAPPIER_WORKSPACE_BUILD_STARTUP: '1' } : env, signal));
-  }
-  const invocation = resolveWorkspaceBuildAdmissionInvocation({ command, args, locks, repoDir,
-    launcherPath, env, admissionClass, admissionRequired, devStartup, inheritedAdmission, waitForAdmission });
-  if (isWorkspaceBuildStartup({ env, devStartup })) env = { ...env, HAPPIER_HSTACK_DISPATCH_CONTROL: '1' };
-  return await launch(invocation, env, signal);
 }
 
-/** The error for an admitted worker that ended without its result: its exit and its stderr tail. */
+/** The error for a build worker that ended without its result: its exit and its stderr tail. */
 export function incompleteWorkerError(message, terminal, env = process.env) {
   const exit = terminal.signal ? `signal ${terminal.signal}` : `exit ${terminal.status ?? 'unknown'}`;
-  const stderr = terminal.stderrTail ?? '';
-  // Exit 75 also has untyped callers. Carry the broker's reason only when
-  // the native launcher emitted its refusal diagnostic.
-  const refusalCode = terminal.status === 75 && !terminal.signal
-    ? /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/mu.exec(stderr)?.[1]
-    : undefined;
-  const diagnostic = formatFailureDiagnostic({ err: stderr, truncated: terminal.stderrTailTruncated, env });
+  const diagnostic = formatFailureDiagnostic({ err: terminal.stderrTail ?? '', truncated: terminal.stderrTailTruncated, env });
   return Object.assign(new Error(`${message} (${exit})${diagnostic}`),
-    { code: refusalCode ?? 'EEXIT', exitCode: terminal.status, signal: terminal.signal });
+    { code: 'EEXIT', exitCode: terminal.status, signal: terminal.signal });
 }
 
 function parseLocks(raw) {
@@ -279,20 +245,14 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
   return { directories, publicationGroups, publicationPaths, isRelevant, readSnapshot, readState };
 }
 
-/** Non-Linux and in-process publishers use the same all-resource attempt as
- * native admission. Contention unwinds every new scope before observation;
+/** Takes all locks or none, and waits while another build holds one of them;
  * errors from an entered publisher are terminal and never replayed.
  */
-export async function withWorkspaceBuildResources({ locks = [], env = process.env, signal,
-  typecheckDeclarationPhase = false, admittedResourceWait = false }, run) {
+export async function withWorkspaceBuildResources({ locks = [], env = process.env, signal }, run) {
   const priorityScope = createWorkspaceBuildResourcePriorityScope({ locks, env, signal });
   const resources = createWorkspaceBuildResourceObservation({ locks, env, priorityScope });
   const observation = { ...resources, observer: createFileChangeObserver(resources.directories, { isRelevant: resources.isRelevant }) };
   const inherited = await hasInheritedPackageBuildCustody(env);
-  // Declaration emission reuses the containing compiler's capacity. It may
-  // wait for publication without retaining another package writer. All partial
-  // attempts unwind.
-  const declarationWait = typecheckDeclarationPhase && !inherited;
   let waited = false;
   try {
     while (true) {
@@ -308,11 +268,9 @@ export async function withWorkspaceBuildResources({ locks = [], env = process.en
         }, priorityScope);
       } catch (error) {
         if (entered || !isWorkspaceResourceBusy(error)) throw error;
-        if (!declarationWait && (inherited || (!admittedResourceWait
-          && (env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0'
-            || process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0')))) {
-          throw error;
-        }
+        // A build that already holds an output does not wait for a second one:
+        // the holder of that one may be waiting for the first.
+        if (inherited) throw error;
         if (!waited) console.error(error.message.replace(/^HSTACK_WORKSPACE_ADMISSION_ORDER: /u, ''));
         waited = true;
       }
@@ -386,42 +344,26 @@ async function withWorkspaceBuildLock(lockPath, lock, env, signal, priorityScope
   });
 }
 
-/** Standalone platform adapter. Linux capacity and queue custody are owned
- * by admission_client; inherited producers consume their parent's resources. */
-export async function runWorkspaceBuildAdmissionWorker(argv) {
-  if (argv.length === 1 && argv[0] === '--held-lock-probe') {
-    process.exitCode = await hasInheritedPackageBuildCustody(process.env) ? 0 : 1;
-    return;
+/** Holds the locks while the command runs. */
+async function runWorker(argv) {
+  // A Stack that has been running since before this file changed, and the old launcher, still name a mode, the
+  // launcher and a class. Goes together with hstack-exec-exact.
+  if (['--standalone', '--dev-startup', '--inherited-resources'].includes(argv[0])) {
+    process.env.HSTACK_RUNNING ||= 'here';
+    argv = [argv[1], ...argv.slice(4)];
   }
-  const [mode, rawLocks, launcherPath, admissionClass, delimiter, command, ...args] = argv;
-  if (!['--standalone', '--dev-startup', '--inherited-resources'].includes(mode) || delimiter !== '--' || !command) {
-    throw new Error('Invalid workspace admission worker invocation');
-  }
+  const [rawLocks, delimiter, command, ...args] = argv;
+  if (delimiter !== '--' || !command) throw new Error('Invalid workspace build worker invocation');
   const locks = parseLocks(rawLocks);
-  if (mode === '--inherited-resources') assertInheritedWorkspaceBuildResources({ locks, env: process.env });
-  if (mode === '--dev-startup') process.env.HAPPIER_WORKSPACE_BUILD_STARTUP = '1';
-  if (mode === '--standalone' && process.platform === 'linux') {
-    const { requiresTypeScriptAdmission } = await import('../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
-    if (requiresTypeScriptAdmission({ env: process.env, platform: process.platform })) {
-      throw new Error('A workspace build requiring native admission cannot use standalone execution');
-    }
-  }
   const cancellation = new AbortController();
   const interrupt = () => cancellation.abort();
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, interrupt);
   try {
     const run = async env => {
       cancellation.signal.throwIfAborted();
-      const invocation = mode === '--dev-startup' && process.platform === 'linux'
-        ? { command: '/bin/sh', args: [launcherPath, '--heavyweight-admission', '--class=' + admissionClass,
-          '--machine=' + (env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'),
-          '--workspace-locks=' + JSON.stringify(locks), '--', command, ...args] }
-        : mode === '--inherited-resources' && process.platform === 'linux'
-        ? { command: '/bin/sh', args: [launcherPath, '--heavyweight-admission', '--require-inherited', '--class=' + admissionClass,
-          '--machine=' + (env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE || 'local'), '--', command, ...args] }
-        : process.platform === 'win32'
-          ? (await import('../process/resolveCommandInvocation.mjs')).resolveCommandInvocation({ command, args, env })
-          : { command, args };
+      const invocation = process.platform === 'win32'
+        ? (await import('../process/resolveCommandInvocation.mjs')).resolveCommandInvocation({ command, args, env })
+        : { command, args };
       const result = await new Promise((resolveResult, reject) => {
         const child = spawnForegroundCommand(invocation.command, invocation.args, { env, signal: cancellation.signal,
           stdio: 'inherit', ownedProcessGroup: true,
@@ -431,10 +373,7 @@ export async function runWorkspaceBuildAdmissionWorker(argv) {
       });
       process.exitCode = result.signal ? 128 + (constants.signals[result.signal] ?? 0) : result.status ?? 1;
     };
-    // Native admission releases resource attempts while capacity is pending.
-    // Never wrap its wait in a startup worker's publication lease.
-    if (mode === '--inherited-resources' || (mode === '--dev-startup' && process.platform === 'linux')) await run(process.env);
-    else await withWorkspaceBuildResources({ locks, env: process.env, signal: cancellation.signal }, run);
+    await withWorkspaceBuildResources({ locks, env: process.env, signal: cancellation.signal }, run);
   } catch (error) {
     if (!cancellation.signal.aborted) throw error;
     process.exitCode = 130;
@@ -444,7 +383,7 @@ export async function runWorkspaceBuildAdmissionWorker(argv) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  runWorkspaceBuildAdmissionWorker(process.argv.slice(2)).catch(error => {
+  runWorker(process.argv.slice(2)).catch(error => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

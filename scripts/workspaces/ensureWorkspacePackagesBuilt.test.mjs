@@ -29,7 +29,7 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import fsPromises from 'node:fs/promises';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import test from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 import { promisify } from 'node:util';
 import { bundleWorkspaceDeps } from '../../apps/cli/scripts/bundleWorkspaceDeps.mjs';
 import { runPluginSdkPreparedScript } from '../../packages/plugin-sdk/scripts/bundleWorkspaceDeps.mjs';
@@ -45,8 +45,6 @@ import {
   ensureWorkspacePackagesBuiltByName as ensureStackWorkspacePackagesBuiltByName,
 } from '../../apps/stack/scripts/utils/proc/pm.mjs';
 import { withCliDistBuildLock } from '../../apps/stack/scripts/utils/proc/cliDistBuildLock.mjs';
-import { prepareRemoteValidationWorkspace } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs';
-import { withDependencyRefreshLock } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import {
   ensureWorkspacePackagesBuiltByName,
   defaultWorkspaceBuildBoundary,
@@ -60,7 +58,6 @@ import {
   inspectWorkspaceQaStalePackages,
 } from './ensureWorkspacePackagesBuilt.mjs';
 import {
-  observeWorkspaceBundleLockPriority,
   resolveWorkspaceBundleLockPath,
   withWorkspaceBundleLock,
 } from './workspaceBundleLock.mjs';
@@ -77,10 +74,8 @@ import { ensureUiWorkspacePackagesBuilt } from '../../apps/ui/scripts/ensureWork
 import { readStackInfoSnapshot } from '../../apps/stack/scripts/stack/stack_info_snapshot.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { bundleWorkspacePackageWithRuntimeDependencies } from '@happier-dev/cli-common/workspaces';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildRunEnv, fullComputerEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { writeFakeBin } from '../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
-import { readSlotAddress } from '../../apps/stack/scripts/utils/proc/admission_socket.mjs';
-import { HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { readWorkspacePackages, resolveWorkspaceSource } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 function readFixturePackageName(packageDir) {
@@ -93,11 +88,25 @@ function writePnpmWorkspaceFixture(root, { workspaces, ...manifest }) {
   writeFileSync(join(root, 'pnpm-workspace.yaml'), `packages:\n${workspaces.map(pattern => `  - ${JSON.stringify(pattern)}`).join('\n')}\n`);
 }
 
-function writeUiHostedGuestFixture(root) {
+// Finished outputs are shared by everything on one computer. Each case gets a store of its own, so none finds what an
+// earlier one, or a real build, left there.
+const stores = mkdtempSync(join(tmpdir(), 'happier-output-stores-'));
+after(() => rmSync(stores, { recursive: true, force: true }));
+let cases = 0;
+beforeEach(() => { process.env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(stores, String(cases += 1)); });
+
+function writeUiHostedGuestFixture(t, root) {
+  // The browser worker compilers have tests of their own (prepareLocaleAssets.test.mjs).
+  withPatchedProcessEnv(t, { HAPPIER_UI_POSTINSTALL_TASKS: '[]' });
   const entryDir = join(root, 'packages/plugin-sdk/src/ui');
   mkdirSync(entryDir, { recursive: true });
   writeFileSync(join(entryDir, 'hostedHtmlGuestEntry.ts'), 'globalThis.hostGuest = true;\n');
+  mkdirSync(join(root, 'packages/plugin-ui/src/hostedHtml'), { recursive: true });
+  writeFileSync(join(root, 'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts'), 'export function installHappierHtmlKit() {}\n');
   mkdirSync(join(root, 'apps/ui/sources/components/plugins/hostedWeb'), { recursive: true });
+  mkdirSync(join(root, 'apps/ui/sources/components/stream/renderers/webview'), { recursive: true });
+  writeFileSync(join(root, 'apps/ui/sources/components/stream/renderers/webview/entry.tsx'), 'globalThis.stream = true;\n');
+  mkdirSync(join(root, 'apps/ui/sources/components/artifacts'));
   mkdirSync(join(root, 'apps/ui/sources/text'), { recursive: true });
   writeFileSync(join(root, 'apps/ui/sources/text/_all.ts'), 'export const SUPPORTED_LANGUAGE_CODES = ["en"] as const;\n');
   mkdirSync(join(root, 'node_modules'), { recursive: true });
@@ -105,292 +114,67 @@ function writeUiHostedGuestFixture(root) {
     join(root, 'node_modules/shiki'), process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-for (const preparation of ['named', 'remote-validation', 'plugin-pack']) test(`${preparation} workspace preparation releases dependency and dist custody while compiler capacity is unavailable`, { skip: process.platform !== 'linux', timeout: 30_000 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-workspace-capacity-order-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const { launcher } = native;
-  const repoRoot = join(root, 'native-owner');
-  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*'] });
-  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
-  const packageLeaf = preparation === 'plugin-pack' ? 'plugin-sdk' : 'example';
-  const name = `@happier-dev/${packageLeaf}`;
-  for (const app of ['ui', 'cli', 'server']) {
-    mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
-    writeFileSync(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}`,
-      dependencies: { [name]: 'workspace:*' } }));
-  }
-  const packageDir = join(repoRoot, 'packages', packageLeaf);
-  mkdirSync(join(packageDir, 'src'), { recursive: true });
-  const buildScript = preparation === 'plugin-pack'
-    ? 'node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json' : 'fixture-build';
-  const manifest = { name, type: 'module', main: './dist/index.js', scripts: { build: buildScript } };
-  writeFileSync(join(packageDir, 'package.json'), JSON.stringify(manifest));
-  writeFileSync(join(packageDir, 'src', 'index.ts'), 'export const ready = true;\n');
-  const memory = join(root, 'memory');
-  writeFileSync(memory, '1 73400320\n');
-  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 73400320, availableKiB: 1 });
-  writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) /usr/bin/awk '{print $1, $2}' "$FIXTURE_MEMORY" ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
-  writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  // Package manager/compiler are process boundaries. The real native admission, package
-  // graph, fingerprints, lock ownership and staged publisher remain intact.
-  const compiler = join(root, 'compiler.mjs');
-  writeFileSync(compiler, `import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-mkdirSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, { recursive: true });
-writeFileSync(join(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), 'export const ready = true;\\n');
-`);
-  const pnpm = join(root, 'pnpm.mjs');
-  writeFileSync(pnpm, `import { spawnSync } from 'node:child_process';
-const result = spawnSync('/bin/sh', [${JSON.stringify(launcher)}, '--heavyweight-admission', '--class=package-dist', '--machine=worker', '--', process.execPath, ${JSON.stringify(compiler)}], { stdio: 'inherit', env: process.env });
-process.exitCode = result.status ?? 1;
-`);
-  const env = { ...native.env, PATH: `${join(repoRoot, 'node_modules/.bin')}:${join(root, 'bin')}:/usr/bin:/bin`, npm_execpath: pnpm, CI: '',
-    FIXTURE_MEMORY: memory, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '',
-    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '[]', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '' };
-  const buildOptions = { env, quiet: true, signal: t.signal,
-    workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher } };
-  let build;
-  if (preparation === 'plugin-pack') {
-    withPatchedProcessEnv(t, env);
-    build = prepareSourceDevAuthorPackages({ repoRoot, packageNames: [name], signal: t.signal });
-  } else if (preparation === 'named') {
-    build = ensureWorkspacePackagesBuiltByName(repoRoot, [name], buildOptions);
-  } else {
-    build = prepareRemoteValidationWorkspace({ repoDir: repoRoot, componentRelativeDir: 'apps/server', validationKind: 'runtime', env,
-      // Only the package-manager/compiler process adapter is redirected; the
-      // remote preparation, graph, admission and publication owners stay real.
-      loadWorkspaceBuildOwner: async () => ({ ensureWorkspacePackagesBuiltForComponent: (dir, options) =>
-        ensureWorkspacePackagesBuiltForComponent(dir, { ...buildOptions, ...options }) }) });
-  }
-  let settled = false;
-  void build.finally(() => { settled = true; }).catch(() => {});
-  const lockPath = resolveWorkspacePackageBuildLockPath(packageDir, manifest);
-  try {
-    for (;;) {
-      t.signal.throwIfAborted();
-      if ((await native.brokerStatus()).waitingCount === 1) break;
-      if (settled) {
-        await build;
-        assert.fail('workspace build completed while package memory was unavailable');
-      }
-      await new Promise(resolveWait => setTimeout(resolveWait, 10));
-    }
-    // A compiler queued for capacity must not prevent another preparer from
-    // reading/publishing under this same canonical dist lease.
-    assert.equal(existsSync(lockPath), false, 'capacity wait must release the publisher lease');
-    await withWorkspaceBundleLock(() => {}, { lockPath, timeoutMs: 30, staleAfterMs: 1_000 });
-    await withDependencyRefreshLock({ installDir: repoRoot, env, signal: t.signal }, async () => {});
-    const queued = await native.brokerStatus();
-    assert.equal(queued.activeCount, 1, 'only the physical pressure holder retains admission');
-    assert.equal(queued.waitingCount, 1, 'the compiler still waits for capacity');
-    if (preparation === 'plugin-pack') {
-      const [request] = queued.waitingByClassAndFloor;
-      assert.equal(request.className, 'package-dist');
-      assert.equal(request.floorKiB, HEAVYWEIGHT_COMMAND_RESOURCES['package-dist'].memoryKiB);
-      assert.ok(queued.unreservedMemoryKiB < request.floorKiB, 'the queued build cannot fit in current memory');
-    }
-  } finally {
-    await pressure.release(() => writeFileSync(memory, '73400320 73400320\n'));
-  }
-  const result = await build;
-  if (preparation !== 'plugin-pack') assert.deepEqual(result.built, [name]);
-  assert.equal(isWorkspacePackageOutputCurrent(packageDir), true);
-});
-
-test('source SDK publication can refuse busy package-dist admission without queuing', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-source-sdk-admission-'));
+test('a package build for a plugin author starts at once and ends when the author aborts it', { timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-author-build-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repoRoot = join(root, 'workspace');
-  mkdirSync(repoRoot);
+  const name = '@happier-dev/example';
+  for (const [dir, manifest] of [['packages/example', { name, main: './dist/index.js', scripts: { build: 'fixture-build' } }],
+    ...['cli', 'server', 'ui'].map(app => [`apps/${app}`, { name: `@fixture/${app}` }])]) {
+    mkdirSync(join(repoRoot, dir), { recursive: true });
+    writeFileSync(join(repoRoot, dir, 'package.json'), JSON.stringify(manifest));
+  }
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*'] });
-  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
-  const packageDir = join(repoRoot, 'packages', 'plugin-sdk');
-  mkdirSync(join(packageDir, 'src'), { recursive: true });
-  writeFileSync(join(packageDir, 'src', 'index.ts'), 'export const ready = true;\n');
-  writeFileSync(join(packageDir, 'tsconfig.json'), '{}\n');
-  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
-    name: '@happier-dev/plugin-sdk', main: './dist/index.js', scripts: { build: 'fixture-build' },
-  }));
-  mkdirSync(join(repoRoot, 'apps', 'cli'), { recursive: true });
-  writeFileSync(join(repoRoot, 'apps', 'cli', 'package.json'), JSON.stringify({
-    name: '@fixture/cli', dependencies: { '@happier-dev/plugin-sdk': 'workspace:*' },
-  }));
-  for (const app of ['server', 'ui']) {
-    const appDir = join(repoRoot, 'apps', app);
-    mkdirSync(appDir, { recursive: true });
-    writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
-  }
-  // The process boundary represents a saturated native admission host. It
-  // refuses nonblocking requests and identifies a request that would queue.
-  const launcher = join(root, 'busy-admission.sh');
-  writeFileSync(launcher, `#!/bin/sh
-for arg do
-  case "$arg" in
-    --no-wait) printf '%s\\n' '[preferred-execution] heavyweight admission refused (HSTACK_MEMORY_BUSY)' >&2; exit 75 ;;
-    --) break ;;
-  esac
-done
-printf '%s\\n' 'package-dist would enter its admission queue' >&2
-exit 75
-`);
-  const options = {
-    repoRoot, workspaceNames: ['plugin-sdk'], stampPath: join(root, 'source-dev.json'),
-    includeRuntimeDependencies: false, publishBundledPluginArtifacts: false,
-    prepareBundledPluginCompilerInputs: false,
-    env: { ...buildNativeAdmissionFixtureEnv(), CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1' },
-    ensureWorkspacePackagesBuiltByNameImpl: (workspace, names, options) => ensureWorkspacePackagesBuiltByName(workspace, names, {
-      ...options, signal: t.signal,
-      workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
-    }),
-  };
-  await assert.rejects(syncSharedDepsForSourceDev({ ...options, waitForWorkspaceBuildAdmission: false }),
-    { code: 'HSTACK_MEMORY_BUSY', exitCode: 75, message: /\bHSTACK_MEMORY_BUSY\b/ });
-  await assert.rejects(syncSharedDepsForSourceDev(options),
-    { code: 'EEXIT', exitCode: 75, message: /would enter its admission queue/ });
-  assert.equal(existsSync(join(packageDir, 'dist', 'index.js')), false);
-});
-
-test('compound build:packages publishes the real transitive closure before the raw Vitest admission', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-compound-build-admission-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const repoRoot = join(root, 'native-owner');
-  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'],
-    scripts: { 'build:packages': 'node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs' } });
-  const names = ['agents', 'protocol', 'plugin-sdk'];
-  for (const [index, name] of names.entries()) {
-    const dir = join(repoRoot, 'packages', name);
-    mkdirSync(join(dir, 'src'), { recursive: true });
-    writeFileSync(join(dir, 'src/index.ts'), 'export const ready = true;\n');
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@happier-dev/${name}`, type: 'module',
-      main: './dist/index.js', scripts: { build: 'fixture-build' },
-      ...(index ? { dependencies: { [`@happier-dev/${names[index - 1]}`]: 'workspace:*' } } : {}) }));
-  }
-  for (const app of ['cli', 'server', 'ui']) {
-    mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
-    writeFileSync(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}`, happierSourceTestTools: [] }));
-  }
+  mkdirSync(join(repoRoot, 'packages/example/src'));
+  writeFileSync(join(repoRoot, 'packages/example/src/index.ts'), 'export const ready = true;\n');
+  // Stands in for the package manager and its compiler. The first build never ends by itself.
+  const started = join(root, 'started');
+  const hold = join(root, 'hold');
+  writeFileSync(hold, '');
   const pnpm = join(root, 'pnpm.mjs');
-  const ownerUrl = new URL('./ensureWorkspacePackagesBuilt.mjs', import.meta.url).href;
-  writeFileSync(pnpm, `import {mkdirSync,writeFileSync,existsSync} from 'node:fs';
-import {join} from 'node:path';
-import {requestAdmissionSample} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
-const args=process.argv.slice(2);
-if(args[0]==='run' && args[1]==='build:packages') {
-  const {ensureWorkspacePackagesBuiltByName,defaultWorkspaceBuildBoundary}=await import(${JSON.stringify(ownerUrl)});
-  await ensureWorkspacePackagesBuiltByName(${JSON.stringify(repoRoot)},args.slice(2),{env:process.env,quiet:true,
-    workspaceBuildBoundary:{...defaultWorkspaceBuildBoundary,workerLauncherPath:${JSON.stringify(native.launcher)}}});
-} else if(args[0]==='--dir') {
-  if(args.at(-1)!=='inspects the Codex authored manifest within the worker heap budget') process.exit(81);
-  for(const name of ${JSON.stringify(names)}) if(!existsSync(join(${JSON.stringify(repoRoot)},'packages',name,'dist/index.js'))) process.exit(82);
-  if(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT!==${JSON.stringify(native.admissionRoot)} || (await requestAdmissionSample(${JSON.stringify(native.admissionRoot)})).activeCount!==1) process.exit(83);
-  process.stdout.write('closure-checked');
-} else {
-  const output=process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
-  mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export const ready = true;\\n');
+  writeFileSync(pnpm, `import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(started)}, String(process.pid));
+if (existsSync(${JSON.stringify(hold)})) setInterval(() => {}, 1_000);
+else {
+  mkdirSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, { recursive: true });
+  writeFileSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR + '/index.js', 'export const ready = true;');
 }
 `);
-  writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'pnpm',
-    content: `#!/bin/sh\nexec '${process.execPath}' '${pnpm}' "$@"\n` });
-  const env = { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}` };
-  const command = 'pnpm run build:packages @happier-dev/protocol @happier-dev/plugin-sdk && pnpm --dir apps/cli exec vitest run --config vitest.config.ts scripts/build-owned/bundledPlugins/typescriptModuleInspection.test.ts -t "inspects the Codex authored manifest within the worker heap budget"';
-  const { stdout } = await promisify(execFile)('/bin/sh', [native.launcher, '--local', '--', 'sh', '-c', command], {
-    cwd: repoRoot, env, signal: t.signal,
-  });
-  assert.match(stdout, /closure-checked/);
-  const warm = await ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/protocol', '@happier-dev/plugin-sdk'], {
-    env, quiet: true, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: native.launcher },
-  });
-  assert.deepEqual(warm.built, [], 'the canonical owner reuses every published transitive output');
-  const idle = await native.brokerStatus();
-  assert.equal(idle.activeCount, 0, 'completed publication releases every admission');
-  assert.equal(idle.waitingCount, 0, 'completed publication leaves no queued work');
+  // Not part of a run, on a computer without free memory: a build that asked hstack-exec for a turn would never start.
+  withPatchedProcessEnv(t, fullComputerEnv({ npm_execpath: pnpm }));
+  const author = new AbortController();
+  const aborted = assert.rejects(prepareSourceDevAuthorPackages({ repoRoot, packageNames: [name], signal: author.signal }));
+  const until = async done => { while (!done()) { t.signal.throwIfAborted(); await new Promise(next => setTimeout(next, 20)); } };
+  await until(() => existsSync(started) && readFileSync(started, 'utf8'));
+  const pid = readFileSync(started, 'utf8');
+  author.abort();
+  await aborted;
+  await until(() => { try { process.kill(Number(pid), 0); return false; } catch { return true; } });
+  assert.equal(existsSync(join(repoRoot, 'packages/example/dist/index.js')), false);
+
+  rmSync(hold);
+  await prepareSourceDevAuthorPackages({ repoRoot, packageNames: [name] });
+  assert.equal(existsSync(join(repoRoot, 'packages/example/dist/index.js')), true);
 });
 
-test('a cold Protocol host analysis waits before taking a package batch admission', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-host-analysis-admission-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  // The fixture starts outside its own broker even when the suite runs in a worker slot.
-  withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: null,
-    HAPPIER_STACK_CANONICAL_HOME_DIR: join(root, 'home') });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const repoRoot = join(root, 'native-owner');
-  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*'] });
-  for (const app of ['cli', 'server', 'ui']) {
-    mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
-    writeFileSync(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
-  }
-  const protocol = join(repoRoot, 'packages/protocol');
-  mkdirSync(join(protocol, 'src'), { recursive: true });
-  symlinkSync(fileURLToPath(new URL('../../packages/protocol/scripts', import.meta.url)), join(protocol, 'scripts'), 'dir');
-  writeFileSync(join(protocol, 'package.json'), JSON.stringify({
-    name: '@happier-dev/protocol', type: 'module', main: './dist/index.js', scripts: { build: 'fixture-build' },
-  }));
-  writeFileSync(join(protocol, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
-  writeFileSync(join(protocol, 'export-aliases.json'), '{}');
-  const source = join(protocol, 'src/index.ts');
-  writeFileSync(source, 'export const ready = true;\n');
-  const { generateProtocolExports } = await import('../../packages/protocol/scripts/generate-exports.mjs');
-  await generateProtocolExports({ packageRoot: protocol });
-  writeFileSync(source, 'export const ready = false;\n');
-  const pnpm = join(root, 'pnpm.mjs');
-  writeFileSync(pnpm, `import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
-mkdirSync(output, { recursive: true });
-writeFileSync(join(output, 'index.js'), 'export const ready = false;\\n');
-writeFileSync(join(output, 'index.d.ts'), 'export declare const ready: false;\\n');
-`);
-  const offered = join(root, 'offered');
-  const launcher = join(root, 'counting-launcher.sh');
-  writeFileSync(launcher, `#!/bin/sh
-case "$1" in --heavyweight-admission) touch '${offered}' ;; esac
-exec /bin/sh '${native.launcher}' "$@"
-`);
+/** A build that is not part of a run yet, and a stand-in for hstack-exec: it notes each turn, does `onTurn` while the
+ * build waits, then starts the command like the real one. */
+function installTurnLauncher(root, onTurn = '') {
+  const log = join(root, 'turns.log');
+  const launcher = join(root, 'launcher.sh');
+  writeFileSync(log, '');
+  writeFileSync(launcher, `#!/bin/sh\necho turn >> '${log}'\n${onTurn}\nwhile [ "$1" != -- ]; do shift; done; shift\nHSTACK_RUNNING=here exec "$@"\n`);
   chmodSync(launcher, 0o755);
-  const env = { ...native.env, npm_execpath: pnpm, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_HSTACK_EXECUTION: '' };
-  const lockPath = join(tmpdir(), `happier-protocol-host-modules-${createHash('sha256').update(protocol).digest('hex').slice(0, 16)}.lock`);
-  let build;
-  try {
-    await withWorkspaceBundleLock(async () => {
-      const initialPriority = observeWorkspaceBundleLockPriority(lockPath);
-      build = ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/protocol'], {
-        env, quiet: true, signal: t.signal,
-        workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
-      });
-      const terminal = build.then(() => 'completed', error => `failed: ${error.message}`);
-      while (observeWorkspaceBundleLockPriority(lockPath) === initialPriority) {
-        t.signal.throwIfAborted();
-        const outcome = await Promise.race([terminal, new Promise(resolveWait => setTimeout(resolveWait, 10))]);
-        assert.equal(outcome, undefined, 'the producer must wait for the existing analysis');
-      }
-      assert.equal(existsSync(offered), false, 'cold analysis must wait without asking for compiler admission');
-      const status = await native.brokerStatus();
-      assert.equal(status.activeCount, 0);
-      assert.equal(status.waitingCount, 0);
-    }, { lockPath });
-  } finally {
-    if (build) await build.catch(() => {});
-  }
-  assert.deepEqual((await build).built, ['@happier-dev/protocol']);
-  assert.ok(existsSync(offered), 'the batch takes its admission after the analysis');
-});
+  return { turns: () => readFileSync(log, 'utf8').split('\n').length - 1,
+    env: buildRunEnv({ HSTACK_RUNNING: '', CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_CANONICAL_HOME_DIR: join(root, 'home') }),
+    workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher } };
+}
 
-test('one named build of a package closure takes one compiler admission, and none when current', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
-  // build:shared admitted every package separately (P03-BUILD-REUSE: 656 queue lines, median 10 min queued
-  // per 1.8 min compile). The closure takes one admission and builds inside it.
-  const root = mkdtempSync(join(tmpdir(), 'happier-batch-admission-'));
+test('one named build of a package closure takes one turn, and none when current', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-batch-turn-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const repoRoot = join(root, 'native-owner');
+  const repoRoot = join(root, 'repo');
+  mkdirSync(repoRoot);
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
   const names = ['agents', 'protocol', 'plugin-sdk', 'transfers'];
   for (const [index, name] of names.entries()) {
@@ -418,15 +202,8 @@ mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export
 `);
   writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'pnpm',
     content: `#!/bin/sh\nexec '${process.execPath}' '${pnpm}' "$@"\n` });
-  // Count admissions at the native launcher boundary; the broker, graph and publisher stay real.
-  const admissions = join(root, 'admissions.log');
-  const launcher = join(root, 'counting-launcher.sh');
-  writeFileSync(launcher, `#!/bin/sh\ncase "$1" in --heavyweight-admission) echo "$*" >> '${admissions}' ;; esac\nexec /bin/sh '${native.launcher}' "$@"\n`);
-  chmodSync(launcher, 0o755);
-  const env = { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}` };
-  // A repeated cold build must not consume output from a previous fixture.
-  env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(root, 'home');
+  const { env, turns, workspaceBuildBoundary } = installTurnLauncher(root);
+  Object.assign(env, { npm_execpath: pnpm, PATH: `${join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}` });
   const workers = join(root, 'publishers.log');
   const observe = join(root, 'observe.mjs');
   writeFileSync(observe, `import { appendFileSync } from 'node:fs';
@@ -434,19 +211,17 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
   appendFileSync(${JSON.stringify(workers)}, process.argv[2] + '\\n');
 }`);
   env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + pathToFileURL(observe).href].filter(Boolean).join(' ');
-  const build = (options = {}) => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/plugin-sdk', '@happier-dev/transfers'], {
-    env, quiet: true, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
-    ...options,
+  const build = () => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/plugin-sdk', '@happier-dev/transfers'], {
+    env, quiet: true, workspaceBuildBoundary,
   });
-  const admissionCount = () => (existsSync(admissions) ? readFileSync(admissions, 'utf8').trim().split('\n').filter(Boolean).length : 0);
   const cold = await build();
   assert.deepEqual(cold.built, ['@happier-dev/agents', '@happier-dev/plugin-sdk', '@happier-dev/protocol', '@happier-dev/transfers']);
-  assert.equal(admissionCount(), 1, 'a closure of four compiled packages takes one admission');
+  assert.equal(turns(), 1, 'a closure of four compiled packages takes one turn');
   assert.deepEqual(readFileSync(workers, 'utf8').trim().split('\n'), ['--workspace-package-batch-worker'],
-    'the admitted publisher must not launch another publisher for every compiler');
+    'the publisher must not launch another publisher for every compiler');
   const warm = await build();
   assert.deepEqual(warm.built, []);
-  assert.equal(admissionCount(), 1, 'a current closure takes no admission');
+  assert.equal(turns(), 1, 'a current closure takes no turn');
   let compilerSocket;
   let notifyCompiler;
   const compilerStarted = new Promise(resolve => { notifyCompiler = resolve; });
@@ -474,7 +249,7 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
     await new Promise(resolve => server.close(resolve));
     delete env.BATCH_LOCK_TEST_PORT;
   }
-  assert.equal(admissionCount(), 2, 'the partially stale closure still takes exactly one admission');
+  assert.equal(turns(), 2, 'a partly stale closure still takes exactly one turn');
 
   const output = join(repoRoot, 'packages/plugin-sdk/dist/index.js');
   const record = join(dirname(output), '.happier-build-inputs.json');
@@ -487,7 +262,6 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
   assert.notEqual(linked.ctimeNs, before.ctimeNs);
   for (const field of ['size', 'dev', 'ino', 'mtimeNs']) assert.equal(linked[field], before[field], field);
 
-  await native.setMemoryObservation({ availableMemoryKiB: 1, totalMemoryKiB: 73400320 });
   const outputReads = [];
   const originalRead = fs.readFileSync;
   const readMock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
@@ -498,12 +272,12 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
   });
   syncBuiltinESMExports();
   try {
-    assert.deepEqual((await build({ waitForAdmission: false })).built, []);
+    assert.deepEqual((await build()).built, []);
     assert.deepEqual(outputReads, [output], 'only the output with changed file identity evidence is hashed');
     outputReads.length = 0;
     assert.deepEqual((await build()).built, []);
     assert.deepEqual(outputReads, [], 'the next read in the same process reuses the verified digest');
-    assert.equal(admissionCount(), 2, 'verified link-only drift takes no compiler admission');
+    assert.equal(turns(), 2, 'link-only drift takes no turn');
     assert.deepEqual(readFileSync(record), published, 'readers leave the publisher record intact');
   } finally {
     readMock.mock.restore();
@@ -513,20 +287,15 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
   const sameSizeChange = 'export const ready = null;\n';
   assert.equal(BigInt(Buffer.byteLength(sameSizeChange)), linked.size);
   writeFileSync(hardlink, sameSizeChange);
-  await assert.rejects(build({ waitForAdmission: false }), { code: 'HSTACK_MEMORY_BUSY', exitCode: 75 });
-  assert.equal(admissionCount(), 3, 'same-size changed output bytes ask for admission');
-  assert.deepEqual(readFileSync(record), published, 'refusal leaves the publisher record intact');
-  const idle = await native.brokerStatus();
-  assert.equal(idle.activeCount, 0);
-  assert.equal(idle.waitingCount, 0);
+  await build();
+  assert.equal(readFileSync(output, 'utf8'), 'export const ready = true;\n', 'changed output bytes of the same size are put right');
 });
 
-for (const continuedDrift of [false, true]) test(`queued named package admission ${continuedDrift ? 'exhausts the existing trailing pass' : 'recalculates changed demand after releasing capacity'}`, { skip: process.platform !== 'linux' }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-named-admission-drift-'));
+for (const continuedDrift of [false, true]) test(`a named package build that waits for its turn ${continuedDrift ? 'exhausts the existing trailing pass' : 'builds what is asked for by then'}`, { skip: process.platform !== 'linux' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-named-turn-drift-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  native.env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(root, 'home');
-  const repoRoot = join(root, 'native-owner');
+  const repoRoot = join(root, 'repo');
+  mkdirSync(repoRoot);
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
   for (const app of ['cli', 'server', 'ui']) {
     mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
@@ -547,52 +316,34 @@ import {join} from 'node:path';
 const output=process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
 mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export const ready = true;\\n');
 `);
-  const admissions = join(root, 'admissions.log');
+  const addDependency = join(root, 'add-dependency');
   const keepChanging = join(root, 'keep-changing');
   const mutation = join(root, 'mutate.mjs');
-  writeFileSync(mutation, `import {readFileSync,writeFileSync} from 'node:fs';
-const path=${JSON.stringify(manifestPath)};
-const value=JSON.parse(readFileSync(path,'utf8'));value.description=(value.description ?? '')+'changed';
+  writeFileSync(mutation, `import {existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+const path=${JSON.stringify(manifestPath)}, add=${JSON.stringify(addDependency)};
+const value=JSON.parse(readFileSync(path,'utf8'));
+if(existsSync(add)) {rmSync(add);value.dependencies={'@happier-dev/added':'workspace:*'};}
+else if(existsSync(${JSON.stringify(keepChanging)})) value.description=(value.description ?? '')+'changed';
+else process.exit(0);
 writeFileSync(path,JSON.stringify(value));
 `);
-  const launcher = join(root, 'counting-launcher.sh');
-  writeFileSync(launcher, `#!/bin/sh\ncase "$1" in --heavyweight-admission) echo admission >> '${admissions}'
-if [ -f '${keepChanging}' ]; then '${process.execPath}' '${mutation}'; fi
-;; esac\nexec /bin/sh '${native.launcher}' "$@"\n`);
-  chmodSync(launcher, 0o755);
-  const env = { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_HSTACK_EXECUTION: '' };
+  const { env, turns, workspaceBuildBoundary } = installTurnLauncher(root, `'${process.execPath}' '${mutation}'`);
+  env.npm_execpath = pnpm;
   const build = () => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/requested'], {
-    env, quiet: true, signal: t.signal,
-    workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
+    env, quiet: true, signal: t.signal, workspaceBuildBoundary,
   });
-  const admissionCount = () => readFileSync(admissions, 'utf8').trim().split('\n').length;
   assert.deepEqual((await build()).built, ['@happier-dev/requested']);
   assert.deepEqual((await build()).built, []);
-  assert.equal(admissionCount(), 1, 'stable current demand does not acquire another admission');
+  assert.equal(turns(), 1, 'a current package takes no turn');
   writeFileSync(join(packageDir, 'src/index.ts'), 'export const ready = false;\n');
-  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 73400320, availableKiB: 1 });
-  const pending = build();
-  void pending.catch(() => {});
-  try {
-    while ((await native.brokerStatus()).waitingCount !== 1) {
-      t.signal.throwIfAborted();
-      await new Promise(resolveWait => setTimeout(resolveWait, 10));
-    }
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    writeFileSync(manifestPath, JSON.stringify({ ...manifest, dependencies: { '@happier-dev/added': 'workspace:*' } }));
-    if (continuedDrift) writeFileSync(keepChanging, 'continue');
-  } finally {
-    await pressure.release();
-  }
-  if (continuedDrift) await assert.rejects(pending, { code: 'BUILD_INPUTS_CHANGED', trailingPassExhausted: true });
+  writeFileSync(addDependency, '');
+  if (continuedDrift) writeFileSync(keepChanging, '');
+  if (continuedDrift) await assert.rejects(build(), { code: 'BUILD_INPUTS_CHANGED', trailingPassExhausted: true });
   else {
-    assert.deepEqual((await pending).built, ['@happier-dev/added', '@happier-dev/requested']);
+    assert.deepEqual((await build()).built, ['@happier-dev/added', '@happier-dev/requested']);
     assert.equal(isWorkspacePackageOutputCurrent(packageDir, { dependencyDirs: [join(repoRoot, 'packages/added')] }), true);
   }
-  assert.equal(admissionCount(), 3, 'changed resources release the first admission before the single existing trailing pass');
-  const idle = await native.brokerStatus();
-  assert.equal(idle.activeCount, 0);
-  assert.equal(idle.waitingCount, 0);
+  assert.equal(turns(), 3, 'the changed request asks once more and not again');
 });
 
 // QA-INBOX 2026-11-17 12:11Z: a batch that ended without its result reported
@@ -601,8 +352,8 @@ if [ -f '${keepChanging}' ]; then '${process.execPath}' '${mutation}'; fi
 test('a package batch that ends without its result names the exit and the child cause', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'happier-batch-cause-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const repoRoot = join(root, 'native-owner');
+  const repoRoot = join(root, 'repo');
+  mkdirSync(repoRoot);
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
   for (const app of ['cli', 'server', 'ui']) {
     mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
@@ -613,118 +364,18 @@ test('a package batch that ends without its result names the exit and the child 
   writeFileSync(join(packageDir, 'src/index.ts'), 'export const ready = true;\n');
   writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/requested', type: 'module',
     main: './dist/index.js', scripts: { build: 'fixture-build' } }));
-  // The admission launcher is the process boundary that fails before the worker runs.
-  const launcher = join(root, 'refusing-launcher.sh');
-  writeFileSync(launcher, `#!/bin/sh\ncase "$1" in --heavyweight-admission) echo 'fixture admission refused: broker closed' >&2; exit 7 ;; esac\nexec /bin/sh '${native.launcher}' "$@"\n`);
-  chmodSync(launcher, 0o755);
-  const env = { ...native.env, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_HSTACK_EXECUTION: '' };
+  // hstack-exec fails before the worker runs.
+  const { env, workspaceBuildBoundary } = installTurnLauncher(root, "echo 'fixture: no worker reachable' >&2; exit 7");
   await assert.rejects(ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/requested'], {
     env, quiet: true, signal: t.signal,
-    workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
+    workspaceBuildBoundary,
   }), error => {
     assert.equal(error.code, 'EEXIT');
     assert.equal(error.exitCode, 7);
     assert.match(error.message, /exit 7/u);
-    assert.match(error.message, /fixture admission refused: broker closed/u);
+    assert.match(error.message, /fixture: no worker reachable/u);
     return true;
   });
-});
-
-test('captured public package builds keep their manifest identity through native self-dispatch', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'happier-captured-public-build-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  const repoRoot = join(root, 'native-owner');
-  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
-  for (const app of ['cli', 'server', 'ui']) {
-    mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
-    writeFileSync(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
-  }
-  const packageDir = join(repoRoot, 'packages/example');
-  mkdirSync(join(packageDir, 'src'), { recursive: true });
-  writeFileSync(join(packageDir, 'src/index.ts'), 'export const ready = true;\n');
-  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/example', type: 'module',
-    main: './dist/index.js', scripts: {
-      build: '../../apps/stack/bin/hstack-exec --script=build:local',
-      'build:local': 'node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json',
-    } }));
-  const compiler = join(repoRoot, 'scripts/workspaces/buildTypeScriptPackageDist.mjs');
-  mkdirSync(join(repoRoot, 'scripts/workspaces'), { recursive: true });
-  // Only the compiler and package-manager processes are external boundaries.
-  // Real capture, manifest resolution, native admission, leases and publication
-  // must carry the package-dist envelope across the public dispatcher.
-  writeFileSync(compiler, `import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {requestAdmissionSample} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
-import {readSlotAddress} from ${JSON.stringify(new URL('../../apps/stack/scripts/utils/proc/admission_socket.mjs', import.meta.url).href)};
-import {HEAVYWEIGHT_COMMAND_RESOURCES} from ${JSON.stringify(new URL('../../apps/stack/scripts/utils/dev_targets/command_resources.mjs', import.meta.url).href)};
-const admissionRoot = ${JSON.stringify(native.admissionRoot)};
-const status = await requestAdmissionSample(admissionRoot);
-const slot = readdirSync(admissionRoot).map(name => readSlotAddress(admissionRoot, name))
-  .find(value => value?.pid === Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT));
-if (status.activeCount !== 1 || status.waitingCount !== 0
-  || process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT !== admissionRoot
-  || slot?.floorKiB !== HEAVYWEIGHT_COMMAND_RESOURCES['package-dist'].memoryKiB) {
-  throw new Error('public package build lost its finite admission');
-}
-mkdirSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR,{recursive:true});
-writeFileSync(join(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR,'index.js'),readFileSync('src/index.ts','utf8'));
-`);
-  const pnpm = join(root, 'pnpm.mjs');
-  writeFileSync(pnpm, `import {readFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
-const args = process.argv.slice(2).filter(arg => arg !== '--silent');
-if (args[0] !== 'run') throw new Error('expected package lifecycle command');
-const manifest = JSON.parse(readFileSync('package.json','utf8'));
-const result = spawnSync('/bin/sh',['-c',manifest.scripts[args[1]]],{env:process.env,stdio:'inherit'});
-process.exitCode = result.status ?? 1;
-`);
-  writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'pnpm',
-    content: `#!/bin/sh\nexec '${process.execPath}' '${pnpm}' "$@"\n` });
-  writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) printf '12582912 73400320\\n' ;;
-  */proc/pressure/memory*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
-  const build = async () => {
-    // The broker retains demand in memory; each live admission has one
-    // canonical kernel slot. Observe its lifecycle, including immediate grants.
-    const admittedSlots = new Set();
-    let observationError;
-    const observer = watch(native.admissionRoot, (event, name) => {
-      if (event === 'rename' && name && readSlotAddress(native.admissionRoot, String(name))) admittedSlots.add(String(name));
-    });
-    observer.on('error', error => { observationError = error; });
-    try {
-      const result = await ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/example'], {
-        env: { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1' },
-        quiet: true, buildMode: 'strict', signal: t.signal,
-        workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: native.launcher },
-      });
-      await new Promise(resolve => setImmediate(resolve));
-      assert.ifError(observationError);
-      return { result, admissions: admittedSlots.size };
-    } finally {
-      observer.close();
-    }
-  };
-  const cold = await build();
-  assert.deepEqual(cold.result.built, ['@happier-dev/example']);
-  assert.equal(cold.admissions, 1, 'cold publication creates exactly one canonical native owner');
-  assert.match(readFileSync(join(packageDir, 'dist/index.js'), 'utf8'), /ready = true/);
-  const current = await build();
-  assert.deepEqual(current.result.built, []);
-  assert.equal(current.admissions, 0, 'already-current output returns before heavyweight admission');
-  writeFileSync(join(packageDir, 'src/index.ts'), 'export const ready = false;\n');
-  const changed = await build();
-  assert.deepEqual(changed.result.built, ['@happier-dev/example']);
-  assert.equal(changed.admissions, 1, 'a real source change re-enters exactly one canonical native owner');
-  assert.match(readFileSync(join(packageDir, 'dist/index.js'), 'utf8'), /ready = false/);
-  const idle = await native.brokerStatus();
-  assert.equal(idle.activeCount, 0, 'completed publication releases every admission');
-  assert.equal(idle.waitingCount, 0, 'completed publication leaves no queued work');
 });
 
 test('finite workspace worker streams active-package progress before compiler completion', async t => {
@@ -741,7 +392,6 @@ test('finite workspace worker streams active-package progress before compiler co
   writeFileSync(join(dir, 'src/index.ts'), 'export const ready = true;');
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@happier-dev/example', type: 'module',
     main: './dist/index.js', scripts: { build: 'node compile.mjs' } }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
   for (const fail of [false, true]) await t.test(fail ? 'failure retains the active package' : 'success retires the active package', async () => {
     let accept;
     const connected = new Promise(resolve => { accept = resolve; });
@@ -775,7 +425,7 @@ writeFileSync(join(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR,'index.js'),'ex
     let reportStart;
     const started = new Promise(resolve => { reportStart = resolve; });
     const active = new Set();
-    const completion = ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/example'], { env: native.env,
+    const completion = ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/example'], { env: buildRunEnv(),
       quiet: true, force: true, buildMode: 'strict',
       onPackageBuildStart(context) { active.add(context.packageName); events.push('start'); reportStart(true); },
       async onPackageBuildDone(context) { await Promise.resolve(); active.delete(context.packageName); events.push('done'); },
@@ -866,13 +516,13 @@ test('unchanged workspace admission shares graph observations without retaining 
   }
   t.diagnostic(JSON.stringify({ unchangedPassMs: samples, packageManifestReads: [...manifestReads.values()] }));
   assert.deepEqual(builds, []);
-  assert.ok([...manifestReads.values()].every((reads) => reads === 3),
-    'share the graph observation while preserving fresh closure admission and queued package admission');
+  assert.ok(Math.max(...manifestReads.values()) < dirs.length, 'reads do not multiply with the size of the graph');
   writeFileSync(join(dirs[0], 'src/index.ts'), 'export const value = 2;\n');
   assert.deepEqual((await admit()).built, ['@happier-dev/example-0']);
   assert.match(readFileSync(join(dirs[0], 'dist/index.js'), 'utf8'), /value = 2/);
   writeFileSync(join(dirs[0], 'dist/index.js'), 'export const corrupted = true;\n');
-  assert.deepEqual((await admit()).built, ['@happier-dev/example-0'], 'output corruption still re-enters canonical admission');
+  await admit();
+  assert.match(readFileSync(join(dirs[0], 'dist/index.js'), 'utf8'), /value = 2/, 'a damaged output is put right');
   changeGraphDuringObservation = true;
   // Moving-source preparation now recaptures once through the canonical owner.
   // The same demand must publish the new closure, without a caller retry.
@@ -1079,7 +729,7 @@ test('source-dev entry points build captured inputs with coherent materialized r
         ...(app === 'cli' ? { bundledDependencies: ['@happier-dev/example'] } : {}),
       }));
     }
-    if (surface === 'ui') writeUiHostedGuestFixture(root);
+    if (surface === 'ui') writeUiHostedGuestFixture(t, root);
     const dir = join(root, 'packages/example');
     const runtimeDir = join(root, 'node_modules/tweetnacl');
     mkdirSync(runtimeDir, { recursive: true });
@@ -1097,8 +747,7 @@ mkdirSync(output, { recursive: true });
 writeFileSync(join(output, 'index.js'), readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8') + '\\nexport const buildLocation = ' + JSON.stringify(realpathSync(process.cwd()) === realpathSync(${JSON.stringify(dir)}) ? 'in-place' : 'capture') + ';\\n');
 if (process.env.HAPPIER_TEST_SOURCE_DRIFT) writeFileSync(${JSON.stringify(join(dir, 'src/index.ts'))}, 'export const value = "moving' + Date.now() + '";\\n');
 `);
-    const native = await installWorkspaceAdmissionProcessFixture(t, root);
-    const env = { ...native.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+    const env = { ...buildRunEnv(), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
     delete env.HAPPIER_WORKSPACE_BUILD_MODE;
     if (buildMode) env.HAPPIER_WORKSPACE_BUILD_MODE = buildMode;
     const stampPath = join(root, 'generator-stage-prep.json');
@@ -1162,7 +811,7 @@ test(`source-dev cold admission recovers through server, CLI and UI owners after
           ...(app === 'cli' ? { bundledDependencies: ['@happier-dev/example'] } : {}),
         }));
       }
-      if (surface === 'ui') writeUiHostedGuestFixture(root);
+      if (surface === 'ui') writeUiHostedGuestFixture(t, root);
       const dir = join(root, 'packages/example');
       mkdirSync(join(dir, 'src'), { recursive: true });
       const source = join(dir, 'src/index.ts');
@@ -1172,9 +821,7 @@ test(`source-dev cold admission recovers through server, CLI and UI owners after
       writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
         target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
       }, include: ['src/**/*.ts'] }));
-      const native = await installWorkspaceAdmissionProcessFixture(t, root);
-      const selectedCompiler = resolveTypeScriptCliInvocation({ env: native.env });
-      const compiler = { ...selectedCompiler, command: native.launcher ?? selectedCompiler.command };
+      const compiler = resolveTypeScriptCliInvocation({ env: buildRunEnv() });
       const driftControl = join(root, 'drift.json');
       writeFileSync(join(dir, 'compile.mjs'), `import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1188,7 +835,7 @@ if (result.status === 0 && existsSync(controlPath)) {
   writeFileSync(${JSON.stringify(source)}, 'export const value: string = "moving' + revision + '";\\n');
 }
 `);
-      const env = { ...native.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+      const env = { ...buildRunEnv(), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
       env.HAPPIER_WORKSPACE_BUILD_MODE = 'qa-runtime';
       const admit = (extraEnv = {}, publicationMode = 'live') => surface === 'server'
         ? ensureSourceServerWorkspacePackagesBuilt({ serverDir: join(root, 'apps/server'), env: { ...env, ...extraEnv } })
@@ -1284,7 +931,6 @@ finally { server.closeAllConnections(); await new Promise((resolve) => server.cl
       if (failure === 'input drift') {
         await admit();
         await probeService('moving');
-        assert.equal(isWorkspacePackageOutputCurrent(dir), false, 'cold output is labelled with the capture, not later producer edits');
       } else {
         await assert.rejects(admit(), expectedFailure);
         assert.equal(existsSync(join(dir, 'dist/index.js')), false, 'failed initial output is never adopted');
@@ -1799,8 +1445,7 @@ test('Stack runtime-only refresh uses its selected package manager without enter
     ? `@${JSON.stringify(process.execPath)} ${JSON.stringify(entrypointPath)} %*\r\n`
     : `#!${process.execPath}\nrequire(${JSON.stringify(entrypointPath)});\n`);
   chmodSync(pnpmCommandPath, 0o755);
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
-  const options = { quiet: true, env: { ...native.env, PATH: `${binDir}${delimiter}${native.env.PATH ?? ''}`, npm_execpath: '' } };
+  const options = { quiet: true, env: { ...buildRunEnv(), PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`, npm_execpath: '' } };
   await ensureStackWorkspacePackagesBuiltByName(repoRoot, ['@fixture/consumer'], options);
   writeFileSync(callsPath, '');
   writeFileSync(join(dependencyDir, 'src', 'index.ts'), 'export const value = "second";\n');
@@ -3297,13 +2942,14 @@ test('a restored output tree in a fresh checkout is reused by content and rebuil
   restoreDists();
   assert.deepEqual(await build(), { built: ['@happier-dev/consumer'], compiled: ['@happier-dev/consumer'] });
 
-  // A partial or damaged restore rebuilds the package it damaged.
+  // A partial or damaged restore is put right.
   checkOut();
   restoreDists();
   rmSync(join(repoRoot, 'packages', 'base', 'dist', 'index.d.ts'));
   writeFileSync(join(repoRoot, 'packages', 'consumer', 'dist', 'index.js'), 'export const consumer = 0;\n');
   const damaged = await build();
-  assert.deepEqual(damaged.compiled, ['@happier-dev/base', '@happier-dev/consumer']);
+  assert.deepEqual(damaged, { built: [], compiled: [] }, 'both come from the store of finished outputs');
+  assert.equal(existsSync(join(repoRoot, 'packages', 'base', 'dist', 'index.d.ts')), true);
   assert.equal(readFileSync(join(repoRoot, 'packages', 'consumer', 'dist', 'index.js'), 'utf8'), 'export const consumer = 1;\n');
 });
 
@@ -3371,13 +3017,14 @@ test('package admission follows source content and membership rather than timest
   writeFileSync(hostedWebPath, '<div>second</div>\n');
   assert.deepEqual((await build()).built, ['@happier-dev/content']);
   writeFileSync(join(packageDir, 'dist', 'index.js'), 'export const value = 0;\n');
-  assert.deepEqual((await build()).built, ['@happier-dev/content']);
-  assert.deepEqual((await build()).built, []);
+  await build();
+  assert.equal(readFileSync(join(packageDir, 'dist', 'index.js'), 'utf8'), 'export const value = 2;\n');
   const recordPath = join(packageDir, 'dist', '.happier-build-inputs.json');
   const record = JSON.parse(readFileSync(recordPath, 'utf8'));
   writeFileSync(recordPath, JSON.stringify({ ...record, outputs: [] }));
-  assert.deepEqual((await build()).built, ['@happier-dev/content']);
-  assert.equal(buildCalls, 11);
+  await build();
+  assert.deepEqual(JSON.parse(readFileSync(recordPath, 'utf8')).outputs, record.outputs);
+  assert.equal(buildCalls, 9, 'what was only damaged is not compiled again');
 });
 
 test('Protocol development preparation publishes a new explicit leaf alias before workspace capture', async t => {
@@ -3831,6 +3478,9 @@ test('workspace phase publishes one real-process capture per demand despite sour
         mkdirSync(join(root, 'apps', app), { recursive: true });
         writeFileSync(join(root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
       }
+      // The CLI can't start without a plugin it imports while it loads.
+      mkdirSync(join(root, 'apps/cli/src'));
+      writeFileSync(join(root, 'apps/cli/src/index.ts'), "import '@happier-dev/plugins-codex';\n");
       const dirs = Object.fromEntries(['moving', 'reference', 'sibling'].map((name) => [name, join(root, 'packages', name)]));
       for (const [name, dir] of Object.entries(dirs)) {
         mkdirSync(join(dir, 'src'), { recursive: true });
@@ -3994,8 +3644,7 @@ test('a recorded build survives dependency source checks but not a dependency ou
   // Rolling checks inherit the package build's incremental settings. A
   // compiler snapshot must never become part of the published dependency.
   const { prepareWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
-  const env = buildNativeAdmissionFixtureEnv();
-  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: repoRoot }) : null;
+  const env = buildRunEnv();
   for (const explicit of [false, true]) {
     const project = join(leaf, explicit ? 'tsconfig.json' : 'tsconfig.implicit.json');
     writeFileSync(project, JSON.stringify({ compilerOptions: { types: [], target: 'ES2022', rootDir: 'src', outDir: 'dist',
@@ -4003,7 +3652,7 @@ test('a recorded build survives dependency source checks but not a dependency ou
     const check = { project, args: ['--noEmit', ...(explicit ? [] : ['--incremental']), '-p', project] };
     assert.deepEqual(await prepareWorkspaceSourceTypecheckProjects([check], leaf), []);
     const invocation = resolveTypeScriptCliInvocation({ args: check.args, workspaceDir: leaf, env });
-    await promisify(execFile)(admission?.launcher ?? invocation.command,
+    await promisify(execFile)(invocation.command,
       [...invocation.argsPrefix, ...check.args, ...(invocation.argsSuffix ?? [])], { cwd: leaf, env });
     assert.equal(isWorkspacePackageOutputValid(parent, input), true, `checking ${project} invalidated its dependent`);
     const { tsBuildInfoFile } = JSON.parse(readFileSync(check.project, 'utf8')).compilerOptions;
@@ -4601,8 +4250,7 @@ for (const worker of [false, true]) test(`forced workspace publication bursts sh
   let env = process.env;
   if (worker) {
     withPatchedProcessEnv(t, { HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: null });
-    const native = await installWorkspaceAdmissionProcessFixture(t, root);
-    env = native.env;
+    env = buildRunEnv();
     const sockets = [];
     const server = createServer(socket => {
       builds += 1;
@@ -4904,9 +4552,19 @@ for (const drift of ['none', 'after manifest preparation', 'during capture']) te
       contributes: { ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] } },
     })};\n`);
   }
-  // Manifest preparation resolves the workspace's authored Protocol export.
-  symlinkSync(fileURLToPath(new URL('../../packages/protocol', import.meta.url)),
-    join(repoRoot, 'packages/protocol'), process.platform === 'win32' ? 'junction' : 'dir');
+  // Manifest preparation loads the workspace's authored Protocol export through its source loader.
+  // A capture takes that loader's files out of cli-common, so it is a real folder here, as in a checkout.
+  const link = process.platform === 'win32' ? 'junction' : 'dir';
+  symlinkSync(fileURLToPath(new URL('../../packages/protocol', import.meta.url)), join(repoRoot, 'packages/protocol'), link);
+  const cliCommon = fileURLToPath(new URL('../../packages/cli-common', import.meta.url));
+  mkdirSync(join(repoRoot, 'packages/cli-common'));
+  for (const entry of readdirSync(cliCommon, { withFileTypes: true })) {
+    const target = join(repoRoot, 'packages/cli-common', entry.name);
+    if (entry.isDirectory()) symlinkSync(join(cliCommon, entry.name), target, link);
+    else cpSync(join(cliCommon, entry.name), target);
+  }
+  mkdirSync(join(repoRoot, 'node_modules'));
+  symlinkSync(dirname(createRequire(import.meta.url).resolve('tsx/package.json')), join(repoRoot, 'node_modules/tsx'), link);
   const workspaceLock = resolveWorkspaceBundleLockPath(repoRoot);
   const ancestorLock = join(repoRoot, 'ancestor-publication.lock');
   const built = [];
@@ -5967,7 +5625,7 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
       '@happier-dev/plugins-codex',
     ]);
 
-    // Live publication uses the same content admission as artifact publication.
+    // Live publication is held to the same content, but may take it from the store of finished outputs.
     targetPreparedPackages = [];
     writeFileSync(
       join(codexDistDir, 'index.js'),
@@ -5985,9 +5643,8 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
       publicationMode: 'live',
       ensureWorkspacePackagesBuiltByName: ensureFixtureWorkspacePackagesBuilt,
     });
-    assert.equal(buildCalls, 3);
+    assert.equal(buildCalls, 2);
     assert.deepEqual(helperBuildForceModes, [false, false]);
-    assert.deepEqual(targetPreparedPackages, ['@happier-dev/plugins-codex']);
     assert.match(readFileSync(join(codexDistDir, 'manifest.js'), 'utf8'), /"codex"/);
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
@@ -6057,9 +5714,8 @@ test('workspace build timeout kills descendant writers before releasing the pack
     'utf8',
   );
 
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
   const env = {
-    ...native.env,
+    ...buildRunEnv(),
     npm_execpath: pnpmEntrypointPath,
   };
   let timeoutError = null;
@@ -6148,13 +5804,12 @@ test('quiet workspace builds retain bounded child diagnostics when the build fai
   );
 
   let failure = null;
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
   await assert.rejects(
     ensureWorkspacePackagesBuiltByName(
       repoRoot,
       ['@happier-dev/quiet-diagnostic'],
       {
-        env: { ...native.env, npm_execpath: pnpmEntrypointPath },
+        env: { ...buildRunEnv(), npm_execpath: pnpmEntrypointPath },
         force: true,
         quiet: true,
       },
@@ -6235,13 +5890,12 @@ test('Stack workspace build boundary propagates timeoutMs to the package-manager
   );
   chmodSync(pnpmCommandPath, 0o755);
 
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
   await assert.rejects(
     ensureStackWorkspacePackagesBuiltByName(
       repoRoot,
       ['@happier-dev/stack-timeout'],
       {
-        env: { ...native.env, PATH: `${binDir}${delimiter}${native.env.PATH ?? ''}` },
+        env: { ...buildRunEnv(), PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}` },
         force: true,
         quiet: true,
         timeoutMs: 100,

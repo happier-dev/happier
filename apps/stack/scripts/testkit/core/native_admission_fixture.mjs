@@ -375,6 +375,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   // other owners the same way as the fixture's process and dependency modules.
   for (const path of [
     'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs',
+    'apps/stack/scripts/utils/proc/workspace_build_start.mjs',
     'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
     'packages/cli-common/workspaceBundleLock.mjs',
     'packages/cli-common/workspaceLockLease.mjs',

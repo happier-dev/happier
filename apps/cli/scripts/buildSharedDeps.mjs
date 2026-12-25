@@ -1730,8 +1730,9 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
 /**
  * Source authors copy the workspace outputs directly. The package build
  * records own their currentness independently of the CLI host copies.
+ * A person waits for this build, so it starts at once.
  */
-export async function prepareSourceDevAuthorPackages({ repoRoot, packageNames, waitForAdmission, signal }) {
+export async function prepareSourceDevAuthorPackages({ repoRoot, packageNames, signal }) {
   const env = createWorkspaceChildBuildEnv();
   await ensureWorkspacePackagesBuiltByName(repoRoot, packageNames, {
     env,
@@ -1739,7 +1740,7 @@ export async function prepareSourceDevAuthorPackages({ repoRoot, packageNames, w
     includeDevDependencies: false,
     quiet: true,
     timeoutMs: resolveSourceDevWorkspaceBuildTimeoutMs(),
-    waitForAdmission,
+    startsAtOnce: true,
     signal,
   });
 }
@@ -1935,7 +1936,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
         force: false,
         includeDevDependencies: false,
         timeoutMs: workspaceBuildTimeoutMs,
-        waitForAdmission: opts.waitForWorkspaceBuildAdmission,
         isolatePluginFailures: true,
         onPackageBuildStart: (context) => {
           const activeBuild = describePackageBuild(context);

@@ -4,10 +4,8 @@ import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../../../ui/scripts/sourceUi
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveWorkspaceBuildMode, WORKSPACE_BUILD_MODE_ENV } from '../../../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
-import { requiresTypeScriptAdmission } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
 import { prepareCliSourceNativeCustody, resolveCliNativeCustodyOptions } from './native_custody_preparation.mjs';
-import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { resolveRemoteValidationPreparationComponents } from './validation_preparation_policy.mjs';
@@ -30,18 +28,15 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
   const owner = await withDependencyConsumption({ installDir: repoDir, env, signal },
     () => import('../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'));
   const cwd = resolveComponentDir(repoDir, relative(repoDir, batchReader.cwd ?? repoDir)).componentDir;
-  const policy = resolveRemoteCommandPolicy([batchReader.command, ...batchReader.args], { cwd, repoRoot: repoDir });
-  const readerAdmissionClass = policy.heavyClass || 'compilation';
   const prepared = await owner.ensureWorkspacePackagesBuiltForComponents(components, {
-    env, signal, buildMode: 'strict', admissionClass: readerAdmissionClass,
+    env, signal, buildMode: 'strict',
   });
   if (prepared.skipped.length) throw new Error('Workspace build batch components must belong to one monorepo');
   // Publication ends with the finite producer worker. Readers own capacity
   // independently; a watch reader must never retain the producers' leases.
   const readerResult = await runWorkspaceBuildAdmission({
     command: batchReader.command, args: batchReader.args, cwd, env, signal,
-    locks: [], admissionClass: readerAdmissionClass,
-    admissionRequired: requiresTypeScriptAdmission({ env }), stdio: 'inherit',
+    stdio: 'inherit',
   });
   if (readerResult.error) throw readerResult.error;
   if (readerResult.status !== 0 || readerResult.signal) {
@@ -105,7 +100,7 @@ async function prepareUiSourceAssets({
     `const { ${name} } = await import(${JSON.stringify(pathToFileURL(module).href)}); await ${name}(${JSON.stringify(options)});`);
   const result = await runWorkspaceBuildAdmission({ command: process.execPath,
     args: ['--input-type=module', '--eval', source.join('\n')],
-    cwd: repoDir, env, signal, admissionClass: 'source-asset', stdio: 'inherit' });
+    cwd: repoDir, env, signal, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0 || result.signal) {
     throw Object.assign(new Error('UI source compilation failed'), { exitCode: result.status, signal: result.signal });

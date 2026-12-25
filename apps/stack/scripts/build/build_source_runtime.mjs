@@ -12,10 +12,8 @@ import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { runWorkspaceBuildAdmission } from '../utils/proc/workspace_build_admission.mjs';
-import { releaseSourceBuildAdmission } from '../utils/proc/admission_client.mjs';
 import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
 import { loadDevTargetExecutionConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
-import { SOURCE_RELOAD_ADMISSION_CLASS } from '../utils/dev_targets/command_resources.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { assertSharedDatabaseMigrationsApplied, SharedDatabaseMigrationError } from '../utils/server/shared_database_migration_gate.mjs';
 import { filterCommittedMigrations } from './committed_migrations.mjs';
@@ -1442,11 +1440,6 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     const dependencyRootDir = selectedDependencyRoot ?? (revision?.descriptorPath ? await resolveRevisionDependencyRoot({ pins: installPins, repoDir,
       descriptor: await readSourceRevisionDescriptor(revision.descriptorPath), treesRoot: sourceRevisionTreesRoot(context.producerStackBaseDir),
       requestBaseArchive, env: context.env, signal }) : null);
-    const startsCheckoutDaemon = !revision && devStartup && components.some(component => component.component === 'daemon');
-    const admissionEnv = (buildsCheckoutServer || startsCheckoutDaemon) && requireCurrentSource
-      && isRepoStackIdentityName(context.producerStackName)
-      ? { ...context.env, HAPPIER_ADMISSION_PREPARES_CLASS: SOURCE_RELOAD_ADMISSION_CLASS }
-      : context.env;
     signal?.throwIfAborted();
     let producerSignal = signal;
     const allowSuperseded = Boolean(pending?.requestId && pending.signal);
@@ -1466,8 +1459,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     const response = await withSingleTrailingBuildPass({ run: async trailingPass => {
       if (trailingPass) signal?.throwIfAborted();
       const response = await withSourceRuntimeWorkerResult(async resultPath => {
-        const result = await runWorkspaceBuildAdmission({ repoDir,
-          launcherPath: fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url)), command: process.execPath,
+        const result = await runWorkspaceBuildAdmission({ command: process.execPath,
           args: sourceBuildNodeArgs({ repoDir, scriptPath: fileURLToPath(import.meta.url), args: [JSON.stringify({ repoDir,
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
@@ -1477,12 +1469,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
           // Keep the lease through the worker's publication and retirement.
           locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
-          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle',
-          disk: process.platform === 'linux' && admissionEnv.HAPPIER_DEV_TARGET_EXECUTION === '1' ? {
-            cacheBaseDir: join(dirname(context.producerStackBaseDir), 'source-bundles'),
-            // Gross sum of the two nl3 bundles for 8abde9411d7e, 2026-12-20.
-            requiredAdditionalBytes: 4_480_700_416,
-          } : undefined,
+          cwd: repoDir, env: context.env, signal: producerSignal, startsAtOnce: true,
           stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),
           onStderr: chunk => stderrStream.write(chunk) });
@@ -1552,7 +1539,6 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
       }
       // Older callers may retry in this process. Current callers launch a new
       // admitted worker for a trailing compiler pass if publication detects drift.
-      if (typeof trailingPass === 'boolean') await releaseSourceBuildAdmission(env);
       for (const emission of emissions) prepared[emission.component] = await emission.publish();
     } finally {
       for (const emission of emissions) emission.dispose();
@@ -1729,7 +1715,7 @@ async function buildSourceRuntimeBundleOnce({ repoDir, outputDir, component, ser
   outputDir = resolve(outputDir);
   const result = await withSourceRuntimeWorkerResult(resultPath => runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
     args: [JSON.stringify({ repoDir, outputDir, component, serverComponent, dbProvider, sharedSourceInputs, resultPath })],
-    env, signal, devStartup, captureStderr: true, captureStdout: false, stdoutStream: stderrStream, stderrStream, admissionClass:'source-bundle' }))
+    env, signal, startsAtOnce: devStartup, captureStderr: true, captureStdout: false, stdoutStream: stderrStream, stderrStream }))
     .catch(error => {
       const refusal = error.message.split('\n').map(line => parseSourceReloadRefusalLine(line, env)).find(isSourceBundleDiskRefusal);
       if (refusal) Object.assign(error, refusal);
@@ -2032,24 +2018,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.once('SIGINT', interrupt);
       process.once('SIGTERM', interrupt);
       try {
-        if (options.producerComponents) {
-          const signal = cancellation.signal;
-          const prepare = env => prepareSourceRuntimeProducerInProcess({ ...options, env, signal });
-          // The source capture owns authored bytes. Keep its installed workspace
-          // links stable through compilation and publication, then release them.
-          result = options.pinCheckout ? await withDependencyConsumption({ installDir: resolveDependencyInstallRoot(options.repoDir),
-            env: process.env, signal, stableCheckout: true }, prepare) : await prepare(process.env);
-        } else {
-          // A queued pre-cutover launcher retains the former component request
-          // and fingerprint lease. Translate at this boundary; the admission
-          // owner unwinds inherited custody on contention instead of inverting
-          // the new host-wide producer lock order.
-          const prepared = await prepareSourceRuntimeProducer({ ...options, env: process.env,
-            components: [{ component: options.component, serverComponent: options.serverComponent, dbProvider: options.dbProvider }],
-            pending: options.pendingRequestId ? { requestId: options.pendingRequestId } : undefined,
-            signal: cancellation.signal });
-          result = prepared[options.component];
-        }
+        const signal = cancellation.signal;
+        const prepare = env => prepareSourceRuntimeProducerInProcess({ ...options, env, signal });
+        // The source capture owns authored bytes. Keep its installed workspace
+        // links stable through compilation and publication, then release them.
+        result = options.pinCheckout ? await withDependencyConsumption({ installDir: resolveDependencyInstallRoot(options.repoDir),
+          env: process.env, signal, stableCheckout: true }, prepare) : await prepare(process.env);
       } finally {
         process.removeListener('SIGINT', interrupt);
         process.removeListener('SIGTERM', interrupt);

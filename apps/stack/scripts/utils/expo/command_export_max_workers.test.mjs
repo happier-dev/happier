@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { applyExpoExportMaxWorkersArgs, expoExec } from './command.mjs';
@@ -77,7 +77,7 @@ async function writeMinimalRepo({ root }) {
   await writeJson(join(root, 'apps', 'server', 'package.json'), { name: '@happier-dev/server', private: true });
 }
 
-async function runExportAndReadArgs({ t, maxWorkersEnv, cpuBudget = '3', extraArgs = [] }) {
+async function runExportAndReadArgs({ t, maxWorkersEnv, extraArgs = [] }) {
   const root = await mkdtemp(join(tmpdir(), 'hs-expo-export-max-workers-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
@@ -98,7 +98,6 @@ async function runExportAndReadArgs({ t, maxWorkersEnv, cpuBudget = '3', extraAr
     PATH: `${binDir}:/usr/bin:/bin`,
     OUTPUT_PATH: outputPath,
     HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: maxWorkersEnv,
-    GOMAXPROCS: cpuBudget,
     HAPPIER_STACK_ENV_FILE: null,
   });
 
@@ -118,33 +117,18 @@ async function runExportAndReadArgs({ t, maxWorkersEnv, cpuBudget = '3', extraAr
   return { root, lines };
 }
 
-test('expoExec derives its noninteractive export worker default from the admitted CPU budget', async (t) => {
-  const { lines } = await runExportAndReadArgs({ t, cpuBudget: '3' });
-  assert.equal(lines[lines.indexOf('--max-workers') + 1], '3');
-});
-
-test('expoExec caps its managed export default at the measured thread knee', async (t) => {
-  const { lines } = await runExportAndReadArgs({ t, cpuBudget: '47' });
-  assert.equal(lines[lines.indexOf('--max-workers') + 1], '8');
+test('an export uses at most 8 workers, however many CPU cores the host has', async (t) => {
+  const { lines } = await runExportAndReadArgs({ t });
+  const workers = String(Math.min(8, availableParallelism()));
+  assert.equal(lines[lines.indexOf('--max-workers') + 1], workers);
+  assert.deepEqual(applyExpoExportMaxWorkersArgs(['export'], { GOMAXPROCS: '47' }), ['export', '--max-workers', workers]);
+  assert.deepEqual(applyExpoExportMaxWorkersArgs(['export'], { GOMAXPROCS: '2' }), ['export', '--max-workers', '2']);
   assert.deepEqual(applyExpoExportMaxWorkersArgs(['export'], {
-    GOMAXPROCS: '47', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '47',
+    HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '47',
   }), ['export', '--max-workers', '47']);
   assert.deepEqual(applyExpoExportMaxWorkersArgs(['export', '--max-workers=47'], {
-    GOMAXPROCS: '47', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '2',
+    HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '2',
   }), ['export', '--max-workers=47']);
-});
-
-test('noninteractive exports leave Metro defaults intact without a valid executor CPU budget', async (t) => {
-  const { lines } = await runExportAndReadArgs({ t, cpuBudget: null });
-  assert.ok(!lines.includes('--max-workers'));
-  for (const budget of [undefined, '', '0', '-1', '1.5', '0x10', '1e3', 'invalid']) {
-    assert.deepEqual(applyExpoExportMaxWorkersArgs(['export'], { GOMAXPROCS: budget }), ['export']);
-  }
-  assert.deepEqual(applyExpoExportMaxWorkersArgs(['export'], {
-    HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: 'invalid',
-  }), ['export']);
-  assert.deepEqual(applyExpoExportMaxWorkersArgs(['export', '--max-workers=5'], {}),
-    ['export', '--max-workers=5']);
 });
 
 test('expoExec injects --max-workers from HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS', async (t) => {

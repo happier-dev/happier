@@ -7,10 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
-import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
-import { runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 
 const setupPath = fileURLToPath(new URL('./setup-pnpm.mjs', import.meta.url));
 
@@ -82,47 +78,6 @@ test('repeated setup reuses a live matching package manager without another arch
 });
 
 
-test('cold setup waits for joint host capacity before downloading or installing, while warm setup needs none',
-  { skip: process.platform !== 'linux' }, async t => {
-    const { root, env: inheritedEnv } = await fixture(t);
-    const { root: admissionRoot } = await createTempFixture(t, { parentDir: '/tmp', prefix: 'hps-' });
-    const broker = createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'old.lock'),
-      readCpuCapacity: () => 1,
-      sampleResources: async () => ({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 }) });
-    await broker.start();
-    const acquired = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    const env = { ...buildNativeAdmissionFixtureEnv(inheritedEnv),
-      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', SETUP_TEST_ADMISSIONS: join(root, 'admissions') };
-    const holder = runAdmittedTask({ root: admissionRoot, machine: 'fixture', className: 'validation',
-      floorKiB: 1, repoDir: root, env }, async () => { acquired.resolve(); await release.promise; });
-    let child;
-    let closed;
-    t.after(async () => {
-      release.resolve();
-      await holder;
-      if (child?.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-      await closed;
-      await broker.close();
-    });
-    await acquired.promise;
-    const queued = Promise.withResolvers();
-    child = spawn(process.execPath, [setupPath, root], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    closed = once(child, 'close');
-    child.stderr.on('data', value => { if (String(value).includes('waiting for admission')) queued.resolve(); });
-    await Promise.race([queued.promise, closed.then(() => assert.fail('cold bootstrap must wait for capacity before launching archive or installer work'))]);
-    await assert.rejects(readFile(join(root, 'calls')), { code: 'ENOENT' });
-    release.resolve();
-    await holder;
-    assert.deepEqual(await closed, [0, null]);
-    const admissions = (await readFile(join(root, 'admissions'), 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.deepEqual(admissions, [{ admitted: true }, { admitted: true }]);
-    execFileSync(process.execPath, [setupPath, root], {
-      env: { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: join(root, 'unavailable-admission') }, stdio: 'pipe' });
-    assert.equal((await readFile(join(root, 'admissions'), 'utf8')).trim().split('\n').length, 2);
-  });
-
 // A fresh CI checkout runs setup before any install: no installed package
 // (third-party or workspace) can resolve. The hook models that loader boundary.
 const noInstalledPackagesHook = `data:text/javascript,${encodeURIComponent(`
@@ -136,21 +91,9 @@ const noInstalledPackagesHook = `data:text/javascript,${encodeURIComponent(`
   } });
 `)}`;
 
-test('cold full-checkout setup, including host admission, runs before any package is installed', async t => {
+test('cold full-checkout setup runs before any package is installed', async t => {
   const { root, env: inheritedEnv } = await fixture(t);
-  let env = { ...inheritedEnv, NODE_OPTIONS: '' };
-  if (process.platform === 'linux') {
-    const { root: admissionRoot } = await createTempFixture(t, { parentDir: '/tmp', prefix: 'hps-' });
-    const broker = createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'old.lock'),
-      readCpuCapacity: () => 1,
-      sampleResources: async () => ({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 }) });
-    await broker.start();
-    t.after(() => broker.close());
-    env = { ...buildNativeAdmissionFixtureEnv(env), NODE_OPTIONS: '',
-      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: '' };
-  }
-  // Asynchronous: the fixture broker answers admission from this process's event loop.
+  const env = { ...inheritedEnv, NODE_OPTIONS: '', HAPPIER_STACK_PM_CACHE_BASE_DIR: '' };
   const child = spawn(process.execPath, ['--import', noInstalledPackagesHook, setupPath, root], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', value => { stderr += value; });

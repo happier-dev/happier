@@ -1,15 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { NATIVE_TYPESCRIPT_PACKAGE_JSON, resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable.mjs';
-import { resolveRemoteCommandPolicy } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
-import { resolveTypeScriptAdmissionClass }
-  from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
-import { isWorkspaceBuildStartup } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
-
-import { isNativeTypeScriptCompile, resolveNativeTypeScriptThreadBudget } from './runAdmittedTypeScript.mjs';
+import { isNativeTypeScriptCompile, resolveNativeTypeScriptThreadBudget } from './typeScriptThreads.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -48,18 +43,7 @@ export function shouldRouteTypeScriptCliThroughHstack(params) {
   if (params.env.HAPPIER_DEV_TARGET_EXECUTION === '1') return false;
   if (params.env.HAPPIER_HSTACK_EXECUTION === '1') return false;
   if (params.env.HAPPIER_TYPECHECK_DISPATCHED === '1' || params.env.HSTACK_RUNNING) return false;
-  // Keep already-admitted build descendants on their selected machine. This
-  // only selects transport; the native admission owner still validates tokens.
-  if (params.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) return false;
-  if (isWorkspaceBuildStartup({ env: params.env })) return false;
   return true;
-}
-
-export function requiresTypeScriptAdmission({ env = process.env, platform = process.platform } = {}) {
-  // hstack-exec already waited for a place and limits this run's memory.
-  if (env.HSTACK_RUNNING) return false;
-  return platform === 'linux' && !isWorkspaceBuildStartup({ env }) && (!env.CI || env.HAPPIER_DEV_TARGET_EXECUTION === '1'
-    || env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED === '1' || Boolean(env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN));
 }
 
 export function assertTypeScriptCompilationAllowed(args, env) {
@@ -89,16 +73,11 @@ export function selectTypeScriptCompiler(params) {
     && (supported || compilerOverride === 'tsrs')
     ? typecheckCompilerOptions(params.args, params.workspaceDir ?? process.cwd()) : undefined;
   const compiler = options ? 'tsrs' : 'microsoft';
-  const admissionClass = resolveTypeScriptAdmissionClass(params.admissionClass ?? resolveRemoteCommandPolicy(
-    ['node', 'scripts/workspaces/runTypeScriptCli.mjs', ...(params.admissionArgs ?? params.args ?? [])],
-    { cwd: relative(params.repoRoot ?? REPO_ROOT, params.workspaceDir ?? process.cwd()) || '.',
-      repoRoot: params.repoRoot ?? REPO_ROOT },
-  ).heavyClass, compiler);
-  return { compiler, options, admissionClass };
+  return { compiler, options };
 }
 
 export function resolveTypeScriptCliInvocation(params) {
-  const { compiler, options, admissionClass } = selectTypeScriptCompiler(params);
+  const { compiler, options } = selectTypeScriptCompiler(params);
   const processExecPath = params.processExecPath ?? process.execPath;
   const requireResolve = params.requireResolve ?? createRequire(import.meta.url).resolve;
   const readFileSyncImpl = params.readFileSyncImpl ?? readFileSync;
@@ -130,44 +109,15 @@ export function resolveTypeScriptCliInvocation(params) {
   const compilerArgs = prepare
     ? [resolve(REPO_ROOT, 'scripts/workspaces/prepareReferencedTypecheckDeclarations.mjs'), '--prepare-for-typecheck',
       dirname(typecheckCompilerOptions(params.admissionArgs ?? params.args, params.workspaceDir ?? process.cwd())?.configFilePath
-        ?? resolve(params.workspaceDir ?? process.cwd(), 'tsconfig.json')), admissionClass, '--', processExecPath, compilerPath]
+        ?? resolve(params.workspaceDir ?? process.cwd(), 'tsconfig.json')), '--', processExecPath, compilerPath]
     : [compilerPath];
-  // Match the native local admission owner's ordinary CI exemption. Placed
-  // workers, explicit local overrides and admitted descendants retain guards.
-  const needsAdmission = requiresTypeScriptAdmission({ env, platform });
   const compile = isNativeTypeScriptCompile(params.args);
-  const threadLimits = compile && !needsAdmission
-    ? resolveNativeTypeScriptThreadBudget({ compiler, admissionClass, args: params.args, env }) : {};
-  if (needsAdmission) {
-    // Routing markers select transport; only the native admission owner can
-    // validate/reuse an admitted ancestor or wait for compilation headroom.
-    // The grant can change while this command waits. Derive native flags on
-    // the acquired side, including when the native client reuses a grant.
-    const identity = compile
-      ? [`--identity-cwd=${relative(params.repoRoot ?? REPO_ROOT, params.workspaceDir ?? process.cwd()) || '.'}`,
-        ...[processExecPath, ...compilerArgs, ...params.args].map(arg => `--identity-arg=${arg}`)]
-      : [];
-    const admittedArgs = compile
-      ? [fileURLToPath(new URL('./runAdmittedTypeScript.mjs', import.meta.url)), compiler, admissionClass, ...compilerArgs]
-      : compilerArgs;
-    return {
-      command: resolve(REPO_ROOT, 'apps/stack/bin/hstack-exec'),
-      argsPrefix: ['--heavyweight-admission', `--class=${admissionClass}`,
-        `--machine=${env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
-        ...identity, '--exec-admitted', '--', processExecPath, ...admittedArgs],
-      compilerPath,
-      admissionClass,
-      ...apiExecutable,
-      cacheSuffix,
-      ...cacheArgs,
-      ...threadLimits,
-    };
-  }
+  const threadLimits = compile
+    ? resolveNativeTypeScriptThreadBudget({ compiler, args: params.args, env }) : {};
   return {
     command: processExecPath,
     argsPrefix: compilerArgs,
     compilerPath,
-    admissionClass,
     ...apiExecutable,
     cacheSuffix,
     ...cacheArgs,

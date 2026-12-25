@@ -15454,10 +15454,9 @@ integrity verification remain with their distribution owners.
 Failed install preparation returns its domain error before creating an approval
 Artifact; a source operand alone cannot stand in for the evaluated disclosure.
 Direct development install first registers its exact source through the same
-daemon development-root owner before retaining a review. If a cold source SDK
-build cannot obtain workspace admission immediately, the install returns the
-typed admission refusal. The explicit development registration command can wait
-for capacity. Observer-created development reviews publish through this same owner. In 0.3 development source,
+daemon development-root owner before retaining a review. A cold source SDK build
+starts at once for every one of these requests, and cancelling the request ends
+the build. Observer-created development reviews publish through this same owner. In 0.3 development source,
 `plugins dev` hands a review-required registration to the ordinary install Action,
 which installs it for the person's own command and otherwise returns its approval
 Artifact ID. An explicit
@@ -15584,9 +15583,7 @@ for the complete SDK package closure. When the CLI runs from the source
 workspace, the workspace package builder uses its existing build records to
 reuse current outputs for the requested public packages and their dependencies.
 Author preparation reads the workspace outputs directly. CLI host copies and
-their shared-deps stamp serve CLI launch and distribution. If a build is needed
-and the host refuses admission, development registration returns the broker's
-code, such as `HSTACK_MEMORY_BUSY`. The author can retry as capacity becomes available.
+their shared-deps stamp serve CLI launch and distribution.
 Packaged hosts and admitted source bundles use their supplied package closure.
 In 0.3 development, the synchronous closure
 publisher runs in a finite binary-safe CLI child, so copying the SDK cannot block

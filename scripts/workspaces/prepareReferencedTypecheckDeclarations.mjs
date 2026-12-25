@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
-import { requiresTypeScriptAdmission, typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
+import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
 import { ensureWorkspacePackagesBuiltByName, readWorkspaceComponentDependencyGraph } from './ensureWorkspacePackagesBuilt.mjs';
 import { WorkspacePackageBuildError } from './buildInputConvergence.mjs';
 import { runCommand, exitWithCommandResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -53,7 +53,7 @@ function firstDeclarationDiagnostic(output, packageDir, repoDir) {
  * receipts, emission and staging. The compiler's own project declarations
  * retain their private output paths. */
 export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
-  env = process.env, withinTypecheckAdmission = false, signal, workspaceImports, importsFromProjectRoots = [],
+  env = process.env, signal, workspaceImports, importsFromProjectRoots = [],
 } = {}) {
   const started = performance.now();
   const repoDir = coerceHappyMonorepoRootFromPath(componentDir);
@@ -74,12 +74,7 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
     try {
       const result = await ensureWorkspacePackagesBuiltByName(repoDir, names, {
         env, signal, buildMode: 'source-dev', maxConcurrentBuilds: 1,
-        // Independent declaration requests wait for custody before reserving
-        // a compiler slot. A containing typecheck already owns its capacity.
-        batchAdmission: false,
-        typecheckDeclarationPhase: !withinTypecheckAdmission,
         visitedNames: [graph.componentPackageJson.name],
-        inheritedAdmission: withinTypecheckAdmission && requiresTypeScriptAdmission({ env }),
         onPackageBuildResult: ({ packageName, reason }) => {
           if (reason === 'failed') failed.push(packageName);
         },
@@ -102,7 +97,7 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
 
 if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
   && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [componentDir, admissionClass, delimiter, command, ...args] = process.argv.slice(3);
+  const [componentDir, delimiter, command, ...args] = process.argv.slice(3);
   if (delimiter !== '--' || !command) throw new Error('Invalid admitted typecheck invocation');
   const cancellation = new AbortController();
   let cancelledSignal;
@@ -114,12 +109,12 @@ if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
   try {
     const started = performance.now();
     process.stderr.write(`[typecheck-preparation] starting ${JSON.stringify({ component: componentDir,
-      admissionClass, at: new Date().toISOString() })}\n`);
+      at: new Date().toISOString() })}\n`);
     const options = typecheckCompilerOptions(args.slice(1), process.cwd());
     const sources = await readWorkspaceTypecheckSources(resolve(componentDir));
     const workspaceImports = readWorkspaceTypecheckProjectImports(options?.configFilePath, sources, options);
     const result = await prepareWorkspaceTypecheckDeclarations(resolve(componentDir), {
-      withinTypecheckAdmission: true, signal: cancellation.signal,
+      signal: cancellation.signal,
       workspaceImports, importsFromProjectRoots: workspaceImports,
     });
     cancellation.signal.throwIfAborted();

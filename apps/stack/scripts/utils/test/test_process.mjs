@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 
 import { sanitizeDefinedEnv } from './test_env.mjs';
 import { runManagedChildCommand } from '../../../../../scripts/testing/process/managedChildLifecycle.mjs';
-import { resolveWorkspaceBuildAdmissionInvocation } from '../proc/workspace_build_admission.mjs';
+import { resolveWorkspaceBuildInvocation } from '../proc/workspace_build_admission.mjs';
 
 export function buildNodeTestArgs(testFiles, { serial = false } = {}) {
   const args = ['--test'];
@@ -36,18 +36,16 @@ export async function runNodeTestFiles(testFiles, {
   admission,
 } = {}) {
   const payload = { command: process.execPath, args: buildNodeTestArgs(testFiles, { serial }) };
-  const invocation = admission
-    ? resolveWorkspaceBuildAdmissionInvocation({ ...admission, ...payload, env })
-    : payload;
+  const invocation = admission ? resolveWorkspaceBuildInvocation({ ...payload, env }) : { ...payload, env };
   return await runManagedChildCommand({
-    ...invocation,
+    command: invocation.command, args: invocation.args,
     // Remain in the test lane's group so remote custody can also cover abrupt
     // controller death. The managed child owner handles ordinary cancellation.
-    spawnOptions: { cwd, env: sanitizeDefinedEnv(env), stdio, detached: false },
+    spawnOptions: { cwd, env: sanitizeDefinedEnv(invocation.env), stdio, detached: false },
   });
 }
 
-export async function runStackTestFiles(testFiles, { admission, env, ...options } = {}) {
+export async function runStackTestFiles(testFiles, { env, ...options } = {}) {
   const root = env?.HAPPIER_STACK_TEST_ISOLATED_ROOT;
   return await runNodeTestFiles(testFiles, {
     ...options,
@@ -57,6 +55,6 @@ export async function runStackTestFiles(testFiles, { admission, env, ...options 
     // Both complete Stack suites execute real server/daemon source bundles.
     // Reserve their existing source-bundle resource contract before the reader;
     // nested source builders can then reuse it even under contention.
-    admission: { ...admission, admissionClass: 'source-bundle' },
+    admission: true,
   });
 }

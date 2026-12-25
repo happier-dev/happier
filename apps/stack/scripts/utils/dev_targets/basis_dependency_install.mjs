@@ -4,7 +4,7 @@ import {
   pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks,
   releaseRevisionInstallPins, revisionInstallDir, revisionInstallDiskDemand, REVISION_DEPENDENCIES_MISMATCH_CODE,
 } from '../../build/source_revision_install.mjs';
-import { inspectDependencyInputs, withDependencyInstallAdmission, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../proc/jsonOwnerFileLock.mjs';
 import { basisTreesRoot, isRevisionInstallComplete } from '../../build/source_revision_install_disk.mjs';
 
@@ -55,7 +55,7 @@ export async function withBasisDependencyInstall({
         observer?.subscribe(() => publication.abort(publicationChanged));
         if (observer && await isRevisionInstallComplete(dir, identity)) continue;
         const admissionSignal = observer ? AbortSignal.any([signal, publication.signal].filter(Boolean)) : signal;
-        const admit = ownsCapacity ? ({ env, signal }, action) => action(env, signal) : withDependencyInstallAdmission;
+        const admit = ({ env, signal }, action) => action(env, signal);
         installation = await admit({ installDir: repoDir, env: admissionEnv, signal: admissionSignal,
           disk: revisionInstallDiskDemand(treesRoot, env) }, async (installEnv, installSignal) => {
           observer?.close();

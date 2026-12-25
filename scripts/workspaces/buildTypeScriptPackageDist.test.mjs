@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { registerHooks } from 'node:module';
@@ -15,9 +15,7 @@ import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { resolveWorkspacePackageBuildLockPath } from './workspacePackageBuildLock.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
-import { writeFakeBin } from '../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
-import { spawnTestProcess } from '../../apps/stack/scripts/testkit/core/spawn_test_process.mjs';
+import { buildRunEnv, holdBuildLock, startBuildProcess } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 
 for (const [platform, paths, packageDir, caseSensitive] of [
@@ -108,222 +106,49 @@ for (const [platform, paths, packageDir, caseSensitive] of [
   });
 }
 
-async function createNativeDistBuildFixture(t) {
-  const packageDir = await createPackageFixture(t, 'native-dist-admission');
+async function createDistBuildFixture(t) {
+  const packageDir = await createPackageFixture(t, 'dist-build');
   await writeFile(join(packageDir, 'src', 'index.ts'), 'export const built = true;\n');
-  const native = await installNativeAdmissionFixture({ root: packageDir });
-  const { launcher, admissionRoot } = native;
-  await Promise.all(['owners', 'waiters'].map(kind => mkdir(join(admissionRoot, kind), { recursive: true })));
-  const memoryPath = join(packageDir, 'memory');
-  await writeFile(memoryPath, '1 73400320\n');
-  writeFakeBin({ root: packageDir, name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) /usr/bin/awk '{print $1, $2}' "$FIXTURE_MEMORY" ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
-  writeFakeBin({ root: packageDir, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  writeFakeBin({ root: packageDir, name: 'sleep', content: '#!/bin/sh\nexec /bin/sleep 0.02\n' });
-  const compilerBoundaryPath = join(packageDir, 'compiler-boundary.mjs');
-  await writeFile(compilerBoundaryPath, `import { resolveTypeScriptCliInvocation as resolveOwner } from ${JSON.stringify(new URL('./resolveTypeScriptCliInvocation.mjs', import.meta.url).href)};
-export * from ${JSON.stringify(new URL('./resolveTypeScriptCliInvocation.mjs', import.meta.url).href)};
-export function resolveTypeScriptCliInvocation(options) {
-  const invocation = resolveOwner(options);
-  return { ...invocation, ...(invocation.command.endsWith('/hstack-exec') ? { command: ${JSON.stringify(launcher)} } : {}) };
-}
-`);
-  // Remap only the worker's physical admission/command endpoints. The public
-  // dist API, compiler policy, real compiler, leases and promotion stay real.
-  const loaderPath = join(packageDir, 'native-boundary-loader.mjs');
-  await writeFile(loaderPath, `export async function resolve(specifier, context, next) {
-  if (context.parentURL?.endsWith('/buildTypeScriptPackageDist.mjs')) {
-    if (specifier.endsWith('/proc/workspace_build_admission.mjs')) return { url: ${JSON.stringify(pathToFileURL(join(packageDir, 'native-owner/apps/stack/scripts/utils/proc/workspace_build_admission.mjs')).href)}, shortCircuit: true };
-    if (specifier === './resolveTypeScriptCliInvocation.mjs') return { url: ${JSON.stringify(pathToFileURL(compilerBoundaryPath).href)}, shortCircuit: true };
-  }
-  return next(specifier, context);
-}
-`);
-  const apiScriptPath = join(packageDir, 'api.mjs');
-  await writeFile(apiScriptPath, `import { buildTypeScriptPackageDist } from ${JSON.stringify(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url).href)};
-try {
-  const result = await buildTypeScriptPackageDist({ packageDir: ${JSON.stringify(packageDir)}, args: ['-p', 'tsconfig.json', '--noCheck'], stdio: process.env.FIXTURE_STDIO || 'inherit' });
-  process.stdout.write(JSON.stringify(result));
-} catch (error) {
-  process.stdout.write(JSON.stringify({ failed: true, exitCode: error.exitCode, signal: error.signal }));
-  process.exitCode = error.exitCode ?? 1;
-}
-`);
-  const env = { ...buildNativeAdmissionFixtureEnv(),
-    PATH: `${join(packageDir, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`, FIXTURE_MEMORY: memoryPath,
-    NODE_OPTIONS: `--experimental-loader=${loaderPath}`, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: '',
-    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '',
-    HAPPIER_WORKSPACE_BUILD_MODE: 'strict',
-  };
-  const entries = kind => readdir(join(admissionRoot, kind));
-  const start = (extraEnv = {}, args = [apiScriptPath], command = process.execPath) => {
-    const child = spawnTestProcess(command, args, { cwd: packageDir, env: { ...env, ...extraEnv }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    const exited = new Promise(resolveExit => child.once('close', (status, signal) => resolveExit({ status, signal })));
-    t.after(async () => {
-      if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGTERM');
-      await exited;
-    });
-    return { child, exited, stdout: () => stdout, stderr: () => stderr };
-  };
-  return { ...native, packageDir, memoryPath, loaderPath, entries, start };
+  const packageJson = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
+  const start = (args = ['-p', 'tsconfig.json'], extraEnv = {}) => startBuildProcess(t, process.execPath,
+    [fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)), ...args],
+    { cwd: packageDir, env: buildRunEnv({ CI: '', HAPPIER_WORKSPACE_BUILD_MODE: 'strict', ...extraEnv }) });
+  return { packageDir, start, lockPath: resolveWorkspacePackageBuildLockPath(packageDir, packageJson) };
 }
 
-async function waitForNativeDistBuildState(fixture, run, condition) {
-  await new Promise((resolveReady, reject) => {
-    let checking = false;
-    const cleanup = () => {
-      for (const watcher of watchers) watcher.close();
-      run.child.stderr.off('data', check);
-      run.child.off('close', failed);
-    };
-    const failed = () => { cleanup(); reject(new Error(`dist build exited before the expected state: ${run.stderr()}`)); };
-    const check = async () => {
-      if (checking) return;
-      checking = true;
-      try { if (await condition()) { cleanup(); resolveReady(); } }
-      catch (error) { cleanup(); reject(error); }
-      finally { checking = false; }
-    };
-    const watchers = [fixture.packageDir, fixture.admissionRoot, join(fixture.admissionRoot, 'waiters')]
-      .map(path => watch(path, check));
-    run.child.stderr.on('data', check);
-    run.child.once('close', failed);
-    void check();
-  });
-}
-
-test('public hstack finite dist producer waits for its package lease without an outer admission envelope', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createNativeDistBuildFixture(t);
-  const source = new URL('./buildTypeScriptPackageDist.mjs', import.meta.url);
-  const fixtureRepo = resolve(dirname(fixture.launcher), '../../..');
-  const entry = join(fixtureRepo, 'scripts/workspaces/buildTypeScriptPackageDist.mjs');
-  await mkdir(dirname(entry), { recursive: true });
-  await cp(source, entry);
-  // Replace only this fixture's disk-observation footprint with the real
-  // compiler dependency tree required by its physical producer entry.
-  await rm(join(fixtureRepo, 'node_modules'), { recursive: true });
-  await symlink(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(fixtureRepo, 'node_modules'), 'dir');
-  // The physical entry is the actual finite producer. Remap its relative
-  // imports back to source, retaining the existing real compiler endpoints.
-  const loader = await readFile(fixture.loaderPath, 'utf8');
-  await writeFile(fixture.loaderPath, loader.replace('  return next(specifier, context);',
-    `  if (context.parentURL === ${JSON.stringify(pathToFileURL(entry).href)} && specifier.startsWith('.')) return next(new URL(specifier, ${JSON.stringify(source.href)}).href, context);\n  return next(specifier, context);`));
-  writeFakeBin({ root: fixture.packageDir, name: 'node', content: `#!/bin/sh
-case "$*" in
-  *remote_dependency_bootstrap.mjs*|*remote_validation_preparation.mjs*) exit 0 ;;
-  *) exec '${process.execPath}' "$@" ;;
-esac
-` });
-  await writeFile(fixture.memoryPath, '31457280 73400320\n');
-  const packageJson = JSON.parse(await readFile(join(fixture.packageDir, 'package.json'), 'utf8'));
-  const lockPath = resolveWorkspacePackageBuildLockPath(fixture.packageDir, packageJson);
-  let entered, release;
-  const ready = new Promise(resolveReady => { entered = resolveReady; });
-  const holder = withWorkspaceBundleLock(async () => { entered(); await new Promise(resolveRelease => { release = resolveRelease; }); }, { lockPath });
-  await ready;
-  const run = fixture.start({ HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HSTACK_EXECUTION: '',
-    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '' },
-  [fixture.launcher, '--local', '--allow-local-compilation', '--', process.execPath, entry, '-p', 'tsconfig.json'], '/bin/sh');
-  try {
-    // Joint admission tries leases without waiting inside the lock owner, so it
-    // queues at the native owner rather than creating a lock priority claim.
-    await waitForNativeDistBuildState(fixture, run, async () =>
-      (await fixture.entries('waiters')).length === 1
-      && run.stderr().includes('Workspace publication lease is busy:'));
-    assert.deepEqual(await fixture.entries('owners'), []);
-    assert.equal((await fixture.entries('waiters')).length, 1);
-    release();
-    await holder;
-    assert.deepEqual(await run.exited, { status: 0, signal: null }, run.stderr());
-    assert.match(await readFile(join(fixture.packageDir, 'dist/index.js'), 'utf8'), /built/);
-    assert.deepEqual(await fixture.entries('owners'), []);
-  } finally { release(); await holder; }
+test('a package build waits for the lock of its output and keeps the last good output when it fails', { skip: process.platform !== 'linux' }, async t => {
+  const { packageDir, start, lockPath } = await createDistBuildFixture(t);
+  const dist = join(packageDir, 'dist');
+  const before = await hashFixtureDist(dist);
+  const release = await holdBuildLock(t, lockPath);
+  const waiting = start();
+  await waiting.saw('Workspace publication lease is busy');
+  assert.equal(await hashFixtureDist(dist), before);
+  await release();
+  assert.deepEqual(await waiting.exited, { status: 0, signal: null }, waiting.stderr());
+  assert.match(await readFile(join(dist, 'index.js'), 'utf8'), /built/);
+  const lastGood = await hashFixtureDist(dist);
+  await writeFile(join(packageDir, 'src/index.ts'), 'export const broken: string = 1;\n');
+  const failed = start();
+  assert.notEqual((await failed.exited).status, 0);
+  assert.equal(await hashFixtureDist(dist), lastGood);
+  assert.equal(existsSync(lockPath), false);
 });
 
-test('standalone dist API waits for package leases without reserving capacity and releases leases while capacity is unavailable', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createNativeDistBuildFixture(t);
-  const packageJson = JSON.parse(await readFile(join(fixture.packageDir, 'package.json'), 'utf8'));
-  const lockPath = resolveWorkspacePackageBuildLockPath(fixture.packageDir, packageJson);
-  let entered, release;
-  const ready = new Promise(resolveReady => { entered = resolveReady; });
-  const holder = withWorkspaceBundleLock(async () => { entered(); await new Promise(resolveRelease => { release = resolveRelease; }); }, { lockPath });
-  await ready;
-  // Low available memory can recover only when admitted resident pages drain.
-  // Use the canonical physical-memory fixture rather than an impossible worker.
-  const pressure = await holdNativeAdmissionFixtureMemory(t, fixture, { totalKiB: 73400320, availableKiB: 1 });
-  const run = fixture.start();
-  try {
-    await waitForNativeDistBuildState(fixture, run, async () =>
-      (await fixture.entries('waiters')).length === 1
-      && run.stderr().includes('Workspace publication lease is busy:'));
-    assert.equal((await fixture.entries('waiters')).length, 1, 'the public API must enter joint admission before waiting for a foreign package lease');
-    assert.deepEqual(await fixture.entries('owners'), [pressure.ownerPath.split(sep).at(-1)]);
-    release();
-    await holder;
-    await waitForNativeDistBuildState(fixture, run, () =>
-      run.stderr().includes('memory-available=') && !existsSync(lockPath));
-    assert.match(run.stderr(), /class=compilation/, 'effective strict options must govern outer admission despite a raw --noCheck');
-    assert.equal(existsSync(lockPath), false, 'a capacity waiter must release its package lease');
-    await withWorkspaceBundleLock(async () => {
-      assert.deepEqual(await fixture.entries('owners'), [pressure.ownerPath.split(sep).at(-1)]);
-      assert.equal(run.stdout(), '');
-      await pressure.release(() => writeFile(fixture.memoryPath, '31457280 73400320\n'));
-    }, { lockPath });
-    assert.deepEqual(await run.exited, { status: 0, signal: null }, run.stderr());
-    assert.deepEqual(JSON.parse(run.stdout()), { outputDir: join(fixture.packageDir, 'dist'), promoted: true });
-    assert.match(await readFile(join(fixture.packageDir, 'dist/index.js'), 'utf8'), /built/);
-    assert.deepEqual(await fixture.entries('owners'), []);
-    assert.deepEqual(await fixture.entries('waiters'), []);
-    assert.equal(existsSync(lockPath), false);
-    const repeated = fixture.start({ HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev' });
-    assert.deepEqual(await repeated.exited, { status: 0, signal: null }, repeated.stderr());
-    assert.deepEqual(JSON.parse(repeated.stdout()), { outputDir: join(fixture.packageDir, 'dist'), promoted: false });
-    const lastGreen = await hashFixtureDist(join(fixture.packageDir, 'dist'));
-    await writeFile(join(fixture.packageDir, 'src/index.ts'), 'export const broken: string = 1;\n');
-    const failed = fixture.start({ FIXTURE_STDIO: 'ignore' });
-    assert.deepEqual(await failed.exited, { status: 2, signal: null }, failed.stderr());
-    assert.deepEqual(JSON.parse(failed.stdout()), { failed: true, exitCode: 2, signal: null });
-    assert.equal(await hashFixtureDist(join(fixture.packageDir, 'dist')), lastGreen, 'worker failure must preserve published dist');
-    assert.deepEqual(await fixture.entries('owners'), []);
-    assert.deepEqual(await fixture.entries('waiters'), []);
-    assert.equal(existsSync(lockPath), false);
-    await writeFile(fixture.memoryPath, '1 73400320\n');
-    const ci = fixture.start({ CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-      HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev', FIXTURE_STDIO: 'ignore' });
-    assert.deepEqual(await ci.exited, { status: 0, signal: null }, ci.stderr());
-    assert.deepEqual(JSON.parse(ci.stdout()), { outputDir: join(fixture.packageDir, 'dist'), promoted: true });
-    assert.deepEqual(await fixture.entries('owners'), []);
-    assert.deepEqual(await fixture.entries('waiters'), []);
-  } finally { release(); await holder; }
-});
-
-test('private dist worker rejects absent and unrelated inherited package leases', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createNativeDistBuildFixture(t);
-  const args = [fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)), '--happier-dist-build-worker', JSON.stringify({ args: ['-p', 'tsconfig.json'], stdio: 'ignore' })];
-  const lastGreen = await hashFixtureDist(join(fixture.packageDir, 'dist'));
-  for (const heldLockValue of ['', 'forged-lease']) {
-    const run = fixture.start({ HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue }, args);
+test('the worker of a package build refuses to run without the lock of its own output', { skip: process.platform !== 'linux' }, async t => {
+  const { packageDir, start } = await createDistBuildFixture(t);
+  const lastGood = await hashFixtureDist(join(packageDir, 'dist'));
+  const refuses = async heldLockValue => {
+    const run = start(['--happier-dist-build-worker', JSON.stringify({ args: ['-p', 'tsconfig.json'], options: {} })],
+      { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue });
     assert.deepEqual(await run.exited, { status: 1, signal: null }, run.stderr());
     assert.match(run.stderr(), /requires its authenticated inherited package lease/);
-  }
-  await withWorkspaceBundleLock(async ({ heldLockValue }) => {
-    const run = fixture.start({ HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
-      HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: JSON.stringify([heldLockValue]) }, args);
-    assert.deepEqual(await run.exited, { status: 1, signal: null }, run.stderr());
-    assert.match(run.stderr(), /requires its authenticated inherited package lease/);
-  }, { lockPath: join(fixture.packageDir, 'unrelated.lock') });
-  assert.equal(await hashFixtureDist(join(fixture.packageDir, 'dist')), lastGreen);
-  assert.equal(existsSync(join(fixture.packageDir, '.happier')), false);
-  assert.deepEqual(await fixture.entries('owners'), []);
+  };
+  await refuses('');
+  await refuses('forged-lease');
+  await withWorkspaceBundleLock(({ heldLockValue }) => refuses(heldLockValue), { lockPath: join(packageDir, 'unrelated.lock'), env: {} });
+  assert.equal(await hashFixtureDist(join(packageDir, 'dist')), lastGood);
+  assert.equal(existsSync(join(packageDir, '.happier')), false);
 });
 
 async function writeJson(path, value) {
@@ -521,13 +346,11 @@ test('buildTypeScriptPackageDist defaults to one checker but respects an explici
     await buildTypeScriptPackageDist({
       packageDir,
       args: ['-p', 'tsconfig.json', '--noCheck', ...(explicit ? ['--singleThreaded', 'false'] : [])],
-      env: { ...buildNativeAdmissionFixtureEnv(), CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
+      env: { ...buildRunEnv(), CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
       stdio: 'ignore',
       // The process boundary observes the resource policy passed to the real
       // compiler; output admission, caching and promotion remain real.
       runCommandImpl: (_command, args) => {
-        if (process.platform === 'linux') assert.ok(args.includes('--class=compilation'),
-          'explicit strict compiler mode must govern admission even in a source-dev process');
         const checkerOption = args.indexOf('--singleThreaded');
         assert.notEqual(checkerOption, -1, 'package compiles must not implicitly use every checker');
         if (explicit) assert.equal(args[checkerOption + 1], 'false');

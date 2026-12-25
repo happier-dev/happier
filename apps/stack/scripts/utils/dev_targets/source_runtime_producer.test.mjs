@@ -9,14 +9,14 @@ import { startDevReloadCoordinator } from '../dev/devReloadCoordinator.mjs';
 import { resolveRemoteCommandPolicy, renderNativeCommandPolicy } from './remote_commands.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { resolveSourceRevision } from '../../build/source_revision.mjs';
 import { INSTALL_MARKER, revisionInstallDir } from '../../build/source_revision_install_disk.mjs';
 import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
@@ -110,99 +110,6 @@ test('remote producer dispatch carries the controller authority and requested ho
     assert.match(script, /sqlite/);
     assert.match(script, /2026-11-09T00:00:00\.000Z/);
     assert.doesNotMatch(script, /--heavyweight-admission/);
-  }
-});
-
-test('a cold remote App producer retains the reload priority and arrival at acquisition', {
-  skip: process.platform !== 'linux', timeout: 10000,
-}, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'cold-app-priority-' });
-  const native = await installNativeAdmissionFixture({ root: fixture.root, totalCpuCores: 32 });
-  const repoDir = fixture.path('native-owner');
-  await fs.writeFile(join(repoDir, 'package.json'), '{"workspaces":[]}');
-  await fs.writeFile(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
-  // The simulated worker substitutes a tiny payload for Expo. Its admission
-  // adapter and the POSIX SSH command, custody and broker remain real.
-  await fs.writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/source_runtime_producer.mjs'), `
-    import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
-    import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from './command_resources.mjs';
-    const request = JSON.parse(process.argv[3]);
-    const result = await runWorkspaceBuildAdmission({ repoDir: request.repoDir,
-      launcherPath: ${JSON.stringify(native.launcher)}, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
-      command: process.execPath, args: ['-e', 'console.log(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT)'],
-      stdio: ['ignore', 'pipe', 'pipe'],
-      onStdout: chunk => process.stdout.write(chunk), onStderr: chunk => process.stderr.write(chunk) });
-    if (result.error) throw result.error;
-    process.exitCode = result.status;
-  `);
-  const holder = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 64 * 1024 * 1024, availableKiB: 1 });
-  const workerEnv = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_STORAGE_DIR: fixture.root,
-    HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '', HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '',
-    HAPPIER_COMMIT_GATE_ARRIVED_AT: '' };
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, t.signal]);
-  const target = { name: 'publisher', platform: 'posix', ssh: 'fixture-publisher', repoDir,
-    cliHomeDir: fixture.path('remote'), remotePath: [dirname(process.execPath)] };
-  const tasks = [];
-  const start = ({ priority, arrivedAt, revision }) => {
-    const stdout = [];
-    let result, failure;
-    const completion = prepareSourceRuntimeProducerOnTarget({ target, repoDir,
-      producerStackBaseDir: fixture.path('producer'), producerStackName: 'producer', components: [],
-      web: { revision, uiInputDigest: 'a'.repeat(64) }, signal,
-      env: { ...workerEnv, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1',
-        HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: priority, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) },
-      logger: { log() {}, error() {} },
-    }, {
-      runCaptureResult: ({ command, args }) => command === 'ssh'
-        ? runCaptureResult('bash', ['-c', args.at(-1)], { env: workerEnv, forwardParentSignals: false })
-        : captureDevTargetSyncFixture(command, args),
-      spawnProcess: input => spawnProc(input.label, 'bash', ['-c', input.args.at(-1)], workerEnv, {
-        stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true,
-        onLine: line => {
-          input.onLine(line);
-          if (line.stream === 'stdout') stdout.push(line.line);
-        },
-      }),
-    }).then(value => { result = value; }, error => { failure = error; });
-    const task = { completion, stdout, assertSettled: () => {
-      assert.ifError(failure);
-      assert.equal(result?.code, 0);
-    }, assertPending: () => {
-      assert.ifError(failure);
-      assert.equal(result, undefined, 'the App must remain queued while memory is held');
-    } };
-    tasks.push(task);
-    return task;
-  };
-  const queued = async count => {
-    for (;;) {
-      const sample = await native.brokerStatus();
-      for (const task of tasks) task.assertPending();
-      if (sample.waitingCount === count) return sample.head;
-      await delay(10, undefined, { signal });
-    }
-  };
-  try {
-    const submittedAt = Date.now();
-    const ordinaryArrival = submittedAt - 120_000;
-    const reloadArrival = submittedAt - 60_000;
-    const ordinary = start({ priority: '', arrivedAt: ordinaryArrival, revision: '1'.repeat(40) });
-    const ordinaryHead = await queued(1);
-    assert.equal(ordinaryHead.className, 'source-web-export');
-    assert.equal(ordinaryHead.queueFirst === true, false, 'preparation priority alone cannot prioritize the App');
-    const reload = start({ priority: '1', arrivedAt: reloadArrival, revision: '2'.repeat(40) });
-    const reloadHead = await queued(2);
-    assert.equal(reloadHead.className, 'source-web-export');
-    assert.equal(reloadHead.queueFirst, true, 'the reload App must take precedence over the older ordinary App');
-    await holder.release();
-    await Promise.all(tasks.map(task => task.completion));
-    for (const task of tasks) task.assertSettled();
-    assert.deepEqual(ordinary.stdout, [String(ordinaryArrival)]);
-    assert.deepEqual(reload.stdout, [String(reloadArrival)]);
-  } finally {
-    controller.abort();
-    await Promise.allSettled(tasks.map(task => task.completion));
   }
 });
 

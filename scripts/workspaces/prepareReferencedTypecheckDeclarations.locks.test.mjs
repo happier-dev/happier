@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildRunEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { withDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { tryWorkspaceBuildResources } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 import { prepareWorkspaceTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
@@ -39,12 +39,12 @@ test('a declaration pass takes the publication locks of only the packages it emi
     writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { declaration: true, rootDir: 'src',
       outDir: 'dist', module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src/**/*.ts'] }));
   }
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-    HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '', HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_STACK_ENV_FILE: '',
+  const env = { ...buildRunEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
   await withDependencyRefresh({ installDir: root, env }, async () => {});
   const prepare = signal => prepareWorkspaceTypecheckDeclarations(fixture.path('apps', 'cli'),
-    { env, withinTypecheckAdmission: true, signal, workspaceImports: new Set(['@happier-dev/base', '@happier-dev/leaf']) });
+    { env, signal, workspaceImports: new Set(['@happier-dev/base', '@happier-dev/leaf']) });
   assert.deepEqual([...(await prepare(t.signal)).declarations].sort(), ['@happier-dev/base', '@happier-dev/leaf']);
 
   // A publisher holds the current base package's lock while only leaf changed.

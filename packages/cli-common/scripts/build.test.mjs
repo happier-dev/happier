@@ -1,15 +1,12 @@
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rename as renameFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 
 import * as buildScript from './build.mjs';
-import { installNativeAdmissionFixture } from '../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
-import { writeFakeBin } from '../../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
 import { withPatchedProcessEnv } from '../../../apps/stack/scripts/testkit/core/env_scope.mjs';
 const { buildPackageDistAtomically } = buildScript;
 
@@ -17,40 +14,11 @@ describe('cli-common atomic build contract', () => {
   it('emits source-runtime code but checks public package publication before replacing last-green output', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-cli-common-runtime-mode-'));
     try {
-      const repoDir = process.platform === 'linux' ? join(root, 'native-owner') : root;
+      const repoDir = root;
       const packageDir = join(repoDir, 'packages', 'cli-common');
-      const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev', npm_lifecycle_event: 'build' };
-      let build = buildPackageDistAtomically;
-      let fixtureAwkPath;
-      if (process.platform === 'linux') {
-        // Isolate only host capacity/OS observation. The finite build, lock owner,
-        // compiler resolver and real compiler still run their production logic.
-        await installNativeAdmissionFixture({ root });
-        const sourceRoot = resolve(import.meta.dirname, '../../..');
-        for (const path of [
-          'packages/cli-common/scripts/build.mjs',
-          'packages/cli-common/scripts/packageDistBuildPlan.mjs',
-          'packages/cli-common/scripts/packageDistBuildPhases.mjs',
-          'packages/cli-common/scripts/verifyExports.mjs',
-          'packages/cli-common/scripts/bakeBuildDefaultProfile.mjs',
-          'packages/cli-common/workspaceChildBuildEnv.mjs',
-          'scripts/workspaces/copyDirectoryContents.mjs',
-        ]) {
-          mkdirSync(dirname(join(repoDir, path)), { recursive: true });
-          cpSync(join(sourceRoot, path), join(repoDir, path));
-        }
-        for (const path of ['workspaceBundleLock.mjs', 'workspacePackageBuildLock.mjs', 'distTypeScriptProjectConfig.mjs', 'resolveTypeScriptCliInvocation.mjs']) {
-          writeFileSync(join(repoDir, 'scripts/workspaces', path),
-            `export * from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces', path)).href)};\n`);
-        }
-        const { binDir } = writeFakeBin({ root, name: 'awk', content: '#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf "52428800 73400320\\n" ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n' });
-        fixtureAwkPath = join(binDir, 'awk');
-        writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-        Object.assign(env, { PATH: `${binDir}:${env.PATH}`, HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-          HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '',
-          HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '' });
-        ({ buildPackageDistAtomically: build } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/scripts/build.mjs')).href));
-      }
+      const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev', npm_lifecycle_event: 'build',
+        HSTACK_RUNNING: 'here', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '' };
+      const build = buildPackageDistAtomically;
       mkdirSync(join(packageDir, 'src'), { recursive: true });
       if (!existsSync(join(repoDir, 'node_modules'))) {
         symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -68,17 +36,6 @@ describe('cli-common atomic build contract', () => {
       await expect(build({ packageDir, packageJson, env: { ...env, npm_lifecycle_event: 'prepack' } }))
         .rejects.toThrow(/failed with code/);
       expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toBe(prior);
-      if (fixtureAwkPath) {
-        // Ordinary local CI already owns capacity. Its default package command
-        // must still hold the joint publication lease without joining the host queue.
-        writeFileSync(fixtureAwkPath, '#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf "1 73400320\\n" ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n');
-        await build({ packageDir, packageJson, env: {
-          ...env, CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-          HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '',
-          HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '',
-        } });
-        expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toBe(prior);
-      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -97,60 +54,6 @@ describe('cli-common atomic build contract', () => {
     expect(buildScript.resolveBuildScriptMode(['--clean', '--verbose'])).toBe('clean');
     expect(buildScript.resolveBuildScriptMode(['--verbose'])).toBe('build');
     expect(buildScript.resolveBuildScriptMode([])).toBe('build');
-  });
-
-  it('resolves TypeScript package builds through the native CLI entrypoint instead of a shell wrapper', () => {
-    expect(buildScript).toMatchObject({
-      resolveTypeScriptBuildInvocation: expect.any(Function),
-    });
-
-    const invocation = buildScript.resolveTypeScriptBuildInvocation({
-      repoRoot: '/repo',
-      packageDir: '/repo/packages/cli-common',
-      processExecPath: '/node',
-      env: {},
-      platform: 'linux',
-      requireResolve: (request) => {
-        if (request === '@typescript/native/package.json') {
-          return '/repo/node_modules/@typescript/native/package.json';
-        }
-        throw new Error(`Unexpected request: ${request}`);
-      },
-      readFileSyncImpl: () => JSON.stringify({ bin: { tsc: './bin/tsc' } }),
-      tsconfigPath: 'tsconfig.json',
-      outDir: '/repo/packages/cli-common/.dist-stage/dist',
-    });
-
-    expect(invocation).toEqual({
-      command: fileURLToPath(new URL('../../../apps/stack/bin/hstack-exec', import.meta.url)),
-      args: [
-        '--heavyweight-admission',
-        '--class=package-dist',
-        '--machine=local',
-        '--identity-cwd=packages/cli-common',
-        '--identity-arg=/node',
-        '--identity-arg=/repo/node_modules/@typescript/native/bin/tsc',
-        '--identity-arg=-p',
-        '--identity-arg=tsconfig.json',
-        '--identity-arg=--outDir',
-        '--identity-arg=/repo/packages/cli-common/.dist-stage/dist',
-        '--identity-arg=--noCheck',
-        '--identity-arg=false',
-        '--exec-admitted',
-        '--',
-        '/node',
-        fileURLToPath(new URL('../../../scripts/workspaces/runAdmittedTypeScript.mjs', import.meta.url)),
-        'microsoft',
-        'package-dist',
-        '/repo/node_modules/@typescript/native/bin/tsc',
-        '-p',
-        'tsconfig.json',
-        '--outDir',
-        '/repo/packages/cli-common/.dist-stage/dist',
-        '--noCheck',
-        'false',
-      ],
-    });
   });
 
   it('builds an immutable atomic dist plan from the package directory', () => {

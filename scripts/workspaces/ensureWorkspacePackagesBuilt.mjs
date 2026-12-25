@@ -21,6 +21,7 @@ export { readWorkspaceBuildInputs } from '../../apps/stack/scripts/utils/fs/work
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
 import { getCanonicalHomeDirFromEnv } from '../../apps/stack/scripts/utils/paths/canonical_home.mjs';
 import { incompleteWorkerError, runWorkspaceBuildAdmission, withWorkspaceBuildResources } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
+import { workspaceBuildStartsDirectly } from '../../apps/stack/scripts/utils/proc/workspace_build_start.mjs';
 import { dependencyGenerationIdentityPath } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { createWorkspaceBuildWaitNotifier } from '../../apps/stack/scripts/utils/proc/workspaceBuildWaitNotifier.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -29,7 +30,7 @@ import { resolveWorkspaceToolBinDirs } from '../../apps/stack/scripts/utils/proc
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
 import { resolvePnpmCommandInvocation, resolvePnpmInvocation } from './execPnpmCommand.mjs';
 import { withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
-import { resolveTypeScriptCliInvocation, requiresTypeScriptAdmission } from './resolveTypeScriptCliInvocation.mjs';
+import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import {
   WORKSPACE_PACKAGE_BUILD_INPUT_RECORD as BUILD_INPUT_RECORD,
   PLUGIN_UI_DIST_DIRECTORY,
@@ -466,7 +467,7 @@ export async function findFirstNoncurrentWorkspaceDependency(componentDir, { env
 
 /** Collect before requesting capacity. Repeating this observation beneath the
  * admitted leases detects a changed graph without extending a held lock set. */
-export async function readWorkspaceBuildBatchDemand(componentDirs, { env = process.env, admissionClass = '' } = {}) {
+export async function readWorkspaceBuildBatchDemand(componentDirs) {
   const components = [...new Set(componentDirs.map(path => resolve(path)))].sort();
   if (components.length === 0) throw new Error('Workspace build batch requires a consuming component');
   const monorepoRoot = coerceHappyMonorepoRootFromPath(components[0]);
@@ -491,57 +492,30 @@ export async function readWorkspaceBuildBatchDemand(componentDirs, { env = proce
   const packageNames = [...new Set(closures.flat())].sort();
   const consumerOnlyPackageNames = componentInputs.map(([, manifest]) => manifest.name)
     .filter(name => typeof name === 'string' && !packageNames.includes(name)).sort();
-  admissionClass = await resolveWorkspaceBatchAdmissionClass({ monorepoRoot, packageNames, packageDirsByName,
-    packageJsonByDir, env, admissionClass });
-  return { monorepoRoot, componentInputs, packageNames, consumerOnlyPackageNames, packageDirsByName, packageJsonByDir, admissionClass };
+  return { monorepoRoot, componentInputs, packageNames, consumerOnlyPackageNames, packageDirsByName, packageJsonByDir };
 }
 
-/** The largest producer class of a batch; one admission covers every package build inside it. */
-async function resolveWorkspaceBatchAdmissionClass({ monorepoRoot, packageNames, packageDirsByName, packageJsonByDir, env, admissionClass = '' }) {
-  const { resolveWorkspacePackageBuildAdmissionClass, resolveHeavyweightMemoryFloorKiB } = await import(
-    '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs'
-  );
-  const producerClasses = await Promise.all(packageNames.map(async name => {
-    const cwd = packageDirsByName.get(name);
-    const packageJson = packageJsonByDir.get(cwd);
-    return collectExpectedPackageOutputTargets(packageJson).length
-      ? await resolveWorkspacePackageBuildAdmissionClass({ packageJson, cwd, env, repoRoot: monorepoRoot }) : null;
-  }));
-  for (const required of producerClasses) {
-    if (required && (!admissionClass || resolveHeavyweightMemoryFloorKiB(required) > resolveHeavyweightMemoryFloorKiB(admissionClass))) {
-      admissionClass = required;
-    }
-  }
-  return admissionClass;
-}
-
-export async function collectWorkspaceBuildBatchResources(componentDirs, { env = process.env, admissionClass = 'compilation' } = {}) {
-  const demand = await readWorkspaceBuildBatchDemand(componentDirs, { env, admissionClass });
+export async function collectWorkspaceBuildBatchResources(componentDirs) {
+  const demand = await readWorkspaceBuildBatchDemand(componentDirs);
   if (!demand) throw new Error('Workspace build batch components must belong to one monorepo');
   return workspaceBuildBatchResources(demand);
 }
 
 function workspaceBuildBatchResources(demand) {
   const { monorepoRoot, componentInputs, packageNames, consumerOnlyPackageNames, packageDirsByName, packageJsonByDir } = demand;
-  const admissionClass = demand.admissionClass;
-  // Capacity covers the closure, but publication custody belongs to each
-  // package's compile/publish transaction (and the final bundled-host sync).
-  // Current and completed packages must remain available to other publishers.
-  const locks = [];
-  const identity = createHash('sha256').update(JSON.stringify({ componentInputs, locks, admissionClass,
+  const identity = createHash('sha256').update(JSON.stringify({ componentInputs,
     packages: packageNames.map(name => {
       const dir = packageDirsByName.get(name);
       return [name, dir, packageJsonByDir.get(dir)];
     }),
   })).digest('hex');
-  return { locks, identity, packageNames, consumerOnlyPackageNames, admissionClass };
+  return { identity, packageNames, consumerOnlyPackageNames };
 }
 
 /** One finite producer transaction for a consuming component union. Readers
  * start only after this function returns and native custody has unwound. */
 export async function ensureWorkspacePackagesBuiltForComponents(componentDirs, {
   env = process.env, buildMode, quiet = false, deferBundledWorkspaceSync = false, signal,
-  admissionClass = '',
 } = {}) {
   signal?.throwIfAborted();
   const components = [...new Set(componentDirs.map(path => resolve(path)))].filter(path =>
@@ -550,7 +524,7 @@ export async function ensureWorkspacePackagesBuiltForComponents(componentDirs, {
   env = { ...env, [WORKSPACE_BUILD_MODE_ENV]: resolveWorkspaceBuildMode({ buildMode, env }) };
   return await withSingleTrailingBuildPass({ run: async () => {
     signal?.throwIfAborted();
-    const demand = await readWorkspaceBuildBatchDemand(components, { env, admissionClass });
+    const demand = await readWorkspaceBuildBatchDemand(components);
     const plan = planWorkspacePackageBuilds(demand.packageNames, demand, {
       visitedNames: demand.consumerOnlyPackageNames,
     });
@@ -575,14 +549,13 @@ export async function ensureWorkspacePackagesBuiltForComponents(componentDirs, {
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-typecheck-batch-result-');
     const resultPath = join(resultDir, 'result.json');
     const request = { repoDir: demand.monorepoRoot, components, identity: resources.identity,
-      readerAdmissionClass: admissionClass, resultPath, buildMode: env[WORKSPACE_BUILD_MODE_ENV],
+      resultPath, buildMode: env[WORKSPACE_BUILD_MODE_ENV],
       quiet, deferBundledWorkspaceSync };
     try {
       const result = await runWorkspaceBuildAdmission({ command: process.execPath,
         args: [fileURLToPath(new URL('../../apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs', import.meta.url)),
           '--typecheck-batch-worker', JSON.stringify(request)],
-        locks: resources.locks, admissionClass: resources.admissionClass,
-        admissionRequired: requiresTypeScriptAdmission({ env }), cwd: demand.monorepoRoot, env, signal,
+        cwd: demand.monorepoRoot, env, signal,
       });
       if (result.error) throw result.error;
       const response = await readFile(resultPath, 'utf8').then(JSON.parse).catch(error => {
@@ -613,8 +586,7 @@ export async function runWorkspaceBuildBatchWorker(request) {
     }
     const buildMode = request.buildMode ?? 'strict';
     const env = { ...process.env, [WORKSPACE_BUILD_MODE_ENV]: buildMode };
-    const current = await collectWorkspaceBuildBatchResources(request.components, { env,
-      admissionClass: request.readerAdmissionClass });
+    const current = await collectWorkspaceBuildBatchResources(request.components);
     if (current.identity !== request.identity) {
       throw Object.assign(new Error('Typecheck batch resources changed while queued; retry after releasing admission'),
         { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
@@ -1979,9 +1951,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   buildMode,
   dependencyDirs,
   signal,
-  inheritedAdmission,
-  typecheckDeclarationPhase,
-  waitForAdmission,
+  startsAtOnce,
 }) {
   signal?.throwIfAborted();
   const packageJsonPath = join(packageDir, 'package.json');
@@ -2022,14 +1992,13 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   if (sharedOutput && existsSync(join(sharedOutput, BUILD_INPUT_RECORD))) {
     // Cache hits use the admitted publication wait even inside an exact test
     // slot. Admission unwinds partial locks before observing the publisher.
-    const result = await withWorkspaceBuildResources({ ...resources, admittedResourceWait: true, typecheckDeclarationPhase },
+    const result = await withWorkspaceBuildResources(resources,
       (leaseEnv, custody) => publish(leaseEnv, custody, true));
     if (result) return result;
   }
   // A standalone publisher needs its own admission. The admitted batch already
   // runs in its worker and uses the in-process publication path below.
   if (workspaceBuildBoundary.workerModule) {
-    const { resolveWorkspacePackageBuildAdmissionClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-build-result-');
     const resultPath = join(resultDir, 'result.json');
     const request = { monorepoRoot, packageDir, packageJsonPath, manifestIdentity, quiet, force, requestedBuildAt, timeoutMs,
@@ -2061,7 +2030,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
       }
     };
     try {
-      const runWorker = async env => runWorkspaceBuildAdmission({
+      const terminal = await runWorkspaceBuildAdmission({
         command: process.execPath,
         args: [fileURLToPath(import.meta.url), '--workspace-package-worker', JSON.stringify(request)],
         locks: request.locks.map(path => ({ path })),
@@ -2069,20 +2038,11 @@ async function ensureWorkspacePackageBuilt(packageDir, {
         cwd: packageDir,
         env,
         signal,
-        admissionRequired: requiresTypeScriptAdmission({ env }),
-        admissionClass: await resolveWorkspacePackageBuildAdmissionClass({ packageJson, cwd: packageDir, env, repoRoot: monorepoRoot }),
-        inheritedAdmission,
-        waitForAdmission,
+        startsAtOnce,
         stdio: ['inherit', 'pipe', 'inherit'], stderrTail: true,
         captureStdout: false,
         onStdout: consumeStdout,
       });
-      // Reuse the batch's capacity, acquiring the same publication leases as
-      // an independent package build only until this worker has published.
-      const terminal = inheritedAdmission
-        ? await withWorkspaceBuildResources({ locks: request.locks.map(path => ({ path })),
-          env, signal, admittedResourceWait: true }, runWorker)
-        : await runWorker(env);
       buffered += decoder.end();
       if (buffered) consumeLine(buffered);
       await callbacks;
@@ -2105,7 +2065,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   // Never retain dependency/global publication custody while awaiting a
   // package publisher. The under-lock inspection already resolves completed
   // concurrent builds, so a second waiter-specific currentness probe is redundant.
-  return await withWorkspaceBuildResources({ ...resources, admittedResourceWait: inheritedAdmission }, publish);
+  return await withWorkspaceBuildResources(resources, publish);
 }
 
 // Wait for already admitted siblings before returning a failure.
@@ -2199,8 +2159,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   buildMode,
   maxConcurrentBuilds,
   inheritedAdmission,
-  typecheckDeclarationPhase,
-  waitForAdmission,
+  startsAtOnce,
   isolatePluginFailures = false,
   failFast = false,
   signal,
@@ -2274,9 +2233,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
               buildMode,
               dependencyDirs,
               signal,
-              inheritedAdmission,
-              typecheckDeclarationPhase,
-              waitForAdmission,
+              startsAtOnce,
             }).catch(error => {
               recordPluginFailure(packageName, error);
               return null;
@@ -2335,9 +2292,7 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
   buildMode,
   signal,
   inheritedAdmission = false,
-  typecheckDeclarationPhase = false,
-  batchAdmission = true,
-  waitForAdmission,
+  startsAtOnce,
   visitedNames = [],
 } = {}) {
   signal?.throwIfAborted();
@@ -2353,10 +2308,10 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
   const resolvedBuildMode = resolveWorkspaceBuildMode({ buildMode, env });
   const batchOptions = { quiet, force, timeoutMs, includeDevDependencies, publicationMode: resolvedPublicationMode,
     buildMode: resolvedBuildMode, maxConcurrentBuilds, isolatePluginFailures, visitedNames };
-  if (batchAdmission && !inheritedAdmission && workspaceBuildBoundary.workerModule && requiresTypeScriptAdmission({ env })) {
+  if (workspaceBuildBoundary.workerModule && !workspaceBuildStartsDirectly({ env, startsAtOnce })) {
     const batch = await withSingleTrailingBuildPass({ run: () => buildWorkspacePackageNamesInOneAdmission(monorepoRoot, normalizedPackageNames, {
       ...batchOptions, env: { ...env, [WORKSPACE_BUILD_MODE_ENV]: resolvedBuildMode }, workspaceBuildBoundary,
-      onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal, waitForAdmission }) });
+      onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal }) });
     return { ok: true, ...batch, skipped: [] };
   }
   const result = await ensureWorkspacePackageNamesBuilt(monorepoRoot, normalizedPackageNames, {
@@ -2375,19 +2330,15 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
     isolatePluginFailures,
     signal,
     inheritedAdmission,
-    typecheckDeclarationPhase,
-    waitForAdmission,
+    startsAtOnce,
     visitedNames,
   });
   return { ok: true, ...result, skipped: [] };
 }
 
-/**
- * One compiler admission for a named closure (P03-BUILD-REUSE, Systemic ruling 2026-11-13 19:30Z):
- * per-package admissions queued a 126-package build:shared ~10 min per 1.8 min compile.
- */
+/** One turn at hstack-exec for a named closure, not one for each package. */
 async function buildWorkspacePackageNamesInOneAdmission(monorepoRoot, packageNames, { env, workspaceBuildBoundary,
-  onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal, waitForAdmission, ...options }) {
+  onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal, ...options }) {
   const { packageDirsByName, packageJsonByDir } = await readWorkspacePackageGraph(monorepoRoot);
   const plan = planWorkspacePackageBuilds(packageNames, { packageDirsByName, packageJsonByDir }, options);
   signal?.throwIfAborted();
@@ -2421,13 +2372,11 @@ async function buildWorkspacePackageNamesInOneAdmission(monorepoRoot, packageNam
   }
   const closure = [...await collectWorkspaceDependencyClosure(packageNames, packageDirsByName, {
     includeDevDependencies: options.includeDevDependencies, packageJsonByDir })].sort();
-  const admissionClass = await resolveWorkspaceBatchAdmissionClass({ monorepoRoot, packageNames: closure,
-    packageDirsByName, packageJsonByDir, env });
   const resources = workspaceBuildBatchResources({ monorepoRoot, componentInputs: [], packageNames: closure,
-    consumerOnlyPackageNames: [], packageDirsByName, packageJsonByDir, admissionClass });
+    consumerOnlyPackageNames: [], packageDirsByName, packageJsonByDir });
   const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-batch-result-');
   const resultPath = join(resultDir, 'result.json');
-  const request = { monorepoRoot, packageNames, options, resultPath, identity: resources.identity,
+  const request = { monorepoRoot, packageNames, options, resultPath, packagesIdentity: resources.identity,
     boundaryModule: workspaceBuildBoundary.workerModule, boundaryExport: workspaceBuildBoundary.workerExport };
   const callbacks = { start: onPackageBuildStart, done: onPackageBuildDone, result: onPackageBuildResult };
   const decoder = new StringDecoder('utf8');
@@ -2443,7 +2392,6 @@ async function buildWorkspacePackageNamesInOneAdmission(monorepoRoot, packageNam
   try {
     const terminal = await runWorkspaceBuildAdmission({ command: process.execPath,
       args: [fileURLToPath(import.meta.url), '--workspace-package-batch-worker', JSON.stringify(request)],
-      locks: resources.locks, admissionClass: resources.admissionClass, admissionRequired: true, waitForAdmission,
       ...(workspaceBuildBoundary.workerLauncherPath ? { launcherPath: workspaceBuildBoundary.workerLauncherPath } : {}),
       cwd: monorepoRoot, env, signal, stdio: ['inherit', 'pipe', 'inherit'], stderrTail: true, captureStdout: false,
       onStdout: chunk => {
@@ -2484,10 +2432,9 @@ async function runWorkspacePackageBatchWorker(rawRequest) {
     const { packageDirsByName, packageJsonByDir } = await readWorkspacePackageGraph(request.monorepoRoot);
     const closure = [...await collectWorkspaceDependencyClosure(request.packageNames, packageDirsByName, {
       includeDevDependencies: request.options.includeDevDependencies, packageJsonByDir })].sort();
-    const admissionClass = await resolveWorkspaceBatchAdmissionClass({ monorepoRoot: request.monorepoRoot,
-      packageNames: closure, packageDirsByName, packageJsonByDir, env: process.env });
-    if (workspaceBuildBatchResources({ monorepoRoot: request.monorepoRoot, componentInputs: [], packageNames: closure,
-      consumerOnlyPackageNames: [], packageDirsByName, packageJsonByDir, admissionClass }).identity !== request.identity) {
+    // A Stack started before this file changed sends no packagesIdentity.
+    if (request.packagesIdentity && workspaceBuildBatchResources({ monorepoRoot: request.monorepoRoot, componentInputs: [], packageNames: closure,
+      consumerOnlyPackageNames: [], packageDirsByName, packageJsonByDir }).identity !== request.packagesIdentity) {
       throw Object.assign(new Error('Workspace package batch resources changed while queued; retry after releasing admission'),
         { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
     }

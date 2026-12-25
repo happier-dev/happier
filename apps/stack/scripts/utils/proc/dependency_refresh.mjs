@@ -317,26 +317,6 @@ export async function waitForDependencyRefresh({ installDir, env = process.env, 
   assertDependencyPublicationComplete(installDir, publication);
 }
 
-/** A worker mutation takes capacity before requesting its dependency writer. */
-export async function withDependencyInstallAdmission({ installDir, env, signal, isRequired, disk }, action) {
-  if (process.platform !== 'linux' || String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() !== '1') {
-    return await action(env, signal);
-  }
-  const lockPath = resolveDependencyRefreshLockPath(installDir, env);
-  // The writer owner reports the existing ordering error for a nested reader.
-  if (hasDependencyReadLock(lockPath, env)) return await action(env, signal);
-  const requireInherited = Boolean(dependencyWriters.getStore()?.get(lockPath)?.active
-    || inheritedDependencyWriter(lockPath, env));
-  // A repair probe reads even a previously interrupted tree under the stable
-  // checkout lock. Release it before asking for mutation capacity.
-  if (!requireInherited && isRequired
-    && !await withDependencyReadLock({ lockPath, installDir, env, signal, stableCheckout: true }, isRequired)) return;
-  const { runHostAdmittedTask } = await import('./admission_client.mjs');
-  return await runHostAdmittedTask({
-    className: 'dependency-install', repoDir: installDir, env, signal, requireInherited, ...disk,
-  }, action);
-}
-
 async function refreshRemoteDependenciesIfNeeded({ installDir, env, signal }) {
   if (String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() !== '1' || isDependencyRefreshDisabled(env)) return;
   if (!await waitForDependencyRefreshWriter({ installDir, env, signal })) return;
@@ -351,12 +331,11 @@ async function refreshRemoteDependenciesIfNeeded({ installDir, env, signal }) {
   if (!await needsRefresh()) return;
   const { ensureDepsInstalled } = await import('./pm.mjs');
   // Concurrent consumers share success and failure through the existing writer.
-  await withDependencyInstallAdmission({ installDir, env, signal }, async (env, signal) =>
-    await withDependencyRefreshLock({ installDir, env, signal, isRequired: needsRefresh }, async () => {
-      if (await needsRefresh()) {
-        await ensureDepsInstalled(installDir, 'remote source runtime', { env, signal, prepareComponentOutputs: false });
-      }
-    }));
+  await withDependencyRefreshLock({ installDir, env, signal, isRequired: needsRefresh }, async () => {
+    if (await needsRefresh()) {
+      await ensureDepsInstalled(installDir, 'remote source runtime', { env, signal, prepareComponentOutputs: false });
+    }
+  });
 }
 
 function isPathInside(rootPath, candidatePath) {
@@ -1084,9 +1063,7 @@ export async function withDependencyRefresh({
     if (stacksNeedingRestart.length) console.log(`[local] Stacks running on pre-refresh dependencies; restart at the next owner boundary: ${stacksNeedingRestart.join(', ')}`);
     return { refreshed: true, reason: force ? 'forced-refresh' : 'stale-inputs', stacksNeedingRestart };
   });
-  const result = canInstall
-    ? await withDependencyInstallAdmission({ installDir, env, signal }, refreshWithWriter)
-    : await refreshWithWriter(env, signal);
+  const result = await refreshWithWriter(env, signal);
   // Outside the writer: the generation just replaced is removed as soon as
   // no reader that entered before the switch still holds it.
   if (pruneAfterRelease) {

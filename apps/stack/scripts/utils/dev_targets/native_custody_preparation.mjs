@@ -2,7 +2,6 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { requiresTypeScriptAdmission } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 
 const preparationCode = 'HSTACK_CLI_NATIVE_CUSTODY_PREPARATION_FAILED';
@@ -68,9 +67,7 @@ async function prepareWorker(projectRoot, repoDir, resultPath, { sessionTargets,
     step = 'native-staging';
     const runCommand = async (command, args, options) => {
       step = command === 'cargo' ? 'cargo-build' : 'go-build';
-      const result = await runWorkspaceBuildAdmission({ ...options, command, args,
-        repoDir, admissionClass: 'native-custody',
-        admissionRequired: requiresTypeScriptAdmission({ env: process.env }), locks: [], stdio: 'pipe' });
+      const result = await runWorkspaceBuildAdmission({ ...options, command, args, stdio: 'pipe' });
       if (result.error) throw result.error;
       if (result.status !== 0 || result.signal) throw Object.assign(new Error(`Native custody ${step === 'cargo-build' ? 'Session holder (Cargo)' : 'Go'} build failed`),
         { exitCode: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr });

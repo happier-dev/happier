@@ -13,33 +13,13 @@ import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } fro
 import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, releaseRevisionInstallPins, resolveRevisionDependencyRoot, revisionInstallDir, revisionReclaimableBytes } from './source_revision_install.mjs';
 import { INSTALL_MARKER } from './source_revision_install_disk.mjs';
 import { resolveExpoBin } from '../utils/expo/command.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
-import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
-import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
 
-test('a source revision reuses a published installation when the worker cannot admit a cold install',
+test('a source revision reuses a published installation, and fetches its base again for other or incomplete ones',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t);
-    const native = await installNativeAdmissionFixture({ root: fixture.root });
     const treesRoot = fixture.path('storage/source-revision-trees');
     const repoDir = fixture.path('mirror');
     await mkdir(repoDir);
-    const requests = [];
-    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-      observeFilesystem: path => {
-        requests.push(path);
-        const capacity = path === treesRoot ? 21_000_000_000 : 60_000_000_000;
-        return { device: path, availableBytes: capacity, totalBytes: capacity };
-      },
-    });
-    const memoryKiB = 64 * 1024 * 1024;
-    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
-      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
-      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
-      readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
-    await broker.start();
-    t.after(() => broker.close());
-
     const blobs = {
       'package.json': Buffer.from('{"name":"fixture","packageManager":"pnpm@12.14.0"}'),
       'pnpm-workspace.yaml': Buffer.from("packages:\n  - apps/*/plugins/*\npatchedDependencies:\n  sample@1.0.0: patches/sample.patch\n"),
@@ -48,15 +28,11 @@ test('a source revision reuses a published installation when the worker cannot a
       'patches/sample.patch': Buffer.from('published patch'),
     };
     const descriptor = { revision: '0'.repeat(40), tree: blobs, overlay: {}, blobs };
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
-      HAPPIER_STACK_SOURCE_MIRROR: '1', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
-    const options = { repoDir, descriptor, treesRoot, env,
-      requestBaseArchive: async () => assert.fail('archive transfer started with insufficient install headroom'),
+    let fetches = 0;
+    const options = { repoDir, descriptor, treesRoot, env: { ...process.env, HAPPIER_STACK_SOURCE_MIRROR: '1' },
+      requestBaseArchive: async () => { fetches += 1; throw new Error('base requested'); },
     };
-    await assert.rejects(resolveRevisionDependencyRoot(options), { code: 'HSTACK_DISK_UNAVAILABLE' });
-    assert.ok(requests.includes(treesRoot), 'the broker checks the revision write filesystem');
-    assert.equal(existsSync(treesRoot), false, 'a refusal leaves revision staging untouched');
+    await assert.rejects(resolveRevisionDependencyRoot(options), /base requested/);
 
     const publishedSource = fixture.path('published-source');
     for (const [path, bytes] of Object.entries(blobs)) {
@@ -71,24 +47,21 @@ test('a source revision reuses a published installation when the worker cannot a
     await mkdir(join(installed, 'node_modules'), { recursive: true });
     await writeFile(join(installed, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
 
-    requests.length = 0;
+    fetches = 0;
     const pins = [];
     try {
       assert.equal(await resolveRevisionDependencyRoot({ ...options, pins }), installed);
-      assert.deepEqual(requests, [], 'a warm revision requests no cold-install disk budget');
+      assert.equal(fetches, 0);
       assert.equal((await readdir(`${installed}.refs`)).length, 1, 'the consumer pins the reused installation');
     } finally { await releaseRevisionInstallPins(pins); }
     assert.deepEqual(await readdir(`${installed}.refs`), []);
 
     const path = 'patches/sample.patch';
     const next = { ...descriptor, overlay: { [path]: 'changed' }, blobs: { ...blobs, [path]: Buffer.from('changed patch') } };
-    await assert.rejects(resolveRevisionDependencyRoot({ ...options, descriptor: next }), { code: 'HSTACK_DISK_UNAVAILABLE' });
-    assert.ok(requests.includes(treesRoot), 'a changed dependency still requests the cold-install grant');
+    await assert.rejects(resolveRevisionDependencyRoot({ ...options, descriptor: next }), /base requested/);
 
-    requests.length = 0;
     await writeFile(join(installed, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: ['node_modules/.bin/sample'] }));
-    await assert.rejects(resolveRevisionDependencyRoot(options), { code: 'HSTACK_DISK_UNAVAILABLE' });
-    assert.ok(requests.includes(treesRoot), 'an incomplete publication still requests capacity for repair');
+    await assert.rejects(resolveRevisionDependencyRoot(options), /base requested/);
   });
 
 
@@ -197,32 +170,6 @@ test('a completed basis install reclaims obsolete installs while preserving read
   for (const dir of [old[1], old[2], installed]) assert.equal(existsSync(dir), true, dir);
   assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
 });
-
-test('an install that owns its capacity prepares UI outputs without asking the host for more',
-  { skip: process.platform !== 'linux' }, async t => {
-    const { fixture, repoDir, env } = await createWorkspace(t, { uiPostinstall: true, dependencyBin: true });
-    const native = await installNativeAdmissionFixture({ root: fixture.path('native') });
-    const requests = [];
-    const refuse = request => {
-      requests.push(request.className);
-      return inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-        observeFilesystem: path => ({ device: path, availableBytes: 1, totalBytes: 60_000_000_000 }) });
-    };
-    const memoryKiB = 64 * 1024 * 1024;
-    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
-      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
-      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
-      readCpuCapacity: () => 16, admitDisk: refuse, checkDisk: refuse });
-    await broker.start();
-    t.after(() => broker.close());
-    const { withBasisDependencyInstall } = await import('../utils/dev_targets/basis_dependency_install.mjs');
-    const output = await withBasisDependencyInstall({ repoDir, workspaceDirs, ownsCapacity: true, env: { ...env,
-      ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_DEV_TARGET_EXECUTION: '1',
-      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture' } },
-    dir => readFile(join(dir, 'node_modules/react-native-enriched-markdown/lib/module/web/streamingReveal.js'), 'utf8'));
-    assert.equal(output, 'ready');
-    assert.deepEqual(requests, [], 'a run that already holds its share of the host never queues for another');
-  });
 
 test('worker revision install publication retains only the two newest unreferenced generations', async t => {
   const { fixture, repoDir, env } = await createWorkspace(t);

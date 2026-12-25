@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { buildNativeAdmissionFixtureEnv, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildRunEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
+import { typecheckUnavailableStatus } from './typecheckDiagnostics.mjs';
 import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
 import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
@@ -20,7 +21,6 @@ const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScr
 async function sourceDeclarationAdmissionFixture(t, { build = buildScript } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'happier-shared-declaration-wait-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
   const options = { strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [] };
   const files = {
     'package.json': '{"private":true}',
@@ -48,12 +48,12 @@ async function sourceDeclarationAdmissionFixture(t, { build = buildScript } = {}
   };
   const command = process.execPath;
   const args = [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)), '-p', 'tsconfig.json'];
-  const env = { ...native.env, CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
-    HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
+  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
+    HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   const check = (checkoutDir, options = {}) => runWorkspaceBuildAdmission({ command, args,
-    cwd: join(checkoutDir, 'apps/server'), env, launcherPath: native.launcher, admissionClass: 'compilation', signal: t.signal,
+    cwd: join(checkoutDir, 'apps/server'), env, signal: t.signal,
     stdio: ['ignore', 'pipe', 'pipe'], ...options });
-  return { root, native, checkout, command, args, env, check };
+  return { root, checkout, command, args, env, check };
 }
 
 // Signal the real CLI after a milestone from its publisher. The outer
@@ -73,15 +73,14 @@ function cancelSourceTypecheckAfter(args, milestone) {
     console.log(JSON.stringify({ status, signal }));`, ...args];
 }
 
-test('admitted source typecheck waits for a verified shared declaration cache without a package writer', {
+test('source typecheck waits for a verified shared declaration cache without a package writer', {
   skip: process.platform !== 'linux', timeout: 30000,
 }, async t => {
-  const { root, native, checkout, command, args, env, check } = await sourceDeclarationAdmissionFixture(t);
+  const { root, checkout, command, args, env, check } = await sourceDeclarationAdmissionFixture(t);
   const owner = await checkout('owner');
   const reader = await checkout('reader');
   const seedEnv = { ...env };
   delete seedEnv.HAPPIER_DEV_TARGET_EXECUTION;
-  delete seedEnv.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const seed = spawnSync(command, args, { cwd: join(owner, 'apps/server'), env: seedEnv, encoding: 'utf8' });
   assert.ifError(seed.error);
   assert.equal(seed.status, 0, seed.stdout + seed.stderr);
@@ -108,9 +107,6 @@ test('admitted source typecheck waits for a verified shared declaration cache wi
         if (diagnostics.split('\n').some(line => line.startsWith(busyNotice))) observedBusy();
       } });
       await Promise.race([busy, result.then(value => assert.fail(value.stderr || 'exited before checking the shared cache lease'))]);
-      const { activeCount, waitingCount } = await native.brokerStatus();
-      assert.equal(activeCount, 1, 'declaration preparation retains the existing compiler reservation');
-      assert.equal(waitingCount, 0, 'a pending cache restore needs no second reservation');
       await assert.rejects(readFile(join(reader, output)), { code: 'ENOENT' });
     }, { lockPath, signal: t.signal });
   } finally {
@@ -125,12 +121,10 @@ test('admitted source typecheck waits for a verified shared declaration cache wi
   const writerLock = join(writer, 'workspace-writer.lock');
   await withWorkspaceBundleLock(async () => {
     const refused = await check(writer, { locks: [{ path: writerLock }] });
-    assert.equal(refused.status, 75, refused.stdout + refused.stderr);
-    assert.match(refused.stderr, /HSTACK_WORKSPACE_ADMISSION_ORDER/u);
+    assert.equal(refused.status, typecheckUnavailableStatus, refused.stdout + refused.stderr);
     assert.ok(refused.stderr.includes(lockPath), refused.stderr);
     await assert.rejects(readFile(join(writer, output)), { code: 'ENOENT' });
   }, { lockPath, signal: t.signal });
-  assert.equal((await native.brokerStatus()).activeCount, 0);
 
   const stopped = await checkout('stopped');
   await withWorkspaceBundleLock(async () => {
@@ -139,14 +133,13 @@ test('admitted source typecheck waits for a verified shared declaration cache wi
     assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stderr);
     await assert.rejects(readFile(join(stopped, output)), { code: 'ENOENT' });
   }, { lockPath, signal: t.signal });
-  assert.equal((await native.brokerStatus()).activeCount, 0);
 });
 
-test('admitted source typecheck preserves cancellation during a cold declaration publisher', {
+test('source typecheck preserves cancellation during a cold declaration publisher', {
   skip: process.platform !== 'linux', timeout: 30000,
 }, async t => {
   const milestone = 'cold-declaration-publisher:';
-  const { native, checkout, args, check } = await sourceDeclarationAdmissionFixture(t, {
+  const { checkout, args, check } = await sourceDeclarationAdmissionFixture(t, {
     build: `node -e "process.stderr.write('${milestone}' + process.pid + '\\n'); setInterval(() => {}, 1000)"`,
   });
   const cold = await checkout('cold');
@@ -158,7 +151,6 @@ test('admitted source typecheck preserves cancellation during a cold declaration
   assert.match(cancelled.stdout, /\{"status":null,"signal":"SIGTERM"\}/u, cancelled.stdout + cancelled.stderr);
   assert.equal(observePidLiveness(Number(publisher[1])).status, 'dead');
   await assert.rejects(readFile(join(cold, 'packages/upstream/dist/index.d.ts')), { code: 'ENOENT' });
-  assert.equal((await native.brokerStatus()).activeCount, 0);
 });
 
 test('consumer diagnostics survive an upstream declaration emission error', async t => {
@@ -189,7 +181,7 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   }
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   // This fixture is a local subprocess inside the admitted test, not a placed worker.
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
@@ -252,7 +244,7 @@ for (const importsForeignSource of [false, true]) test(
       await mkdir(dirname(join(root, path)), { recursive: true });
       await writeFile(join(root, path), content);
     }
-    const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
+    const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
       HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
     delete env.HAPPIER_DEV_TARGET_EXECUTION;
     delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
@@ -332,7 +324,7 @@ test('finite UI typecheck prepares an imported package without building unrelate
     await writeFile(join(root, path), content);
   }
   await installUiTypecheckFixtureDependencies(t, join(root, 'apps/ui'));
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
@@ -418,7 +410,7 @@ test('finite UI typecheck prepares only the workspace closure of its referenced 
     await writeFile(join(root, path), content);
   }
   await installUiTypecheckFixtureDependencies(t, join(root, 'apps/ui'));
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
@@ -487,7 +479,7 @@ test('a second finite app check is refused while the first holds its project inp
   t.after(() => rm(root, { recursive: true, force: true }));
   await installUiTypecheckFixtureDependencies(t, ui);
   const rollingState = join(root, 'rolling-state');
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
+  const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
     HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft',
     HAPPIER_COMMIT_TYPECHECK_DIR: rollingState };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;

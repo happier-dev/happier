@@ -1,18 +1,14 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { access, chmod, cp, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { cp, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { runSourceBuildCommand } from './runSourceBuildCommand.mjs';
-import { resolveHeavyweightMemoryFloorKiB } from '../dev_targets/remote_commands.mjs';
 
 for (const publication of ['absent', 'replaced']) {
   test(`finite source tool keeps one authored graph while workspace dist is ${publication}`, async t => {
@@ -96,120 +92,21 @@ for (const publication of ['absent', 'replaced']) {
   });
 }
 
-test('finite source preparation uses the native memory queue and releases it on completion and cancellation',
-  { skip: process.platform !== 'linux', timeout: 20000 }, async (t) => {
-    const fixture = await createTempFixture(t, { prefix: 'happier-source-admission-' });
-    const native = await installNativeAdmissionFixture({ root: fixture.root });
-    const adapter = join(fixture.root, 'native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-    const adapterSource = new URL('./runSourceBuildCommand.mjs', import.meta.url);
-    await writeFile(adapter, (await readFile(adapterSource, 'utf8')).replace(
-      "from '../dev/devReloadCoordinator.mjs'", `from ${JSON.stringify(new URL('../dev/devReloadCoordinator.mjs', adapterSource).href)}`));
-    const { runSourceBuildCommand } = await import(pathToFileURL(adapter));
-    const validationFloorKiB = resolveHeavyweightMemoryFloorKiB('validation');
-    const pressureMemory = { totalKiB: 16777216, availableKiB: validationFloorKiB - 1 };
-    const pressure = await holdNativeAdmissionFixtureMemory(t, native, pressureMemory);
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1' };
-    const marker = fixture.path('executed');
-    const scriptPath = fixture.path('prepare.mjs');
-    await writeFile(scriptPath, `
-      import {writeFileSync} from 'node:fs';
-      import {requestAdmissionSample} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
-      const {activeCount,waitingCount,reservedMemoryKiB}=await requestAdmissionSample(${JSON.stringify(native.admissionRoot)});
-      writeFileSync(${JSON.stringify(marker)},'executed');
-      console.log(JSON.stringify({activeCount,waitingCount,reservedMemoryKiB}));
-    `);
-    const queued = async () => {
-      while ((await native.brokerStatus()).waitingCount !== 1) {
-        await delay(10, undefined, { signal: t.signal });
-      }
-    };
-    const assertIdle = async () => {
-      const { activeCount, waitingCount } = await native.brokerStatus();
-      assert.deepEqual({ activeCount, waitingCount }, { activeCount: 0, waitingCount: 0 });
-    };
-    const pending = runSourceBuildCommand({ repoDir: fixture.root, scriptPath, env, signal: t.signal });
-    await queued();
-    await assert.rejects(access(marker), { code: 'ENOENT' });
-    await withDependencyRefreshLock({ installDir: fixture.root, env, signal: t.signal }, async () => {});
-    await pressure.release();
-    assert.deepEqual(JSON.parse(await pending), { activeCount: 1, waitingCount: 0,
-      reservedMemoryKiB: validationFloorKiB });
-    await assertIdle();
-    assert.deepEqual(JSON.parse(await runSourceBuildCommand({ repoDir: fixture.root,
-      scriptPath, env, signal: t.signal, admissionClass: 'source-bundle' })), { activeCount: 1, waitingCount: 0,
-      reservedMemoryKiB: resolveHeavyweightMemoryFloorKiB('source-bundle') });
-    await assertIdle();
-    await writeFile(scriptPath, 'process.exit(47);');
-    await assert.rejects(runSourceBuildCommand({ repoDir: fixture.root, scriptPath, env, signal: t.signal }), { code: 47 });
-    const externalCommand = fixture.path('external-source-command');
-    await writeFile(externalCommand, `#!/bin/sh\nexec '${process.execPath}' "$@"\n`);
-    await chmod(externalCommand, 0o755);
-    await assert.rejects(runSourceBuildCommand({ repoDir: fixture.root,
-      command: externalCommand, args: [scriptPath], env, signal: t.signal }), { code: 47 });
-    const cancellationPressureOwner = await holdNativeAdmissionFixtureMemory(t, native, pressureMemory);
-    const controller = new AbortController();
-    const cancelled = runSourceBuildCommand({ repoDir: fixture.root,
-      command: externalCommand, args: [scriptPath], env, signal: AbortSignal.any([controller.signal, t.signal]) });
-    // Attach before abort so the preserved OS cancellation cannot be unhandled.
-    const cancellationResult = assert.rejects(cancelled, { name: 'AbortError' });
-    await queued();
-    controller.abort();
-    await cancellationResult;
-    await cancellationPressureOwner.release();
-    await assertIdle();
-  });
-
-const preparationPriority = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
-const sourceReloadPriority = { HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' };
-for (const [admissionClass, priorityEnvironment, queueFirst, route = 'native'] of [
-  ['source-reload', sourceReloadPriority, true],
-  ['source-bundle', sourceReloadPriority, true],
-  ['source-web-export', sourceReloadPriority, true],
-  ['dependency-install', preparationPriority, true],
-  ['package-dist', preparationPriority, true],
-  ['native-custody', preparationPriority, true],
-  ['source-asset', preparationPriority, true],
-  ['validation', preparationPriority, false],
-  ['source-reload', { ...sourceReloadPriority, ...preparationPriority }, true, 'in-process'],
-  ['source-reload', preparationPriority, false, 'in-process'],
-  ['validation', { ...sourceReloadPriority, ...preparationPriority }, false, 'in-process'],
-]) test(`queue priority for ${admissionClass} is ${queueFirst ? 'enabled' : 'absent'} on the ${route} broker request`, { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'happier-source-reload-priority-' });
-  const native = await installNativeAdmissionFixture({ root: fixture.root, totalCpuCores: 32 });
-  await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 64 * 1024 * 1024, availableKiB: 1 });
+test('a source build returns what it printed, its exit code, or its cancellation', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-build-' });
+  const scriptPath = fixture.path('prepare.mjs');
+  const env = { ...process.env, HSTACK_RUNNING: 'here' };
+  await writeFile(scriptPath, "console.log('prepared');");
+  assert.equal(await runSourceBuildCommand({ repoDir: fixture.root, scriptPath, env }), 'prepared\n');
+  await writeFile(scriptPath, 'process.exit(47);');
+  await assert.rejects(runSourceBuildCommand({ repoDir: fixture.root, scriptPath, env }), { code: 47 });
+  await assert.rejects(runSourceBuildCommand({ repoDir: fixture.root, command: process.execPath, args: [scriptPath], env }), { code: 47 });
+  await writeFile(scriptPath, "import { writeFileSync } from 'node:fs'; writeFileSync(process.env.STARTED, ''); setInterval(() => {}, 1000);");
+  const started = fixture.path('started');
   const controller = new AbortController();
-  const arrivalAgeMs = 60_000;
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now() - arrivalAgeMs),
-    HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '', HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '', ...priorityEnvironment };
-  const nativeArgs = ['--heavyweight-admission', `--admission-root=${native.admissionRoot}`,
-    `--class=${admissionClass}`, '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'];
-  const processSource = `
-    import {runHostAdmittedTask} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
-    await runHostAdmittedTask({className: ${JSON.stringify(admissionClass)}, repoDir: ${JSON.stringify(fixture.root)}},
-      () => { throw new Error('Memory pressure must keep this task queued'); });
-  `;
-  const child = spawn(route === 'native' ? native.launcher : process.execPath,
-    route === 'native' ? nativeArgs : ['--input-type=module', '-e', processSource], {
-    env: route === 'native' ? env : { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'worker' },
-    signal: AbortSignal.any([controller.signal, t.signal]), stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  const exited = new Promise(resolve => child.once('close', resolve));
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr += chunk; });
-  child.on('error', () => {}); // The controller aborts our queued launcher after reading its request.
-  try {
-    let snapshot;
-    do {
-      assert.equal(child.exitCode, null, stderr);
-      await delay(10, undefined, { signal: t.signal });
-      snapshot = await native.brokerStatus();
-    } while (snapshot.waitingCount === 0);
-    assert.equal(snapshot.head?.queueFirst === true, queueFirst);
-    assert.ok(snapshot.head.ageMs >= arrivalAgeMs, 'the request must retain the original arrival');
-  } finally {
-    controller.abort();
-    await exited;
-  }
+  const cancelled = assert.rejects(runSourceBuildCommand({ repoDir: fixture.root, scriptPath,
+    env: { ...env, STARTED: started }, signal: controller.signal }), { name: 'AbortError' });
+  while (!existsSync(started)) await delay(10, undefined, { signal: t.signal });
+  controller.abort();
+  await cancelled;
 });

@@ -41,7 +41,6 @@ export async function preparePluginDevelopmentRoot(
     sourceRootPath: string;
     prepareDependencies: boolean;
     sdkRegistryOrigin?: string | null;
-    waitForWorkspaceBuildAdmission?: boolean;
     signal?: AbortSignal;
   }>,
   dependencies: Readonly<{
@@ -62,7 +61,6 @@ export async function preparePluginDevelopmentRoot(
           ...(hasAuthorLockfile ? ['--frozen-lockfile'] : ['--lockfile=false']),
         ],
         sdkRegistryOrigin: toolchain.normalizePluginSdkRegistryOrigin(params.sdkRegistryOrigin),
-        ...(params.waitForWorkspaceBuildAdmission === false ? { waitForWorkspaceBuildAdmission: false } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (!managedPnpm.ok) throw new Error(managedPnpm.message);

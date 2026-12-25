@@ -245,12 +245,10 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
     // realpath cache must exit before staging is renamed and the base mounts
     // the published installation. Keep its PM descendants in the evaluator's
     // process group so cancellation drains them before returning to this writer.
-    // Whoever started this install already holds its capacity: a second request
-    // here would queue while every run waiting for this installation stands still.
     await run(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
       const [owner, componentDir, installDir] = process.argv.slice(1);
       const { ensureUiPostinstallOutputs } = await import(owner);
-      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true, useContainingProcessGroup: true, ownsCapacity: true });
+      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true, useContainingProcessGroup: true });
     `, '--', new URL('../utils/proc/pm.mjs', import.meta.url).href, join(baseDir, 'apps', 'ui'), staging],
     { cwd: baseDir, env, signal, ownedProcessGroup: true });
   } finally {
@@ -626,20 +624,10 @@ export async function resolveRevisionDependencyRoot({ repoDir, treesRoot, descri
   const inputs = revisionDependencyInputs(descriptor);
   const projection = await inspectRevisionDependencyInputs({ inputs, repoDir });
   const options = { ...rest, repoDir, treesRoot, descriptor, inputs, projection, env, signal };
-  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
-    return await resolveAdmittedRevisionDependencyRoot(options);
-  }
-  if (projection) {
-    const root = await reuseRevisionDependencyRoot(options, projection);
-    if (root) return root;
-  }
-  const { runHostAdmittedTask } = await import('../utils/proc/admission_client.mjs');
-  return await runHostAdmittedTask({ className: 'dependency-install', repoDir, env, signal,
-    ...revisionInstallDiskDemand(treesRoot, env),
-  }, (env, signal) => resolveAdmittedRevisionDependencyRoot({ ...options, env, signal }));
+  return await resolvePreparedRevisionDependencyRoot(options);
 }
 
-async function resolveAdmittedRevisionDependencyRoot(options) {
+async function resolvePreparedRevisionDependencyRoot(options) {
   const { repoDir, descriptor, treesRoot, inputs, requestBaseArchive, env, signal, pins, pinPath } = options;
   let { archivePath, projection } = options;
   const scratch = revisionScratch(treesRoot);

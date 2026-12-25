@@ -46,10 +46,14 @@ test('lockfile-only input writers share refresh exclusion without retaining depe
     held.resolve(); await release.promise;
   });
   await held.promise;
+  const waiting = new AbortController();
+  const writer = withWorkspaceBuildResources({ locks, env, signal: AbortSignal.any([t.signal, waiting.signal]) },
+    () => 'entered');
   try {
-    await assert.rejects(withWorkspaceBuildResources({ locks, env: { ...env,
-      HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' }, signal: t.signal }, () => assert.fail('writer raced refresh')),
-    { code: 'EJSONOWNERFILELOCKBUSY' });
+    assert.equal(await Promise.race([writer, new Promise(resolve => setTimeout(resolve, 200, 'waiting'))]), 'waiting',
+      'an input writer waits for the refresh');
+    waiting.abort();
+    await assert.rejects(writer, { name: 'AbortError' });
   } finally { release.resolve(); await refresh; }
   const tryRefresh = deferred();
   const competingRefresh = (async () => {

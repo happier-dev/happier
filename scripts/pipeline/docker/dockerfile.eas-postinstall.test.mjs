@@ -9,7 +9,7 @@ import ts from "typescript";
 import { collectWorkspacePackageJsonPaths } from "../../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs";
 import { readWorkspaceBuildInputs } from "../../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs";
 import { readPluginHostInputManifests } from "../../../packages/protocol/scripts/pluginHostProtocolReferences.mjs";
-import { requiresTypeScriptAdmission } from "../../workspaces/resolveTypeScriptCliInvocation.mjs";
+import { workspaceBuildStartsDirectly } from "../../../apps/stack/scripts/utils/proc/workspace_build_start.mjs";
 import { execPnpm } from "../../workspaces/execPnpmCommand.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
@@ -133,15 +133,14 @@ test("the webapp builder supplies the workspace compiler source closure before P
     "scripts/workspaces/buildTypeScriptPackageDist.mjs");
 });
 
-test("the webapp image builds Protocol through the standalone CI compiler path", () => {
+test("the webapp image builds Protocol without waiting for a turn on a development host", () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build");
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
   const buildIndex = builder.indexOf(webappWorkspaceBuildStep(builder));
   const env = Object.fromEntries([...`${deps}\n${builder.slice(0, buildIndex)}`.matchAll(/^ENV (\w+)=(.*)$/gm)]
     .map(([, key, value]) => [key, value]));
-  assert.equal(requiresTypeScriptAdmission({ env, platform: "linux" }), false,
-    "the isolated image builder must use the existing CI compiler path without development host admission");
+  assert.equal(workspaceBuildStartsDirectly({ env }), true, "the image has no hstack-exec to wait with");
 });
 
 test("the webapp image selects the workspace declaration producers required by transfers", () => {

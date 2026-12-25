@@ -637,8 +637,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           ? { sdkRegistryOrigin: observation.request.sdkRegistryOrigin }
           : {}),
       };
-      const result = await baseChangeService.requestPluginChange(request, preparation
-        ?? { waitForWorkspaceBuildAdmission: false });
+      const result = await baseChangeService.requestPluginChange(request, preparation);
       if (result.kind === 'reviewRequired') await publishDevelopmentReview(request.sourceRootPath);
       const status = result.kind === 'reviewRequired'
         ? await baseChangeService.statusPluginChange({ pendingChangeId: result.pendingChangeId }) : null;
@@ -685,10 +684,6 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     ...baseChangeService,
     async requestPluginChange(request, options) {
       if (request.kind === 'development' && request.observedRevision === undefined) {
-        // Settle finite installs through native admission. Interactive development
-        // controls can still wait for capacity before preparing their source.
-        const admission = { waitForWorkspaceBuildAdmission: false } as const;
-        const preparation = { ...options, ...admission };
         const registeredRootId = await realpath(request.sourceRootPath).catch(() => null);
         if (registeredRootId && !options?.signal?.aborted && !baseChangeService.isQuiescing()
           && !baseChangeService.hasPendingDevelopmentSourceChange(registeredRootId)) {
@@ -701,10 +696,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               : { kind: 'registerExplicit', rootPath: registeredRootId,
                   ...(request.sdkRegistryOrigin ? { sdkRegistryOrigin: request.sdkRegistryOrigin } : {}) },
             options?.signal,
-            admission,
           );
           if (baseChangeService.hasPendingDevelopmentSourceChange(registeredRootId)) {
-            return await baseChangeService.requestPluginChange(request, preparation);
+            return await baseChangeService.requestPluginChange(request, options);
           }
           if (registration.kind === 'failed') {
             return Object.freeze({ kind: 'failed' as const, code: registration.code, message: registration.message });
@@ -715,10 +709,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               ...request,
               sourceRootPath: observation.registeredRootId,
               observedRevision: observation.observedRevision,
-            }, preparation);
+            }, options);
           }
         }
-        return await baseChangeService.requestPluginChange(request, preparation);
       }
       return await baseChangeService.requestPluginChange(request, options);
     },

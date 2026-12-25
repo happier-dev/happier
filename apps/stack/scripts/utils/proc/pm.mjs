@@ -467,7 +467,7 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
 }
 
 export async function ensureUiPostinstallOutputs(componentDir, installDir, {
-  quiet = false, env: envIn, pm: pmIn, force = false, signal, useContainingProcessGroup = false, ownsCapacity = false,
+  quiet = false, env: envIn, pm: pmIn, force = false, signal, useContainingProcessGroup = false,
 } = {}) {
   let env = envIn ?? process.env;
   let pm = pmIn;
@@ -484,7 +484,7 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       : { signal, ownedProcessGroup: Boolean(signal) }),
   });
   await prepareUiPostinstallOutputs(componentDir, installDir, {
-    quiet, force, env, signal, ownsCapacity,
+    quiet, force, env, signal,
     runPostinstall: async (postinstallEnv, signal) => {
       await prepare();
       if (pm.name === 'pnpm') {
@@ -990,7 +990,6 @@ export async function ensureCliBuilt(cliDir, {
       if (reused !== null) return reused;
     }
     const { incompleteWorkerError, runWorkspaceBuildAdmission } = await import('./workspace_build_admission.mjs');
-    const { requiresTypeScriptAdmission } = await loadSourceWorkspaceModule('resolveTypeScriptCliInvocation.mjs');
     const resultDir = await mkdtemp(join(tmpdir(), 'happier-cli-readiness-result-'));
     const resultPath = join(resultDir, 'result.json');
     try {
@@ -1002,7 +1001,6 @@ export async function ensureCliBuilt(cliDir, {
             newestMtimeNs: invocationInputFreshness.newestMtimeNs?.toString() ?? null,
           } })],
         locks: [{ path: lockPath }], cwd: cliDir, env: envIn,
-        admissionClass: 'compilation', admissionRequired: requiresTypeScriptAdmission({ env: envIn }),
         stdio: quiet ? ['ignore', 'ignore', 'inherit'] : 'inherit', stderrTail: true,
       });
       if (!existsSync(resultPath)) {

@@ -3,15 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { access, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
-import { resolveHeavyweightMemoryFloorKiB } from '../dev_targets/remote_commands.mjs';
-import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 
-import { buildNodeTestArgs, runNodeTestFiles, runStackTestFiles } from './test_process.mjs';
+import { buildNodeTestArgs, runNodeTestFiles } from './test_process.mjs';
 
 test('buildNodeTestArgs preserves native node --test file execution for unit lanes', () => {
   assert.deepEqual(buildNodeTestArgs(['/tmp/a.test.mjs', '/tmp/b.test.mjs']), [
@@ -40,59 +36,8 @@ test('managed native test execution preserves the test runner result', async t =
   assert.equal(result.code, 1);
 });
 
-test('Stack suite admission covers a nested source bundle when no capacity remains for enlargement', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createTempFixture(t);
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  const { launcher, memoryOverridePath } = native;
-  const floor = HOST_MEMORY_EMERGENCY_KIB + resolveHeavyweightMemoryFloorKiB('source-bundle');
-  await native.setMemoryObservation({ availableMemoryKiB: floor, totalMemoryKiB: floor });
-  writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  const file = fixture.path('nested.test.mjs');
-  const observed = fixture.path('result.json');
-  await writeFile(file, `
-    import test from 'node:test';
-    import { spawnSync } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
-    test('nested source build', () => {
-      // Model a peer consuming the remaining physical memory after this
-      // suite was admitted. Already-covered work must still proceed.
-      writeFileSync(${JSON.stringify(memoryOverridePath)}, JSON.stringify({ availableMemoryKiB: 0, totalMemoryKiB: ${floor} }));
-      const nested = spawnSync('/bin/sh', [${JSON.stringify(launcher)},
-        '--heavyweight-admission', '--class=source-bundle', '--machine=worker', '--',
-        process.execPath, '-e', ''], { encoding: 'utf8' });
-      writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ status: nested.status, stderr: nested.stderr }));
-    });
-  `);
-  const result = await runStackTestFiles([file], {
-    admission: { launcherPath: launcher },
-    env: { ...buildNativeAdmissionFixtureEnv(), NODE_TEST_CONTEXT: undefined,
-      PATH: `${fixture.path('bin')}:${dirname(process.execPath)}:${process.env.PATH}` },
-    stdio: 'ignore',
-  });
-  assert.equal(result.code, 0);
-  const nested = JSON.parse(await readFile(observed, 'utf8'));
-  assert.equal(nested.status, 0, nested.stderr);
-});
-
-test('managed native test execution admits the finite payload after coordinator preparation', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createTempFixture(t);
-  const admission = await installNativeAdmissionFixture({ root: fixture.root });
-  const file = fixture.path('admitted.test.mjs');
-  await writeFile(file, "import test from 'node:test'; import assert from 'node:assert/strict'; test('admitted payload', () => { assert.ok(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN); });");
-  const result = await runNodeTestFiles([file], {
-    env: { ...process.env, CI: '1', NODE_TEST_CONTEXT: undefined,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '',
-      HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '[]' },
-    admission: { launcherPath: admission.launcher, admissionClass: 'validation' },
-    serial: true, stdio: 'ignore',
-  });
-  assert.equal(result.ok, true);
-  assert.equal(result.code, 0, 'the real native payload must execute under its own admission');
-});
-
-for (const admitted of [false, true]) test(`managed ${admitted ? 'admitted ' : ''}test lane cancellation stops children before deleting their isolated cache root`, { skip: process.platform === 'win32' || (admitted && process.platform !== 'linux') }, async t => {
+for (const locked of [false, true]) test(`managed test lane ${locked ? 'behind the build worker ' : ''}cancellation stops children before deleting their isolated cache root`, { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t);
-  const admission = admitted ? await installNativeAdmissionFixture({ root }) : null;
   const file = join(root, 'pending.test.mjs');
   await writeFile(file, `
     import test from 'node:test';
@@ -111,14 +56,11 @@ for (const admitted of [false, true]) test(`managed ${admitted ? 'admitted ' : '
     console.log(fixture.root);
     try {
       const result = await runNodeTestFiles([${JSON.stringify(file)}], {
-        admission: ${admission ? JSON.stringify({ launcherPath: admission.launcher, admissionClass: 'validation' }) : 'undefined'},
+        admission: ${locked ? '{}' : 'undefined'},
         env: { ...process.env, HAPPIER_STACK_TEST_ISOLATED_ROOT: fixture.root }, stdio: 'ignore' });
       process.exitCode = result.ok ? result.code ?? 143 : 1;
     } finally { fixture.cleanup(); }
-  `], { env: { ...process.env, NODE_TEST_CONTEXT: undefined,
-    ...(admitted ? { HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-      HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '',
-      HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '[]' } : {}) },
+  `], { env: { ...process.env, NODE_TEST_CONTEXT: undefined, HSTACK_RUNNING: 'here' },
     stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => controller.kill('SIGKILL'));
   let output = '', error = '';

@@ -10,7 +10,7 @@ import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/
 import { exitWithCommandResult, run, runCommand } from '../proc/proc.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
-import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption, withDependencyInstallAdmission, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption,  withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
 import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from '../proc/package_manager_cache.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
@@ -294,14 +294,10 @@ if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
           },
         });
       `;
-      const result = await withDependencyInstallAdmission({
-        installDir: repoDir,
-        env: process.env,
-        disk: { requiredAdditionalBytes: measuredPredecessorDependencyWriteBytes, scratchRoot: tmpdir() },
-      }, (env, signal) => runCommand(process.execPath, [
+      const result = await runCommand(process.execPath, [
         '--import', `data:text/javascript,${encodeURIComponent(sourceExportsHook)}`,
         sourceBootstrap, ...process.argv.slice(2),
-      ], { cwd: repoDir, env, signal, stdio: 'inherit', ownedProcessGroup: true }));
+      ], { cwd: repoDir, env: process.env, stdio: 'inherit', ownedProcessGroup: true });
       exitWithCommandResult(result);
       process.exit(process.exitCode ?? 0);
     }

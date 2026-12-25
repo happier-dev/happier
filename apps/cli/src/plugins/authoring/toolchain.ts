@@ -37,7 +37,6 @@ import {
   resolveInstalledRuntimePackage,
 } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
-import type { PluginAuthorAdmissionRefusalCode } from './toolchainDiagnostics';
 
 let cachedToolchainDiagnosticsModule: typeof import('./toolchainDiagnostics') | null = null;
 async function loadToolchainDiagnostics() {
@@ -76,8 +75,7 @@ export type PluginAuthorToolchainDiagnostic = Readonly<{
   code:
     | 'plugin_author_invalid_input'
     | 'plugin_author_managed_tool_unavailable'
-    | 'plugin_author_tool_failed'
-    | PluginAuthorAdmissionRefusalCode;
+    | 'plugin_author_tool_failed';
   message: string;
   /**
    * Where the author has to look, relative to their own project root. The
@@ -396,16 +394,11 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
   }
 }
 
-type SourceAuthorWorkspaceBuildOptions = Readonly<{
-  waitForAdmission?: boolean;
-  signal?: AbortSignal;
-}>;
-
 export async function materializeSourceCliBundledPrepublicationPackages(
   runtimeRoot: string,
   packageNames: readonly string[],
   projectRoot: string,
-  { waitForAdmission, signal }: SourceAuthorWorkspaceBuildOptions = {},
+  signal?: AbortSignal,
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   throwIfPluginAuthorAborted(signal);
   const repoRoot = findRepoRoot(runtimeRoot);
@@ -414,7 +407,7 @@ export async function materializeSourceCliBundledPrepublicationPackages(
   if (!isRecord(publisher) || typeof publisher.prepareSourceDevAuthorPackages !== 'function') {
     throw new Error('The source Happier CLI public author package publisher is unavailable');
   }
-  await publisher.prepareSourceDevAuthorPackages({ repoRoot, packageNames, waitForAdmission, signal });
+  await publisher.prepareSourceDevAuthorPackages({ repoRoot, packageNames, signal });
   return await materializePrepublicationAuthorWorkspacePackages({
     projectRoot,
     bundles: resolveWorkspaceBundlesFromPackageJson({
@@ -461,9 +454,9 @@ async function materializePackagedCliBundledPrepublicationPackages(params: Reado
 async function materializeBundledPrepublicationPackages(
   packageNames: readonly string[],
   projectRoot: string,
-  workspaceBuild: SourceAuthorWorkspaceBuildOptions,
+  signal?: AbortSignal,
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
-  throwIfPluginAuthorAborted(workspaceBuild.signal);
+  throwIfPluginAuthorAborted(signal);
   const runtimeAuthority = resolveAuthoritativePackagedRuntimeProjectRoot();
   if (!runtimeAuthority) {
     throw new Error('The running Happier CLI runtime root is unavailable for Plugin SDK resolution');
@@ -472,7 +465,7 @@ async function materializeBundledPrepublicationPackages(
   assertPluginAuthorPrepublicationRuntimeDeclarations(runtimeRoot, packageNames);
   const runtimePackageJson = readRuntimePackageJson(runtimeRoot);
   if (isSourceWorkspaceAuthoringAuthority(runtimeAuthority)) {
-    return await materializeSourceCliBundledPrepublicationPackages(runtimeRoot, packageNames, projectRoot, workspaceBuild);
+    return await materializeSourceCliBundledPrepublicationPackages(runtimeRoot, packageNames, projectRoot, signal);
   }
   return await materializePackagedCliBundledPrepublicationPackages({
     runtimeRoot,
@@ -480,7 +473,7 @@ async function materializeBundledPrepublicationPackages(
     packageNames,
     projectRoot,
     sourceRuntime: runtimeAuthority.provenance === 'source-module' || runtimeAuthority.provenance === 'source-snapshot',
-    ...(workspaceBuild.signal ? { signal: workspaceBuild.signal } : {}),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -807,7 +800,6 @@ export async function runManagedPluginPnpm(
     projectRoot: string;
     args: readonly string[];
     sdkRegistryOrigin?: string | null;
-    waitForWorkspaceBuildAdmission?: boolean;
     signal?: AbortSignal;
   }>,
   deps: Pick<
@@ -843,13 +835,8 @@ export async function runManagedPluginPnpm(
     args: params.args,
     ...(params.signal ? { signal: params.signal } : {}),
     materialize: deps.materializeBundledPrepublicationPackages
-      ?? ((packageNames, options) => {
-        const effectiveSignal = options?.signal ?? params.signal;
-        return materializeBundledPrepublicationPackages(packageNames, projectRoot, {
-          waitForAdmission: params.waitForWorkspaceBuildAdmission,
-          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
-        });
-      }),
+      ?? ((packageNames, options) => materializeBundledPrepublicationPackages(
+        packageNames, projectRoot, options?.signal ?? params.signal)),
   });
   let failed = false;
   try {
@@ -975,12 +962,12 @@ export async function preparePluginAuthorDependencies(
     }
     return { ok: true, projectRoot };
   } catch (error) {
-    const { createDiagnostic, childToolFailureMessage, readPluginAuthorAdmissionRefusalCode } = await loadToolchainDiagnostics();
+    const { createDiagnostic, childToolFailureMessage } = await loadToolchainDiagnostics();
     return {
       ok: false,
       projectRoot,
       diagnostic: createDiagnostic(
-        readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_author_tool_failed',
+        'plugin_author_tool_failed',
         childToolFailureMessage(error, 'Plugin author dependency preparation failed'),
       ),
     };
@@ -1564,14 +1551,14 @@ async function runPluginAuthorToolchainImplementation(
     }
     return { ok: true, operation: params.operation, projectRoot };
   } catch (error) {
-    const { createDiagnostic, readPluginAuthorAdmissionRefusalCode } = await loadToolchainDiagnostics();
+    const { createDiagnostic } = await loadToolchainDiagnostics();
     return failedResult({
       operation: params.operation,
       projectRoot,
       diagnostic: createDiagnostic(
         error instanceof Error && (error as { code?: unknown }).code === 'plugin_author_bundler_unavailable'
           ? 'plugin_author_managed_tool_unavailable'
-          : readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_author_tool_failed',
+          : 'plugin_author_tool_failed',
         error instanceof Error ? error.message : `Plugin author ${params.operation} failed`,
       ),
     });

@@ -17,7 +17,7 @@ import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { findUiInstalledPackageDirs } from '../../../ui/tools/postinstall/installedPackageDirs.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { buildRunEnv, fullComputerEnv } from '../testkit/core/build_lock_fixture.mjs';
 import { captureSourceWebBuildInputs, readWorkspacePackages, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { ensureExpoWorkspacePrepared, hasUsableExpoWorkspaceLastGreen, withExpoPreparationEnv } from '../utils/expo/command.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
@@ -26,12 +26,8 @@ import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { recordStackRuntimeStart, readStackRuntimeStateFile } from '../utils/stack/runtime_state.mjs';
 import { resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
-import { inspectDependencyInputs, inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
-import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
-import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
-import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
-import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
 import { isJsonOwnerFileLockActive, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
@@ -61,6 +57,22 @@ for (const mode of ['fixed', 'old', 'still-broken', 'unnamed']) {
   });
 }
 
+test('a web export on a worker starts only when the disk has room for it above the floor', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'web-export-disk-' });
+  const repoDir = fixture.path('repo');
+  await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+  const { HSTACK_RUNNING: _, HAPPIER_DEV_TARGET_EXECUTION: __, ...env } = { ...process.env, EXPO_PUBLIC_DEBUG: '0' };
+  const start = (free, where) => withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'), env: { ...env, ...where },
+    readFreeDisk: async () => free }, async () => 'started');
+  for (const where of [{ HAPPIER_DEV_TARGET_EXECUTION: '1' }, { HSTACK_RUNNING: 'worker' }]) {
+    await assert.rejects(start(9e9, where), { code: 'WORKER_DISK_FLOOR_NOT_MET',
+      message: /^The web export was not started: this worker has 9\.0 GB of free disk, an export needs \d+\.\d GB/ });
+  }
+  await assert.rejects(access(fixture.path('state/source-web')), { code: 'ENOENT' });
+  assert.equal(await start(40e9, { HSTACK_RUNNING: 'worker' }), 'started');
+  assert.equal(await start(9e9, {}), 'started', 'the floor belongs to workers');
+});
+
 test('a descriptor-only export preserves the typed unavailable revision archive refusal', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-revision-install-' });
   const repoDir = fixture.path('repo');
@@ -68,7 +80,7 @@ test('a descriptor-only export preserves the typed unavailable revision archive 
   await mkdir(join(repoDir, 'node_modules'));
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
   await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui' }));
-  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: [apps/*]\n');
+  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
   await writeFile(join(repoDir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
   await writeFile(join(repoDir, '.gitignore'), 'node_modules\n');
   const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
@@ -90,86 +102,16 @@ test('a descriptor-only export preserves the typed unavailable revision archive 
   assert.notEqual(changed.installIdentity, installIdentity);
   await writeFile(marker, JSON.stringify({ version: 7, identity: changed.installIdentity }));
   await rm(join(repoDir, '.git'), { recursive: true });
-  // Stub capacity admission only. Run the actual producer child, stderr
-  // transport, refusal mapper, and public export entry point.
-  const launcher = fixture.path('launcher.sh');
-  await writeFile(launcher, '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n');
-  const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
-  const publicOwner = fixture.path('export-owner.mjs');
-  const source = (await readFile(sourceUrl, 'utf8'))
-    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(launcher));
-  await writeFile(publicOwner, relocateSourceOwnerImports(source, sourceUrl));
-  const { exportSourceWebUi: exportShared } = await import(pathToFileURL(publicOwner));
   const stackBaseDir = fixture.path('stacks/producer');
   const pending = await beginPendingSourceStart({ stackBaseDir });
   t.after(() => pending.dispose());
-  await assert.rejects(exportShared({ repoDir, baseDir: fixture.path('state'), stackBaseDir, pending,
+  await assert.rejects(exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), stackBaseDir, pending,
     revision: { revision: identity.revision }, sourceRevision: { descriptorPath },
-    env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_STACK_STACK: 'producer',
+    // A reload does not wait behind test runs.
+    env: { ...fullComputerEnv(env), HAPPIER_STACK_STACK: 'producer',
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } }),
   { code: 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH', phase: 'source-producer', sourceStack: 'producer' });
 });
-
-test('a shared source-web export cannot start when its Expo cache would cross the host floor',
-  { skip: process.platform !== 'linux' }, async t => {
-    const fixture = await createTempFixture(t, { prefix: 'web-disk-' });
-    const native = await installNativeAdmissionFixture({ root: fixture.root });
-    const repoDir = fixture.path('repo');
-    const stackBaseDir = fixture.path('stacks/producer');
-    const cacheRoot = join(stackBaseDir, 'source-runtime', 'source-web-export');
-    const outputRoot = fixture.path('stacks/source-bundles');
-    let limitedRoot = cacheRoot;
-    await mkdir(repoDir);
-    const memoryKiB = 64 * 1024 * 1024;
-    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-      observeFilesystem: path => {
-        const capacity = path === limitedRoot ? 21_000_000_000 : 80_000_000_000;
-        return { device: path, availableBytes: capacity, totalBytes: capacity };
-      },
-    });
-    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
-      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
-      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
-      readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
-    await broker.start();
-    t.after(() => broker.close());
-
-    const launched = fixture.path('source-web-started');
-    const launcher = fixture.path('launcher.sh');
-    await writeFile(launcher, `#!/bin/sh\nprintf started > '${launched}'\nexit 91\n`);
-    const url = new URL('./build_source_web_ui.mjs', import.meta.url);
-    const relocated = fixture.path('export-owner.mjs');
-    const source = (await readFile(url, 'utf8'))
-      .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(launcher));
-    await writeFile(relocated, relocateSourceOwnerImports(source, url));
-    const { publishProducerSourceWebUi } = await import(pathToFileURL(relocated));
-    const env = {
-      ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
-      HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
-      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
-    };
-    const exportRevision = env => publishProducerSourceWebUi({
-      repoDir, stackBaseDir, revision: { revision: 'a'.repeat(40) }, uiInputDigest: 'b'.repeat(64), env, signal: t.signal,
-    });
-    await assert.rejects(exportRevision(env), { code: 'HSTACK_DISK_UNAVAILABLE' });
-    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env },
-      admittedEnv => assert.rejects(exportRevision(admittedEnv), { code: 'HSTACK_DISK_UNAVAILABLE' }));
-    await assert.rejects(access(launched), { code: 'ENOENT' });
-    await assert.rejects(access(cacheRoot), { code: 'ENOENT' });
-    // The publication filesystem can be mounted separately from the Expo cache.
-    limitedRoot = outputRoot;
-    await assert.rejects(exportRevision(env), { code: 'HSTACK_DISK_UNAVAILABLE' });
-    await assert.rejects(access(launched), { code: 'ENOENT' });
-
-    limitedRoot = undefined;
-    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env }, async admittedEnv => {
-      const result = await runHostAdmittedTask({ className: 'source-web-export', repoDir, env: admittedEnv,
-        cacheBaseDir: cacheRoot, scratchRoot: cacheRoot, outputRoot, requiredAdditionalBytes: 16_178_216_960 },
-      nestedEnv => nestedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
-      assert.equal(result, admittedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
-    });
-  });
 
 test('source-web cache retirement waits for capture custody and only retires the named key',
   { skip: process.platform !== 'linux' }, async t => {
@@ -464,18 +406,10 @@ await writeFile(${JSON.stringify(counter)},JSON.stringify(prior));
 const web=process.argv[process.argv.indexOf('--output-dir')+1];await mkdir(web,{recursive:true});
 await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');await writeFile(join(web,'app.js'),'globalThis.ready=true;');
 `);
-  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
   const commandBoundary = fixture.path('expo-command.mjs');
   await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
   const publicOwner = fixture.path('source-web.mjs');
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
-  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  if (adapter) await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
-    new Map([['./workspace_build_admission.mjs', null]])));
-  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
-    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
-  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
-    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  await writeFile(publicOwner, relocateSourceOwnerImports(await readFile(sourceUrl, 'utf8'), sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]])));
   const { exportSourceWebUi: exportShared } = await import(pathToFileURL(publicOwner));
   const workerLog = fixture.path('workers.jsonl');
   const handoffLog = fixture.path('worker-handoff.json');
@@ -511,10 +445,10 @@ if(resolve(process.argv[1]??'')===${JSON.stringify(publicOwner)}){
   await writeFile(config, 'module.exports = {};');
   const options = { repoDir, stackBaseDir, pending, signal: cancellation.signal,
     baseDir: fixture.path('consumer-state'), outputDir: fixture.path('private-bypass'),
-    env: { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+    env: { ...buildRunEnv(), EXPO_PUBLIC_DEBUG: '0',
       HAPPIER_STACK_STACK: 'consumer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
       HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), EXPO_APP_LOCAL_CONFIG_PATH: config,
-      NODE_OPTIONS: [buildNativeAdmissionFixtureEnv().NODE_OPTIONS, `--import=${pathToFileURL(observationHook).href}`].filter(Boolean).join(' ') } };
+      NODE_OPTIONS: [buildRunEnv().NODE_OPTIONS, `--import=${pathToFileURL(observationHook).href}`].filter(Boolean).join(' ') } };
   const producer = { ...options, stackBaseDir: producerBaseDir, pending: producerPending,
     baseDir: fixture.path('producer-state'), env: { ...options.env, HAPPIER_STACK_STACK: 'producer' } };
   const exports = async () => JSON.parse(await readFile(counter, 'utf8').catch(() => '[]'));
@@ -609,23 +543,12 @@ await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');
 await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/app/_layout.tsx'),'utf8'));
 if(process.env.FIXTURE_DRIFT_GENERATION) await writeFile(process.env.FIXTURE_DRIFT_GENERATION,JSON.stringify({generation:String(prior.length),completedGeneration:String(prior.length)}));
 `);
-  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
   const commandBoundary = fixture.path('expo-command.mjs');
   await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
   const publicOwner = fixture.path('source-web.mjs');
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
-  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  if (adapter) {
-    await mkdir(dirname(adapter), { recursive: true });
-    await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
-      new Map([['./workspace_build_admission.mjs', null]])));
-  }
-  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
-    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
-  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
-    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  await writeFile(publicOwner, relocateSourceOwnerImports(await readFile(sourceUrl, 'utf8'), sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]])));
   const { exportSourceWebUi: exportShared, prepareSourceQaWebUi, publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import(pathToFileURL(publicOwner));
-  const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+  const env = { ...buildRunEnv(), EXPO_PUBLIC_DEBUG: '0',
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
     // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
@@ -704,23 +627,12 @@ await copyFile(join(process.cwd(),'public/index.html'),join(web,'index.html')).c
 await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');
 await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/app/_layout.tsx'),'utf8'));
 `);
-  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
   const commandBoundary = fixture.path('expo-command.mjs');
   await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
   const publicOwner = fixture.path('source-web.mjs');
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
-  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  if (adapter) {
-    await mkdir(dirname(adapter), { recursive: true });
-    await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
-      new Map([['./workspace_build_admission.mjs', null]])));
-  }
-  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
-    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
-  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
-    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  await writeFile(publicOwner, relocateSourceOwnerImports(await readFile(sourceUrl, 'utf8'), sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]])));
   const { exportSourceWebUi: exportShared, prepareSourceQaWebUi, publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import(pathToFileURL(publicOwner));
-  const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+  const env = { ...buildRunEnv(), EXPO_PUBLIC_DEBUG: '0',
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
     // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
@@ -903,24 +815,14 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   const [sourceOwnerText, artifactOwnerText, runtimeOwnerText, smokeOwnerText, reloadOwnerText] = await Promise.all(
     [sourceUrl, artifactSource, runtimeSource, smokeSource, reloadSource].map(url => readFile(url, 'utf8')));
   const publicOwner = fixture.path('source-web.mjs');
-  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
-  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  if (adapter) await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
-    new Map([['./workspace_build_admission.mjs', null]])));
   // Substitute only installed executable lookup. The subprocess producer,
   // capture, SDK preparation, admission, cache and publication remain real.
-  // The isolated physical admission fixture lets independent cold producers
-  // queue together, without inheriting the already-charged test runner host.
-  const sourceBoundaries = new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
-    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])]);
-  await writeFile(publicOwner, relocateSourceOwnerImports(sourceOwnerText
-    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
-  sourceUrl, sourceBoundaries));
+  const sourceBoundaries = new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]]);
+  await writeFile(publicOwner, relocateSourceOwnerImports(sourceOwnerText, sourceUrl, sourceBoundaries));
   const { exportSourceWebUi: exportShared, publishSourceWebUi: selectShared, prepareSourceQaWebUi } = await import(pathToFileURL(publicOwner));
   pending = await beginPendingSourceStart({ stackBaseDir });
   const exports = async () => Number(await readFile(counter, 'utf8'));
-  const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+  const env = { ...buildRunEnv(), EXPO_PUBLIC_DEBUG: '0',
     // The fixture mounts installed tooling and authors tiny manifests. Package
     // installation is an external boundary outside this export/reuse test.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
@@ -1098,8 +1000,8 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   // runtime emission, scratch migration/health and browser boot stay real.
   let browserAvailable = false;
   try { execFileSync('agent-browser', ['--version'], { stdio: 'ignore' }); browserAvailable = true; } catch {}
-  if (!native || !browserAvailable) {
-    context.diagnostic('composed source web reload not exercised: native admission/browser prerequisites unavailable');
+  if (process.platform !== 'linux' || !browserAvailable) {
+    context.diagnostic('composed source web reload not exercised: it needs Linux and agent-browser');
     return;
   }
   const serverDir = join(repoDir, 'apps/server');
@@ -1675,34 +1577,21 @@ test('source web export uses fresh private source projections and one-shot origi
     'failed reload must retain the currently served export');
 });
 
-test('source web export admits its complete finite capture before consumption and reuses custody for Expo',
+test('source web export gives Expo the captured inputs, not those edited meanwhile',
   { skip: process.platform !== 'linux', timeout: 180000 }, async (context) => {
     const fixture = await createTempFixture(context, { prefix: 'happier-source-expo-admission-', registerCleanup: false });
     let pending;
     context.after(async () => { await Promise.allSettled([pending]); await fixture.cleanup(); });
-    const native = await installNativeAdmissionFixture({ root: fixture.root });
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
     const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
+    // An installed checkout has this marker, and the export watches it.
+    const marker = resolveDependencyRefreshMarkerPath(repoDir);
+    await mkdir(dirname(marker), { recursive: true });
+    await writeFile(marker, '');
     const outputDir = fixture.path('export');
-    const available = fixture.path('available-memory');
-    const lowMemoryObserved = fixture.path('low-memory-observed');
     const executed = fixture.path('expo-executed');
-    await writeFile(available, '5242880');
-    const pressure = await holdNativeAdmissionFixtureMemory(context, native, { totalKiB: 16777216, availableKiB: 5242880 });
     await mkdir(fixture.path('bin'));
-    await writeFile(fixture.path('bin/awk'), `#!/bin/sh
-case "$*" in
-  */proc/meminfo*)
-    available=$(/bin/cat '${available}')
-    printf '%s 16777216\\n' "$available"
-    [ "$available" -ne 5242880 ] || printf 'observed' > '${lowMemoryObserved}'
-    ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-    await chmod(fixture.path('bin/awk'), 0o755);
     const expo = fixture.path('bin/expo');
     const expoScript = fixture.path('expo.mjs');
     await writeFile(expo, `#!/bin/sh\nexec '${process.execPath}' '${expoScript}' "$@"\n`);
@@ -1710,33 +1599,25 @@ esac
     await writeFile(expoScript, `
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
-const root=${JSON.stringify(native.admissionRoot)};
-const token=process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-const owner=token && join(root,'owners',token.replace(':','-'));
 const capturedRepo=resolve(process.cwd(),'../..');
 assert.equal(readFileSync(join(capturedRepo,'apps/ui/sources/app/_layout.tsx'),'utf8'),${JSON.stringify(uiSource)});
 assert.equal(createHash('sha256').update(readFileSync(join(capturedRepo,${JSON.stringify(toolInput)}))).digest('hex'),${JSON.stringify(toolDigest)});
-const inventory=readFileSync(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY,'utf8').replaceAll('export const ','const ');
+const inventory=readFileSync(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY,'utf8').replace(/^import .*$/gm,'').replaceAll('export const ','const ');
 const artifacts=runInNewContext(inventory+'\\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS',{require:path=>path});
 assert.deepEqual(Array.from(artifacts,artifact=>artifact.pluginId),['happier.admission-fixture']);
 const module={exports:{}};
 runInNewContext(readFileSync(artifacts[0].files[0].asset,'utf8'),{module,exports:module.exports});
 assert.equal(module.exports.renderSurface(),'captured-plugin-input');
-writeFileSync(${JSON.stringify(executed)},JSON.stringify({className:owner ? readFileSync(join(owner,'class'),'utf8').trim() : null, owners:readdirSync(join(root,'owners')).length,cwd:process.cwd()}));
+writeFileSync(${JSON.stringify(executed)},process.cwd());
 const output=process.argv[process.argv.indexOf('--output-dir')+1];
 mkdirSync(output);writeFileSync(join(output,'index.html'),'<!doctype html><script src="./app.js"></script>');
 writeFileSync(join(output,'app.js'),'globalThis.ready=true;');
 `);
-    const adapter = fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-    const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
-    await writeFile(adapter, (await readFile(adapterSource, 'utf8')).replace(
-      "from '../dev/devReloadCoordinator.mjs'", `from ${JSON.stringify(new URL('../dev/devReloadCoordinator.mjs', adapterSource).href)}`));
     const commandBoundary = fixture.path('expo-command.mjs');
-    // Mock only installed executable lookup and physical OS memory. Public
-    // orchestration, preparation, admission and the external process stay real.
+    // Mock only installed executable lookup. It also edits both inputs, after they were captured.
     await writeFile(commandBoundary, `
 export {prepareExpoCommandEnv,applyExpoExportMaxWorkersArgs} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};
 import {writeFile} from 'node:fs/promises';
@@ -1748,55 +1629,14 @@ export async function resolveExpoBin() {
 `);
     const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
     const publicOwner = fixture.path('public-source-web-ui.mjs');
-    const source = (await readFile(sourceUrl, 'utf8')).replace(/from '(\.[^']+)'/g, (_match, specifier) => {
-      const url = specifier === '../utils/proc/runSourceBuildCommand.mjs' ? pathToFileURL(adapter)
-        : specifier === '../utils/expo/command.mjs' ? pathToFileURL(commandBoundary) : new URL(specifier, sourceUrl);
-      return `from ${JSON.stringify(url.href)}`;
+    const source = (await readFile(sourceUrl, 'utf8')).replace(/(from |import\()'(\.[^']+)'/g, (_match, keyword, specifier) => {
+      const url = specifier === '../utils/expo/command.mjs' ? pathToFileURL(commandBoundary) : new URL(specifier, sourceUrl);
+      return `${keyword}${JSON.stringify(url.href)}`;
     });
     await writeFile(publicOwner, source);
     const { exportSourceWebUi: exportWithOsFixture } = await import(pathToFileURL(publicOwner));
-    const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin`,
-      HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '1' };
-    await mkdir(join(native.admissionRoot, 'waiters'), { recursive: true });
-    await mkdir(join(native.admissionRoot, 'owners'), { recursive: true });
-    const watcher = watch(join(native.admissionRoot, 'waiters'));
-    context.after(() => watcher.close());
-    const pressureWatcher = watch(fixture.root);
-    context.after(() => pressureWatcher.close());
-    const observedPressure = new Promise((resolve, reject) => {
-      pressureWatcher.on('error', reject);
-      pressureWatcher.on('change', (_event, filename) => {
-        if (filename === 'low-memory-observed') { pressureWatcher.close(); resolve(); }
-      });
-    });
-    const queued = new Promise((resolve, reject) => {
-      watcher.on('error', reject);
-      watcher.on('change', async () => {
-        try {
-          if ((await readFile(available, 'utf8')) === '5242880'
-            && (await readdir(join(native.admissionRoot, 'waiters'))).length) {
-            watcher.close();
-            resolve('queued');
-          }
-        } catch (error) { reject(error); }
-      });
-    });
+    const env = { ...buildRunEnv(), PATH: `${fixture.path('bin')}:${process.env.PATH}`, HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '1' };
     pending = exportWithOsFixture({ repoDir, baseDir: fixture.path('expo-state'), outputDir, env, signal: context.signal });
-    void pending.catch(() => {});
-    assert.equal(await Promise.race([queued, pending.then(() => 'finished')]), 'queued',
-      'finite capture must wait for host memory before reading installed bytes');
-    await observedPressure;
-    await assert.rejects(access(executed), { code: 'ENOENT' });
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), [pressure.ownerPath.split('/').at(-1)],
-      'the queued export has no reservation beyond the live pressure holder');
-    await withDependencyRefreshLock({ installDir: repoDir, env, signal: context.signal }, async () => {});
-    await pressure.release(() => writeFile(available, '16777216'));
     await pending;
-    const observed = JSON.parse(await readFile(executed, 'utf8'));
-    assert.ok(resolveHeavyweightMemoryFloorKiB(observed.className) > resolveHeavyweightMemoryFloorKiB('validation'),
-      'the real Expo tree must retain the measured export envelope rather than validation');
-    assert.deepEqual({ owners: observed.owners, cwd: observed.cwd },
-      { owners: 1, cwd: fixture.path('expo-state/source-web/workspace/apps/ui') });
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), []);
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'waiters')), []);
+    assert.equal(await readFile(executed, 'utf8'), fixture.path('expo-state/source-web/workspace/apps/ui'));
   });

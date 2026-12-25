@@ -11,9 +11,7 @@ import { bundleWorkspacePackageDependencies } from '../../../scripts/workspaces/
 import { WORKSPACE_PACKAGE_PREREQUISITES_READY_ENV_VAR } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { resolveWorkspaceBundlePublicationMode } from '../../../scripts/workspaces/workspaceBundlePublication.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
-import { resolveWorkspacePackageBuildAdmissionClass } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { runWorkspaceBuildAdmission } from '../../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
-import { requiresTypeScriptAdmission } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import {
   resolveWorkspaceBundleLockPath,
   callerHoldsWorkspaceBundleLock,
@@ -134,9 +132,6 @@ async function runPreparedWorkspace(scriptName, { signal } = {}) {
   const result = await runWorkspaceBuildAdmission({ command: process.execPath,
     args: [fileURLToPath(import.meta.url), '--prepared-workspace-worker', JSON.stringify({ repoRoot, pluginSdkDir, scriptName })],
     locks: locks.map(path => ({ path })), cwd: pluginSdkDir, env, signal,
-    dependencyInstallDir: env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR || repoRoot,
-    admissionClass: await resolveWorkspacePackageBuildAdmissionClass({ packageJson, cwd: pluginSdkDir, env, scriptName, repoRoot }),
-    admissionRequired: requiresTypeScriptAdmission({ env }),
   });
   if (result.error) throw result.error;
   if (result.status !== 0 || result.signal) throw new Error(

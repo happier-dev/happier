@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from '../utils/dev_targets/registered_scratch.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, statfs, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,29 +28,12 @@ import { retainPendingSourcePreparation, updatePendingSourcePreparationPhase } f
 import { readCachedFileDigest } from '../utils/fs/cached_file_digest.mjs';
 import { sourceWebExportArgs } from './sourceWebExportArgs.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins, withSourcePluginUiInputCache } from './source_revision_install.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
 
 const SOURCE_WEB_EXPO_STATE_KIND = 'source-web-export';
-// The shared Expo state on nl3 occupied this many allocated bytes on
-// 2026-12-20, with internal hardlinks deduplicated.
-const MEASURED_SOURCE_WEB_EXPORT_BYTES = 16_178_216_960;
-
-async function sourceWebExportDiskDemand({ baseDir, stackBaseDir, repoDir, env }) {
-  const { getExpoStateRoot, resolveExpoTmpDir } = await import('../utils/expo/expo.mjs');
-  const kind = SOURCE_WEB_EXPO_STATE_KIND;
-  const cacheBaseDir = getExpoStateRoot({ baseDir, kind });
-  // An override places scratch under a separate shared root. Its consumer
-  // chooses the key after selecting the revision's dependency installation.
-  const tmpDir = resolveExpoTmpDir({ env, kind, defaultTmpDir: cacheBaseDir, projectDir: join(repoDir, 'apps/ui') });
-  return { cacheBaseDir, scratchRoot: tmpDir === cacheBaseDir ? cacheBaseDir : dirname(tmpDir),
-    outputRoot: join(dirname(stackBaseDir), 'source-bundles'),
-    requiredAdditionalBytes: MEASURED_SOURCE_WEB_EXPORT_BYTES };
-}
-
 const sourceWebCaptureLockPath = baseDir => resolve(baseDir, 'source-web.lock');
 
 /** The operator names obsolete, reproducible Expo cache keys. Prove custody
@@ -426,19 +409,14 @@ export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revisi
   return { exported: true, built };
 }
 
-/** Run the repository producer's one shared web export in its admission class
- * (about 8 GB), under the producer lock; returns the published product. */
+/** Run the repository producer's one shared web export (about 8 GB), under the producer lock; returns the published product. */
 async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
   const { sourceRuntimeProducerBuildLockPath, sourceRuntimeProducerUnavailable } = await import('./build_source_runtime.mjs');
   try {
-    const result = await runWorkspaceBuildAdmission({ repoDir,
-      launcherPath: fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url)),
-      command: process.execPath, args: [fileURLToPath(import.meta.url), JSON.stringify({ ...inputs, shared: true })],
+    const result = await runWorkspaceBuildAdmission({ command: process.execPath, args: [fileURLToPath(import.meta.url), JSON.stringify({ ...inputs, shared: true })],
       locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
         errorLabel: 'source runtime producer lock' }],
-      env: context.env, signal, cwd: repoDir, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
-      disk: process.platform === 'linux' && context.env.HAPPIER_DEV_TARGET_EXECUTION === '1'
-        ? await sourceWebExportDiskDemand({ ...inputs, repoDir, env: context.env }) : undefined,
+      env: context.env, signal, cwd: repoDir, startsAtOnce: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       onStderr: chunk => process.stderr.write(chunk) });
     if (result.error) throw result.error;
@@ -571,7 +549,7 @@ async function exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal,
   if (!runImpl) {
     const stdout = await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
       args: [JSON.stringify({ repoDir, baseDir, outputDir, privateExport: true })], env, signal,
-      admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, captureStderr: true });
+      captureStderr: true });
     const built = JSON.parse(stdout);
     const failure = readTerminalBuildFailure(built);
     if (failure) throw failure;
@@ -606,11 +584,35 @@ async function consumeSourceWebUiInputs({ repoDir, baseDir, outputDir, env, sign
   }
 }
 
+// A worker keeps 8.6 GB free, as hstack-exec does. A first export writes up to 2.8 GB at a time: the copied inputs,
+// Metro's temporary files and the result (measured 2026-12; a second one with the same state writes 1.6 GB).
+const WORKER_FREE_DISK_BYTES = 8_600_000_000;
+const WEB_EXPORT_DISK_BYTES = 3_000_000_000;
+
+async function readFreeDisk(dir) {
+  const { bavail, bsize } = await statfs(dir);
+  return bavail * bsize;
+}
+
+/** On a worker an export starts only when the disk still has its floor free after it. */
+async function assertDiskForWebExport({ baseDir, env, readFreeDisk }) {
+  if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && env.HSTACK_RUNNING !== 'worker') return;
+  await mkdir(baseDir, { recursive: true });
+  const free = await readFreeDisk(baseDir);
+  if (free >= WORKER_FREE_DISK_BYTES + WEB_EXPORT_DISK_BYTES) return;
+  const gb = bytes => (bytes / 1e9).toFixed(1);
+  throw Object.assign(new Error(`The web export was not started: this worker has ${gb(free)} GB of free disk, `
+    + `an export needs ${gb(WORKER_FREE_DISK_BYTES + WEB_EXPORT_DISK_BYTES)} GB (${gb(WEB_EXPORT_DISK_BYTES)} GB it writes, `
+    + `${gb(WORKER_FREE_DISK_BYTES)} GB that stay free)`), { code: 'WORKER_DISK_FLOOR_NOT_MET', retryable: true });
+}
+
 /** Consume a fresh capture at one context-owned Metro root. Dependency custody
  * belongs to the containing finite producer; capture custody lasts until the
  * consumer has finished reading, while validated compiler candidates remain. */
 export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.env, signal, revision, tree, dependencyRootDir,
+  readFreeDisk: readDisk = readFreeDisk,
   stdoutStream = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) ? process.stderr : process.stdout }, consume) {
+  await assertDiskForWebExport({ baseDir, env, readFreeDisk: readDisk });
   // Router embeds the captured project root in transforms. Keep that root and
   // the existing compiler's retained inventory stable for this export context,
   // while serving products remain private immutable outputs. Only one export
@@ -701,7 +703,7 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
     else {
       await runSourceBuildCommand({ repoDir, command: expoCommand, args: expoArgs,
         cwd: uiProjectDir, env: exportEnv, signal, captureStdout: false, captureStderr: true,
-        admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdoutStream: process.stderr });
+        stdoutStream: process.stderr });
       const { default: { stageWebVadAssets } } = await import(pathToFileURL(join(uiProjectDir, 'tools/voice/webVadAssets.cjs')).href);
       await stageWebVadAssets({ outputRoot: uiDir });
     }
@@ -720,7 +722,7 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
 export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
   stdoutStream = process.stdout, devStartup = false, treesRoot, prepareBrowserBundles = false }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
-    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot, prepareBrowserBundles })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
+    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot, prepareBrowserBundles })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, startsAtOnce: devStartup });
 }
 
 async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot, prepareBrowserBundles }) {

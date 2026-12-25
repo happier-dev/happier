@@ -20,13 +20,12 @@ import { shareRevisionPayload } from './source_immutable_payload.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { SOURCE_GUEST_PACKAGE_ENV, SOURCE_GUEST_PACKAGE_WORKER, sourceGuestPackageWorkerArgs } from './source_guest_package.mjs';
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
-import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
 import { resolveProcessCustodySupportExecutable } from '@happier-dev/cli-common/process';
 import { inspectDependencyInputs, publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, retirePublishedRevision, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
 import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../utils/dev_targets/command_resources.mjs';
-import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
+import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
@@ -328,11 +327,8 @@ if (reuseOnly && !reused) process.exitCode = ${cacheMissExit};`;
   } catch (error) {
     if (error.code !== 'EEXIT' || error.exitCode !== cacheMissExit || error.signal) throw error;
   }
-  // Release the cache lock before waiting for a compiler slot. An earlier
-  // revision without the reuse entry also falls through to admitted preparation.
   if (cacheOnly) return false;
-  await runSourceBuildCommand({ repoDir: treeDir, command: process.execPath, args,
-    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS });
+  await runCompiler(args);
   return true;
 }
 
@@ -542,12 +538,7 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
   };
   const existing = await prepare(env, signal, false);
   if (existing) return existing;
-  const queuedAt = performance.now();
-  return await runHostAdmittedTask({ className: SOURCE_RELOAD_ADMISSION_CLASS, repoDir, env, signal },
-    (admittedEnv, admittedSignal) => {
-      reportTiming?.('base-admission-wait', performance.now() - queuedAt);
-      return prepare(admittedEnv, admittedSignal, true);
-    });
+  return await prepare(env, signal, true);
 }
 
 /** The payload's readers: a Home, or its clone's CLI unless that runs an agent

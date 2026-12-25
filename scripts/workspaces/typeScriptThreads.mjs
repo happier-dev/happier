@@ -1,17 +1,24 @@
 import { availableParallelism } from 'node:os';
-import { pathToFileURL } from 'node:url';
-import { exitWithCommandResult, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { isSingleThreadedTypeScript, resolveColdAdmissionCpuCost } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 
 export function isNativeTypeScriptCompile(args) {
   return Array.isArray(args) && !args.some(arg => /^(-h|--help|-v|--version|--showconfig|--api)$/i.test(arg));
 }
 
-export function resolveNativeTypeScriptThreadBudget({ compiler, admissionClass, args, env }) {
+function isSingleThreaded(args) {
+  const index = args.findLastIndex(arg => /^--singlethreaded(?:=|$)/i.test(arg));
+  if (index === -1) return false;
+  const [, value] = args[index].toLowerCase().split('=');
+  return value === undefined ? args[index + 1]?.toLowerCase() !== 'false' : value === 'true';
+}
+
+// Both compilers would otherwise take every core of a computer that others use too.
+// The cores each used in measured checks: the Rust one for the App, the Go one for a package.
+const CORES = { tsrs: 17, microsoft: 6 };
+
+export function resolveNativeTypeScriptThreadBudget({ compiler, args, env }) {
   const granted = Number(env.GOMAXPROCS);
-  const hasGrant = env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && Number.isSafeInteger(granted) && granted > 0;
-  const cores = Math.min(availableParallelism(), hasGrant ? granted : resolveColdAdmissionCpuCost(admissionClass));
-  const serial = isSingleThreadedTypeScript(args);
+  const cores = Math.min(availableParallelism(), Number.isSafeInteger(granted) && granted > 0 ? granted : CORES[compiler]);
+  const serial = isSingleThreaded(args);
   const rust = compiler === 'tsrs';
   // Native Rust checkers and the Rayon front end have separate pools. Leave
   // one core for their coordinator. Go shares one scheduler across its pools.
@@ -28,16 +35,4 @@ export function resolveNativeTypeScriptThreadBudget({ compiler, admissionClass, 
     ...(!serial && (requested === undefined || (Number.isSafeInteger(requested) && requested > limit))
       ? { compilerThreadArgs: ['--checkers', String(limit)] } : {}),
   };
-}
-
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [compiler, admissionClass, ...args] = process.argv.slice(2);
-  const { compilerThreadEnv, compilerThreadArgs = [] } = resolveNativeTypeScriptThreadBudget({
-    compiler, admissionClass, args, env: process.env,
-  });
-  exitWithCommandResult(await runCommand(process.execPath, [...args, ...compilerThreadArgs], {
-    env: { ...process.env, ...compilerThreadEnv },
-    stdio: 'inherit',
-    ownedProcessGroup: true,
-  }));
 }

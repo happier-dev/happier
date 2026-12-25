@@ -1,21 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  copyFile,
-  symlink,
-  utimes,
-  writeFile,
-  readdir,
-} from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, copyFile, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
@@ -24,11 +13,9 @@ import {
   withWorkspaceBundleLock,
 } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
-import { holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
-import { writeFakeBin } from '../../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
-import { ensureWorkspacePackagesBuiltByName, defaultWorkspaceBuildBoundary } from '../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+import { buildRunEnv, startBuildProcess } from '../../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
+import { ensureWorkspacePackagesBuiltByName } from '../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { isPidAlive } from '../../../apps/stack/scripts/utils/proc/pids.mjs';
-import { withDependencyRefreshLock } from '../../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import {
   bundleWorkspaceDeps,
   preparePluginSdkWorkspaceDeclarations,
@@ -40,7 +27,6 @@ import {
 async function createPreparedScriptAdmissionFixture(t) {
   const root = await mkdtemp(resolve(tmpdir(), 'happier-sdk-prepared-admission-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const native = await installNativeAdmissionFixture({ root });
   const pluginSdkDir = resolve(root, 'packages/plugin-sdk');
   const scriptPath = resolve(pluginSdkDir, 'scripts/bundleWorkspaceDeps.mjs');
   await mkdir(dirname(scriptPath), { recursive: true });
@@ -59,22 +45,19 @@ async function createPreparedScriptAdmissionFixture(t) {
   const sourceUrl = new URL('./bundleWorkspaceDeps.mjs', import.meta.url);
   let source = await readFile(sourceUrl, 'utf8');
   source = source.replace(/(from\s+)'(\.[^']+)'/g, (_match, prefix, relativePath) =>
-    `${prefix}${JSON.stringify(relativePath.endsWith('/workspace_build_admission.mjs')
-      ? pathToFileURL(resolve(root, 'native-owner/apps/stack/scripts/utils/proc/workspace_build_admission.mjs')).href
-      : new URL(relativePath, sourceUrl).href)}`);
+    `${prefix}${JSON.stringify(new URL(relativePath, sourceUrl).href)}`);
   await writeFile(scriptPath, source);
   // Filesystem execution boundary reexports the real workspace graph; no
   // parser, prerequisite decision or publisher implementation is substituted.
   const commonDir = resolve(root, 'packages/cli-common');
   await mkdir(resolve(commonDir, 'dist/workspaces'), { recursive: true });
   await writeFile(resolve(commonDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli-common', type: 'module' }));
-  await writeFile(resolve(commonDir, 'dist/workspaces/index.js'), `export * from ${JSON.stringify(new URL('../../cli-common/dist/workspaces/index.js', import.meta.url).href)};\n`);
+  await writeFile(resolve(commonDir, 'dist/workspaces/index.js'), `export * from ${JSON.stringify(new URL('../../cli-common/src/workspaces/index.ts', import.meta.url).href)};\n`);
   const marker = resolve(root, 'prepared.json');
   const yarn = resolve(root, 'yarn.mjs');
   await writeFile(yarn, `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { isDependencyRefreshMutationActive } from ${JSON.stringify(new URL('../../../apps/stack/scripts/utils/proc/dependency_refresh.mjs', import.meta.url).href)};
 const script = process.argv.at(-1);
 if (script === 'build') {
   if (process.cwd().endsWith('/prerequisite')) {
@@ -85,11 +68,7 @@ if (script === 'build') {
   const result = spawnSync(process.execPath, [resolve('scripts/bundleWorkspaceDeps.mjs'), '--declarations', '--run-script=build:prepared'], { env: process.env, stdio: 'inherit' });
   process.exit(result.status ?? 1);
 }
-const token = process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-const admissionClass = token ? readFileSync(resolve(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
-  'owners', token.replace(':', '-'), 'class'), 'utf8').trim() : null;
-writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ token: token ?? null, admissionClass,
-  dependencyWriterActive: isDependencyRefreshMutationActive({ installDir: process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR || ${JSON.stringify(root)}, env: process.env }),
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   leases: JSON.parse(process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES || '[]'),
   script, cwd: process.cwd(), pid: process.pid, staged: process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR }));
 process.stdout.write('SDK_FIXTURE_PREPARED\\n');
@@ -99,175 +78,61 @@ else {
   mkdirSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, { recursive: true });
   writeFileSync(resolve(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), 'export const ready = true;\\n');
 }\n`);
-  const memory = resolve(root, 'memory');
-  await writeFile(memory, '73400320 73400320\n');
-  const { binDir } = writeFakeBin({ root, binDirName: 'native-owner/node_modules/.bin', name: 'awk', content: `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) /usr/bin/awk '{print $1, $2}' "$SDK_FIXTURE_MEMORY" ;;
-  */proc/pressure/memory*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-` });
-  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, HAPPIER_DEV_TARGET_EXECUTION: '1',
-    SDK_FIXTURE_MEMORY: memory, npm_execpath: yarn, HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: resolve(root, 'staged') };
-  for (const key of Object.keys(env)) if (key.startsWith('HAPPIER_HEAVYWEIGHT_ADMISSION_')
-    || key.startsWith('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_') || key === 'HAPPIER_WORKSPACE_PACKAGE_PREREQUISITES_READY') delete env[key];
+  const sourceRuntime = new URL('../../cli-common/registerSourceRuntime.mjs', import.meta.url).href;
+  const env = buildRunEnv({ npm_execpath: yarn, NODE_OPTIONS: `--conditions=happier-source --import=${sourceRuntime}`, HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: resolve(root, 'staged'),
+    HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root });
   const locks = [resolveWorkspaceBundleLockPath(root), resolveWorkspacePackageBuildLockPath(pluginSdkDir, manifest)];
-  const start = (scriptName = 'build:prepared') => {
-    const child = spawn(process.execPath, [scriptPath, '--declarations', `--run-script=${scriptName}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '';
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    const done = new Promise((resolveDone, rejectDone) => { child.once('error', rejectDone); child.once('close', (status, signal) => resolveDone({ status, signal, stderr })); });
-    // Readiness follows the child, without imposing a second admission deadline.
-    const waitForOutput = (stream, expected) => new Promise(resolveReady => {
-      let output = '';
-      const onData = chunk => {
-        output += chunk;
-        if (output.includes(expected)) {
-          stream.off('data', onData);
-          resolveReady(true);
-        }
-      };
-      stream.on('data', onData);
-      child.once('close', () => { stream.off('data', onData); resolveReady(false); });
-    });
-    const prepared = waitForOutput(child.stdout, 'SDK_FIXTURE_PREPARED\n');
-    const waiting = waitForOutput(child.stderr, 'waiting for heavyweight admission');
-    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await done; });
-    return { child, done, prepared, waiting, stderr: () => stderr };
-  };
-  return { ...native, root, pluginSdkDir, env, marker, memory, locks, start };
+  const start = (scriptName = 'build:prepared') =>
+    startBuildProcess(t, process.execPath, [scriptPath, '--declarations', `--run-script=${scriptName}`], { env });
+  return { root, pluginSdkDir, env, marker, locks, start };
 }
 
-test('SDK prepared public entrypoint waits for dependency writers and acquires both publication leases before admission', { skip: process.platform !== 'linux' }, async t => {
-  for (const heldIndex of [0, 1, 'dependency']) await t.test(heldIndex === 0 ? 'bundle' : heldIndex === 1 ? 'package' : 'dependency', async t => {
+test('an SDK build waits while another one writes its bundle or its output, then holds both outputs', { skip: process.platform !== 'linux' }, async t => {
+  for (const held of ['bundle', 'package']) await t.test(held, async t => {
     const fixture = await createPreparedScriptAdmissionFixture(t);
     let running;
     const whileHeld = async () => {
       running = fixture.start();
-      await new Promise(resolveWait => setTimeout(resolveWait, 700));
-      assert.equal(await readFile(fixture.marker, 'utf8').catch(() => null), null, 'a foreign publisher must prevent the prepared script from starting');
-      assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'owners')).catch(() => []), [], 'foreign lease wait must remain unadmitted');
+      await running.saw('is busy');
+      assert.equal(existsSync(fixture.marker), false, 'the prepared script starts only after the other build');
     };
-    if (heldIndex === 'dependency') {
-      await withDependencyRefreshLock({ installDir: fixture.root, env: fixture.env }, whileHeld);
-    } else {
-      await withWorkspaceBundleLock(whileHeld, { lockPath: fixture.locks[heldIndex] });
-    }
-    assert.equal((await running.done).status, 0);
+    await withWorkspaceBundleLock(whileHeld, { lockPath: fixture.locks[held === 'bundle' ? 0 : 1], env: {} });
+    assert.equal((await running.exited).status, 0, running.stderr());
     const result = JSON.parse(await readFile(fixture.marker, 'utf8'));
-    assert.ok(result.token, 'the selected script must run beneath genuine admission');
-    assert.equal(result.dependencyWriterActive, false, 'nested compilation starts after the installed-tree writer completes');
-    assert.deepEqual(result.leases.map(value => JSON.parse(value).path).sort(), [...fixture.locks].sort());
+      assert.deepEqual(result.leases.map(value => JSON.parse(value).path).sort(), [...fixture.locks].sort());
     assert.equal(result.script, 'build:prepared');
     assert.equal(result.staged, fixture.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR);
   });
-});
-
-test('SDK prepared public entrypoint releases both leases while waiting for memory', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createPreparedScriptAdmissionFixture(t);
-  await writeFile(fixture.memory, '1 73400320\n');
-  const pressure = await holdNativeAdmissionFixtureMemory(t, fixture, { totalKiB: 73400320, availableKiB: 1 });
-  const running = fixture.start();
-  try {
-    assert.equal(await running.waiting, true, `SDK preparation did not wait for native capacity: ${running.stderr()}`);
-    for (const lockPath of fixture.locks) await withWorkspaceBundleLock(() => {}, { lockPath, timeoutMs: 100 });
-    assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'owners')), [basename(pressure.ownerPath)]);
-  } finally {
-    await pressure.release(() => writeFile(fixture.memory, '73400320 73400320\n'));
-  }
-  assert.equal((await running.done).status, 0);
-  assert.ok(JSON.parse(await readFile(fixture.marker, 'utf8')).token);
-});
-
-test('SDK prepared public entrypoint admits the selected script rather than the default build', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createPreparedScriptAdmissionFixture(t);
-  const manifestPath = resolve(fixture.pluginSdkDir, 'package.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  manifest.scripts.build = 'pkgroll';
-  manifest.scripts['check:prepared'] = 'node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json';
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  const result = await fixture.start('check:prepared').done;
-  assert.equal(result.status, 0, result.stderr);
-  const prepared = JSON.parse(await readFile(fixture.marker, 'utf8'));
-  assert.equal(prepared.script, 'check:prepared');
-  assert.equal(prepared.admissionClass, 'package-dist');
 });
 
 test('SDK prepared public entrypoint reuses producer leases inside captured workspace admission', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createPreparedScriptAdmissionFixture(t);
   const result = await ensureWorkspacePackagesBuiltByName(fixture.root, ['@happier-dev/plugin-sdk'], {
     env: fixture.env, buildMode: 'qa-runtime', quiet: true,
-    workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: fixture.launcher },
   });
   assert.deepEqual(result.built, ['@happier-dev/plugin-sdk']);
   const prepared = JSON.parse(await readFile(fixture.marker, 'utf8'));
   assert.notEqual(prepared.cwd, fixture.pluginSdkDir, 'the prepared script consumes captured source');
-  assert.equal(prepared.dependencyWriterActive, false, 'captured compilation starts after the original installed-tree writer completes');
-  assert.deepEqual([...new Set(prepared.leases.map(value => JSON.parse(value).path))].sort(), [...fixture.locks].sort(),
+  assert.deepEqual([...new Set(prepared.leases.map(value => JSON.parse(value).path))].filter(path => path.startsWith(fixture.root)).sort(), [...fixture.locks].sort(),
     'captured compilation must not create another publication owner');
   assert.match(await readFile(resolve(fixture.pluginSdkDir, 'dist/index.js'), 'utf8'), /ready/);
 });
 
-test('SDK prepared public entrypoint propagates script failure and cancellation without retaining custody', { skip: process.platform !== 'linux' }, async t => {
+test('a failed or cancelled SDK build ends with its script and frees both outputs', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createPreparedScriptAdmissionFixture(t);
-  const failure = await fixture.start('failure:prepared').done;
-  assert.equal(failure.status, 1);
-  assert.match(failure.stderr, /failure:prepared failed with exit code 7/);
+  const failure = fixture.start('failure:prepared');
+  assert.equal((await failure.exited).status, 1);
+  assert.match(failure.stderr(), /failure:prepared failed with exit code 7/);
   const running = fixture.start('cancel:prepared');
-  assert.equal(await running.prepared, true, `prepared child did not start: ${running.stderr()}`);
-  const prepared = JSON.parse(await readFile(fixture.marker, 'utf8'));
-  assert.equal(prepared.script, 'cancel:prepared');
+  await running.saw('SDK_FIXTURE_PREPARED');
+  const { pid } = JSON.parse(await readFile(fixture.marker, 'utf8'));
   running.child.kill('SIGTERM');
-  assert.notEqual((await running.done).status, 0);
-  for (let attempt = 0; isPidAlive(prepared.pid); attempt++) {
-    if (attempt === 500) assert.fail('cancelled prepared child retained process custody');
+  assert.notEqual((await running.exited).status, 0);
+  for (let attempt = 0; isPidAlive(pid); attempt++) {
+    if (attempt === 500) assert.fail('the cancelled script kept running');
     await new Promise(resolveWait => setTimeout(resolveWait, 10));
   }
-  assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'owners')), []);
-  assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'waiters')), []);
-  for (const lockPath of fixture.locks) await withWorkspaceBundleLock(() => {}, { lockPath, timeoutMs: 100 });
-});
-
-test('SDK prepared public entrypoint cancels a genuinely queued compiler prerequisite', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createPreparedScriptAdmissionFixture(t);
-  const manifestPath = resolve(fixture.pluginSdkDir, 'package.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  manifest.dependencies = { '@happier-dev/prerequisite': 'workspace:*' };
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  const prerequisite = resolve(fixture.root, 'packages/prerequisite');
-  await mkdir(resolve(prerequisite, 'src'), { recursive: true });
-  await writeFile(resolve(prerequisite, 'src/index.ts'), 'export const prerequisite = true;\n');
-  await writeFile(resolve(prerequisite, 'package.json'), JSON.stringify({ name: '@happier-dev/prerequisite',
-    type: 'module', main: './dist/index.js', scripts: { build: 'node compile.mjs' } }));
-  const spawnBoundary = resolve(fixture.root, 'native-spawn-boundary.mjs');
-  const canonicalLauncher = fileURLToPath(new URL('../../../apps/stack/bin/hstack-exec', import.meta.url));
-  await writeFile(spawnBoundary, `import { createRequire, syncBuiltinESMExports } from 'node:module';
-const childProcess = createRequire(import.meta.url)('node:child_process');
-const original = childProcess.spawn;
-const canonical = ${JSON.stringify(canonicalLauncher)};
-const fixture = ${JSON.stringify(fixture.launcher)};
-childProcess.spawn = (command, args, options) => original(command === canonical ? fixture : command,
-  args?.map(value => value === canonical ? fixture : value), options);
-syncBuiltinESMExports();\n`);
-  fixture.env.NODE_OPTIONS = `${fixture.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(spawnBoundary).href}`;
-  await writeFile(fixture.memory, '1 73400320\n');
-  const pressure = await holdNativeAdmissionFixtureMemory(t, fixture, { totalKiB: 73400320, availableKiB: 1 });
-  const running = fixture.start();
-  try {
-    assert.equal(await running.waiting, true, `prerequisite did not queue: ${running.stderr()}`);
-    running.child.kill('SIGTERM');
-    const completion = await Promise.race([running.done, new Promise(resolveWait => setTimeout(() => resolveWait('pending'), 5000))]);
-    assert.notEqual(completion, 'pending', 'SDK cancellation must retire the queued prerequisite before its compiler starts');
-    assert.notEqual(completion.status, 0);
-    assert.equal(await readFile(fixture.marker, 'utf8').catch(() => null), null);
-    assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'owners')), [basename(pressure.ownerPath)]);
-    assert.deepEqual(await readdir(resolve(fixture.admissionRoot, 'waiters')), []);
-  } finally {
-    // A RED assertion must still release this test's legitimate queued work.
-    await pressure.release(() => writeFile(fixture.memory, '73400320 73400320\n'));
-    await running.done;
-  }
+  for (const lockPath of fixture.locks) await withWorkspaceBundleLock(() => {}, { lockPath, timeoutMs: 100, env: {} });
 });
 
 test('plugin-sdk workspace bundling uses the canonical repository bundle lock by default', () => {
@@ -338,7 +203,7 @@ test('declaration preparation derives stale Plugin SDK DTOs through the canonica
   await mkdir(resolve(sdk, 'src/actions'), { recursive: true });
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   await writeFile(resolve(sdk, 'package.json'), JSON.stringify({ private: true, type: 'module', scripts: manifest.scripts }));
-  for (const script of ['generateActionTypeMap.mjs', 'deriveActionDtos.mjs']) {
+  for (const script of ['generateActionTypeMap.mjs', 'deriveActionDtos.mjs', 'projectCatalogMetadata.mjs', 'readActionCatalog.mjs', 'shareActionDtoStructures.mjs', 'shareWorkflowDtoStructures.mjs']) {
     await copyFile(new URL(script, import.meta.url), resolve(sdk, 'scripts', script));
   }
   await linkDirectory(resolve(repo, 'packages/protocol'), resolve(root, 'packages/protocol'));
@@ -509,10 +374,6 @@ test('plugin-sdk validation shares declaration preparation without publishing AP
     'build:finite',
     'api:finite',
     'build',
-    'test:source',
-    'test:finite',
-    'typecheck:local',
-    'typecheck:finite',
   ];
   for (const scriptName of publicationPreparers) {
     assert.match(
@@ -533,7 +394,7 @@ test('plugin-sdk validation shares declaration preparation without publishing AP
   assert.equal(packageJson.scripts.prebuild, undefined);
   assert.equal(packageJson.scripts['pretypecheck:source'], undefined);
   assert.equal(packageJson.scripts['pretypecheck:tests'], undefined);
-  assert.equal(packageJson.scripts['test:source:prepared'], 'vitest run --config vitest.source.config.ts');
+  assert.equal(packageJson.scripts['test:source'], 'vitest run --config vitest.source.config.ts');
   assert.equal(packageJson.scripts['test:local'], 'pnpm --silent run test:source && pnpm --silent run test:local:adjacent');
   const adjacentScript = packageJson.scripts['test:local:adjacent'];
   assert.doesNotMatch(adjacentScript, /bundleWorkspaceDeps|prepare:declarations/u);

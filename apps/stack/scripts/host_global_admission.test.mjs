@@ -929,8 +929,7 @@ test('in-process dependency continuation is exact to the declared writer or read
   const fixture = await createTempFixture(t, { prefix: 'workspace-dependency-continuation-' });
   const installDir = fixture.path('install'), otherDir = fixture.path('other');
   await mkdir(installDir); await mkdir(otherDir);
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('stack-home'),
-    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('stack-home') };
   const path = resolveDependencyRefreshLockPath(installDir, env);
   const otherPath = resolveDependencyRefreshLockPath(otherDir, env);
   assert.ok(path.startsWith(`${fixture.root}${sep}`) && otherPath.startsWith(`${fixture.root}${sep}`), 'the canonical dependency gates must be fixture-owned before acquisition');
@@ -948,7 +947,11 @@ test('in-process dependency continuation is exact to the declared writer or read
         scope.activate();
         const attempt = withWorkspaceBuildResources({ locks: [{ path: publication }], env: writerEnv, signal: t.signal }, () => 'continued');
         if (declared.path === path) assert.equal(await attempt, 'continued');
-        else await assert.rejects(attempt, { code: 'EWORKSPACEBUNDLELOCKBUSY' });
+        else {
+          assert.equal(await Promise.race([attempt, new Promise(resolve => setTimeout(resolve, 200, 'waiting'))]), 'waiting');
+          scope.dispose();
+          assert.equal(await attempt, 'continued');
+        }
       } finally { scope.dispose(); }
     }
   });

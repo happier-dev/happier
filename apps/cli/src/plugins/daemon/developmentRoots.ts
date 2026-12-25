@@ -1,5 +1,3 @@
-import type { DaemonPluginChangePreparationOptions } from './changeService';
-
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { access, readFile, readdir, realpath, stat } from 'node:fs/promises';
@@ -59,7 +57,7 @@ export type PendingWorkspaceProjectTrust = Readonly<{
   pluginRoot: string;
 }>;
 
-type InteractiveDevelopmentPreparation = Readonly<{ signal?: AbortSignal }> & DaemonPluginChangePreparationOptions;
+type InteractiveDevelopmentPreparation = Readonly<{ signal?: AbortSignal }>;
 
 type DevelopmentSubmissionResult = Readonly<{
   kind: string;
@@ -218,11 +216,7 @@ function defaultStartSourceObserver(
 
 export type DaemonPluginDevelopmentRootsOwner = Readonly<{
   initialize(): Promise<void>;
-  control(
-    request: DaemonPluginDevelopmentControlRequest,
-    signal?: AbortSignal,
-    options?: DaemonPluginChangePreparationOptions,
-  ): Promise<DaemonPluginDevelopmentControlResult>;
+  control(request: DaemonPluginDevelopmentControlRequest, signal?: AbortSignal): Promise<DaemonPluginDevelopmentControlResult>;
   readStatus(): DaemonPluginDevelopmentStatus;
   /** Projects an adopted observation, including one that awaited installation approval. */
   recordSourceCommit(commit: DevelopmentSourceCommit): void;
@@ -866,8 +860,8 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         }
       }
     },
-    async control(request, signal, options) {
-      const preparation = { ...options, signal };
+    async control(request, signal) {
+      const preparation = { signal };
       if (request.kind === 'status') return { kind: 'status', status: readStatus() };
       try {
         if (request.kind === 'registerExplicit' || request.kind === 'invalidate' || request.kind === 'reload') {

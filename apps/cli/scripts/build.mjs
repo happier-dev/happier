@@ -14,10 +14,9 @@ import { exitWithCommandResult, runCommand } from '../../stack/scripts/utils/pro
 import { resolveWorkspaceBuildMode } from '../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../packages/cli-common/workspaceChildBuildEnv.mjs';
 import { callerHoldsWorkspaceBundleLock, resolveWorkspaceBundleLockPath } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
-import { resolveRemoteCommandPolicy } from '../../stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { runWorkspaceBuildAdmission } from '../../stack/scripts/utils/proc/workspace_build_admission.mjs';
 
-import { requiresTypeScriptAdmission, resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { resolveTypecheckCacheDirectory } from '../../../scripts/workspaces/workspaceSourceTypecheck.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../../stack/scripts/utils/proc/cli_runtime_inputs.mjs';
 import { readCliNodeWorkspaceRuntimeIdentity } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
@@ -211,10 +210,6 @@ export async function buildCliDist(options = {}) {
   const effectiveCompilerArgs = resolveWorkspaceTypeScriptCompilerArgs({
     compilerArgs: ['-p', 'tsconfig.build.json', '--noEmit', 'false', '--emitDeclarationOnly', '--singleThreaded'], env,
   });
-  const admissionClass = resolveRemoteCommandPolicy(
-    [process.execPath, fileURLToPath(import.meta.url), ...effectiveCompilerArgs],
-    { cwd: relative(repoRoot, packageRoot).replaceAll('\\', '/') || '.' },
-  ).heavyClass;
   const privateWorker = process.argv[2] === CLI_DIST_WORKER_FLAG
     && resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url);
   if (privateWorker) {
@@ -232,8 +227,7 @@ export async function buildCliDist(options = {}) {
       locks: [{ path: lockPath, errorLabel: 'CLI dist build lock',
         timeoutMs: options.lockTimeoutMs, pollIntervalMs: options.lockPollIntervalMs,
         staleAfterMs: options.lockStaleAfterMs }],
-      cwd: packageRoot, repoDir: repoRoot, env, signal: options.signal,
-      admissionClass, admissionRequired: requiresTypeScriptAdmission({ env }), stdio: 'inherit',
+      cwd: packageRoot, env, signal: options.signal, stdio: 'inherit',
     });
     if (result.error) throw result.error;
     if (result.status !== 0 || result.signal) {
@@ -254,7 +248,6 @@ export async function buildCliDist(options = {}) {
       repoRoot,
       env,
       effectiveCompilerArgs,
-      admissionClass,
     }),
     {
       startDir: packageRoot,
@@ -348,7 +341,6 @@ async function buildCliDistUnlocked(options = {}) {
           env,
           args: options.effectiveCompilerArgs,
           workspaceDir: packageRoot,
-          admissionClass: options.admissionClass,
         });
         // Emit checked declarations with the canonical native compiler once.
         // Pkgroll bundles those public types without another source program.

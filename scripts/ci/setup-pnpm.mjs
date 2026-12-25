@@ -81,16 +81,12 @@ try {
     };
 
     // Docker deps stages carry only the pin installer and its workspace command
-    // adapter. Full checkouts retain host admission and dependency-refresh custody.
+    // adapter. Full checkouts also take the lock of the dependency writer.
     const dependencyRefreshUrl = new URL('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs', import.meta.url);
     if (existsSync(dependencyRefreshUrl)) {
       const { resolveLockedInstallEnv, withDependencyRefreshLock } = await import(dependencyRefreshUrl.href);
-      const { runHostAdmittedTask } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
-      // Admission precedes the canonical dependency writer; warm launches need
-      // neither the unused archive nor mutation custody.
-      await runHostAdmittedTask({ className: 'dependency-install', repoDir }, admittedEnv =>
-        withDependencyRefreshLock({ installDir: repoDir, env: admittedEnv }, async context =>
-          preparePinnedPnpm(resolveLockedInstallEnv(admittedEnv, context))));
+      await withDependencyRefreshLock({ installDir: repoDir, env: process.env }, async context =>
+        preparePinnedPnpm(resolveLockedInstallEnv(process.env, context)));
     } else {
       preparePinnedPnpm(process.env);
     }

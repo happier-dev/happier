@@ -5,10 +5,9 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
 
 const owner = new URL('./proc.mjs', import.meta.url).href;
-const admissionOwner = new URL('./workspace_build_admission.mjs', import.meta.url).href;
+const buildWorker = fileURLToPath(new URL('./workspace_build_admission.mjs', import.meta.url));
 const heartbeat = fileURLToPath(new URL('../../../../../scripts/runWithHeartbeat.mjs', import.meta.url));
 
 function running(pid) {
@@ -34,8 +33,6 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
     skip: process.platform === 'win32',
   }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'happier-foreground-cancel-' });
-    const admission = entry === 'workspace worker'
-      ? await installWorkspaceAdmissionProcessFixture(t, fixture.root) : null;
     const ready = fixture.path('ready.json');
     const settled = fixture.path('settled.json');
     const descendant = `process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); process.send(process.pid); setInterval(() => {}, 1000);`;
@@ -48,7 +45,7 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
     `;
     const wrapperPath = fixture.path('wrapper.mjs');
     const commandArgs = ['-e', command];
-    const invocation = entry !== 'workspace worker' ? `
+    const invocation = `
       import { getForegroundCommandResult, runCommand, spawnForegroundCommand } from ${JSON.stringify(owner)};
       const cancellation = new AbortController();
       const options = { ownedProcessGroup: true, stdio: 'ignore', signal: cancellation.signal };
@@ -67,10 +64,6 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
       });
       const result = await pending;
       if (child && child.kill(0) !== false) throw new Error('closed owned child probe succeeded');
-    ` : `
-      import { runWorkspaceBuildAdmissionWorker } from ${JSON.stringify(admissionOwner)};
-      await runWorkspaceBuildAdmissionWorker(['--dev-startup', '[]', ${JSON.stringify(admission?.launcher ?? '')}, 'package-dist', '--', process.execPath, '-e', ${JSON.stringify(command)}]);
-      const result = { status: process.exitCode };
     `;
     await writeFile(wrapperPath, `
       import { writeFileSync } from 'node:fs';
@@ -78,8 +71,9 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
       writeFileSync(${JSON.stringify(settled)}, JSON.stringify({ status: result.status, signal: result.signal, errorCode: result.error?.code }));
       process.disconnect();
     `);
-    const wrapperArgs = entry === 'heartbeat' ? [heartbeat, '--', process.execPath, '-e', command] : [wrapperPath];
-    const wrapper = spawn(process.execPath, wrapperArgs, { ...(admission ? { env: admission.env } : {}), detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const wrapperArgs = entry === 'heartbeat' ? [heartbeat, '--', process.execPath, '-e', command]
+      : entry === 'workspace worker' ? [buildWorker, '[]', '--', process.execPath, '-e', command] : [wrapperPath];
+    const wrapper = spawn(process.execPath, wrapperArgs, { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     let entryResult;
     wrapper.once('close', (status, signal) => { entryResult = { status, signal }; });
     let stderr = '';
@@ -95,7 +89,7 @@ for (const cancellation of ['SIGINT', 'SIGTERM', 'abort', 'child default', 'chil
     assert.ok(pids.every(running), 'both real preparation processes must be running before cancellation');
     if (cancellation === 'abort' || cancellation.startsWith('child ')) wrapper.send('cancel');
     else wrapper.kill(cancellation);
-    const result = await waitFor(async () => entry === 'heartbeat' ? entryResult : JSON.parse(await readFile(settled, 'utf8').catch(() => 'null')), `foreground cancellation did not settle: ${stderr}`);
+    const result = await waitFor(async () => entry !== 'foreground' ? entryResult : JSON.parse(await readFile(settled, 'utf8').catch(() => 'null')), `foreground cancellation did not settle: ${stderr}`);
     assert.deepEqual(pids.filter(running), [], 'cancellation must stop the whole preparation tree before its owner settles');
     if (cancellation === 'abort') assert.equal(result.errorCode, 'ABORT_ERR');
     else if (entry === 'foreground' && (!cooperative || cancellation === 'child SIGKILL')) assert.notEqual(result.signal, null);

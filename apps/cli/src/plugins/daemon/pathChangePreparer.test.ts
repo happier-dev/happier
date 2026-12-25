@@ -578,32 +578,6 @@ await runPluginAuthorMaterializationChild();
     expect(await readdir(join(cliDir, 'node_modules/@happier-dev'))).toEqual([]);
   });
 
-  it('preserves the source SDK publisher refusal in the author registration result', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-development-busy-'));
-    const pluginRoot = await createDescriptorPlugin({ development: true });
-    roots.push(happyHomeDir);
-    await writeFile(join(pluginRoot, 'package.json'), '{"name":"busy-author-fixture","type":"module"}');
-    const service = createBaseDaemonPluginChangeService({
-      prepare: createDaemonPathPluginChangePreparer({
-        happyHomeDir,
-        runtimeLifecycle: { prepare: async () => { throw new Error('Refused registration must not activate'); } },
-        runManagedPluginPnpm: async () => {
-          throw Object.assign(new Error('Host admission refused the task'), { code: 'HSTACK_MEMORY_BUSY' });
-        },
-      }),
-    });
-    try {
-      const result = await service.requestPluginChange({ kind: 'development', sourceRootPath: pluginRoot });
-      expect(result).toMatchObject({ kind: 'failed', code: 'HSTACK_MEMORY_BUSY' });
-      if (result.kind !== 'failed') throw new Error('Expected a failed author registration');
-      expect(describeUserPluginChangeFailure(result)).toMatchObject({
-        code: 'HSTACK_MEMORY_BUSY', details: { causeCode: 'HSTACK_MEMORY_BUSY' },
-      });
-    } finally {
-      await service.shutdown();
-    }
-  });
-
   it.each(['dependencies', 'ui', 'compile', 'admission', 'runtime', 'runtimeUnavailable'] as const)('logs the original local %s failure before publishing a redacted diagnostic', async (phase) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-development-log-'));
     const pluginRoot = await createDescriptorPlugin({ development: true });

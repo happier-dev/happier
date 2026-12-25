@@ -73,8 +73,8 @@ async function bootRevision(repoDir, revision) {
       // Keep this consumed capture visible there throughout fixture startup.
       args: [`--title=head-daemon-boot:${daemon.entrypoint}`, ...argsPrefix, 'run', '--config', 'vitest.source.integration.config.ts',
         'src/daemon/testkit/headDaemonBoot.integration.test.ts'],
-      repoDir, cwd: join(repoDir, 'apps/cli'), env, signal: cancellation.signal,
-      admissionClass: 'focused-validation', devStartup: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      cwd: join(repoDir, 'apps/cli'), env, signal: cancellation.signal,
+      startsAtOnce: true, stdio: ['ignore', 'pipe', 'pipe'] });
     if (result.status !== 0 || result.error) {
       const diagnostic = describeRuntimeImportFailure(`${result.stdout ?? ''}\n${result.stderr ?? ''}`, daemon.entrypoint);
       throw new Error(`${diagnostic.loadError.message.split('\n')[0]}; file=${diagnostic.firstFailingModule}; daemonEntry=${daemon.entrypoint}`);

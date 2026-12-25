@@ -27,7 +27,6 @@ import { applyServerHostDatabaseProviderEnv } from '../utils/server/apply_runtim
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { installManualGuestPayloadEnv, installSourceAdmissionFixture, installSourcePreparationInputs, sourceProducerFixtureOptions } from '../testkit/core/source_runtime_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { runServerRuntimeMigration } from '../runtime/launch/runServerRuntimeMigration.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
@@ -46,6 +45,9 @@ import { markDependencyMutation, resolveDependencyRefreshLockPath, resolveDepend
 // This suite owns compiler/cache behavior. Name the requested fixture Stack as
 // producer; adoption-only QA requests live in source_runtime_producer.test.mjs.
 const buildSourceRuntimeBundle = options => buildSourceRuntimeBundleOwner(sourceProducerFixtureOptions(options));
+
+// A build of a run already has its place and starts at once.
+const OUTSIDE_A_RUN = { HSTACK_RUNNING: '', HAPPIER_DEV_TARGET_EXECUTION: '', CI: '' };
 
 test('finite producer settles after retirement with its revision-tree import cycle intact', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-producer-exit13-', registerCleanup: false });
@@ -648,7 +650,6 @@ test('dependency publication source worker discards an emitted graph across the 
 import { withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { startDevServer, createDevServerReloadExecutor } from '../utils/dev/server.mjs';
-import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
 import { execPnpm } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 
 test('publication reaps superseded private web exports and preserves selected, last green, pending and running stacks',
@@ -1001,8 +1002,8 @@ test('source plugin UI publication admits complete directories to real Metro', {
 });
 
 for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'finite'
-  ? 'finite Plugin UI preparation retains capacity admission'
-  : `Expo Plugin UI ${lifecycle} uses dev-runtime admission without validation capacity`, async t => {
+  ? 'finite Plugin UI preparation waits for a free place'
+  : `Expo Plugin UI ${lifecycle} starts at once`, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-plugin-ui-admission-' });
   const repoDir = fixture.path('repo');
   const uiPackageDir = join(repoDir, 'apps/ui');
@@ -1012,7 +1013,7 @@ for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'fi
       name: `@fixture/${app}`, bundledDependencies: [] }));
   }
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
-  const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_STARTUP: '', HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+  const env = { ...process.env, ...OUTSIDE_A_RUN, HAPPIER_WORKSPACE_BUILD_STARTUP: '', HAPPIER_STACK_HOME_DIR: fixture.path('home'),
     HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path('inventory.js') };
   const { prepareUiSourcePluginInventory, watchUiSourcePluginInventory } =
     await import('../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs');
@@ -1021,24 +1022,18 @@ for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'fi
   const nativeFork = childProcess.fork;
   // Only the OS spawn is replaced. Exercise the real Expo owner, source runner
   // and admission decision, then stop before running an expensive compiler.
-  const inspectCompilerInvocation = args => {
+  const inspectCompilerInvocation = (command, args) => {
     if (args.some(arg => typeof arg === 'string' && basename(arg) === 'build_source_web_ui.mjs')) {
-      if (lifecycle === 'finite') {
-        assert.ok(!args.includes('--dev-startup'), 'finite preparation must retain its existing admission');
-        assert.ok(args.includes(process.platform === 'win32' ? '--standalone' : '--heavyweight-admission'));
-      } else {
-        assert.ok(args.includes('--dev-startup'), 'Expo Plugin UI construction must use dev-startup admission');
-        assert.ok(!args.includes('--heavyweight-admission'), 'Expo Plugin UI must not request validation capacity');
-      }
+      assert.equal(basename(command) === 'hstack-exec', process.platform === 'linux' && lifecycle === 'finite');
       throw boundaryStop;
     }
   };
   t.mock.method(childProcess, 'fork', (modulePath, args, options) => {
-    if (basename(modulePath) === 'proc.mjs') inspectCompilerInvocation(JSON.parse(args[1]).args);
+    if (basename(modulePath) === 'proc.mjs') inspectCompilerInvocation(JSON.parse(args[1]).command, JSON.parse(args[1]).args);
     return nativeFork(modulePath, args, options);
   });
   t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    inspectCompilerInvocation(args);
+    inspectCompilerInvocation(command, args);
     return nativeSpawn(command, args, options);
   });
   syncBuiltinESMExports();
@@ -2008,9 +2003,7 @@ test('source plugin UI preparation retains empty compiler graphs across disposab
   assert.equal(record.manifest.displayName, plugins[0].manifest.displayName, 'reuse must publish the new declaration');
 });
 
-for (const startup of [false, true]) test(startup
-  ? 'stack run/start source preparation bypasses validation capacity admission on its runtime host'
-  : 'validation source preparation leaves dependencies available while waiting for native admission', {
+test('a starting Stack prepares its source runtime and reports the phase', {
   skip: process.platform !== 'linux', timeout: 30000,
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-stack-source-dependency-order-', registerCleanup: false });
@@ -2031,15 +2024,10 @@ for (const startup of [false, true]) test(startup
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'));
   await installSourcePreparationInputs(repoDir, 'server');
   const prepare = native.build;
-  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 33554432, availableKiB: 5242880 });
   const env = { ...native.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'consumer' };
-  for (const key of Object.keys(env)) if (key.startsWith('HAPPIER_HEAVYWEIGHT_ADMISSION_')
-    || key.startsWith('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_')) delete env[key];
   const phases = [];
   const pending = await beginPendingSourceStart({ stackBaseDir: fixture.path('stacks/consumer'), onPhase: phase => phases.push(phase) });
-  let reportQueued;
-  const observed = new Promise(resolve => { reportQueued = resolve; });
   let preparation;
   t.after(async () => {
     pending.abort(new Error('source preparation fixture cleanup'));
@@ -2048,27 +2036,10 @@ for (const startup of [false, true]) test(startup
     await setBundleReadOnly(fixture.root, false);
     await fixture.cleanup();
   });
-  preparation = prepare({ repoDir, component: 'server', env,
-    ...(startup ? { stackBaseDir: fixture.path('stacks/consumer'), pending }
-      : { outputDir: fixture.path('finite-output'), devStartup: false }),
-    signal: AbortSignal.any([pending.signal, t.signal]),
-    stderrStream:{write(chunk) { if (String(chunk).includes('waiting for admission')) reportQueued(); }} });
-  void preparation.catch(() => {});
-  if (startup) {
-    const outcome = await Promise.race([preparation.then(built => ({ built })), observed.then(() => ({ queued: true }))]);
-    assert.equal(outcome.queued, undefined, 'QA runtime startup must not enter validation capacity admission');
-    assert.equal((await import(pathToFileURL(outcome.built.entrypoint))).ready, true);
-    assert.ok(phases.some(value => value.phase === 'building' && value.component === 'server'));
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'waiters')).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)), []);
-    return;
-  }
-  await observed;
-  await withDependencyRefreshLock({ installDir: repoDir, env, signal: t.signal }, async () => {});
-  await pressure.release();
-  const built = await preparation;
-  assert.equal((await import(pathToFileURL(built.entrypoint))).ready, true);
-  assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')).catch(error =>
-    error.code === 'ENOENT' ? [] : Promise.reject(error)), []);
+  preparation = prepare({ repoDir, component: 'server', env, stackBaseDir: fixture.path('stacks/consumer'), pending,
+    signal: AbortSignal.any([pending.signal, t.signal]) });
+  assert.equal((await import(pathToFileURL((await preparation).entrypoint))).ready, true);
+  assert.ok(phases.some(value => value.phase === 'building' && value.component === 'server'));
 });
 
 test('source web capture rejects a missing installed package entry before plugin preparation or Metro', { timeout: 10_000 }, async t => {
@@ -3683,7 +3654,7 @@ const reloadHttpServerSource = `
   }).listen(Number(process.env.PORT),process.env.HOST, () => console.log('API ready on port http://localhost:' + process.env.PORT));
 `;
 
-test('source reload validates replacement health on scratch data while preserving incumbent data and loaded state', async t => {
+test('source reload validates replacement health on scratch data while preserving incumbent data and loaded state', { skip: process.platform !== 'linux' }, async t => {
   const graph = await reloadFixtureGraph(t, 'export {};');
   const server = await reloadServerGraph(graph, reloadHttpServerSource);
   const incumbent = graph.fixture.path('incumbent.sqlite');
@@ -3696,7 +3667,7 @@ test('source reload validates replacement health on scratch data while preservin
   for (const method of ['spawn', 'fork']) {
     const original = childProcess[method];
     t.mock.method(childProcess, method, (command, args, options) => {
-      if (args.some(argument => argument.includes('--heavyweight-admission'))) {
+      if ([String(command), ...args].some(argument => argument.includes('bin/hstack-exec'))) {
         admissionRequests += 1;
         throw queueRefusal;
       }
@@ -3708,12 +3679,12 @@ test('source reload validates replacement health on scratch data while preservin
   try {
     const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
     await assert.rejects(runSourceBuildCommand({ repoDir, command: process.execPath, args: ['-e', ''],
-      env: { ...process.env, HAPPIER_WORKSPACE_BUILD_STARTUP: '' }, signal: t.signal }), { code: 'EFIXTUREADMISSION' });
-    assert.equal(admissionRequests, 1, 'ordinary lane validation retains its capacity admission');
+      env: { ...process.env, ...OUTSIDE_A_RUN }, signal: t.signal }), { code: 'EFIXTUREADMISSION' });
+    assert.equal(admissionRequests, 1, 'an ordinary build waits for a free place');
     admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir, components: { server, daemon: graph.daemon }, pending: graph.pending,
-    env: { ...process.env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)),
+    env: { ...process.env, ...OUTSIDE_A_RUN, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)),
       HAPPIER_SERVER_LIGHT_DATA_DIR: graph.fixture.root, DATABASE_URL: pathToFileURL(incumbent).href } });
-    assert.equal(admissionRequests, 1, 'replacement service lifecycle adds zero validation admission requests');
+    assert.equal(admissionRequests, 1, 'a replacement service waits for no place');
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -3865,7 +3836,7 @@ func main() { target:=flag.String("target","",""); output:=flag.String("output",
   assert.equal((await promisify(execFile)(join(second.runtimeDir, 'tools/unpacked', basename(executable)), [])).stdout, 'current-source-v2');
 });
 
-test('shared source daemon preparation uses joint admission and surfaces a genuine order refusal once',
+test('shared source daemon preparation compiles its native helper and reuses the bundle',
   { skip: process.platform !== 'linux' }, async context => {
   const fixture = await createTempFixture(context, { prefix: 'happier-source-native-admission-', registerCleanup: false });
   context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root, { recursive: true, force: true }); });
@@ -3889,29 +3860,7 @@ test('shared source daemon preparation uses joint admission and surfaces a genui
   await rm(join(repoDir, 'packages'));
   await symlink(join(inputsDir, 'packages'), join(repoDir, 'packages'), 'dir');
   const env = { ...native.env, PATH: `${native.env.PATH}:${process.env.PATH}` };
-  const available = fixture.path('available-memory');
-  await writeFile(available, '16777216');
-  await writeFile(fixture.path('bin/awk'), `#!/bin/sh
-case "$*" in
-  */proc/meminfo*)
-    available=$(/bin/cat '${available}')
-    printf '%s 16777216\\n' "$available"
-    ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-  let diagnostic = '';
-  const stderrWrite = process.stderr.write;
-  process.stderr.write = function(chunk, ...args) {
-    diagnostic += String(chunk);
-    return stderrWrite.call(this, chunk, ...args);
-  };
-  context.after(() => { process.stderr.write = stderrWrite; });
-  // The source fingerprint lease and nested native compilation use the real
-  // joint owner; ordinary composition needs no consumer-level replay.
   const built = await native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env, signal: context.signal });
-  assert.doesNotMatch(diagnostic, /HSTACK_WORKSPACE_ADMISSION_ORDER:|re-invoking joint workspace admission/);
   const helper = join(built.runtimeDir, 'tools/unpacked/happier-process-custody');
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(helper, ['disk-measure'], (error, stdout) => error ? reject(error) : resolve(stdout));
@@ -3920,19 +3869,6 @@ esac
   assert.deepEqual(JSON.parse(stdout).perPath, []);
   const reused = await native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env, signal: context.signal });
   assert.equal(reused.entrypoint, built.entrypoint, 'a fresh preparation retains ordinary bundle reuse');
-  await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = "requires-build";');
-  await writeFile(available, '5242880');
-  diagnostic = '';
-  await withWorkspaceBundleLock(async ({ heldLockValue }) => {
-    await assert.rejects(native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon',
-      env: { ...env, HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue }, signal: context.signal }),
-      { code: 1, sourceDrift: false }, 'a live inherited lease cannot wait for unavailable admission');
-  }, { lockPath: fixture.path('unadmitted.lock') });
-  assert.equal((diagnostic.match(/^HSTACK_WORKSPACE_ADMISSION_ORDER:/gm) ?? []).length, 1,
-    'a genuine native refusal must surface once without replaying the producer');
-  assert.doesNotMatch(diagnostic, /re-invoking joint workspace admission/);
-  assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), []);
-  assert.deepEqual(await readdir(join(native.admissionRoot, 'waiters')), []);
 });
 
 test('source daemon owns its UI graph and bytes after checkout artifacts change', async context => {
@@ -4818,8 +4754,6 @@ test('different source fingerprints serialize at the producer and retention pres
   const fixture = await createTempFixture(context, {prefix:'happier-source-independent-',registerCleanup:false});
   context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root,{recursive:true,force:true}); });
   const native = await installSourceAdmissionFixture(fixture.root);
-  // Resource headroom must not bypass the repository producer's serial lease.
-  await writeFile(fixture.path('bin/awk'), `#!/bin/sh\ncase "$*" in\n */proc/meminfo*) printf '67108864 67108864\\n' ;;\n */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;\n *) exec /usr/bin/awk "$@" ;;\nesac\n`);
   const started = fixture.path('started');
   const release = fixture.path('release');
   const watcher = watch(fixture.root);
@@ -5041,31 +4975,15 @@ export function namedUnicodeFailure() { throw new Error('雪 😀'); }
     '--input-type=module', '--eval', "console.log((await import('@happier-dev/sdk')).value)",
   ], { cwd: repoDir });
   assert.equal(sdkSourceValue.trim(), '-canonical-protocol', 'Node source tools also bypass the SDK installed Protocol shadow');
-  const admissionEvidence = join(repoDir, 'admission.json');
+  const workerEvidence = join(repoDir, 'worker.json');
   await mkdir(join(cliDir, 'src/plugins/projection/registry/sources'), { recursive: true });
   await writeFile(join(cliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'), `
-    import {writeFileSync,readFileSync} from 'node:fs';
-    import {join} from 'node:path';
-    const token=process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-    const root=process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT;
-    const admissionClass=token && root ? readFileSync(join(root,'owners',token.replace(':','-'),'class'),'utf8').trim() : null;
-    writeFileSync(${JSON.stringify(admissionEvidence)},JSON.stringify({pid:process.pid,admissionClass,token}));
+    import {writeFileSync} from 'node:fs';
+    writeFileSync(${JSON.stringify(workerEvidence)},String(process.pid));
     export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];
   `);
-  // The builder escalates an authenticated parent reservation in place.
-  // Removing that identity queues another source-bundle reservation behind
-  // the enclosing test runner's reservation.
-  const buildEnv = {...process.env};
-  const result = await buildSourceRuntimeBundle({ repoDir, outputDir: join(repoDir, 'output'), component: 'daemon', env:buildEnv });
-  const admitted = JSON.parse(await readFile(admissionEvidence, 'utf8'));
-  assert.notEqual(admitted.pid, process.pid, 'source preparation is finite, not part of the long-lived caller');
-  if (process.platform === 'linux') {
-    assert.equal(typeof admitted.admissionClass, 'string');
-    assert.ok(resolveHeavyweightMemoryFloorKiB(admitted.admissionClass)
-      >= resolveHeavyweightMemoryFloorKiB('source-bundle'), 'the reservation must cover the source bundle envelope');
-    if (buildEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) assert.equal(admitted.token,
-      buildEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN, 'finite source preparation reuses its authenticated containing reservation');
-  }
+  const result = await buildSourceRuntimeBundle({ repoDir, outputDir: join(repoDir, 'output'), component: 'daemon', env: process.env });
+  assert.notEqual(Number(await readFile(workerEvidence, 'utf8')), process.pid, 'source preparation is finite, not part of the long-lived caller');
   await writeFile(join(packageDir, 'src/index.ts'), "export { unicode, namedUnicodeFailure } from './雪'; export const value = 'changed';\n");
   await writeFile(join(cliDir, 'src/lazy.ts'), "throw new Error('moving source was loaded');\n");
   await writeFile(join(unscopedDir, 'src/index.ts'), "throw new Error('moving unscoped source was loaded');\n");
@@ -5104,7 +5022,7 @@ export function namedUnicodeFailure() { throw new Error('雪 😀'); }
   // Repair it before testing adoption of a different valid source view.
   await writeFile(join(cliDir, 'src/lazy.ts'), "export const value = '-changed-lazy';\n");
   await writeFile(join(unscopedDir, 'src/index.ts'), "export const value = '-changed-unscoped';\n");
-  const rebuilt = await buildSourceRuntimeBundle({ repoDir, outputDir: join(repoDir, 'output-two'), component: 'daemon', env:buildEnv });
+  const rebuilt = await buildSourceRuntimeBundle({ repoDir, outputDir: join(repoDir, 'output-two'), component: 'daemon', env: process.env });
   assert.notEqual(rebuilt.identity, result.identity);
   assert.equal(await (await import(pathToFileURL(rebuilt.entrypoint).href)).read(), 'changed-changed-lazy-changed-unscoped-canonical-protocol');
 });
@@ -5341,8 +5259,6 @@ for (const shared of [false,true]) test(`cancelling ${shared ? 'shared' : 'admit
       assert.equal(alive, false, `source preparation child ${pid} survived cancellation`);
     }
     if(shared) await assert.rejects(access(join(repoDir,'stacks/source-bundles/build.lock')),{code:'ENOENT'});
-    assert.deepEqual(await readdir(join(native.admissionRoot,'owners')),[]);
-    assert.deepEqual(await readdir(join(native.admissionRoot,'waiters')),[]);
     if(shared) {
       await writeFile(join(locatorDir,'generatedBundledPluginManifests.ts'),
         'export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];');

@@ -37,7 +37,6 @@ import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli
 import { resolvePreferredStackDaemonStatePaths } from './utils/auth/credentials_paths.mjs';
 import { resolveCliDistBuildLockPath, withCliDistBuildLock } from './utils/proc/cliDistBuildLock.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
-import { installWorkspaceAdmissionProcessFixture } from './testkit/core/native_admission_fixture.mjs';
 import { spawnTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { installSourceAdmissionFixture, installSourcePreparationInputs } from './testkit/core/source_runtime_fixture.mjs';
 import { isAlive, waitForProcessExit } from './testkit/stack_stop_sweeps_testkit.mjs';
@@ -1772,21 +1771,21 @@ test('source daemon startup uses its immutable generation without invoking a fai
   const priorDistSource = await readFile(join(cliDir, 'dist', 'index.mjs'), 'utf-8');
   const priorDistManifest = await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8');
   const runtimeStatePath = join(tmp, 'stack', 'stack.runtime.json');
-  const { env } = await installWorkspaceAdmissionProcessFixture(t, tmp, {
-    env: buildDaemonDistGuardEnv({
-      HAPPIER_STACK_REPO_DIR: tmp,
-      HAPPIER_HOME_DIR: cliHomeDir,
-      HAPPIER_STACK_HOME_DIR: join(tmp, 'hstack-home'),
-      HAPPIER_STACK_CLI_BUILD: '1',
-      HAPPIER_STACK_CLI_BUILD_MODE: 'always',
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
-      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '5000',
-      HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '25',
-      HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
-      PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-      npm_execpath: '',
-      npm_node_execpath: '',
-    }),
+  const env = buildDaemonDistGuardEnv({
+    // Builds below take only their locks.
+    HSTACK_RUNNING: 'here',
+    HAPPIER_STACK_REPO_DIR: tmp,
+    HAPPIER_HOME_DIR: cliHomeDir,
+    HAPPIER_STACK_HOME_DIR: join(tmp, 'hstack-home'),
+    HAPPIER_STACK_CLI_BUILD: '1',
+    HAPPIER_STACK_CLI_BUILD_MODE: 'always',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+    HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '5000',
+    HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '25',
+    HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
+    PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
+    npm_execpath: '',
+    npm_node_execpath: '',
   });
   t.after(async () => {
     await stopLocalDaemon({ cliBin, internalServerUrl, cliHomeDir, runtimeStatePath, env, stackName: 'dev' }).catch(() => {});
@@ -2382,12 +2381,12 @@ test('source daemon with stale symlinked dist loads the active immutable generat
     const dependencyEnv = await prepareCurrentSourceCliFixture(activeRoot, activeCliDir);
     const runtimeStatePath = join(tmp, 'stack', 'stack.runtime.json');
     const immutable = await prepareSelectedSourceCliFixture(activeRoot, activeCliDir, dirname(runtimeStatePath));
-    const { env } = await installWorkspaceAdmissionProcessFixture(t, tmp, {
-      env: buildDaemonDistGuardEnv({
-        ...dependencyEnv,
-        HAPPIER_STACK_REPO_DIR: activeRoot,
-        HAPPIER_STACK_CLI_BUILD: '1',
-      }),
+    const env = buildDaemonDistGuardEnv({
+      // Builds below take only their locks.
+      HSTACK_RUNNING: 'here',
+      ...dependencyEnv,
+      HAPPIER_STACK_REPO_DIR: activeRoot,
+      HAPPIER_STACK_CLI_BUILD: '1',
     });
 
     await writeFile(join(activeCliDir, 'dist', 'index.mjs'), "import './missing-active-build-chunk.mjs';\n", 'utf-8');
@@ -2839,14 +2838,14 @@ test('source daemon repoints a stale cliBin to the active immutable source launc
     await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
-    const { env } = await installWorkspaceAdmissionProcessFixture(t, tmp, {
-      env: buildDaemonDistGuardEnv({
-        ...dependencyEnv,
-        HAPPIER_STACK_REPO_DIR: activeRoot,
-        HAPPIER_STACK_CLI_BUILD: '1',
-        HAPPIER_TEST_DAEMON_SOURCE_MARKER: markerPath,
-        HAPPIER_TEST_DAEMON_LOCK_MARKER: lockMarkerPath,
-      }),
+    const env = buildDaemonDistGuardEnv({
+      // Builds below take only their locks.
+      HSTACK_RUNNING: 'here',
+      ...dependencyEnv,
+      HAPPIER_STACK_REPO_DIR: activeRoot,
+      HAPPIER_STACK_CLI_BUILD: '1',
+      HAPPIER_TEST_DAEMON_SOURCE_MARKER: markerPath,
+      HAPPIER_TEST_DAEMON_LOCK_MARKER: lockMarkerPath,
     });
 
     try {
@@ -2961,13 +2960,13 @@ test('stopLocalDaemon uses the active immutable launch when stale cliBin dist is
     await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n', 'utf-8');
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
-    const { env } = await installWorkspaceAdmissionProcessFixture(t, tmp, {
-      env: buildDaemonDistGuardEnv({
-        ...dependencyEnv,
-        HAPPIER_STACK_REPO_DIR: activeRoot,
-        HAPPIER_STACK_CLI_BUILD: '1',
-        HAPPIER_TEST_DAEMON_EVENTS_PATH: eventsPath,
-      }),
+    const env = buildDaemonDistGuardEnv({
+      // Builds below take only their locks.
+      HSTACK_RUNNING: 'here',
+      ...dependencyEnv,
+      HAPPIER_STACK_REPO_DIR: activeRoot,
+      HAPPIER_STACK_CLI_BUILD: '1',
+      HAPPIER_TEST_DAEMON_EVENTS_PATH: eventsPath,
     });
 
     await startLocalDaemonWithAuth({

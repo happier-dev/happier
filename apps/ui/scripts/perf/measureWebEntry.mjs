@@ -11,7 +11,6 @@ import { runSourceBuildCommand } from '../../../stack/scripts/utils/proc/runSour
 import { buildStackWebExportEnv } from '../../../stack/scripts/utils/ui/ui_export_env.mjs';
 import { withSourceWebUiInputs } from '../../../stack/scripts/build/build_source_web_ui.mjs';
 import { getDefaultAutostartPaths } from '../../../stack/scripts/utils/paths/paths.mjs';
-import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../../../stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { readWebBootFiles } from '../../../stack/scripts/perf/regression.mjs';
 import { withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { verifyWebChunkCost } from './webChunkCost.mjs';
@@ -38,7 +37,7 @@ if (!fromExport && !exportWorkerDir && !nativeOnly) {
     // One admitted finite producer contains capture, preparation and Metro;
     // dependency custody is never held by the parent across admission waits.
     await runSourceBuildCommand({ repoDir: repoRoot, scriptPath: fileURLToPath(import.meta.url),
-        args: [`--export-worker=${outputDir}`], admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, captureStdout: false });
+        args: [`--export-worker=${outputDir}`], captureStdout: false });
 } else if (exportWorkerDir) {
     const workerOutputDir = resolve(exportWorkerDir);
     const workerWebOutputDir = join(workerOutputDir, 'web');
@@ -59,7 +58,7 @@ if (!fromExport && !exportWorkerDir && !nativeOnly) {
                 args: applyExpoExportMaxWorkersArgs([
                     'export', '--platform', 'web', '--source-maps', '--output-dir', workerWebOutputDir,
                 ], env),
-                cwd: inputs.uiProjectDir, env, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, captureStdout: false,
+                cwd: inputs.uiProjectDir, env, captureStdout: false,
             });
         });
       });

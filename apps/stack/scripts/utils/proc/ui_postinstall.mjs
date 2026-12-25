@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
-import { dependencyInstallationFailure, isDependencyRefreshDisabled, markDependencyMutation, removeInstalledDependencyQuarantine, resolveLockedInstallEnv, withDependencyConsumption, withDependencyInstallAdmission, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
+import { dependencyInstallationFailure, isDependencyRefreshDisabled, markDependencyMutation, removeInstalledDependencyQuarantine, resolveLockedInstallEnv, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { isDependencyGenerationManaged } from './dependency_generations.mjs';
 
 function resolveUiPostinstallMarkerPath(installDir) {
@@ -134,7 +134,6 @@ export async function inspectUiPostinstallOutputs(componentDir, installDir, opti
 export async function ensureUiPostinstallOutputs(componentDir, installDir, {
   quiet = false,
   force = false,
-  ownsCapacity = false,
   env = process.env,
   signal,
   runPostinstall,
@@ -192,10 +191,5 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       await writeJsonAtomic(before.freshness.markerPath, { version: 1, tasks: before.freshness.fingerprints });
     }
   });
-  if (ownsCapacity) return await repairUnderWriter(env, signal);
-  return await withDependencyInstallAdmission({
-    installDir, env, signal,
-    isRequired: force ? undefined : async () =>
-      (await inspectUiPostinstallState(componentDir, installDir, { env })).failures.length > 0,
-  }, repairUnderWriter);
+  return await repairUnderWriter(env, signal);
 }

@@ -24,7 +24,6 @@ import { StringDecoder } from 'node:string_decoder';
 import { createDistTypeScriptProjectConfig, DIST_TEST_EXCLUDES } from './distTypeScriptProjectConfig.mjs';
 export { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
 import { exitWithCommandResult, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { resolveRemoteCommandPolicy } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
@@ -40,7 +39,7 @@ import {
 } from './packageBuildOutputTargets.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
-import { requiresTypeScriptAdmission, resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
+import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { resolveTypeScriptProjectPathFromArgs } from './prepareTypeScriptProjectBuild.mjs';
 import { resolveWorkspaceBuildMode, resolveWorkspaceTypeScriptCompilerArgs, WORKSPACE_DIST_CHECK_ONLY_ENV } from './workspaceChildBuildEnv.mjs';
 import { callerHoldsWorkspaceBundleLock, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -336,7 +335,7 @@ function lockedCaptureSource(packageDir, packageJson, env) {
   return authenticatedPackageLockLease(lock, env) ? sourcePackage : null;
 }
 
-async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockPath, admissionClass, errorLabel }) {
+async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockPath, errorLabel }) {
   // The finite self-worker returns the public API's result over payload stdout.
   // Forward compiler output while keeping that final private frame invisible.
   const decoder = new StringDecoder('utf8');
@@ -355,8 +354,7 @@ async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockP
   const result = await runWorkspaceBuildAdmission({
     command: process.execPath,
     args: [fileURLToPath(import.meta.url), DIST_BUILD_WORKER_FLAG, JSON.stringify({ args, stdio })],
-    locks: [{ path: lockPath, errorLabel }], cwd: packageDir, repoDir: repoRoot, env,
-    admissionClass, admissionRequired: requiresTypeScriptAdmission({ env }),
+    locks: [{ path: lockPath, errorLabel }], cwd: packageDir, env,
     stdio: [stdio === 'ignore' ? 'ignore' : 'inherit', 'pipe', 'pipe'],
     onStdout: chunk => consume(decoder.write(chunk)),
     onStderr: chunk => { if (stdio === 'inherit') process.stderr.write(chunk); },
@@ -662,10 +660,6 @@ export async function buildTypeScriptPackageDist({
     compilerArgs: parsedArgs.compilerArgs, env: commandEnv, checkOnly,
   });
   const lockPath = resolveWorkspacePackageBuildLockPath(resolvedPackageDir, packageJson);
-  const admissionClass = resolveRemoteCommandPolicy(
-    [process.execPath, fileURLToPath(import.meta.url), ...effectiveCompilerArgs],
-    { cwd: relative(repoRoot, resolvedPackageDir).replaceAll('\\', '/') || '.', env: commandEnv },
-  ).heavyClass;
   const privateWorker = process.argv[2] === DIST_BUILD_WORKER_FLAG
     && pathToFileURL(resolve(process.argv[1] ?? '')).href === import.meta.url;
   if (privateWorker) {
@@ -676,7 +670,7 @@ export async function buildTypeScriptPackageDist({
     && resolveTypeScriptCliInvocationImpl === resolveTypeScriptCliInvocation
     && withWorkspaceBundleLockImpl === withWorkspaceBundleLock) {
     return await runAdmittedPackageDistBuild({
-      packageDir: resolvedPackageDir, args, env: commandEnv, stdio, lockPath, admissionClass,
+      packageDir: resolvedPackageDir, args, env: commandEnv, stdio, lockPath,
       errorLabel: `${packageJson?.name ?? resolvedPackageDir} workspace dist build lock`,
     });
   }
@@ -725,7 +719,6 @@ export async function buildTypeScriptPackageDist({
         workspaceDir: resolvedPackageDir,
         processExecPath: process.execPath,
         env: stagedBuildEnv,
-        admissionClass,
       });
       try {
         await runChecked(

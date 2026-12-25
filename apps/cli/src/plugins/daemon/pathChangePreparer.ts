@@ -34,7 +34,6 @@ import {
 import { join, relative } from 'node:path';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
-import { readPluginAuthorAdmissionRefusalCode } from '@/plugins/authoring/toolchainDiagnostics';
 import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '@/plugins/manifest/read';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
@@ -62,7 +61,7 @@ import type {
   PreparedDaemonPluginChangeCandidate,
   PreparedPluginDevelopmentCandidate,
 } from './changeContract';
-import { DaemonPluginChangePreparationError, projectPluginChangeFailure, type DaemonPluginChangePreparationOptions } from './changeService';
+import { DaemonPluginChangePreparationError, projectPluginChangeFailure } from './changeService';
 import { derivePluginInstallReviewPrincipal } from './installReviewPrincipal';
 import { projectPluginInstallationReview, projectPluginInstallSummary } from './installationReview';
 import { projectPluginTransactionChangeResult } from './transactionChangeResult';
@@ -77,7 +76,7 @@ import {
   type PluginAuthorityReviewEvaluation,
 } from './updateReviewPolicy';
 
-export type DaemonPathPluginChangePreparationContext = DaemonPluginChangePreparationOptions & Readonly<{
+export type DaemonPathPluginChangePreparationContext = Readonly<{
   installedUpdate?: Readonly<{ pluginId: string }>;
 }>;
 
@@ -245,7 +244,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       const preparedRoot = await preparePluginDevelopmentRoot({
         sourceRootPath,
         prepareDependencies,
-        waitForWorkspaceBuildAdmission: context?.waitForWorkspaceBuildAdmission,
         signal,
         ...(request.kind === 'development' && request.sdkRegistryOrigin
           ? { sdkRegistryOrigin: request.sdkRegistryOrigin }
@@ -254,7 +252,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         ...(params.runManagedPluginPnpm ? { runManagedPluginPnpm: params.runManagedPluginPnpm } : {}),
       }).catch((error: unknown) => {
         throw new DaemonPluginChangePreparationError(
-          readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_dev_dependency_preparation_failed',
+          'plugin_dev_dependency_preparation_failed',
           projectPluginFailureText(error),
           { cause: error },
         );

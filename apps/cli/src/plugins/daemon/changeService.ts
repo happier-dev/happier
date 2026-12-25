@@ -79,12 +79,10 @@ type PluginChangeApplyOrBusyResult =
   | PluginChangeApplyResult
   | Readonly<{ kind: 'busy'; pluginId: string }>;
 
-export type DaemonPluginChangePreparationOptions = Readonly<{ waitForWorkspaceBuildAdmission?: boolean }>;
-
 export type DaemonPluginChangeService = Readonly<{
   requestPluginChange: (
     request: PluginChangeRequest,
-    options?: Readonly<{ retainReview?: boolean; signal?: AbortSignal }> & DaemonPluginChangePreparationOptions,
+    options?: Readonly<{ retainReview?: boolean; signal?: AbortSignal }>,
   ) => Promise<PluginChangeRequestResult>;
   decidePluginChange: (decision: PluginChangeDecision, signal?: AbortSignal) => Promise<PluginChangeDecisionResult>;
   statusPluginChange: (request: PluginChangeStatusRequest) => Promise<PluginChangeStatusResult>;
@@ -191,7 +189,7 @@ function organizationPolicyRefusal(
 
 export function createDaemonPluginChangeService(params: Readonly<{
   organizationPolicy?: OrganizationPolicyLoadResult;
-  prepare: (request: PluginChangeRequest, signal?: AbortSignal, options?: DaemonPluginChangePreparationOptions) => Promise<PreparedDaemonPluginChange>;
+  prepare: (request: PluginChangeRequest, signal?: AbortSignal) => Promise<PreparedDaemonPluginChange>;
   readApprovalRetirement?: (review: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => Promise<boolean>;
   findOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<string | null>;
   withdrawOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<void>;
@@ -426,12 +424,12 @@ export function createDaemonPluginChangeService(params: Readonly<{
   async function prepareChange(
     request: PluginChangeRequest,
     sourceRootPath: string | undefined,
-    options?: Readonly<{ signal?: AbortSignal }> & DaemonPluginChangePreparationOptions,
+    options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<Readonly<{ prepared: PreparedDaemonPluginChange }>
     | Extract<PluginInstallPreviewResult, Readonly<{ kind: 'failed' | 'cancelled' | 'registryProfileRequired' }>>> {
     let prepared: PreparedDaemonPluginChange;
     try {
-      prepared = await params.prepare(request, options?.signal, options);
+      prepared = await params.prepare(request, options?.signal);
     } catch (error) {
       if (options?.signal?.aborted) return { kind: 'cancelled' };
       if (error instanceof PluginRegistryProfileRequiredError) {
@@ -588,9 +586,8 @@ export function createDaemonPluginChangeService(params: Readonly<{
       if (!acceptsChanges()) return admissionRefusal();
       const finishActiveRequest = beginActiveRequest();
       try {
-        // Like the install: busy workspace builds are reported, not waited for.
         const admitted = await prepareChange(request,
-          request.kind === 'development' ? request.sourceRootPath : undefined, { ...options, waitForWorkspaceBuildAdmission: false });
+          request.kind === 'development' ? request.sourceRootPath : undefined, options);
         if ('kind' in admitted) return admitted;
         const { prepared } = admitted;
         await cleanupPrepared(prepared);

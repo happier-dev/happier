@@ -2,10 +2,11 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { captureBuildInputFiles } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspaceBuildInputs } from '../../utils/fs/workspaceBuildInputs.mjs';
-import { chmod, copyFile, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from './native_admission_fixture.mjs';
+import { runSourceBuildCommand } from '../../utils/proc/runSourceBuildCommand.mjs';
+import { buildRunEnv } from './build_lock_fixture.mjs';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from '../../../../../packages/cli-common/cliRuntimeSidecars.mjs';
 import { readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
@@ -18,25 +19,15 @@ export function sourceProducerFixtureOptions(options) {
     env.HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK || basename(options.stackBaseDir) } };
 }
 
+/** A copy of the source runtime builder below `root`, which a test may change. Everything it imports is the real one. */
 export async function installSourceAdmissionFixture(root) {
-  const native = await installNativeAdmissionFixture({root});
   const runtimeSource = new URL('../../build/build_source_runtime.mjs', import.meta.url);
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', runtimeSource);
-  const adapter = join(root,'native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  await writeFile(adapter,(await readFile(adapterSource,'utf8')).replace(
-    "from '../dev/devReloadCoordinator.mjs'",`from ${JSON.stringify(new URL('../dev/devReloadCoordinator.mjs',adapterSource).href)}`).replace(
-    "from './sourceBuildNodeArgs.mjs'", `from ${JSON.stringify(new URL('./sourceBuildNodeArgs.mjs', adapterSource).href)}`));
   const runtimePath = join(root,'native-owner/apps/stack/scripts/build/build_source_runtime.mjs');
   await mkdir(dirname(runtimePath),{recursive:true});
-  // Install the genuine owner beside the fixture's genuine native launcher.
-  // Remap imports only, preserving real selection/build/retention decisions.
-  await writeFile(runtimePath,(await readFile(runtimeSource,'utf8')).replace(/^((?:import|export) [^\n]*from )'(\.[^']+)'/gm,(match,prefix,path)=> {
-    if(path==='../utils/proc/runSourceBuildCommand.mjs' || path==='../utils/proc/workspace_build_admission.mjs') return match;
-    return `${prefix}${JSON.stringify(new URL(path,runtimeSource).href)}`;
-  }).replace(/import\('(\.[^']+)'\)/g, (_match, path) =>
-    `import(${JSON.stringify(new URL(path, runtimeSource).href)})`)
-    .replace(/new URL\('(\.[^']+)', import.meta.url\)/g, (match, path) => path === '../../bin/hstack-exec'
-      ? match : `new URL(${JSON.stringify(new URL(path, runtimeSource).href)})`));
+  await writeFile(runtimePath,(await readFile(runtimeSource,'utf8')).replace(/^((?:import|export) [^\n]*from )'(\.[^']+)'/gm,
+    (_match,prefix,path) => `${prefix}${JSON.stringify(new URL(path,runtimeSource).href)}`)
+    .replace(/import\('(\.[^']+)'\)/g, (_match, path) => `import(${JSON.stringify(new URL(path, runtimeSource).href)})`)
+    .replace(/new URL\('(\.[^']+)', import.meta.url\)/g, (_match, path) => `new URL(${JSON.stringify(new URL(path, runtimeSource).href)})`));
   const {buildSourceRuntimeBundle:buildOwner} = await import(pathToFileURL(runtimePath));
   const build = options => buildOwner(sourceProducerFixtureOptions(options));
   const reloadSource = new URL('../runtime/launch/prepareSourceRuntimeReload.mjs', runtimeSource);
@@ -55,21 +46,15 @@ export async function installSourceAdmissionFixture(root) {
     const treePath = join(dirname(runtimePath), 'source_revision_tree.mjs');
     const source = (await readFile(treeSource, 'utf8'))
       .replace(/^((?:import|export) [^\n]*from )'(\.[^']+)'/gm, (_match, prefix, path) =>
-        `${prefix}${JSON.stringify(path === '../utils/proc/runSourceBuildCommand.mjs'
-          ? pathToFileURL(adapter).href : new URL(path, treeSource).href)}`)
+        `${prefix}${JSON.stringify(new URL(path, treeSource).href)}`)
       .replace(/new URL\('(\.[^']+)', import.meta.url\)/g, (_match, path) =>
         `new URL(${JSON.stringify(new URL(path, treeSource).href)})`);
     await writeFile(treePath, source);
     const { prepareSourceTreeRuntimeComponents } = await import(pathToFileURL(treePath));
     return await prepareSourceTreeRuntimeComponents(options);
   };
-  const {runSourceBuildCommand:runSourceCommand} = await import(pathToFileURL(adapter));
-  await mkdir(join(root,'bin'));
-  await writeFile(join(root,'bin/awk'),`#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf '16777216 16777216\\n' ;;\n  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n`);
-  await chmod(join(root,'bin/awk'),0o755);
-  const env = {...buildNativeAdmissionFixtureEnv(),PATH:`${join(root,'bin')}:/usr/bin:/bin`,HAPPIER_DEV_TARGET_EXECUTION:'1',
-    ...await installManualGuestPayloadEnv(root)};
-  return {...native,runtimePath,build,prepareReload,prepareTreeRuntime,runSourceCommand,env};
+  const env = buildRunEnv({ PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...await installManualGuestPayloadEnv(root) });
+  return {runtimePath,build,prepareReload,prepareTreeRuntime,runSourceCommand:runSourceBuildCommand,env};
 }
 
 

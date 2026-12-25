@@ -5,7 +5,6 @@ import test from 'node:test';
 import { mkdir, readFile, writeFile, symlink, chmod, readdir, lstat, utimes, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { Socket } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
@@ -17,12 +16,10 @@ import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
-import { isDevStartupSourceDrift } from '../utils/dev/devReloadCoordinator.mjs';
 import { Writable } from 'node:stream';
 import { prepareDevDaemonSourceRuntime, startDevDaemon } from '../utils/dev/daemon.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
-import { brokerAddress, HOST_ADMISSION_ROOT } from '../utils/proc/admission_socket.mjs';
 
 test('reload defaults to last-green adoption and preserves an explicit fix boundary', async () => {
   const { resolveSourceRuntimeReloadArguments } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
@@ -104,7 +101,7 @@ test('an admitted source producer rechecks disk space before allocating a runtim
     `);
     await assert.rejects(native.build({ ...options, env: { ...env,
       NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload)}` } }),
-      { code: 'WORKER_DISK_FLOOR_NOT_MET' });
+      { code: 'COMMIT_GATE_DISK_LOW' });
     assert.deepEqual(await runtimeNames(), before);
     assert.ok(existsSync(incumbent.entrypoint));
   });
@@ -561,38 +558,6 @@ test('a cold source CLI bootstrap adopts a selection activated during its produc
   assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint, prepared.entrypoint);
 });
 
-test('a queued component worker from before the producer cutover translates to the canonical producer', { skip: process.platform !== 'linux' }, async t => {
-  const { native, repoDir, compilers, env, stacks } = await createProducerFixture(t);
-  const { runWorkspaceBuildAdmission } = await import(new URL('../utils/proc/workspace_build_admission.mjs', pathToFileURL(native.runtimePath)));
-  const { sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
-  const fingerprint = 'queued-before-producer-cutover';
-  const invoke = () => runWorkspaceBuildAdmission({ repoDir,
-    launcherPath: resolve(dirname(native.runtimePath), '../../bin/hstack-exec'), command: process.execPath,
-    args: [native.runtimePath, JSON.stringify({ repoDir, stackBaseDir: stacks[0], component: 'daemon', fingerprint })],
-    locks: [{ path: sourceBundleBuildLockPath(join(dirname(stacks[0]), 'source-bundles'), fingerprint), kind: 'workspace', timeoutMs: null }],
-    cwd: repoDir, env: { ...env, HAPPIER_STACK_STACK: 'qa-one' }, devStartup: true,
-    signal: t.signal, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
-    onStderr: chunk => process.stderr.write(chunk) });
-  await withWorkspaceBundleLock(async () => {
-    const refused = await invoke();
-    assert.equal(refused.status, 1);
-    const refusal = refused.stderr.split('\n').map(line => parseSourceReloadRefusalLine(line, env)).find(Boolean);
-    assert.equal(refusal.code, 'source_runtime_producer_unavailable');
-    assert.equal(refusal.reason, 'HSTACK_WORKSPACE_RESOURCE_BUSY',
-      'inherited fingerprint custody must settle instead of waiting for a busy producer lock');
-    assert.equal(refusal.sourceStack, 'repo-producer');
-    assert.equal(isDevStartupSourceDrift({ code: refused.status, message: refused.stderr }, 'daemon'), false,
-      'a legacy parent must surface producer contention instead of waiting for a source edit');
-    await assert.rejects(readFile(compilers), { code: 'ENOENT' });
-  }, { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
-  const result = await invoke();
-  assert.equal(result.status, 0, result.stderr);
-  const built = JSON.parse(result.stdout);
-  assert.equal((await import(pathToFileURL(built.entrypoint))).value, 1, 'the old single-component response shape remains loadable');
-  assert.deepEqual((await readFile(compilers, 'utf8')).trim().split('\n'), ['repo-producer']);
-  assert.equal(JSON.parse(await readFile(join(stacks[0], 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint, built.entrypoint);
-});
-
 test('finite producer publishes with an existing revision install store', { skip: process.platform !== 'linux' }, async t => {
   const { fixture, native, repoDir, env, stacks } = await createProducerFixture(t);
   const installsRoot = fixture.path('stacks/source-revision-trees/installs');
@@ -639,10 +604,9 @@ for (const mode of ['fixed', 'old', 'still-broken']) {
     const repair = mode === 'old' ? '' : `writeFileSync(${JSON.stringify(entry)}, ${JSON.stringify(mode === 'fixed' ? 'export const value = 42;' : 'this is invalid syntax !')});`;
     await writeFile(locator, `import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs';
       const attempts = ${JSON.stringify(compilers)};
-      const previous = existsSync(attempts) ? JSON.parse(readFileSync(attempts, 'utf8').trim()).slot : null;
-      const slot = Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+      const previous = existsSync(attempts) ? JSON.parse(readFileSync(attempts, 'utf8').trim()).pid : null;
       const previousOwnerAlive = previous !== null && existsSync('/proc/' + previous);
-      appendFileSync(attempts, JSON.stringify({slot, previousOwnerAlive}) + '\\n');
+      appendFileSync(attempts, JSON.stringify({pid: process.pid, previousOwnerAlive}) + '\\n');
       ${repair} export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
     let diagnostics = '';
     const stderrStream = new Writable({ write(chunk, _encoding, done) { diagnostics += chunk; done(); } });
@@ -651,11 +615,10 @@ for (const mode of ['fixed', 'old', 'still-broken']) {
       const built = await native.build(options);
       assert.equal((await import(pathToFileURL(built.entrypoint))).value, 42);
       const attempts = (await readFile(compilers, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-      assert.equal(attempts.length, 2, 'the trailing capture must start a fresh admitted producer worker');
+      assert.equal(attempts.length, 2, 'the trailing capture must start a fresh producer worker');
       const [first, second] = attempts;
-      assert.ok(first.slot > 0 && second.slot > 0, 'both attempts must run under real native admission');
-      assert.notEqual(first.slot, second.slot, 'the trailing capture must obtain its own producer admission');
-      assert.equal(second.previousOwnerAlive, false, 'the original grant owner must exit before the second compile');
+      assert.notEqual(first.pid, second.pid);
+      assert.equal(second.previousOwnerAlive, false, 'the first worker must exit before the second compile');
     } else {
       await assert.rejects(native.build(options), { code: 'source_runtime_producer_failed' });
     }
@@ -757,11 +720,8 @@ test('a same-source daemon restart joins the producer already building for the s
     const release = fixture.path('release-compiler');
     await writeFile(join(cliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'), `
       import { appendFileSync, existsSync } from 'node:fs';
-      import { watch } from 'node:fs/promises';
       appendFileSync(${JSON.stringify(compilers)}, 'daemon\\n');
-      if (!existsSync(${JSON.stringify(release)})) for await (const event of watch(${JSON.stringify(fixture.root)})) {
-        if (event.filename === 'release-compiler' || existsSync(${JSON.stringify(release)})) break;
-      }
+      while (!existsSync(${JSON.stringify(release)})) await new Promise(next => setTimeout(next, 20));
       export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = [];
     `);
     let entered;
@@ -790,7 +750,7 @@ test('a same-source daemon restart joins the producer already building for the s
     assert.equal(await readFile(compilers, 'utf8'), 'daemon\n', 'the replacement must adopt the running build');
   });
 
-test('a source producer releases its CPU slot before payload sharing and keeps publication custody',
+test('a source producer keeps publication custody while it shares its payload',
   { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
     const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
     const options = { repoDir, stackBaseDir: fixture.path('stacks/repo-producer'), component: 'daemon', env };
@@ -801,16 +761,13 @@ test('a source producer releases its CPU slot before payload sharing and keeps p
     const preload = fixture.path('hold-sharing.mjs');
     await writeFile(preload, `
       import fs, { existsSync, writeFileSync } from 'node:fs';
-      import { watch } from 'node:fs/promises';
       import { syncBuiltinESMExports } from 'node:module';
       if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
         const mkdtemp = fs.promises.mkdtemp;
         fs.promises.mkdtemp = async (prefix, ...args) => {
           if (prefix.endsWith('/.immutable-payload-')) {
             writeFileSync(${JSON.stringify(started)}, 'sharing');
-            if (!existsSync(${JSON.stringify(release)})) for await (const event of watch(${JSON.stringify(fixture.root)})) {
-              if (event.filename === 'sharing-release' || existsSync(${JSON.stringify(release)})) break;
-            }
+            while (!existsSync(${JSON.stringify(release)})) await new Promise(next => setTimeout(next, 20));
           }
           return await mkdtemp(prefix, ...args);
         };
@@ -824,60 +781,12 @@ test('a source producer releases its CPU slot before payload sharing and keeps p
     const replacement = native.build({ ...options, env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload)}` } });
     try {
       await Promise.race([sharing, replacement.then(() => assert.fail('producer published before the sharing gate'))]);
-      assert.equal((await native.brokerStatus()).reservedCpuCores, 0, 'payload sharing must leave the CPU exemption available');
       assert.ok(existsSync(fixture.path('stacks/source-bundles/build-producer.lock')), 'the producer lease covers publication');
     } finally {
       await writeFile(release, 'ready');
       await replacement;
     }
   });
-
-test('repo-dev default daemon startup enters the existing reload preparation tier', { skip: process.platform !== 'linux' }, async t => {
-  const childProcess = (await import('node:child_process')).default;
-  const { syncBuiltinESMExports } = await import('node:module');
-  const { prepareDevDaemonSourceRuntime } = await import('../utils/dev/daemon.mjs');
-  const { buildSourceRuntimeBundle } = await import('./build_source_runtime.mjs');
-  const files = await createTempFixture(t, { prefix: 'repo-dev-daemon-admission-' });
-  const repoDir = files.path('repo');
-  await mkdir(repoDir, { recursive: true });
-  await writeFile(join(repoDir, 'package.json'), '{}');
-  const stackName = 'repo-dev-a1cc5e0671';
-  const stackBaseDir = files.path('stacks/' + stackName);
-  const env = { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName };
-  const admissions = [];
-  const captureAdmission = (args, options) => {
-    const startup = args.indexOf('--dev-startup');
-    if (startup === -1) return;
-    admissions.push({
-      className: args[startup + 3],
-      preparesClass: options.env.HAPPIER_ADMISSION_PREPARES_CLASS,
-    });
-    throw Object.assign(new Error('captured producer admission'), { code: 'EPROBEADMISSION' });
-  };
-  const { fork, spawn } = childProcess;
-  t.mock.method(childProcess, 'fork', (entry, args, options) => {
-    if (args[0] === '--happier-foreground-custody') captureAdmission(JSON.parse(args[1]).args, options);
-    return fork(entry, args, options);
-  });
-  t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    captureAdmission(args, options);
-    return spawn(command, args, options);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(prepareDevDaemonSourceRuntime({ sourceRuntimeOptions: { repoDir, stackBaseDir }, env },
-      { logger: { log() {} } }), error => error.reason === 'EPROBEADMISSION');
-    await assert.rejects(buildSourceRuntimeBundle({ repoDir, stackBaseDir, component: 'daemon', env }),
-      error => error.reason === 'EPROBEADMISSION');
-    assert.deepEqual(admissions, [
-      { className: 'source-bundle', preparesClass: 'source-reload' },
-      { className: 'source-bundle', preparesClass: undefined },
-    ]);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-});
 
 test('shared database preflight refuses missing migrations before producer build admission', async t => {
   const { DatabaseSync } = await import('node:sqlite');
@@ -992,17 +901,10 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
   await writeFile(entry, 'export const value = "other-lane";');
   const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
   const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
-  const hostBroker = brokerAddress(HOST_ADMISSION_ROOT);
-  const connect = Socket.prototype.connect;
-  t.mock.method(Socket.prototype, 'connect', function (...args) {
-    const [destination] = Array.isArray(args[0]) ? args[0] : args;
-    assert.notEqual(destination?.path ?? destination, hostBroker, 'the source fixture must use its private broker');
-    return connect.apply(this, args);
-  });
   const { promise: queued, resolve: reportQueued } = Promise.withResolvers();
   const writeStderr = process.stderr.write;
   t.mock.method(process.stderr, 'write', function (chunk, ...args) {
-    if (chunk.toString().includes('waiting for admission (class=source-bundle')) reportQueued('queued');
+    if (chunk.toString().includes('Workspace publication lease is busy')) reportQueued('queued');
     return writeStderr.call(this, chunk, ...args);
   });
   let replacement;
@@ -1013,7 +915,6 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
     });
     const outcome = await Promise.race([queued, replacement.then(() => 'built')]);
     assert.equal(outcome, 'queued', 'a committed candidate must wait for the incumbent producer to finish');
-    assert.equal((await native.brokerStatus()).waitingCount, 1, 'the candidate is queued on the private broker');
     assert.equal(await compiles(), 0, 'waiting revision builds no payload');
   }, { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
   const [first, peer] = await Promise.all([replacement, native.build({

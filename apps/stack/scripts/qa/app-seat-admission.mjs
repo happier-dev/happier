@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // The controller streams this entry with -e for both placement and startup.
-// The executor mirror owns filesystem inspection and the host admission client.
+// The executor mirror owns filesystem inspection.
 const [executorDir, diskFloor, program, targetHome, ...args] = process.argv.slice(1);
 const workerModule = name => import(pathToFileURL(join(executorDir, 'apps/stack/scripts/utils', name)));
 const { applyPackageManagerCachePaths } = await workerModule('proc/package_manager_cache.mjs');
@@ -30,14 +30,8 @@ if (program === '--check') {
     ...(diskFloor === '-' ? [] : [`--minimum-free-bytes=${diskFloor}`]),
   ]);
 } else {
-  const [{ runHostAdmittedTask }, { exitWithCommandResult, runCommand }] = await Promise.all([
-    workerModule('proc/admission_client.mjs'),
-    workerModule('proc/proc.mjs'),
-  ]);
-  const [, mode, label] = args;
-  // Refresh reinstalls a running seat under the same startup grant as start.
+  const { exitWithCommandResult, runCommand } = await workerModule('proc/proc.mjs');
   const operation = env.HAPPIER_QA_SEAT_OPERATION === 'refresh' ? 'refresh' : 'start';
-  const appSeatUnit = `app-seat-${label}-${mode === 'app' ? 'metro' : 'server'}.service`;
   // SSH's output reader disappears with the session. Observe that write end
   // without writing to it or consuming the bundle / Home-cut reply on stdin.
   // The observer's private stdin also closes when this Node process exits.
@@ -69,12 +63,9 @@ sys.exit(0 if events[3] & (select.POLLERR | select.POLLHUP) else 1)
 
   let result;
   try {
-    result = await runHostAdmittedTask({
-      ...diskRequest, appSeatUnit, env, signal: controller.signal,
-      queueFirst: env.HAPPIER_QA_SEAT_QUEUE_FIRST === '1',
-    }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', operation, targetHome, ...args], {
-      env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
-    }));
+    result = await runCommand('bash', ['-c', program, 'app-seat', operation, targetHome, ...args], {
+      env, signal: controller.signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
+    });
     if (result.error) throw result.error;
   } catch (error) {
     const reason = controller.signal.reason;
