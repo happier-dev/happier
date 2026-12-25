@@ -13,6 +13,17 @@ describe('Console statement boundaries', () => {
                     : ["SELECT 'a;b'", 'SELECT [c;d]']);
     });
 
+    it.each([
+        ['mysql', 'CREATE TRIGGER t BEFORE UPDATE ON a FOR EACH ROW BEGIN IF NEW.x IS NULL THEN SET NEW.x = 1; END IF; SET NEW.y = CASE WHEN NEW.x > 1 THEN 2 ELSE 3 END; END'],
+        ['mysql', 'CREATE DEFINER = `a`@`%` PROCEDURE p() BEGIN l: LOOP CASE 1 WHEN 1 THEN LEAVE l; END CASE; END LOOP l; BEGIN SELECT 1; END; END'],
+        ['mysql', 'CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW SET NEW.x = 1'],
+        ['sqlite', 'CREATE TEMP TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET n = CASE WHEN n > 1 THEN 2 ELSE 3 END; DELETE FROM c; END'],
+        ['mysql', 'CREATE TABLE event (`procedure` int, begin datetime)'],
+    ] as const)('keeps the body of a %s program in one statement: %s', (engine, program) => {
+        const sql = `${program};\nSELECT 1;`;
+        expect(databaseStatementRangesV1(sql, engine).map(range => sql.slice(range.start, range.end))).toEqual([program, 'SELECT 1']);
+    });
+
     it('passes the full contributed-engine draft to the native parser without inventing parameter slots', () => {
         const sql = "SELECT number, 'a;b', '?' FROM numbers(2)";
         expect(() => databaseStatementRangesV1(sql, 'clickhouse')).not.toThrow();

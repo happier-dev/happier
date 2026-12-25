@@ -216,7 +216,14 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         const maxRows = databaseStatementReadPrefix(input);
         const query = async (statement: MysqlCompiledStatement): Promise<MysqlNativeResult> => {
             // MySQL commits a schema change by itself: from here a lost or stopped connection leaves an unknown outcome.
-            if (input.operation === 'statement.run' && input.mode === 'write' && mysqlStatementCommits(statement.text, lexical)) committing = true;
+            if (input.operation === 'statement.run' && input.mode === 'write' && mysqlStatementCommits(statement.text, lexical)) {
+                committing = true;
+                // MySQL can't prepare the statements that create or drop a trigger, procedure, function or event.
+                if (!statement.values.length) {
+                    const [native, fields] = await request(client.query(statement.text), cancellation);
+                    return mysqlNativeResult(native, fields ?? []);
+                }
+            }
             if (maxRows !== undefined) {
                 // Without a callback mysql2 emits prepared rows without holding its own copy.
                 let onError: (error: Error) => void;

@@ -111,6 +111,12 @@ for (const fixture of workbenchFixtures) {
                         message: expect.stringContaining('Duplicate entry') } });
                 expect(refused).not.toHaveProperty('cause.message', expect.stringContaining('reserved'));
 
+                // A procedure with several statements in its body, which the server can't prepare.
+                for (const program of ['CREATE PROCEDURE program_body() BEGIN SET @a = 1; SET @b = 2; END', 'DROP PROCEDURE program_body']) {
+                    expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                        statements: [{ sql: program, parameters: [] }] })).toMatchObject({ ok: true });
+                }
+
                 if (fixture.client === 'mariadb') {
                     for (const sql of ["SET STATEMENT max_statement_time=1 FOR TRUNCATE items", '/*M! TRUNCATE items */',
                         '/*!50700 SELECT */ TRUNCATE items', 'SHUTDOWN']) {

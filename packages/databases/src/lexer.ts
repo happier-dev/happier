@@ -18,6 +18,9 @@ export class DatabaseStatementError extends Error {
 
 export type MysqlLexicalOptions = Readonly<{ noBackslashEscapes?: boolean; ansiQuotes?: boolean; dialect?: 'mysql' | 'mariadb' }>;
 
+const storedPrograms: ReadonlySet<string> = new Set(['TRIGGER', 'PROCEDURE', 'FUNCTION', 'EVENT']);
+const createdObjects: ReadonlySet<string> = new Set([...storedPrograms, 'TABLE', 'VIEW', 'INDEX', 'DATABASE', 'SCHEMA', 'USER', 'ROLE']);
+
 /** Shared lexical mechanics for the two SQL dialects without psql's streaming
  * dump grammar. Each dialect chooses its own quoting/comment rules here. */
 export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', options: MysqlLexicalOptions = {}): Readonly<{
@@ -35,13 +38,31 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     let statementEnd = 0;
     let executableComment = false;
     let hasExecutableComments = false;
+    // A trigger, procedure, function or event keeps the semicolons between its BEGIN and END.
+    let created: string | undefined;
+    let programDepth = 0;
+    let lastWord = '';
+    const trackProgram = (word: string, qualified: boolean) => {
+        if (created === undefined) created = word === 'CREATE' ? '' : 'OTHER';
+        else if (created === '' && createdObjects.has(word)) created = word;
+        else if (storedPrograms.has(created) && !qualified) {
+            // END IF, END LOOP, END WHILE and END REPEAT close a word that opened no depth here.
+            if (lastWord === 'END' && ['IF', 'LOOP', 'WHILE', 'REPEAT'].includes(word)) programDepth++;
+            else if (word === 'BEGIN' || (word === 'CASE' && lastWord !== 'END')) programDepth++;
+            else if (word === 'END') programDepth--;
+        }
+        lastWord = word;
+    };
     const emit = (kind: DatabaseLexicalToken['kind'], start: number) => {
+        if (kind === 'word') trackProgram(sql.slice(start, index).toUpperCase(), sql[start - 1] === '.');
+        else lastWord = '';
         tokens.push({ kind, start, end: index });
         statementEnd = index;
     };
     const finish = (end: number) => {
         if (statementStart !== undefined) ranges.push({ start: statementStart, end });
         statementStart = undefined;
+        created = undefined; programDepth = 0; lastWord = '';
     };
     while (index < sql.length) {
         const char = sql[index]!;
@@ -69,7 +90,11 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
             }
             continue;
         }
-        if (char === ';') { finish(index); index++; continue; }
+        if (char === ';') {
+            if (programDepth > 0) lastWord = '';
+            else finish(index);
+            index++; continue;
+        }
         const start = index;
         statementStart ??= start;
         const quotedIdentifier = char === '`' || (engine === 'sqlite' && (char === '"' || char === '['))
