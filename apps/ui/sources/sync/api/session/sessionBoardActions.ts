@@ -215,7 +215,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
                 return { status: 'ready', itemId: record.address.localId, revision: record.revision, item: opened.value };
             }));
             return projectSessionBoardGetResultV1({ serverId: options.session.serverId, sessionId, capabilities: options.capabilities,
-                layout: layout.layout, entries: projectedEntries,
+                layout: layout.layout, entries: projectedEntries, ownsSession: options.ownsSession,
                 ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
                 incomplete: listed?.status === 'ok' && listed.value.hasNext, page: listed?.status === 'ok'
                     ? { cursor: listed.value.nextCursor, hasNext: listed.value.hasNext } : { cursor: null, hasNext: false },

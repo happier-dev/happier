@@ -251,7 +251,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
           entries.push({ status: 'ready', itemId: record.address.localId, revision: record.revision, item });
         } catch { entries.push({ status: 'unavailable' }); }
       }
-      return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries,
+      return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries, ownsSession: rawSession.effectiveAccess?.level === 'owner',
         ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
         incomplete: page?.hasNext === true,
         capabilities: { readTranscript: capabilities.readTranscript, editSessionRecords: capabilities.editSessionRecords },

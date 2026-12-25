@@ -819,6 +819,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         descriptor={widgetDescriptor}
                         // Presentation-only native height revisions do not change this configured executable.
                         recordRevision={widgetRecordRevision}
+                        othersCanWrite={state.item.fromAnotherPerson === true}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}
@@ -848,6 +849,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                             requestedCapabilities={state.item.source.requestedCapabilities}
                             {...(state.item.input === undefined ? {} : { input: state.item.input })}
                             target={hostedHtmlTarget}
+                            contentFromAnotherPerson={state.item.fromAnotherPerson === true}
                             runtime={props.callerHostedHtmlRuntime}
                             onIntrinsicHeightChange={onReportIntrinsicHeight}
                             testID={`${testID}-hosted-html`}

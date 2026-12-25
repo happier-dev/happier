@@ -3581,7 +3581,7 @@ describe('executeExternalAction', () => {
       sessionBoardAction: async ({ input }) => {
         const sessionId = SessionBoardGetInputV1Schema.parse(input).sessionId!;
         reads.push(sessionId);
-        return projectSessionBoardGetResultV1({ serverId: 'home-profile', sessionId, layout: null,
+        return projectSessionBoardGetResultV1({ serverId: 'home-profile', sessionId, layout: null, ownsSession: true,
           entries: [], incomplete: false, capabilities: { readTranscript: true, editSessionRecords: false },
           page: { cursor: null, hasNext: false } });
       },

@@ -116,7 +116,7 @@ export function useSessionCallerHostedHtmlRuntime(
                 isAccountCurrent: isCurrent,
                 isSessionCurrent: () => sessionCurrentRef.current,
                 isSessionOwned: () => sessionOwnedRef.current,
-                isContentForeign: () => contentForeignRef.current,
+                isContentForeign: () => contentForeignRef.current || mount?.contentFromAnotherPerson === true,
                 readActionsSettings: async signal => {
                     signal?.throwIfAborted();
                     const state = storage.getState();

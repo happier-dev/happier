@@ -332,7 +332,7 @@ describe('ActionExecutor API token grant admission', () => {
         const request = SessionBoardGetInputV1Schema.parse(input);
         if ('projection' in request) throw new Error('This boundary fixture serves item reads');
         sourceReads.push(request.sessionId!);
-        return projectSessionBoardGetResultV1({ serverId: 'home', sessionId: request.sessionId!, layout: null,
+        return projectSessionBoardGetResultV1({ serverId: 'home', sessionId: request.sessionId!, layout: null, ownsSession: true,
           entries: [{ status: 'ready', itemId: 'original', revision, item: sourceItem }], incomplete: false,
           ...(request.itemIds ? { requestedItemIds: request.itemIds } : {}),
           capabilities: { readTranscript: true, editSessionRecords: false }, page: { cursor: null, hasNext: false } });

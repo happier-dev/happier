@@ -28,6 +28,8 @@ import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, r
 import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { Text } from '@/components/ui/text/Text';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
+import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
+import { SessionWidgetHost } from '@/components/sessions/board/SessionWidgetHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -1225,5 +1227,61 @@ it.each([
                 sessions: [{ id: listedSession.id }],
             } } });
         }
+    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
+});
+
+it.each([
+    ['visual', undefined, false], ['visual', true, true], ['widget', undefined, false], ['widget', true, true],
+] as const)('gives a Board %s with HTML the owner\'s Actions unless another person wrote it (%s)', async (shape, fromAnotherPerson, foreign) => {
+    const listedSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'listed-session' });
+    let listReads = 0;
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, { sessionList: query => {
+        if (query.get('limit') !== '1') return [];
+        listReads += 1;
+        return [listedSession];
+    } });
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://board-html-${shape}-${foreign}.test`,
+        serverIdentityId: `srv_board-html-${shape}-${foreign}`, accountId: 'viewer', request: http.request });
+    const viewer = getActiveServerAccountScope();
+    if (!viewer) throw new Error('Expected restored viewer Account');
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const session = createSessionFixture({ id: 'board', serverId: viewer.serverId, access: createSessionAccessFixture('owner') });
+    storage.setState(state => ({ sessions: { ...state.sessions, board: session } }));
+    const html = { source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
+        requestedCapabilities: { hostMethods: ['context', 'executeAction'], actions: ['session.list'] } };
+    const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Sessions', frame: 'card', height: { mode: 'auto', fallback: 'regular' }, fromAnotherPerson,
+        source: shape === 'visual' ? { kind: 'hostedHtml', ...html } : { kind: 'widget', instance: { v: 1, id: 'reader', bindings: {},
+            definition: { kind: 'inline', definition: { v: 1, id: 'html', name: 'Sessions', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+                inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+                body: { kind: 'html', ...html } } } } } });
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    function BoardItem() {
+        const callerHostedHtmlRuntime = useSessionCallerHostedHtmlRuntime(viewer!.serverId, session.id, runtime);
+        return <SessionWidgetHost sessionId={session.id} serverId={viewer!.serverId} session={session} host="details" density="full" canEdit
+            item={{ itemId: 'reader', revision: 'revision-1', state: { kind: 'ready', item } }} heightBounds={{ min: 96, max: 520 }}
+            callerHostedHtmlRuntime={callerHostedHtmlRuntime ?? undefined} resolveSourceAvailability={() => ({ kind: 'available' })} testID="board-html" />;
+    }
+    vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
+    frames.length = 0;
+    await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={runtime}><BoardItem /></AppShellPluginUiProjectionValueProvider>);
+    try {
+        await React.act(async () => { await loadPluginUiHostSupport(); });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(frames.length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
+        }, { timeout: 10_000 });
+        const guest = readGuestFrame(frames.at(-1)!);
+        let result: unknown;
+        await React.act(async () => {
+            await guest.send('ready', { ready: true });
+            await guest.send('hostApi', { wireVersion: 1, kind: 'negotiate', identity: guest.identity, apiRange: '^1.0.0' });
+            result = await guest.send('hostApi', { wireVersion: 1, kind: 'request', identity: guest.identity, requestId: 'list',
+                method: 'executeAction', payload: { action: 'session.list', input: { limit: 1 } } });
+        });
+        expect(result).toMatchObject({ kind: 'result', payload: foreign ? { kind: 'error', error: { code: 'action_disabled' } }
+            : { kind: 'result', result: { sessions: [{ id: listedSession.id }] } } });
+        expect(listReads).toBe(foreign ? 0 : 1);
     } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });

@@ -826,6 +826,9 @@ owner's later writes, including restores, keep it), and returns it with the
 owner's grant list. View-only grants and a public link cannot change the HTML,
 so on those shares the owner's own HTML keeps the owner's ordinary policy unless
 someone else wrote it. A read that cannot say counts as writable by others.
+HTML in a Board or transcript item marked `fromAnotherPerson` counts the same way
+for the Session's owner. An item copied or forked from a Session the viewer does
+not own gets that mark.
 Two residuals are deliberate: copying someone else's HTML into the owner's own
 new Artifact is the owner's own act and makes it theirs, and content another
 Account wrote before the `writtenByOthers` migration is not marked, because the

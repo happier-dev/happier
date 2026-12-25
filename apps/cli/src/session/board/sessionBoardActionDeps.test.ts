@@ -758,6 +758,28 @@ describe('CLI Board Action family', () => {
     } } });
     expect(sourceItem.destination).toBe('board');
   });
+  it.each([['owner', undefined], ['edit', true]] as const)('stores whose item a copy from a Session with %s access is', async (level, fromAnotherPerson) => {
+    app.get('/v2/sessions/source-session', async () => ({ session: { ...rawSession, id: 'source-session', effectiveAccess: { ...rawSession.effectiveAccess, level } } }));
+    app.get('/v2/sessions/source-session/system-records/record', async request => ({ record: (request.query as Record<string, string>).kind === 'layout.v1' ? null : {
+      id: 'source-row', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'source-visual' },
+      revision, content: { t: 'plain', v: item }, createdAt: '2026-10-30T00:00:00.000Z', updatedAt: '2026-10-30T00:00:00.000Z',
+    } }));
+    app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
+    let stored: { fromAnotherPerson?: boolean } | undefined;
+    app.put('/v2/sessions/session-one/board', async request => {
+      stored = (request.body as { itemContent: { v: { fromAnotherPerson?: boolean } } }).itemContent.v;
+      return { operation: 'upsert_item', itemId: 'copied-visual', outcome: 'created', itemRevision: revision };
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
+      serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' }) });
+    const result = await executor.execute('session.board.item.upsert', { sessionId: 'session-one', itemId: 'copied-visual',
+      expectedItemRevision: null, destination: 'transcript', copySource: {
+        serverId: 'home-a', sessionId: 'source-session', itemId: 'source-visual', expectedItemRevision: revision,
+      } }, { surface: 'cli', authority: 'present_user', serverId: 'home-a', defaultSessionId: 'session-one',
+      presentUserConfirmation: { actionId: 'session.board.item.upsert' } });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(stored?.fromAnotherPerson).toBe(fromAnotherPerson);
+  });
   it('refuses stale, same-Session, foreign-Home and forbidden copy sources before a destination write', async () => {
     let sourceReadable = true;
     let sourceRecordReads = 0;

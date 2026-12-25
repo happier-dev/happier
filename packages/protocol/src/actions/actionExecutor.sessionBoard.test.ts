@@ -48,7 +48,7 @@ describe('createActionExecutor (Session Board family)', () => {
     const executor = createActionExecutor({
       sessionBoardAction: async ({ actionId }) => actionId === 'session.board.get'
         ? projectSessionBoardGetResultV1({ serverId: 'daemon-profile', sessionId: 'session-1',
-            capabilities: { readTranscript: true, editSessionRecords: true }, layout: null, entries: [],
+            capabilities: { readTranscript: true, editSessionRecords: true }, layout: null, ownsSession: true, entries: [],
             incomplete: false, page: { cursor: null, hasNext: false } })
         : ({ ...mutationResult('upsert_item'), serverId: transportHome }),
     });
@@ -92,7 +92,7 @@ describe('createActionExecutor (Session Board family)', () => {
           const request = SessionBoardGetInputV1Schema.parse(input);
           if ('projection' in request) throw new Error('This boundary fixture serves item reads');
           return projectSessionBoardGetResultV1({ serverId: 'home-1', sessionId: request.sessionId!,
-            capabilities: { readTranscript: true, editSessionRecords: true }, layout: null,
+            capabilities: { readTranscript: true, editSessionRecords: true }, layout: null, ownsSession: true,
             requestedItemIds: request.itemIds,
             entries: stored ? [{ status: 'ready', ...stored }] : [],
             incomplete: false, page: { cursor: null, hasNext: false } });

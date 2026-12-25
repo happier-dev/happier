@@ -272,6 +272,30 @@ describe('fork visual seed', () => {
         expect(importedRows[0]).toMatchObject({ content: { t: 'plain', v: { meta: { forkVisualOriginV1: { sessionId: 'grandparent', sourceSeq: 1 } } } } });
         expect(importedRows[2]).toMatchObject({ content: { t: 'plain', v: { meta: { forkVisualOriginV1: { sessionId: 'parent', sourceSeq: 1 } } } } });
     });
+    it.each([['owner', undefined], ['edit', true]] as const)('stores whose visual a fork of a Session with %s access copies', async (level, fromAnotherPerson) => {
+        const parent = rawSession('parent');
+        app.get('/v2/sessions/parent', async () => ({ session: { ...parent, effectiveAccess: { ...parent.effectiveAccess, level } } }));
+        app.get('/v1/sessions/parent/messages', async () => ({ messages: toolRows('source', 1), hasMore: false }));
+        app.get('/v2/sessions/:id/system-records/record', async request => {
+            const { id } = request.params as { id: string };
+            const { localId } = request.query as { localId: string };
+            return { record: id === 'child' ? null : { id: 'source-record', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId },
+                content: { t: 'plain', v: item }, revision, createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' } };
+        });
+        app.post('/v3/sessions/child/transcript/import', async request => {
+            const { length } = (request.body as { items: unknown[] }).items;
+            return { imported: length, cursor: length };
+        });
+        const stored: (boolean | undefined)[] = [];
+        app.put('/v2/sessions/child/board', async request => {
+            const body = request.body as { itemId: string; itemContent: { v: { fromAnotherPerson?: boolean } } };
+            stored.push(body.itemContent.v.fromAnotherPerson);
+            return { operation: 'upsert_item', itemId: body.itemId, itemRevision: revision, outcome: 'created' };
+        });
+        expect(await seedForkVisualCopies({ credentials, accountEncryptionMode: 'plain', sourceSessionId: 'parent', cutoffSeqInclusive: 2, childSessionId: 'child' }))
+            .toMatchObject([{ status: 'copied' }]);
+        expect(stored).toEqual([fromAnotherPerson]);
+    });
     it('retains independent source copies when an older ancestor grant is unavailable', async () => {
         app.get('/v2/sessions/grandparent', async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
         app.get('/v1/sessions/parent/messages', async () => ({ messages: toolRows('source-visual', 1), hasMore: false }));

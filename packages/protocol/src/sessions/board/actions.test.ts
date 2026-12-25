@@ -492,7 +492,7 @@ describe('Session Board Action contracts', () => {
     const projected = projectSessionBoardGetResultV1({
       serverId: 'home-1', sessionId: 'session-1',
       capabilities: { readTranscript: true, editSessionRecords: false },
-      layout: null,
+      layout: null, ownsSession: true,
       requestedItemIds: ['note'],
       entries: [
         { status: 'ready', itemId: 'note', revision, item },
@@ -510,7 +510,7 @@ describe('Session Board Action contracts', () => {
     expect(projectSessionBoardGetResultV1({
       serverId: 'home-1', sessionId: 'session-1',
       capabilities: { readTranscript: true, editSessionRecords: false },
-      layout: null,
+      layout: null, ownsSession: true,
       entries: [{ status: 'ready', itemId: 'note', revision, item }],
       incomplete: false,
       page: { cursor: null, hasNext: false },

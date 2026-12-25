@@ -231,6 +231,7 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
                         if (!stored) throw new Error('Fork visual source unavailable');
                         const sourceItem = SessionSurfaceItemV1StoredSchema.parse(openSessionSystemRecord(sourceCrypto, stored).content);
                         const item = { ...sourceItem, destination: 'transcript' as const,
+                            ...(segment.rawSession.effectiveAccess?.level === 'owner' ? {} : { fromAnotherPerson: true as const }),
                             ...(sourceItem.source.kind === 'widget' ? { source: { ...sourceItem.source, instance: { ...sourceItem.source.instance, id: itemId } } } : {}) };
                         const result = await mutation!({ actionId: 'session.board.item.upsert', context: {}, input: {
                             sessionId: params.childSessionId, itemId, expectedItemRevision: null, destination: 'transcript', item,

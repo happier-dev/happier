@@ -73,7 +73,7 @@ export type CallerHostedHtmlRuntime = Readonly<{
     admittedHostMethods: readonly PluginUiHostMethodV1[];
     createRequestController: (
         publishResourceEvent: (event: PluginUiResourceSubscriptionEventV1) => void,
-        mount?: Readonly<{ mountInstanceKey: string; input?: PluginUiLaunchInputV1; target?: PluginSurfaceTarget }>,
+        mount?: Readonly<{ mountInstanceKey: string; input?: PluginUiLaunchInputV1; target?: PluginSurfaceTarget; contentFromAnotherPerson?: boolean }>,
     ) => SessionCallerHostedHtmlRequestController;
     lifetime: Readonly<{
         isCurrent: () => boolean;
@@ -95,6 +95,8 @@ type CallerHostedHtmlSurfaceProps = Readonly<{
     requestedCapabilities?: unknown;
     input?: PluginUiLaunchInputV1;
     target: PluginSurfaceTarget;
+    /** The mounting host's fact about this record: another person than the viewer wrote this HTML. */
+    contentFromAnotherPerson?: boolean;
     runtime: CallerHostedHtmlRuntime;
     onIntrinsicHeightChange?: (height: number) => void;
     testID: string;
@@ -218,9 +220,9 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             ? null
             : createRequestController(
                 (event) => { bridgeRef.current?.publishResourceSubscriptionEvent(event); },
-                { mountInstanceKey: frameIdentity.instanceId, input: launchInput, target },
+                { mountInstanceKey: frameIdentity.instanceId, input: launchInput, target, contentFromAnotherPerson: props.contentFromAnotherPerson },
             ),
-        [createRequestController, frameIdentity, launchInput],
+        [createRequestController, frameIdentity, launchInput, props.contentFromAnotherPerson],
     );
     React.useLayoutEffect(() => { requestController?.updateSurfaceTarget?.(target); }, [requestController, target]);
     const authorizeRequest = React.useCallback((request: CallerHostedHtmlHostApiRequest): boolean => {
