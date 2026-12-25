@@ -19,6 +19,7 @@ import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostResponseV1Schema, DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -798,15 +799,18 @@ describe('Session RPC owner Home Settings custody', () => {
     vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
     for (const workDepth of [4, 0]) await withNativeRootSession(async ({ rpc, sessionId, serverId, machineId, directory }) => {
       // Home's relay of a verified start is the external boundary: it forwards the signed root and a token's captured limits.
-      const start = async (input: Readonly<{ roleId?: string; permissionMode?: string }>, binding?: Readonly<{ grant: CallerInputConstraintsV1; sessionActionOrigin?: SessionActionRpcOriginV1 }>) => {
+      const start = async (input: Readonly<{ roleId?: string; permissionMode?: string }>, binding?: Readonly<{ grant: CallerInputConstraintsV1; sessionActionOrigin?: SessionActionRpcOriginV1 }>,
+        localActionContext?: RpcLocalActionContext) => {
         const params = ExecutionRunStartRequestSchema.parse({ intent: 'delegate', roleId: 'scout', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
           instructions: 'Look around.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...input });
-        return await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params, callerAuthority: 'account_automation',
+        const admitted = { callerAuthority: 'account_automation' as const,
           ...(binding?.sessionActionOrigin ? { sessionActionOrigin: binding.sessionActionOrigin } : {}),
           ...(binding ? { callerInputConstraints: { models: binding.grant.models, permissionModes: binding.grant.permissionModes }, callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token-run', binding: {
             accountId: 'workflow-root-role-owner', custodianAccountId: 'workflow-root-role-owner', accountEncryptionMode: 'plain', serverIdentityId: serverId,
             machineId, installationId: 'installed-root-runner', actionId: 'execution.run.start', requestId: 'token-run', requestEnvelopeDigest: 'a'.repeat(43),
-            target: { kind: 'machine', machineId }, ...binding } }) } : {}) });
+            target: { kind: 'machine', machineId }, ...binding } }) } : {}) };
+        return localActionContext ? await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, params, { localActionContext, rpcContext: admitted })
+          : await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params, ...admitted });
       };
       const token = { principalId: 'workflow-root-role-owner', credentialId: 'api-credential', grant: API_TOKEN_FULL_GRANT_V1 };
       // A Session at the Account's depth limit (4 by default) starts no further work, whoever asks.
@@ -819,6 +823,11 @@ describe('Session RPC owner Home Settings custody', () => {
         details: { executionRunStart: { runCreation: 'noRunCreated', refusal: { code, phase: 'agent_start_context' } } } });
       // Past Role preparation the start reaches the Run host, which has no installed Agents here.
       expect(await start({}, token)).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });
+      // A plugin's page that the person pressed starts its Role the same way, from the same signed root.
+      const plugin = { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'sessions/start-pull-request-review-v1' } } as const;
+      expect(await start({}, token, plugin)).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });
+      expect(await start({ permissionMode: 'yolo' }, token, plugin)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(await start({}, undefined, plugin)).toMatchObject(refusedPreparation('caller_depth_unavailable'));
       // A start its own Session or a Workflow caused still names its Turn, and so does one without a signed root.
       expect(await start({})).toMatchObject(refusedPreparation('caller_depth_unavailable'));
       expect(await start({}, agent)).toMatchObject(refusedPreparation('agent_start_context_unavailable'));

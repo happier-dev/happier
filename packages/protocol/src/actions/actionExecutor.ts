@@ -4648,7 +4648,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // authenticated ceiling and ordinary policy/depth admission. It is never
     // promoted to the present-user exemption.
     const automationRoleStart = ctx.authority === 'account_automation' && !isAgentCaller(ctx)
-      && (!ctx.actionCaller || ctx.actionCaller.kind === 'host') && agentStartAction
+      && (!ctx.actionCaller || ctx.actionCaller.kind === 'host' || ctx.actionCaller.kind === 'plugin') && agentStartAction
       && (roleSelected || explicitCrewRun)
       && Boolean(ctx.agentStartContext);
     // One Agent-start decision per request: an upstream admission (Workflow

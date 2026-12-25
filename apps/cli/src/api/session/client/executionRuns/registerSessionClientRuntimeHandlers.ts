@@ -1440,8 +1440,8 @@ export function registerSessionClientRuntimeHandlers(
         resolveAgentStartContext: async (context, options) => {
             // Public Session RPC carries role identity, never private admission
             // facts. Materialize them here from this exact Session/Home owner.
-            const accountAutomation = context.authority === 'account_automation' && context.surface === 'rpc'
-                && (!context.actionCaller || context.actionCaller.kind === 'host');
+            const accountAutomation = context.authority === 'account_automation' && (context.actionCaller?.kind === 'plugin'
+                || context.surface === 'rpc' && (!context.actionCaller || context.actionCaller.kind === 'host'));
             if (context.authority !== 'present_user' && !accountAutomation) return null;
             if (accountAutomation && !parentSessionForTools) return null;
             // Bind the host's causing Turn before asynchronous Role preparation.

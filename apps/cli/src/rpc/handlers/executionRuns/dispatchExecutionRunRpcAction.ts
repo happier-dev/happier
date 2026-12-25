@@ -1755,7 +1755,8 @@ export function createExecutionRunRpcActionExecutor(
       }
       const hostRoleStart = context?.authority === 'present_user'
         || context?.authority === 'account_automation'
-          && (context.actionCaller?.kind === 'host' || context.surface === 'rpc' && !context.actionCaller);
+          && (context.actionCaller?.kind === 'host' || context.actionCaller?.kind === 'plugin'
+            || context.surface === 'rpc' && !context.actionCaller);
       const runStartInput = !startsRun ? undefined
         : actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
       if (hostRoleStart && context && !context.startedCrewRunRow && (runStartInput || isAgentStartActionV1(actionId) && isRecord(input))) {
