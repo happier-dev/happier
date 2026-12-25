@@ -20,8 +20,9 @@ const publication = { artifactId: 'saved-draft', revision: { headerVersion: 1, b
 const inspect = { definition: { basis: { kind: 'absent' }, document: null },
   detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
   effectiveDefinition: { effectiveManifest: manifest, origins: [] } };
-function client(overrides: Parameters<typeof createActionExecutorBoundaryFixture>[0]) {
-  return createProjectManifestActionClient({ workspace, expectedAccountId: 'alice', execute:
+function client(overrides: Parameters<typeof createActionExecutorBoundaryFixture>[0], recordsOwn = false) {
+  return createProjectManifestActionClient({ workspace, expectedAccountId: 'alice',
+    readProjectOwner: async (scope, { owner }) => recordsOwn ? { kind: 'account', accountId: scope.accountId } : owner, execute:
     createFrontDoorActionExecute(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture(overrides), 'alice')) });
 }
 
@@ -69,20 +70,20 @@ describe('Project setup share and selected review', () => {
     expect(owner.getSnapshot().publication).toBeNull();
   });
 
-  it("names the owner and sends the audience along when a manager shares setup through somebody else's Project", async () => {
+  it.each([false, true])("sends the audience along when a manager shares setup through somebody else's Project, unless their own record calls it theirs (%s)", async recordsOwn => {
     const calls: unknown[] = [];
     const shared = createProjectSetupSharing({ client: client({
       projectDefinitionAction: async () => inspect,
       artifactAction: async ({ input }) => { calls.push(input); return publication; },
       projectSourcesUpdate: async input => { calls.push(input.patch); return { ok: false, error: 'source_conflict' }; },
-    }) });
+    }, recordsOwn) });
     await shared.load();
     shared.acknowledgeWarning(true);
     const owner = { kind: 'account' as const, accountId: 'bob' };
     const audience = [{ principal: { kind: 'team' as const, teamId: 'team-a' }, level: 'view' as const }];
     await shared.publish({ sourceId: 'source', expectedRevision: 1, title: 'Setup', owner, audience });
     expect(calls).toEqual([expect.objectContaining({ header: { kind: 'project_setup.v1', title: 'Setup', projectSource: { id: 'source', owner } } }),
-      { audience, attachment: expect.objectContaining({ kind: 'attach' }) }]);
+      { ...(recordsOwn ? {} : { audience }), attachment: expect.objectContaining({ kind: 'attach' }) }]);
   });
 
   it('shares the shared copy and personal changes by default and leaves repository entries for the person to add (plan A §2)', async () => {

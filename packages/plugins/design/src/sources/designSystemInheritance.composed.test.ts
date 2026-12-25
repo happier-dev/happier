@@ -104,6 +104,30 @@ describe('Project Design System attachment admission', () => {
         expect(result).toEqual({ ok: false, error: 'artifact_unavailable' });
     });
 
+    it('says for which Project a Design System is shared with the Team that owns it', async () => {
+        const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
+        const team = { kind: 'team', teamId: 'design-team' };
+        const { ref, revision } = proposed.patch.attachment.attachment;
+        const shares: unknown[] = [];
+        const actions = {
+            async execute(id: string, value: unknown) {
+                if (id === 'projects.sources.read') return { ok: true, canManage: true, source: { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: team } };
+                if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, header: { kind: 'design_system.v1' },
+                    revision: { headerVersion: 1, bodyVersion: revision.bodyVersion } } };
+                if (id === 'artifact.access.grants.list') return { missingAudience: [team] };
+                if (id === 'artifact.access.grants.set') { shares.push(value); throw Object.assign(new Error('share_record_unavailable'), { code: 'share_record_unavailable' }); }
+                throw new Error(`Unexpected Action ${id} after a refused share`);
+            },
+        } as ActionsService;
+        const kit = await createPluginTestkit({ manifest: designManifest, module: { activate, activateAccount }, services: { actions } });
+        try {
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.attach, { sourceId, serverId, expectedRevision,
+                artifactId: ref.artifactId, revision, breakpoints: patch.designBreakpoints },
+            { accountScope: { serverId, accountId: 'designer' }, surface: 'ui' })).rejects.toBeDefined();
+            expect(shares).toEqual([{ artifactId: ref.artifactId, principal: team, accessLevel: 'view', projectSourceId: sourceId }]);
+        } finally { await kit.dispose(); }
+    });
+
     it('refuses the wrong Artifact kind before preparing or changing a Team grant', async () => {
         const { serverId, sourceId, expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(proposed);
         const source = { id: sourceId, revision: expectedRevision, name: 'Checkout', owner: { kind: 'team', teamId: 'design-team' } };

@@ -32,6 +32,9 @@ export const projectSourceShareIdV1 = (projectSourceId: string) => `project-sour
 /** The entry for whose Project it is: the person's own Account, or the Team they gave it to. A later choice of the audience leaves it as it is. */
 export const projectSourceOwnerShareIdV1 = (projectSourceId: string) => `project-source-owner:${projectSourceId}`;
 
+/** Whether the record asks about a Project here and not about an item. */
+export const isProjectShareIdV1 = (id: string) => [projectSourceShareIdV1(''), projectSourceOwnerShareIdV1('')].some(prefix => id.startsWith(prefix));
+
 /** The header for content of a Project. A person is written as its owner only over content that a manager, the author, adds to it. */
 export const nameArtifactProjectSourceV1 = <H extends Readonly<Record<string, unknown>>>(header: H, projectSourceId: string, owner: ArtifactOwnerV1, authorAccountId?: string) =>
   ({ ...header, projectSource: { id: projectSourceId,

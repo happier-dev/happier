@@ -311,6 +311,17 @@ describe('who gets the key of content that belongs to a Project', () => {
     expect(await admitted('owner', { kind: 'project-setup.v1' }, own, 'project')).toEqual(['member', 'project-reader']);
   });
 
+  it("gives a Project's content only to whom the person chose in a press whose device can't read the record", async () => {
+    const header = { kind: 'markdown', projectSource: { id: 'project', owner: { kind: 'team', teamId: 'studio' } } };
+    const share = [{ id: 'content', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['link-guest'] } }];
+    const pressed = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), share);
+    expect(await admitted('owner', header, own, undefined, pressed)).toEqual(people);
+    expect(await admitted('owner', header, own, undefined, { ...pressed, unread: true } as ItemSharesV1)).toEqual(['link-guest']);
+    // Giving the Project to a Team is such a choice too.
+    const moved = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [{ id: projectSourceOwnerShareIdV1('project'), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, teamIds: ['studio'] } }]);
+    expect(await admitted('owner', header, own, undefined, { ...moved, unread: true } as ItemSharesV1)).toEqual(people);
+  });
+
   it("gives a member's deployment to the owner the Environment named, whose device passes it on with the target's guests", async () => {
     const receipt = { kind: 'deployment-receipt.v1', targetLinkArtifactId: 'link-content', projectSource: { id: 'project', owner: { kind: 'account', accountId: 'owner' } } };
     expect(await admitted('member', receipt, { ownerAccountId: 'member' })).toEqual(['owner']);

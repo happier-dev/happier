@@ -35,6 +35,8 @@ export const ItemSharesV1Schema = lazyZodSchema(() => z.strictObject({
   folders: z.optional(z.array(z.strictObject({ id: recordId, parentId: z.optional(recordId), shown: z.optional(ids), audience: ItemShareAudienceV1Schema }))),
 }));
 export type ItemSharesV1 = z.infer<typeof ItemSharesV1Schema>;
+/** What one press names. `unread`: this device couldn't read the record, so another device may know more. Never saved. */
+export type PressedItemSharesV1 = ItemSharesV1 & Readonly<{ unread?: true }>;
 export type ItemShareEntryV1 = Omit<ItemSharesV1['items'][number], 'id'>;
 export type SharedFolderEntryV1 = Omit<NonNullable<ItemSharesV1['folders']>[number], 'id'>;
 
@@ -63,10 +65,15 @@ function itemAudiences(document: ItemSharesV1 | null, id: string): ItemShareAudi
   return item ? [item.audience, shownWith(item.shown), ...folderAudiences(document, item.folderId)] : [];
 }
 
+/** Admits nobody, like a missing entry, but the record may hold one that this device couldn't read. */
+export const UNREAD_ITEM_ENTRY_V1: ItemRecipientAdmissionV1 = () => false;
+
 /** The one decision: a person named the Account, or a Team or Group whose roster the Home owns, for the item or for a
  * folder they placed it in. No entry admits nobody. */
-export const admitItemRecipientsV1 = (document: ItemSharesV1 | null, id: string): ItemRecipientAdmissionV1 =>
-  admitAudiences(itemAudiences(document, id));
+export function admitItemRecipientsV1(document: PressedItemSharesV1 | null, id: string): ItemRecipientAdmissionV1 {
+  const audiences = itemAudiences(document, id);
+  return document?.unread && !audiences.length ? UNREAD_ITEM_ENTRY_V1 : admitAudiences(audiences);
+}
 
 /** Whether the person named exactly this Team for the item or for a folder that holds it. A Group names no Team. */
 export const isItemSharedWithTeamV1 = (document: ItemSharesV1 | null, id: string, teamId: string): boolean =>

@@ -52,6 +52,8 @@ export const ArtifactAccessGrantsListInputV1Schema = lazyZodSchema(() => z.exten
 export const ArtifactAccessGrantSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactAccessAddressV1Schema, {
   principal: PrincipalRefV1Schema,
   accessLevel: ArtifactAccessLevelV1Schema,
+  /** The share follows this Project: the Home named its owner, nobody chose the principal. The person's own record then has the last word; the Home doesn't get this. */
+  projectSourceId: z.optional(z.string().check(z.minLength(1))),
 })));
 export const ArtifactAccessGrantRemoveInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactAccessAddressV1Schema, {
   principal: PrincipalRefV1Schema,

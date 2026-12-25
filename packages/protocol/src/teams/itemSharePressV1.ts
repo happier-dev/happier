@@ -2,14 +2,16 @@ import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type Acti
 import { AccountKvCipherError } from '../crypto/accountKvCipher.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { editItemShareV1, emptyItemSharesV1, itemShareAudienceOfV1, ItemSharesUnreadableError, restoreItemSharesV1, type ItemShareAudienceV1,
-  type ItemShareKindV1, type ItemSharesV1, type ItemShareStoreV1 } from './itemShareRecordV1.js';
+  type ItemShareKindV1, type ItemSharesV1, type ItemShareStoreV1, type PressedItemSharesV1 } from './itemShareRecordV1.js';
 import type { PrincipalRefV1 } from './principal.js';
 
 type Edit = (document: ItemSharesV1) => ItemSharesV1;
 /** `narrow` takes people away before the Home is asked, `widen` is the record once the Home accepted.
  * `gained`: the people this placement or move names as new, which is all it adds besides the link itself.
- * `createdId`: the folder the Home made for this press. `preview`: nothing changes, so the record is only read. */
-export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true }>;
+ * `createdId`: the folder the Home made for this press. `preview`: nothing changes, so the record is only read.
+ * `follows`: nobody chose the principal here, so an entry that names somebody else, or a record that can't be read, refuses. */
+export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true;
+  follows?: Readonly<{ id: string; principal: PrincipalRefV1 }> }>;
 
 /** The person's own record for one kind of item, with the Account it belongs to. `needs_key`: this host can't hold it, so the share stays unrecorded. */
 export type ItemShareRecordHost =
@@ -39,6 +41,8 @@ export const unshareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemSh
 export const itemShareRecordUnavailableV1 = (): ActionExecuteFailure => ({ ok: false, errorCode: 'share_record_unavailable',
   error: 'Your record of what you shared could not be read or saved. Nothing changed. Try again.' });
 
+const followRefused = (error: string): ActionExecuteFailure => ({ ...itemShareRecordUnavailableV1(), error });
+
 const isDamagedRecord = (error: unknown) => error instanceof ItemSharesUnreadableError
   || error instanceof AccountKvCipherError && error.code === 'account_kv_content_unreadable';
 
@@ -51,7 +55,7 @@ const isDamagedRecord = (error: unknown) => error instanceof ItemSharesUnreadabl
  */
 export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonly<{ itemKind: ItemShareKindV1 }>, input: Readonly<{
   openRecord(itemKind: ItemShareKindV1): Promise<ItemShareRecordHost>;
-  callHome(shares?: ItemSharesV1): Promise<Result>;
+  callHome(shares?: PressedItemSharesV1): Promise<Result>;
   /** How this result says that nothing was shared. A share that throws needs none. */
   readFailure?: (result: Result) => ActionExecuteFailure | null;
   /** The people a placement named as new, and what this press made. */
@@ -61,14 +65,19 @@ export async function pressItemShareV1<Result>(shares: ItemShareEditV1 & Readonl
   try { host = await input.openRecord(shares.itemKind); }
   catch { return itemShareRecordUnavailableV1(); }
   if (host.mode === 'plain') return await input.callHome();
-  const { narrow, widen } = shares;
-  const unrecorded = widen(emptyItemSharesV1(shares.itemKind), []);
+  const { narrow, widen, follows } = shares;
+  if (follows && host.mode !== 'e2ee') return followRefused('Your record of whose Project this is can\'t be opened here. Nothing changed. Do this in your own Happier app or on your own computer.');
+  const unrecorded: PressedItemSharesV1 = { ...widen(emptyItemSharesV1(shares.itemKind), []), unread: true };
   if (host.mode !== 'e2ee') return await input.callHome(unrecorded);
   const { store } = host;
   let previous: ItemSharesV1;
   let narrowed: ItemSharesV1;
   try {
     previous = await store.read();
+    const followed = follows && previous.items.find(item => item.id === follows.id);
+    if (follows && followed && !sameStrictJsonValue(followed.audience, itemShareAudienceOfV1([follows.principal]))) {
+      return followRefused('Your record doesn\'t say that this Project belongs to that Team. Nothing changed. Open the Project in the Happier app to finish sharing it.');
+    }
     narrowed = narrow(previous);
     if (!shares.preview && !sameStrictJsonValue(previous, narrowed)) await store.edit(narrow);
   } catch (error) {

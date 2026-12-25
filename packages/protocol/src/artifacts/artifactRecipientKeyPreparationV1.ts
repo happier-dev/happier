@@ -1,6 +1,6 @@
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
-import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
+import { UNREAD_ITEM_ENTRY_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1, readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
@@ -138,8 +138,8 @@ async function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: Artifa
   const projectOwner = project?.owner;
   // A device wrote the Home's word into the header. The person's own choice comes first.
   const record = project && accountId ? await readRecorded() : undefined;
-  if (record === null) return NOBODY.admits;
   const recorded = project && record?.(projectSourceOwnerShareIdV1(project.id));
+  if (record === null || recorded === UNREAD_ITEM_ENTRY_V1) return NOBODY.admits;
   // No Account has an empty id, so only a Team or Group admits one.
   if (accountId && recorded?.(accountId)) return recorded('') ? TEAM_ARTIFACT_RECIPIENTS : null;
   if (projectOwner?.kind === 'team') return TEAM_ARTIFACT_RECIPIENTS;

@@ -69,6 +69,7 @@ import {
   readSourceTeamId,
 } from './ProjectSourcesRail';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { SourceFinishSharingRow } from './SourceFinishSharingRow';
 import { SourceTeamSetupRow } from './SourceTeamSetupRow';
 import { SourceSetupSection, readSourceSetupAttachment, useSourceCheckouts } from './SourceSetupSection';
 
@@ -854,6 +855,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
               : null
           }
         />
+        {current && canEdit && !state.conflict ? (
+          <SourceFinishSharingRow controller={controller} source={current} teamName={props.teamName} busy={saving} />
+        ) : null}
         {current ? <SourceTeamSetupRow serverId={props.controller.scope.serverId} source={current} /> : null}
       </ItemGroup>
       {current ? (

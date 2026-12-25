@@ -47,10 +47,13 @@ export function createArtifactAccessActionsV1(params: Readonly<{
       }
       let result: ArtifactAccessGrantMutationResponseV1;
       switch (args.actionId) {
-        case 'artifact.access.grants.set':
+        case 'artifact.access.grants.set': {
           await params.prepareSharing?.(resource, args.signal);
           args.signal?.throwIfAborted();
-          result = await params.transport.set(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal, args.shares); break;
+          // The person's own record already settled whether the share may follow that Project.
+          const { projectSourceId: _projectSourceId, ...grant } = ArtifactAccessActionInputSchemasV1[args.actionId].parse(input);
+          result = await params.transport.set(grant, args.signal, args.shares); break;
+        }
         case 'artifact.access.grants.remove': result = await params.transport.remove(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal, args.shares); break;
       }
       return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);

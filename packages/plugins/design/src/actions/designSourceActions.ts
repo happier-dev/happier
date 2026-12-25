@@ -259,7 +259,7 @@ export const designSourceActions = {
                 }, options));
                 if (grants.missingAudience?.length) {
                     const grant = completed(await context.services.actions.execute('artifact.access.grants.set', {
-                        artifactId, principal, accessLevel: 'view',
+                        artifactId, principal, accessLevel: 'view', projectSourceId: sourceId,
                     }, options));
                     if (grant.preparation?.status === 'pending') {
                         unavailable('artifact_key_preparation_pending', 'The Team grant is saved. Retry after the Artifact keys are ready.');

@@ -116,7 +116,9 @@ describe('Artifact grant host owner', () => {
     let opened: ArtifactSharingResourceV1 = resource;
     const owner = createArtifactAccessActionsV1({ read: async () => opened,
       transport: { list: async () => listed, set: write, remove: write } });
-    await expect(owner({ actionId: 'artifact.access.grants.set', input })).resolves.toEqual(response);
+    // Which Project a share follows is settled against the person's record before this; the Home needs no more than the share.
+    await expect(owner({ actionId: 'artifact.access.grants.set', input: { ...input, projectSourceId: 'project' } })).resolves.toEqual(response);
+    expect(write.mock.calls.map(([sent]: unknown[]) => sent)).toEqual([input]);
     opened = { ...resource, access: 'admin' };
     await expect(owner({ actionId: 'artifact.access.grants.set', input })).resolves.toEqual(response);
     opened = { ...resource, access: 'edit' };

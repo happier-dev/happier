@@ -43,6 +43,7 @@ import {
   createActionApprovalContinuation,
   type ActionApprovalRegistration,
 } from '@/components/approvals/actionApprovalContinuation';
+import type { readRecordedProjectOwner } from '@/sync/ops/teams/shareRecordTransport';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
@@ -56,6 +57,8 @@ type Execute = ActionInvocation & Readonly<{ confirmed?: ActionInvocation }>;
 type Outcome<T> =
   | Readonly<{ ok: true; value: T }>
   | Readonly<{ ok: false; code: string; workerRefusal?: ProjectWorkerNoAcceptanceFailureDetailsV1; failureCause?: ActionFailureCauseV1 }>;
+
+type ReadProjectOwner = typeof readRecordedProjectOwner;
 
 export type ProjectScriptSelection = ActionOperationProjectScriptSelection;
 
@@ -77,6 +80,8 @@ export function createProjectManifestActionClient(
     expectedAccountId: string;
     execute?: Execute;
     signal?: AbortSignal;
+    /** Whose Project it is: the person's own record first, or else the Home's word. */
+    readProjectOwner?: ReadProjectOwner;
     /** The mounted surface presents the pending approval (Ask first) and its Details link. */
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
   }>,
@@ -98,6 +103,8 @@ export function createProjectManifestActionClient(
       },
     },
   );
+  const readProjectOwner: ReadProjectOwner = input.readProjectOwner
+    ?? (async (...args) => (await import('@/sync/ops/teams/shareRecordTransport')).readRecordedProjectOwner(...args));
   const context = {
     surface: 'ui' as const,
     authority: 'present_user' as const,
@@ -197,16 +204,17 @@ export function createProjectManifestActionClient(
         body: JSON.stringify(ProjectSharedSetupV1Schema.parse({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest })),
       }), ArtifactActionOutputSchemasV1['artifact.create']);
     },
-    attachSharedSetup(request: Readonly<{
+    async attachSharedSetup(request: Readonly<{
       sourceId: string; expectedRevision: number;
       owner: ProjectSourceOwnerV1; audience: ProjectSourceV1['audience'];
       publication: ArtifactActionResultV1<'artifact.create'>;
       patch?: ProjectSourcePublicationPatchV1;
     }>) {
+      const owner = request.owner.kind === 'account' ? await readProjectOwner(scope, { id: request.sourceId, owner: request.owner }) : request.owner;
       return invoke('projects.sources.update', ProjectSourcesUpdateInputV1Schema.parse({
         serverId: input.workspace.serverId, sourceId: request.sourceId, expectedRevision: request.expectedRevision,
         // The owner's record knows the audience. Somebody else who manages the Project repeats it, so their own device can deliver.
-        patch: { ...(request.owner.kind === 'account' && request.owner.accountId !== input.expectedAccountId ? { audience: request.audience } : {}),
+        patch: { ...(owner.kind === 'account' && owner.accountId !== input.expectedAccountId ? { audience: request.audience } : {}),
           ...request.patch, attachment: { kind: 'attach', attachment: {
           purpose: 'setup', ref: { kind: 'doc', serverId: input.workspace.serverId, artifactId: request.publication.artifactId },
           contentRevision: request.publication.revision,

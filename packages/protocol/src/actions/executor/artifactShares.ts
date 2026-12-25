@@ -1,4 +1,5 @@
 import type { ActionId } from '../actionIds.js';
+import { isProjectShareIdV1, projectSourceOwnerShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { ArtifactAccessActionInputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, type ArtifactSharedFolderPersonV1 } from '../../artifacts/artifactSharedFolderV1.js';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as folderAction } from '../../prompts/library/artifactFolderActionIdsV1.js';
@@ -47,7 +48,8 @@ const readFolderPressAddress = (input: unknown): Readonly<Record<string, unknown
 export function readArtifactSharesOfActionV1(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
   if (actionId === 'artifact.access.grants.set') {
     const grant = ArtifactAccessActionInputSchemasV1[actionId].parse(input);
-    return shareItemEditV1(grant.artifactId, grant.principal);
+    return { ...shareItemEditV1(grant.artifactId, grant.principal), ...(grant.projectSourceId
+      ? { follows: { id: projectSourceOwnerShareIdV1(grant.projectSourceId), principal: grant.principal } } : {}) };
   }
   if (actionId === 'artifact.access.grants.remove') {
     const grant = ArtifactAccessActionInputSchemasV1[actionId].parse(input);
@@ -107,13 +109,14 @@ export function splitFolderAudienceV1<T extends object>(value: T, input: unknown
 /**
  * For whom a folder press delivers keys. An own item follows its own entry. Somebody else's item in the folder is in that
  * person's record, so there the folder decides. The item says whose it is, never the Home, and a key this Account sealed
- * for itself belongs to an own item. An item that names no owner counts as an own one.
+ * for itself belongs to an own item. An item that names no owner counts as an own one. Whose Project it is stays in this
+ * person's record, whoever wrote the item.
  */
 export function admitFolderPressRecipientsV1(shares: ItemSharesV1 | undefined, press: Readonly<{ actionId: ActionId; input: unknown; gained: readonly string[] }>,
   accountId: string | undefined): (census: Pick<ArtifactAccessRecipientCensusResponseV1, 'artifactId' | 'callerDataEncryptionKey'>, sealedFor: ArtifactSealedForV1) => ItemRecipientAdmissionV1 {
   const document = (shares && readArtifactSharesOfActionV1(press.actionId, press.input)?.widen(shares, press.gained)) ?? null;
   const { folderId, artifactId } = readFolderPressAddress(press.input);
-  return (census, { ownerAccountId }) => typeof folderId === 'string' && artifactId !== census.artifactId
+  return (census, { ownerAccountId }) => typeof folderId === 'string' && artifactId !== census.artifactId && !isProjectShareIdV1(census.artifactId)
     && accountId !== undefined && ownerAccountId !== undefined && ownerAccountId !== accountId
     && readEncryptedDataKeyEnvelopeV1Base64Tag(census.callerDataEncryptionKey ?? '') !== ENCRYPTED_DATA_KEY_SELF_TAG
     ? admitSharedFolderRecipientsV1(document, folderId)

@@ -5,6 +5,8 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRY
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
 import { executeDeploymentAction } from './deploymentAction.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './itemShares.js';
+import { admitArtifactRecipientsV1 } from '../../artifacts/artifactRecipientKeyPreparationV1.js';
+import { openArtifactSealedHeaderV1 } from '../../artifacts/artifactSealedForV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../../deployments/deploymentEnvironmentDeployerV1.js';
 import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, createItemShareStoreV1, type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
@@ -323,12 +325,17 @@ describe('recording whom a document is shared with', () => {
     await keyless.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' });
     expect(keyless.events).toEqual(['home']);
     expect(allowed(keyless.delivered(), 'doc', ['ada', 'bob'])).toEqual(['ada']);
+    expect(keyless.delivered()).toMatchObject({ unread: true });
 
     const damaged = documents({ damaged: true });
     await expect(damaged.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' }))
       .resolves.toMatchObject({ errorCode: 'share_record_unavailable' });
     await damaged.press('artifact.access.grants.remove', { artifactId: 'doc', principal: account('ada') });
     expect(damaged.events).toEqual(['home']);
+    expect(damaged.delivered()).toMatchObject({ unread: true });
+    const kept = documents();
+    await kept.press('artifact.access.grants.set', { artifactId: 'doc', principal: account('ada'), accessLevel: 'view' });
+    expect(kept.delivered()).not.toHaveProperty('unread');
   });
 });
 
@@ -368,6 +375,24 @@ describe('for whom a folder press delivers keys', () => {
     expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG) })).toEqual(['zoe']);
     expect(people({ artifactId: 'own', callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_SELF_TAG) }, 'them')).toEqual(['zoe']);
   });
+
+  it('asks the person\'s own record whose Project somebody else\'s item in the folder belongs to', async () => {
+    const listed = ['ada', 'stranger'];
+    const opened = openArtifactSealedHeaderV1({ projectSource: { id: 'project', owner: { kind: 'team', teamId: 'studio' } },
+      sealedFor: { artifactId: 'theirs', ownerAccountId: 'manager' } }, 'theirs')!;
+    const reached = async (record: object) => {
+      const { admits } = await admitArtifactRecipientsV1({ artifactId: 'theirs', ownerAccountId: 'manager', access: 'admin', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
+        callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG), recipients: listed.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null,
+          contentPublicKeyFingerprint: 'print', recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+        accountId: 'me', readOpenedItem: async () => ({ ...opened, privateDetails: null }),
+        readRecorded: async () => admitFolderPressRecipientsV1({ ...empty, folders: [{ id: 'folder', audience: audience() }], ...record },
+          { ...press, input: { ...press.input, principal: account('ada') } }, 'me') });
+      return listed.filter(admits);
+    };
+    expect(await reached({ items: [{ id: projectSourceOwnerShareIdV1('project'), audience: audience(['me']) }] })).toEqual(['ada']);
+    expect(await reached({ unread: true })).toEqual(['ada']);
+    expect(await reached({})).toEqual(listed);
+  });
 });
 
 describe('recording whom a Project is shared with', () => {
@@ -383,12 +408,13 @@ describe('recording whom a Project is shared with', () => {
     const store = createItemShareStoreV1('artifact', { read: async () => ({ value: structuredClone(value), version: 0 }),
       compareAndSet: async next => { if (broken) throw new Error('offline'); events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
     let delivered: ItemSharesV1 | undefined;
-    const press = (actionId: 'projects.sources.create' | 'projects.sources.update', input: object) => executeItemShareActionV1({ actionId, input: { serverId: 'home', ...input },
+    const press = (actionId: 'projects.sources.create' | 'projects.sources.update' | 'artifact.access.grants.set', input: object) => executeItemShareActionV1({ actionId, input,
       openRecord: async itemKind => { expect(itemKind).toBe('artifact'); if (broken === 'open') throw new Error('offline'); return { mode: 'e2ee', accountId: 'me', store }; },
       callHome: async shares => { events.push('home'); delivered = shares; return home(); } });
     return { events, delivered: () => delivered, items: () => (value as ItemSharesV1).items,
-      create: (input: object) => press('projects.sources.create', { name: 'Shop', requestKey: 'key', ...input }),
-      update: (patch: object) => press('projects.sources.update', { sourceId: 'project', expectedRevision: 1, patch }) };
+      create: (input: object) => press('projects.sources.create', { serverId: 'home', name: 'Shop', requestKey: 'key', ...input }),
+      update: (patch: object) => press('projects.sources.update', { serverId: 'home', sourceId: 'project', expectedRevision: 1, patch }),
+      grant: (input: object) => press('artifact.access.grants.set', input) };
   }
 
   it('replaces the audience, takes a person out before the Home is asked, and hands the delivery the new one', async () => {
@@ -472,6 +498,18 @@ describe('recording whom a Project is shared with', () => {
     expect(w.items()).toEqual([]);
     await w.create({ owner: studio, audience: people(['ada']) });
     expect(w.items()).toEqual([entry('ada')]);
+  });
+
+  it('shares a document with the Team of its Project unless the person\'s own record says otherwise', async () => {
+    const grant = async (items: ItemSharesV1['items'], broken?: 'open') => {
+      const w = projects(items, () => ({ artifactId: 'design', changed: true }), broken);
+      const result = await w.grant({ artifactId: 'design', principal: studio, accessLevel: 'view', projectSourceId: 'project' });
+      return { result, asked: w.events.includes('home'), shared: w.items().some(({ id }) => id === 'design') };
+    };
+    for (const items of [[], [ownedBy([], ['studio'])]]) expect(await grant(items)).toMatchObject({ asked: true, shared: true });
+    const refused = { result: { ok: false, errorCode: 'share_record_unavailable' }, asked: false, shared: false };
+    for (const items of [[ownedBy(['me'])], [ownedBy([], ['other'])]]) expect(await grant(items)).toMatchObject(refused);
+    expect(await grant([], 'open')).toMatchObject(refused);
   });
 
   it('keeps what is recorded for a Project when the Home answers a new one with its id', async () => {

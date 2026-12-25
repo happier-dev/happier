@@ -342,8 +342,16 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   names: for the person's own Project their record decides, and for a Project they gave to a Team
   that Team does. Without an owner entry the header decides. When a device passes keys on by
   itself and can't read the record, it gives nobody a Project's key, because the record may hold
-  an entry; a device that can read it delivers later. A computer that passes a deployment's
-  content on to the Project's Team follows the same order. Three cases follow:
+  an entry; a device that can read it delivers later. A press on a device that can't read the
+  record gives a Project's key only to whom that press names. A computer that passes a deployment's
+  content on to the Project's Team follows the same order. An Action that shares an item with the
+  Team only because the Home names it as the Project's owner says so with `projectSourceId`
+  (`artifact.access.grants.set`; attaching a Design System does). If the record names somebody
+  else or can't be read, the share is refused with `share_record_unavailable` before the Home is
+  asked; the Home doesn't get the field. In a shared folder somebody else's item goes to the
+  folder's people, but whose Project it is still comes from the sharer's own record. If the record still calls the Project the person's own while the Home names a Team, for
+  example after a move on a device that couldn't save the record, the Project's page offers
+  Finish sharing beside the Team's name. That press writes the entry. Three cases follow:
   - The Project is the person's own: its audience gets the key, and so does anybody they shared the
     item itself with. A receipt also names the content of its target link, whose guests read it.
   - A Team owns it: everybody the Home lists for that Team's Project gets the key. For somebody who didn't give
@@ -353,7 +361,7 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
     then deliver by the owner's record. A receipt takes the owner's name from the opened
     Environment. Setup, defaults and telemetry pins that a manager adds to somebody else's
     Project take it from the Home, and the manager's App shares them with the Project's current
-    audience in the same step.
+    audience in the same step, unless the manager's own record calls the Project theirs.
   Who may deploy an Environment is one more entry of the same document,
   `environment-deployers:<Environment id>`. `deployments.environments.create` and
   `deployments.environments.update` keep it in the press that changes the choice. When a person
