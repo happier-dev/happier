@@ -544,8 +544,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
             await expect(pending).resolves.toMatchObject({ decision: selectedDecision });
             parentTurn.signal.throwIfAborted();
           }
+          // The second stage was refused and the Agent said nothing after it: only the child's turn fails.
+          const refusedTurn = expect(runtime.waitForTurnCompletion!()).rejects.toMatchObject({
+            executionRunErrorCode: 'execution_run_tool_refused', refusedTool: { name: 'Bash', readOnly: false } });
           finishTurn!();
-          await runtime.waitForTurnCompletion?.();
+          await refusedTurn;
           expect(parentTurn.signal.aborted).toBe(false);
           return;
         }
