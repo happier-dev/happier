@@ -18,7 +18,9 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
     SESSION_HOST_READY_LINE,
     runWithRunnerHomeTransport,
     readPublishedDaemonProcessBirth,
+    readStoredCredentials,
     createSessionHostCredentialHold,
+    SessionHostLaunchAccountChangedError,
     createSessionHostAccountCurrentness,
     logger,
   } = await import('./sessionHostReadiness');
@@ -84,13 +86,11 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
                 await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
               if (!settings) return await endWithAdmissionFailure(createSessionLaunchSettingsStaleError());
 
-              const { readStoredCredentials } = await import('@/persistence');
               const childCredentials = hasRequesterCredential ? await readStoredCredentials() : null;
               const requester = childCredentials?.requesterSessionCredentialScope?.requesterSession;
               if (!childCredentials || requester?.attribution.accountId !== settings.accountId
                 || requester.attribution.serverId !== settings.serverId || requester.sessionId !== settings.sessionId
                 || requester.homeServerIdentityId !== settings.homeServerIdentityId) {
-                const { SessionHostLaunchAccountChangedError } = await import('@/agent/runtime/lifecycle/sessionHostCredentialHold');
                 return await endWithAdmissionFailure(new SessionHostLaunchAccountChangedError());
               }
               const accountSettingsContext = readSessionHostRequesterSettingsContext(settings);

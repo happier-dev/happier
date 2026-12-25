@@ -77,7 +77,7 @@ import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypt
 import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
-import { createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
+import type { createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
 
 type RequesterTargetResolutionHost = Omit<Parameters<typeof createDaemonExternalActionTargetResolver>[0], 'credentials' | 'serverApiUrl'>;
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -1899,7 +1899,9 @@ async function prepareRequesterAccountActionContextWithCustody(
           if (value) Object.defineProperty(authorization, key, { value, enumerable: false });
         }
         // Target reads use the requester's own admitted Account, never the installed one.
-        const resolveTarget = createDaemonExternalActionTargetResolver({ ...input.targetResolution,
+        // Loaded at the first such request: every Session host loads this file at its start.
+        const { createDaemonExternalActionTargetResolver: createTargetResolver } = await import('../externalActions/daemonExternalActionTargetResolver');
+        const resolveTarget = createTargetResolver({ ...input.targetResolution,
           credentials: context.credentials, serverApiUrl: context.serverHttpBaseUrl });
         return { authorization: rebindRequesterAccountActionContext(authorization, projected, executionContext), executor, resolveTarget };
       };
