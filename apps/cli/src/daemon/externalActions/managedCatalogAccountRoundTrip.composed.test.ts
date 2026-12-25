@@ -275,6 +275,13 @@ const asksOnToken = (actionId: string) => ({ [actionId]: { approvalRequiredSurfa
 const connectAppToHome = (runtimeOrigin: string) => expect(publishActiveServerRuntimeOrigin({
   target: captureActiveServerRuntimeTarget(), leaseId: 'fixture-connection', runtimeOrigin, carrier: 'https' })).toBe(true);
 
+/**
+ * App, Home and daemon run in one process here and fill most of its memory before the first case; it has room for about
+ * thirty. So this file runs the Template, copy and Session start cases, and two others run the rest of its cases:
+ * managedCatalogAccountRoundTrip.tokens and .resources.
+ */
+const part: unknown = Reflect.get(globalThis, 'managedCatalogPart');
+
 describe('managed catalog original Account transport', () => {
   let database: LightSqliteHarness;
   let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
@@ -284,7 +291,7 @@ describe('managed catalog original Account transport', () => {
   afterEach(async () => { vi.unstubAllEnvs(); await channel.close(); vi.restoreAllMocks(); });
   afterAll(async () => { await pluginReloadController.shutdown(); await home.reset(); await database.close(); });
 
-  it.each(([
+  if (part !== 'resources') it.each(([
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'software', realRunner: true },
     // An update that also installs software: every pair of mode, asking side and outcome once.
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'software' },
@@ -335,7 +342,8 @@ describe('managed catalog original Account transport', () => {
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'admin' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'view' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'none' },
-  ] as const).filter(row => !('realRunner' in row) || process.env.HAPPIER_COMPOSED_SOURCE_RUNNER === '1')
+  ] as const).filter(row => (row.surface === 'pat') === (part === 'tokens')
+    && (!('realRunner' in row) || process.env.HAPPIER_COMPOSED_SOURCE_RUNNER === '1'))
     .map(row => ({ ...row, runnerBoundary: 'realRunner' in row
       ? 'foreground producer, claimed bootstrap and native input; SDK substitute'
       : row.surface === 'agent' ? 'supplied signed origin and runner authority'
@@ -2663,6 +2671,8 @@ describe('managed catalog original Account transport', () => {
       }
     }
   }, 120_000);
+
+  if (part !== 'resources') return;
 
   it('admits original Account Browser UI controls and keeps agent, MCP and own-UI confirmation custody', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
