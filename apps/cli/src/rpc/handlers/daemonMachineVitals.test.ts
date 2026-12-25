@@ -415,7 +415,10 @@ describe('Machine vitals Machine admission', () => {
         expect(sampler.samplesSince(initialTime, 'overview')).toEqual([]);
         expect(sampler.minutes(initialTime)).toMatchObject([{ t: initialTime + 60_000 }]);
         await advance(sampler, 60_000);
-        expect(await pending).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 120_000 }] });
+        expect(await pending).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 120_000, intervalMs: 120_000 }] });
+        // The reader's freshness counts from what it is sent, not from the minute reads in between.
+        expect(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!({ machineId: 'm', view: 'overview' }, context('recipient', 'use')))
+            .toMatchObject({ sample: { sampledAt: initialTime + 120_000, intervalMs: 120_000 } });
 
         setMonitoring({ mode: 'off' });
         const snapshot = MachineVitalsSnapshotV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!(

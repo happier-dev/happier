@@ -31,7 +31,7 @@ export function registerMachineVitalsLiveStream(options: Readonly<{
                 let cursor = snapshot.sample?.sampledAt ?? 0;
                 const stopObserving = sampler.subscribeLive(() => {
                     for (const sample of sampler.samplesSince(cursor, view)) {
-                        const result = send({ v: 1, kind: 'sample', sample: projectMachineVitalsSample(sample, view) });
+                        const result = send({ v: 1, kind: 'sample', sample: projectMachineVitalsSample(sampler, sample, view) });
                         if (!result.ok) {
                             input.emitReceipt({ v: 1, id: PEER_MEDIATION_RECEIPTS.streamPaused, streamId: input.streamId,
                                 routeKind: input.startRequest.routeKind, flowKind: 'live_stream', terminal: true,

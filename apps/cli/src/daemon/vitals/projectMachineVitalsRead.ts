@@ -10,7 +10,10 @@ export function omitMachineVitalsInotify(sample: MachineVitalsSampleV1): Machine
 }
 
 /** Independent Overview extras are filtered; a memory observation stays whole. */
-export function projectMachineVitalsSample(sample: MachineVitalsSampleV1, view: MachineVitalsWatchView): MachineVitalsSampleV1 {
+export function projectMachineVitalsSample(sampler: MachineVitalsSampler, read: MachineVitalsSampleV1, view: MachineVitalsWatchView): MachineVitalsSampleV1 {
+    // A viewer judges freshness and gaps by the interval of what it is sent.
+    const intervalMs = Math.max(read.intervalMs, sampler.deliveryIntervalMs());
+    const sample = intervalMs === read.intervalMs ? read : { ...read, intervalMs };
     if (view === 'overview_details') return sample;
     if (view === 'overview') return omitMachineVitalsInotify(sample);
     const { gpu: _gpu, battery: _battery, thermal: _thermal, sharedMemory: _sharedMemory, ...base } = sample;
@@ -39,6 +42,6 @@ export function projectMachineVitalsSnapshot(
     }
     const series5m = appendMachineVitalsSeriesV1(series, null, live);
     if (sampler.isMonitoringOff()) return { state: 'unavailable', reason: 'monitoring_off', sample: null, series5m };
-    return { ...sampler.state(), sample: latest ? projectMachineVitalsSample(latest, view) : null,
+    return { ...sampler.state(), sample: latest ? projectMachineVitalsSample(sampler, latest, view) : null,
         series5m, ...(attention ? { attention } : {}) };
 }

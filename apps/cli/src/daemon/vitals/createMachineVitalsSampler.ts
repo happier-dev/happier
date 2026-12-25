@@ -65,6 +65,8 @@ export interface MachineVitalsSampler {
     /** Settles once the minute the newest live point closes is in history; live points go out before that write. */
     minuteStored(): Promise<void>;
     minutes(sinceMs: number): readonly MachineVitalsMinuteRecordV1[];
+    /** How often a viewer is sent a point; minute reads for history go on in between. */
+    deliveryIntervalMs(): number;
     samplesSince(cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[];
     history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
 }
@@ -394,6 +396,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         minuteStored: async () => { if (minutePending) await reading; },
         hasMinutes: () => input.historyStore.hasMinutes(),
         minutes: (sinceMs: number) => input.historyStore.minutes(sinceMs),
+        deliveryIntervalMs: selectedInterval,
         samplesSince: (cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[] => {
             // A retained cursor identifies a position in observation order even after a wall-clock step.
             let after = ring.length;

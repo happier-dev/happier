@@ -74,7 +74,7 @@ export function registerDaemonMachineVitalsRpcHandlers(
         try {
             const parked = await parkWatch({
                 isNewer: () => sampler.isMonitoringOff() || newer().length > 0,
-                read: () => sampler.isMonitoringOff() ? [] : newer().map(sample => projectMachineVitalsSample(sample, request.view)),
+                read: () => sampler.isMonitoringOff() ? [] : newer().map(sample => projectMachineVitalsSample(sampler, sample, request.view)),
                 subscribe(listener) {
                     const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
                     const stopSampling = sampler.subscribeSampling(() => { if (sampler.isMonitoringOff()) listener(); });
