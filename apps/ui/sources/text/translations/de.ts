@@ -2492,7 +2492,7 @@ export const de: TranslationStructure = {
 
           newSession: 'Neue Session',
 
-          newSessionSubtitle: 'An den Entwurf der neuen Session anhängen',
+          newSessionSubtitle: 'Kommt dort in deine Nachricht. Du sendest sie, wenn du so weit bist.',
 
           searchPlaceholder: "Sessions suchen…",
 
@@ -9217,7 +9217,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         selectMachineTitle: 'Rechner wählen',
         selectMachineDescription: 'Wähl, wo diese Session läuft.',
         selectPathTitle: 'Pfad wählen',
-        selectWorkingDirectoryTitle: 'Arbeitsverzeichnis wählen',
+        selectWorkingDirectoryTitle: 'Ordner wählen',
         /** An empty composer opened from an item names it. */
         seededInputPlaceholder: ({ subject }: { subject: string }) => `Frage zu „${subject}“ stellen oder sagen, was zu tun ist…`,
         recipeComposerTitle: "Wo soll es laufen?",

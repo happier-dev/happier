@@ -2697,7 +2697,7 @@ export const zhHans: TranslationStructure = {
 
         newSession: '新会话',
 
-        newSessionSubtitle: '追加到新会话草稿',
+        newSessionSubtitle: '添加到你的消息中，由你决定何时发送。',
 
         searchPlaceholder: "搜索会话…",
 
@@ -8974,7 +8974,7 @@ export const zhHans: TranslationStructure = {
     selectMachineTitle: "选择机器",
     selectMachineDescription: "选择此会话运行的位置。",
     selectPathTitle: "选择路径",
-    selectWorkingDirectoryTitle: "选择工作目录",
+    selectWorkingDirectoryTitle: '选择文件夹',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `询问“${subject}”，或说明要做什么…`,
     recipeComposerTitle: "在哪里运行？",

@@ -2956,7 +2956,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
           newSession: '新工作階段',
 
-          newSessionSubtitle: '附加到新工作階段草稿',
+          newSessionSubtitle: '加入你的訊息中，由你決定何時傳送。',
 
           searchPlaceholder: "搜尋工作階段…",
 
@@ -7706,6 +7706,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
+    selectWorkingDirectoryTitle: '選擇資料夾',
     wizardSection: { startAs: "啟動身分" },
     recipeComposerNoEligibleAgents: '沒有符合條件的代理程式可在這台機器上執行。',
     automationsUnsupportedOnRestrictedMachine: "在該機器上啟動工作階段時無法附加自動化。請選擇其他機器，或從此設定中移除自動化。",

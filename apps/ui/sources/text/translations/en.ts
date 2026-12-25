@@ -1728,7 +1728,7 @@ const enTranscript = {
 
       newSession: 'New session',
 
-      newSessionSubtitle: 'Append to the new-session draft',
+      newSessionSubtitle: 'Added to your message there. You send it when you’re ready.',
 
       searchPlaceholder: 'Search sessions...',
 
@@ -9655,7 +9655,7 @@ const enNewSession = {
   selectMachineTitle: 'Select machine',
   selectMachineDescription: 'Choose where this session runs.',
   selectPathTitle: 'Select path',
-  selectWorkingDirectoryTitle: 'Select working directory',
+  selectWorkingDirectoryTitle: 'Choose a folder',
   /** An empty composer opened from an item names it. */
   seededInputPlaceholder: ({ subject }: { subject: string }) => `Ask about “${subject}”, or say what to do…`,
   recipeComposerTitle: "Where should it run?",

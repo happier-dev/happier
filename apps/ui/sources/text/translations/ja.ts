@@ -2863,7 +2863,7 @@ export const ja: TranslationStructure = {
 
         newSession: '新規セッション',
 
-        newSessionSubtitle: '新規セッションの下書きに追加',
+        newSessionSubtitle: 'メッセージに追加します。送信は好きなときにできます。',
 
         searchPlaceholder: "セッションを検索…",
 
@@ -9569,7 +9569,7 @@ localTailscale: {
     selectMachineTitle: "マシンを選択",
     selectMachineDescription: "このセッションを実行する場所を選択します。",
     selectPathTitle: "パスを選択",
-    selectWorkingDirectoryTitle: "作業ディレクトリを選択",
+    selectWorkingDirectoryTitle: 'フォルダーを選択',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `「${subject}」について質問、または指示を入力…`,
     recipeComposerTitle: "どこで実行しますか？",

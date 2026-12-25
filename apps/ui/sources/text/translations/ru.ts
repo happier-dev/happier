@@ -2718,7 +2718,7 @@ export const ru: TranslationStructure = {
 
         newSession: 'Новая сессия',
 
-        newSessionSubtitle: 'Добавить в черновик новой сессии',
+        newSessionSubtitle: 'Добавится в ваше сообщение. Отправите, когда захотите.',
 
         searchPlaceholder: "Поиск сессий…",
 
@@ -8999,7 +8999,7 @@ export const ru: TranslationStructure = {
     selectMachineTitle: "Выбрать машину",
     selectMachineDescription: "Выберите, где будет выполняться эта сессия.",
     selectPathTitle: "Выбрать путь",
-    selectWorkingDirectoryTitle: "Выбрать рабочую директорию",
+    selectWorkingDirectoryTitle: 'Выберите папку',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `Спросите о «${subject}» или скажите, что сделать…`,
     recipeComposerTitle: "Где запустить?",

@@ -2720,7 +2720,7 @@ export const ca: TranslationStructure = {
 
           newSession: 'Sessió nova',
 
-          newSessionSubtitle: 'Afegeix-ho a l’esborrany de sessió nova',
+          newSessionSubtitle: 'S’afegeix al teu missatge. L’envies quan vulguis.',
 
           searchPlaceholder: "Cerca sessions…",
 
@@ -8716,7 +8716,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         selectMachineTitle: 'Selecciona màquina',
         selectMachineDescription: 'Tria on s’executa aquesta sessió.',
         selectPathTitle: 'Selecciona camí',
-        selectWorkingDirectoryTitle: 'Selecciona el directori de treball',
+        selectWorkingDirectoryTitle: 'Tria una carpeta',
         /** An empty composer opened from an item names it. */
         seededInputPlaceholder: ({ subject }: { subject: string }) => `Pregunta sobre «${subject}» o digues què cal fer…`,
         recipeComposerTitle: "On s’ha d’executar?",
