@@ -157,22 +157,26 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         }
     });
 
-    it("uses the Home recommended protection for direct fresh Key Challenge provisioning", async () => {
+    it.each([
+        { home: "recommends encryption", storage: "optional", deploymentDefault: "plain",
+            policy: { permittedAccountModes: ["plain", "e2ee"], recommendedProvisioningMode: "e2ee" }, born: "e2ee" },
+        { home: "permits only encrypted Accounts", storage: "optional", deploymentDefault: "plain",
+            policy: { permittedAccountModes: ["e2ee"] }, born: "e2ee" },
+        { home: "permits only plain Accounts", storage: "optional", deploymentDefault: "e2ee",
+            policy: { permittedAccountModes: ["plain"] }, born: null },
+        { home: "still recommends plain after its deployment began to require encryption", storage: "required_e2ee", deploymentDefault: "plain",
+            policy: { recommendedProvisioningMode: "plain" }, born: "e2ee" },
+        { home: "permits both and recommends none", storage: "optional", deploymentDefault: "plain",
+            policy: { permittedAccountModes: ["plain", "e2ee"] }, born: "plain" },
+    ])("creates a fresh Key Challenge Account in a mode its Home allows when the Home $home", async ({ storage, deploymentDefault, policy, born }) => {
         harness.resetEnv({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: storage,
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: deploymentDefault,
         });
-        await db.homeGovernancePolicy.create({
-            data: {
-                id: "home",
-                authenticationPolicy: {
-                    v: 1,
-                    permittedAccountModes: ["plain", "e2ee"],
-                    recommendedProvisioningMode: "e2ee",
-                },
-            },
-        });
+        await db.homeGovernancePolicy.deleteMany({});
+        await db.homeGovernancePolicy.create({ data: { id: "home", authenticationPolicy: { v: 1, ...policy } } });
 
         const signing = tweetnacl.sign.keyPair();
         const content = tweetnacl.box.keyPair();
@@ -194,12 +198,19 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                     contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
                 },
             });
-            expect(response.statusCode, response.body).toBe(200);
             const persisted = await db.account.findUnique({
                 where: { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)) },
                 select: { encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
             });
-            expect(persisted?.encryptionMode).toBe("e2ee");
+            if (born === null) {
+                expect(response.statusCode, response.body).toBe(403);
+                expect(response.json()).toEqual({ error: "signup-disabled" });
+                expect(persisted).toBeNull();
+                return;
+            }
+            expect(response.statusCode, response.body).toBe(200);
+            expect(persisted?.encryptionMode).toBe(born);
+            if (born === "plain") return;
             expect(Buffer.from(persisted?.contentPublicKey ?? [])).toEqual(Buffer.from(contentPublicKey));
             expect(Buffer.from(persisted?.contentPublicKeySig ?? [])).toEqual(Buffer.from(contentPublicKeySig));
         } finally {

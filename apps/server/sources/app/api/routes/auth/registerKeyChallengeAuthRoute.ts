@@ -36,6 +36,7 @@ import {
     isEffectiveHomeAuthMethodActionEnabledInTx,
     resolveEffectiveHomeAuthMethodsInTx,
 } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { isAccountProvisionModePermittedByHomePolicy } from "@/app/auth/methods/effectiveAuthMethods";
 import {
     TeamInvitationAcceptanceAbort,
 } from "@/app/teams/invitations/accept";
@@ -556,15 +557,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         if (!provisionAction?.enabled || provisionAction.mode !== "keyed") {
                             throw new Error("signup-disabled");
                         }
-                        // The Home recommendation is part of the same effective
-                        // decision already used for admission. The deployment
-                        // default remains the fallback only when the Home has no
-                        // recommendation. This keeps direct Key Challenge and
-                        // email/password provisioning on one protection contract.
-                        const freshEncryptionMode = homeAuthenticationPolicy.authentication.status === "narrowed"
-                            ? homeAuthenticationPolicy.authentication.policy.recommendedProvisioningMode
-                                ?? effectiveDefaultEncryptionMode
-                            : effectiveDefaultEncryptionMode;
+                        // The effective decision that admitted this request also says which mode the
+                        // Home wants. The deployment default stands only where the Home names no mode
+                        // and permits that default.
+                        const homePolicy = homeAuthenticationPolicy.authentication;
+                        const homeDecidesMode = (homePolicy.status === "narrowed"
+                                && homePolicy.policy.recommendedProvisioningMode !== undefined)
+                            || !isAccountProvisionModePermittedByHomePolicy(homePolicy, effectiveDefaultEncryptionMode);
+                        const freshEncryptionMode = (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
+                            ?? effectiveDefaultEncryptionMode;
                         if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
                             throw new Error("content_public_key_required");
                         }
