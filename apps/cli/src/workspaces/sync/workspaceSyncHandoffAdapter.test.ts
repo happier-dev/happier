@@ -695,6 +695,36 @@ describe('WorkspaceSyncHandoffAdapter', () => {
     expect(sync.copyOnce).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['new', 'listed'] as const)('leaves the folder list as it was when the other computer is out of reach (%s folder)', async folder => {
+    const listed = { id: 'listed-ref', serverId: 'server-a', machineId: 'machine-b', rootPath: '/target', projectKey: 'other-project', createdAtMs: 1 };
+    let settings = parseProjectAccountSnapshotV1({ workspaceRefs: folder === 'listed' ? [listed] : [] });
+    const before = settings.workspaceRefs.filter(ref => ref.machineId === 'machine-b');
+    const unusedRelationshipOperation = async (): Promise<never> => { throw new Error('copy must not create a relationship'); };
+    // The Home's rows and the call to the other computer are the boundaries.
+    const relationshipOwner = createWorkspaceSyncRelationshipOwner({
+      localMachineId: 'machine-a', readProjectSnapshot: async () => settings,
+      mutateProjectSnapshot: async mutate => {
+        settings = parseProjectAccountSnapshotV1(await mutate(settings));
+        return { status: 'applied', version: 1, snapshot: settings };
+      },
+      waitForProjectReconciliation: async () => undefined,
+      ensureRelationship: unusedRelationshipOperation, flushRelationship: unusedRelationshipOperation,
+      commitRelationshipTarget: unusedRelationshipOperation, terminateRelationshipRuntime: unusedRelationshipOperation,
+    });
+    let duringCall: typeof before = [];
+    // As the call reports it: it can't say whether the other side did anything.
+    const unreachable = Object.assign(new Error('machines_unreachable'), { code: 'machines_unreachable', effectAttempted: null });
+    const adapter = createWorkspaceSyncHandoffAdapter({ sync: managedSync(), relationshipOwner, bootstrap: async () => {
+      duringCall = settings.workspaceRefs.filter(ref => ref.machineId === 'machine-b');
+      throw unreachable;
+    } });
+    await expect(adapter.prepare({ operationId: 'handoff-unreachable', accountServerId: 'server-a',
+      sourceMachineId: 'machine-a', targetMachineId: 'machine-b', sourceRootPath: '/source', targetRootPath: '/target',
+      action: { kind: 'copy_once', contentPolicy: allFilesPolicy() } })).rejects.toMatchObject({ code: 'machines_unreachable' });
+    expect(duringCall).toHaveLength(1);
+    expect(settings.workspaceRefs.filter(ref => ref.machineId === 'machine-b')).toEqual(before);
+  });
+
   it('reenters an admitted copy without WorkspaceRefs and retains its resolved endpoints through finalization', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-copy-reentry-'));
     const sourceRootPath = join(fixture, 'source');
