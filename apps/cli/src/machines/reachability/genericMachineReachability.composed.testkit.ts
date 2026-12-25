@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
@@ -378,7 +379,9 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
     if (!signedActions?.manageGrantee) return 'generic-owner';
     const authorization = requestHeaders(headers).get('Authorization');
     if (authorization === `Bearer ${signedActions.manageGrantee.token}`
-      || authorization === `Bearer ${signedActions.manageGrantee.presentUserToken}`) return signedActions.manageGrantee.accountId;
+      || authorization === `Bearer ${signedActions.manageGrantee.presentUserToken}`
+      // The sign-in this Home made for their work on the owner's computer.
+      || authorization === `Bearer ${createOtherComputerSignInToken(signedActions.manageGrantee.accountId, machineId)}`) return signedActions.manageGrantee.accountId;
     if (authorization === `Bearer ${signedActions.token}`) return 'generic-owner';
     throw new Error('Fixture Account HTTP authentication is unavailable');
   };
@@ -481,6 +484,8 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const path = new URL(String(url)).pathname;
     requests.push({ path, method: 'POST' });
+    const otherComputer = answerOtherComputerSignIn(String(url), body, options);
+    if (otherComputer) return otherComputer;
     if (path.startsWith('/v1/actions/')) return forwardHomeHttp(path, body, options);
     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']
       || path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
