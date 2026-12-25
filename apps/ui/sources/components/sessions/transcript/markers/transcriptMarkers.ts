@@ -180,6 +180,7 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
 /**
  * A conversation the Home doesn't keep has no row numbers. Its Agent and the host that records the turns run on one
  * computer, so the last row written during a turn closes it; a turn stopped before a word closes at its own prompt.
+ * A message that interrupts a turn is written before the turn ends, so a stopped turn closes above it.
  */
 function lastRowsOfTurnsByTime(
   items: readonly TranscriptRowShellItem[],
@@ -191,7 +192,7 @@ function lastRowsOfTurnsByTime(
   items.forEach((item, index) => {
     if (item.kind === 'message') {
       const message = getMessageById(item.messageId);
-      if (message) rows.push({ index, at: message.createdAt, prompt: message.kind === 'user-text' });
+      if (message && !isStopRecord(message)) rows.push({ index, at: message.createdAt, prompt: message.kind === 'user-text' });
     } else if (item.kind === 'tool-group-header') {
       groupAt = item.toolMessageIds.reduce<number | null>((at, id) => getMessageById(id)?.createdAt ?? at, null);
     } else if (item.kind === 'tool-group-footer' && groupAt !== null) {
@@ -201,13 +202,37 @@ function lastRowsOfTurnsByTime(
   const closed: { index: number; fact: TranscriptTurnEndFact }[] = [];
   let previousEndedAtMs = 0;
   for (const fact of [...turnEnds].sort((left, right) => left.endedAtMs - right.endedAtMs)) {
-    const row = rows.findLast(({ at }) => at <= fact.endedAtMs);
-    if (row && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > previousEndedAtMs))) {
-      closed.push({ index: row.index, fact });
+    const after = previousEndedAtMs;
+    const ofTurn = (row: (typeof rows)[number] | undefined) => row !== undefined
+      && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > after));
+    let row = rows.findLast(({ at }) => at <= fact.endedAtMs);
+    if (fact.outcome === 'stopped') {
+      while (row?.prompt && ofTurn(rows[rows.indexOf(row) - 1])) row = rows[rows.indexOf(row) - 1];
     }
+    if (row && ofTurn(row)) closed.push({ index: row.index, fact });
     previousEndedAtMs = fact.endedAtMs;
   }
   return closed;
+}
+
+const isStopRecord = (message: Message) => message.kind === 'agent-event' && message.event.type === 'task-lifecycle';
+
+/** The stop records whose turn `lines` already ends with "Stopped after". Both lists are in time order. */
+function stopRecordsToldByLine(
+  records: readonly { index: number; at: number }[],
+  turnEnds: readonly TranscriptTurnEndFact[],
+  lines: ReadonlySet<string>,
+): ReadonlySet<number> {
+  const told = new Set<number>();
+  const stopped = turnEnds.filter((fact) => fact.outcome === 'stopped').sort((left, right) => left.endedAtMs - right.endedAtMs);
+  let nearest = 0;
+  for (const { index, at } of records) {
+    while (stopped[nearest + 1] && Math.abs(stopped[nearest + 1]!.endedAtMs - at) <= Math.abs(stopped[nearest]!.endedAtMs - at)) nearest += 1;
+    const turn = stopped[nearest];
+    // A record from before the turn began belongs to a turn the Home never recorded.
+    if (turn && at >= turn.endedAtMs - turn.durationMs && lines.has(turn.turnId)) told.add(index);
+  }
+  return told;
 }
 
 /** Rows that hold no screen read and never will. A row keeps its identity while its turn is unchanged. */
@@ -239,6 +264,8 @@ function holdsScreenRead(item: TranscriptRowShellItem, getMessageById: (messageI
  *   turn's last row is the last one before the next prompt, the Session's own stop or the next turn's start: its error row and any
  *   tool rows recorded after its end anchor still belong to it. The end anchor must be represented
  *   by a row, a group member, or loaded coverage for an absorbed row. Rows without a number are matched by time.
+ *   A stopped turn's own stop record is left out where its line stands: a message that interrupted the turn is stored
+ *   before that record, which would then read as if the message had been stopped.
  * - A turn whose host died says so after its last row, in place of the duration line. Its end was never recorded,
  *   so in a page of older history it waits until the row after the turn is loaded too.
  * - "Screen changed" where the agent's reads of one person's screen name another screen than the read before:
@@ -262,6 +289,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   const blocks: SeqBlock[] = [];
   const changesRowByTurnId = new Map<string, { index: number; seq: number }>();
   let creationRow: { index: number; seq: number | null } | null = null;
+  const stopRecords: { index: number; at: number }[] = [];
   let openGroup: { groupId: string; first: number; minSeq: number; maxSeq: number; memberSeqs: number[] } | null = null;
   const screenMoves: { index: number; seq: number; messageId: string; from: string; to: string }[] = [];
   let prompt: { index: number; seq: number; actor: TranscriptAccountActor | null } | null = null;
@@ -291,6 +319,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       if (creationReady && creationRow === null && message?.kind === 'user-text' && message.localId === creationReady.firstTurnLocalId) {
         creationRow = { index, seq: item.seq };
       }
+      if (message && isStopRecord(message)) stopRecords.push({ index, at: message.createdAt });
       if (item.seq === null) continue;
       if (turnEnds.length > 0 && message?.kind === 'tool-call' && message.tool?.name === 'Diff') {
         const changes = readTurnChangeToolMetadataFromToolCall(message.tool);
@@ -351,8 +380,10 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     if (firstUnread > 0) place(before, blocks[firstUnread]!.first, markerItem('transcript-marker:new', { type: 'new' }));
   }
 
+  const turnLines = new Set<string>();
   for (const { index, fact } of closedByTime) {
     if (!fact.cutOff && fact.durationMs < SHORTEST_SHOWN_TURN_MS) continue;
+    if (!fact.cutOff) turnLines.add(fact.turnId);
     place(after, index, markerItem(`transcript-marker:turn-end:${fact.turnId}`, fact.cutOff
       ? { type: 'turn-cut-off', issue: fact.cutOff }
       : { type: 'turn-end', outcome: fact.outcome, durationMs: fact.durationMs, joinsChanges: false }));
@@ -396,6 +427,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     const fitsWindow = (seq: number) => !closesInWindow || isSeqRangeLoaded?.(seq, seq) === true;
     if (!fitsWindow(anchoredBlock.minSeq)) continue;
     const id = `transcript-marker:turn-end:${fact.turnId}`;
+    turnLines.add(fact.turnId);
     const changesRow = changesRowByTurnId.get(fact.turnId);
     if (changesRow && fitsWindow(changesRow.seq)) {
       place(before, changesRow.index, markerItem(id, {
@@ -423,11 +455,12 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   }
   if (before.size === 0 && after.size === 0) return items;
 
+  const told = stopRecords.length > 0 ? stopRecordsToldByLine(stopRecords, turnEnds, turnLines) : null;
   const output: TranscriptRowShellItem[] = [];
   for (let index = 0; index < items.length; index += 1) {
     const ahead = before.get(index);
     if (ahead) output.push(...ahead);
-    output.push(items[index]!);
+    if (!told?.has(index)) output.push(items[index]!);
     const behind = after.get(index);
     if (behind) output.push(...behind);
   }

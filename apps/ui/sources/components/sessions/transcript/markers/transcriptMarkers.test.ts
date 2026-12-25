@@ -230,6 +230,37 @@ describe('transcript markers', () => {
     expect(shape(result)).toEqual(['m1', 'm3', 'transcript-marker:turn-end:stopped', 'm4', 'm8', 'transcript-marker:turn-end:next']);
   });
 
+  it('says once that an answer was stopped, and keeps the older record where no line tells it', () => {
+    const stopEvent = (seq: number, createdAt: number): Message => ({ kind: 'agent-event', id: `m${seq}`, localId: null, seq, createdAt,
+      event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } });
+    const at = (message: Message, createdAt: number): Message => ({ ...message, createdAt });
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'interrupted', status: 'cancelled', startedAt: 20_000, updatedAt: 29_000, terminalAt: 29_000,
+        transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 6, finalAssistantMessageSeq: 4 } },
+      { turnId: 'stopped-at-once', status: 'cancelled', startedAt: 29_100, updatedAt: 29_400, terminalAt: 29_400,
+        transcriptAnchors: { startSeqInclusive: 5, endSeqInclusive: 7 } },
+      { turnId: 'stopped-later', status: 'cancelled', startedAt: 40_000, updatedAt: 50_000, terminalAt: 50_000,
+        transcriptAnchors: { startSeqInclusive: 8, endSeqInclusive: 10, finalAssistantMessageSeq: 9 } },
+    ]);
+    const messages = [
+      // Stopped before the Home recorded turns.
+      at(user(1), 1_000), stopEvent(2, 5_000),
+      at(user(3), 20_000), at(agent(4), 21_000), at(user(5), 28_900), stopEvent(6, 29_050),
+      stopEvent(7, 29_450),
+      at(user(8), 39_900), at(agent(9), 41_000), stopEvent(10, 50_100),
+    ];
+    const place = (shown: readonly Message[], ends = turnEnds) => {
+      const { rows, getMessageById } = rowsFor(shown);
+      return shape(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds: ends }));
+    };
+    const expected = ['m1', 'm2', 'm3', 'm4', 'transcript-marker:turn-end:interrupted', 'm5', 'm7',
+      'm8', 'm9', 'transcript-marker:turn-end:stopped-later'];
+    expect(place(messages)).toEqual(expected);
+    // The same page of a conversation the Home does not keep, whose rows have no number.
+    expect(place(messages.map((message) => ({ ...message, seq: undefined })))).toEqual(expected);
+    expect(place(messages, [])).toEqual(messages.map(({ id }) => id));
+  });
+
   it.each([100, 1_000, 2_500])('looks up later starts with linear visits for %i settled turns', (turnCount) => {
     const turns: SessionTurnV1[] = Array.from({ length: turnCount }, (_, index) => ({
       turnId: String(index), status: 'completed', startedAt: index * 2_000,
