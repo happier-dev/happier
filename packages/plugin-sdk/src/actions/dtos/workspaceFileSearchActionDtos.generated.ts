@@ -9,8 +9,8 @@ import type { ActionDtoShape_4223e1812bf408c7, ActionDtoShape_787d7b5a546e5fd7, 
 export type WorkspaceFileSearchActionInputById = {
     readonly "workspace.files.exec": {
         machineId: string;
-        rootPath: string;
         command: string;
+        rootPath: string;
         workspace?: ActionDtoShape_f86d76cba23faf3b;
         cwd?: string | undefined;
     };
