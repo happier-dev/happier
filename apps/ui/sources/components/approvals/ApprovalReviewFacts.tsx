@@ -137,7 +137,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const template = React.useMemo(() => readDeploymentTemplateApprovalReview(preview), [preview]);
   const domainSetup = React.useMemo((): DeploymentDomainNativeSetupReviewV1['domainNativeSetup'] | null => {
     if (actionId !== DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1) return null;
-    if (props.execution?.ok === false) {
+    if (props.execution?.ok === false && props.execution.errorCode) {
       const recovery = readDeploymentRefusalRecoveryV1(props.execution.errorCode, props.execution.details)?.nextAction;
       if (recovery?.destination === 'machineAdminAccess' && recovery.machineId) {
         return [{ machineId: recovery.machineId, status: 'accessRequired' }];

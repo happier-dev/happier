@@ -87,7 +87,7 @@ describe('approval decision execution outcome', () => {
             `${t('common.error')}: unavailable`,
             `${t('approvals.failureTechnicalLabels.phase')}: approval.request.decide`,
             `${t('approvals.failureTechnicalLabels.errorClass')}: HttpStatusError`,
-            `errorCode: ${errorCode}`,
+            `${t('approvals.failureTechnicalLabels.causeCode')}: ${errorCode}`,
             `${t('approvals.failureTechnicalLabels.httpStatus')}: 503`,
         ]));
         expect(JSON.stringify(alert.mock.calls)).not.toMatch(/PRIVATE_TOKEN|PRIVATE_DRAFT|private transport text/);

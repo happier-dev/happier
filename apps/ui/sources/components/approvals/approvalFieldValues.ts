@@ -96,6 +96,8 @@ export function readPluginEventTriggerApprovalEnvironmentId(input: WorkflowTrigg
     if (change?.trigger?.kind !== 'pluginEvent') return null;
     const observation = change.added?.observationOnly?.deploymentEnvironment;
     if (observation) return observation.environmentId;
+    // A sealed trigger names neither its subject nor its source; only the opened one does.
+    if (!('sourceConfig' in change.trigger)) return null;
     if (change.trigger.subject?.kind === 'environment') return change.trigger.subject.environmentId;
     const event = change.trigger.eventRef;
     if (event.pluginId !== HEALTH_CHECK_EVENT_REFS_V1.status.pluginId || event.localId !== HEALTH_CHECK_EVENT_REFS_V1.status.localId) return null;
@@ -110,7 +112,8 @@ export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerAppr
 /** The review of a trigger whose Workflow will run without asking again, or null when each step still asks. */
 export function readTriggerStandingApproval(input: WorkflowTriggerApprovalInput) {
     const change = readWorkflowTriggerApproval(input);
-    return (change?.updated?.patch ?? change?.added)?.actionApproval === 'automatic' ? change : null;
+    const reviewed = change?.updated?.patch ?? change?.added;
+    return reviewed && 'actionApproval' in reviewed && reviewed.actionApproval === 'automatic' ? change : null;
 }
 
 const DATABASE_CHANGE_ACTION_IDS: ReadonlySet<string> = new Set([

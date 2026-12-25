@@ -483,7 +483,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const decisionRecorded = recordedQuestion === question;
     // One yes to the Browser covers this Session's other steps there, so the card offers that answer where the person
     // gives it. Any other Action keeps "Next time in this Session" on the approval's page.
-    const askingSessionId = readApprovalAskingSessionIdV1(props.approval) ?? props.sessionId;
+    const askingSessionId = readApprovalAskingSessionIdV1(props.approval.v === 2 ? props.approval : null) ?? props.sessionId;
     const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
     const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
         artifactId: props.artifact.id,
@@ -714,7 +714,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     <ApprovalPreviewSummary preview={props.approval.preview} request={props.approval} serverId={approvalHome.serverId} />
                 </ApprovalPreviewSummaryRenderScope>
             ) : null}
-            {props.approval.status === 'open' && !decisionRecorded && 'executionOriginV1' in props.approval ? (
+            {props.approval.status === 'open' && !decisionRecorded && props.approval.v === 2 ? (
                 <WorkflowApprovalReason testID="approval-prompt-reason" origin={props.approval.executionOriginV1}
                     serverId={approvalHome.serverId}
                     onNavigate={transcriptSource.navigate ? onOpenReason : undefined} />

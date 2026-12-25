@@ -266,11 +266,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         for (const entry of model.actionOperationEntries) entryByProjection.set(entry.operation, entry);
         return entryByProjection;
     }, [model.actionOperationEntries]);
-    const operationAttempts = React.useMemo(() => new Map(model.actionOperationEntries.flatMap(entry =>
+    const operationAttempts = React.useMemo(() => new Map<InboxModel['actionOperationEntries'][number]['operation'], NonNullable<InboxModel['actionOperationEntries'][number]['attempts']>>(model.actionOperationEntries.flatMap(entry =>
         entry.attempts && entry.attempts.length > 1 ? [[entry.operation, entry.attempts] as const] : [])),
     [model.actionOperationEntries]);
     // A folded row opens its latest attempt, whose detail lists every attempt; the person has seen them all.
-    const openOperation = React.useCallback((operation: Parameters<typeof openActionOperation>[0]) => {
+    const openOperation = React.useCallback((operation: InboxModel['actionOperationEntries'][number]['operation']) => {
         props.onBeforeNavigate?.();
         openActionOperation(operation);
         for (const attempt of operationAttempts.get(operation) ?? []) {

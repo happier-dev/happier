@@ -10,7 +10,7 @@ import type { InvestigationAgentAction } from './healthNoticeInvestigation';
 import { useOpenFailureActionEditor, type FailureActionEditorRefusal } from './useOpenFailureActionEditor';
 
 /** A record to draw; the default record before the catalog answers has no id yet. */
-export type InvestigationAgentActionButtonModel = Readonly<Omit<InvestigationAgentAction, 'actionId'> & { actionId?: string }>;
+export type InvestigationAgentActionButtonModel = Readonly<Pick<InvestigationAgentAction, 'label' | 'titleKey' | 'launchMode' | 'startable'> & { actionId?: string }>;
 
 function describeCatalogOutcome(outcome: FailureAgentCatalogOutcome) {
   if (outcome.kind === 'loading') return t('inbox.work.healthNotice.agentActionsLoading');

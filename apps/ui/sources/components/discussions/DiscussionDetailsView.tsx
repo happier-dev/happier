@@ -1092,8 +1092,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const { setReplyTarget, setRecipients } = draft;
     const replyToMessage = React.useCallback((messageId: string) => setReplyTarget({ kind: 'message', messageId }), [setReplyTarget]);
     // A reaction change on a committed message goes to the repository, the thread's one owner; it settles the facts.
-    const mutateMessageReaction = React.useCallback((messageId: string, change: MessageReactionChange) =>
-        repository.mutateReaction(discussionId, messageId, change), [discussionId, repository]);
+    const mutateMessageReaction = React.useMemo(() => discussionId ? (messageId: string, change: MessageReactionChange) =>
+        repository.mutateReaction(discussionId, messageId, change) : undefined, [discussionId, repository]);
     // Who reacted reads as the thread names people: the viewer as You, others by their Account name and avatar.
     const resolveReactor = React.useCallback((accountId: string): MessageReactorPresentation => resolveMessageReactorPresentation({
         accountId, viewerScope: props.scope, actorLabel: resolveAccountLabel(accountId), actor: participantProfiles.accounts.get(accountId),
@@ -1203,7 +1203,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     } : null, [discussionId, props.scope.serverId, router]);
     const menuLifecycleActions = storageMenuAction ? [...lifecycleActions, storageMenuAction] : lifecycleActions;
     // The thread's loaded messages name its files there, by each stored file's message triple.
-    const storageAuthorLabel = React.useCallback((message: DiscussionStorageMessage) => resolveAccountLabel(message.authorAccountId)
+    const storageAuthorLabel = React.useCallback((message: DiscussionStorageMessage) => (message.authorAccountId ? resolveAccountLabel(message.authorAccountId) : null)
         ?? resolveDiscussionMessageAuthorLabel(message, viewer), [resolveAccountLabel, viewer]);
     const storageSource = React.useMemo<DiscussionStorageSource | null>(() => discussionId ? { scope: props.scope, discussionId,
         ownerAccountId: discussion?.ownerAccountId ?? null, title: discussion?.title ?? null, messages, authorLabel: storageAuthorLabel } : null,

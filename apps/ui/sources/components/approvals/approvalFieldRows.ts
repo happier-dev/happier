@@ -18,13 +18,15 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { getTranslationValue, t, tLoose } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
+import type { ApprovalPresentationOrigin } from './actionApprovalPresentation';
 import { isPermissionModeFieldPath, type ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import type { ApprovalReferenceReading } from './approvalReferenceReading';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
     & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>;
-        executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string; sessionId?: string }>; sessionId?: string | null; serverId?: string | null; serverIdentityId?: string | null }> }>;
+        executionOriginV1?: ApprovalPresentationOrigin
+            & Readonly<{ caller?: Readonly<{ kind?: string; sessionId?: string }>; sessionId?: string | null; serverIdentityId?: string | null }> }>;
 
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so

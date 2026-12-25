@@ -985,7 +985,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         blocked={approvalRouteUnavailable ? approvalHomeBlock : props.confidentialTray?.blocked ?? null}
         isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
 
-  const reasonOrigin = open && 'executionOriginV1' in parsed.request ? parsed.request.executionOriginV1 : undefined;
+  const reasonRequest = parsed.kind === 'built_in' ? (parsed.request.v === 2 ? parsed.request : null) : parsed.request;
+  const reasonOrigin = open ? reasonRequest?.executionOriginV1 : undefined;
   const workflowReason = reasonOrigin?.approvalProfileSource !== undefined
     ? <WorkflowApprovalReason testID="approvals.reason"
     origin={reasonOrigin} serverId={approvalServerId} onNavigate={(href) => openRoute(href as Href)} /> : null;

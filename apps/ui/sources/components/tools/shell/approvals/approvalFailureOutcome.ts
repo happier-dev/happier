@@ -200,7 +200,7 @@ function buildActionFailureTechnicalDetails(
     const recovery = scope === 'deployment' || authoredRecovery
         ? projectDeploymentFailureRecoveryV1((authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts, failure.errorCode, cause) : null;
     add('failure-phase', t('approvals.failureTechnicalLabels.phase'), finiteCommand?.success ? finiteCommand.data.phase
-        : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain?.success ? domain.data.step
+        : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain?.success && 'step' in domain.data ? domain.data.step
         : environmentRemoval?.success ? environmentRemoval.data.step : sourceAdmission?.phase ?? (backup?.success ? backup.data.step : undefined)));
     add('failure-step', t('approvals.failureTechnicalLabels.step'), finiteCommand?.success && finiteCommand.data.step !== undefined
         ? finiteCommand.data.step + 1 : setupFailure && 'stepId' in setupFailure ? setupFailure.stepId : undefined);
@@ -227,7 +227,7 @@ function buildActionFailureTechnicalDetails(
     }
     add('failure-required-fact', t('approvals.failureTechnicalLabels.requiredFact'), recovery?.requiredFact);
     add('failure-domain', t('projects.deployments.domainFieldHost'),
-        domain?.success && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
+        domain?.success && 'step' in domain.data && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
     add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict?.success ? conflict.data.currentEnvironmentRevision : undefined);
     add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recovery?.remedy);
     return lines;

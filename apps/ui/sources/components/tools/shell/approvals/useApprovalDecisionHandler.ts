@@ -58,9 +58,9 @@ export function alertApprovalFailure(error: unknown, fallbackMessage = t('approv
         ...(isAccessChangedCode(code) ? { title: t('approvals.couldntRun') } : {}),
         ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
             ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
+        failureCause: diagnostic?.failureCause,
         context: {
             ...readSafeFailureDetails(diagnostic?.details),
-            ...diagnostic?.failureCause,
             ...(diagnostic?.effectAttempted === undefined ? {} : { effectAttempted: diagnostic.effectAttempted }),
         },
     });

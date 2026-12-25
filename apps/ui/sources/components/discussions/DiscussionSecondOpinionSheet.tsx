@@ -752,7 +752,7 @@ export function SecondOpinionNotice(props: Readonly<{
   const machineName = getMachineSentenceName(machine);
   const needsAgent = isMachineAgentStartRefusalCode(errorCode) && agentId !== null;
   const words = needsAgent
-    ? describeInlineMachineAgentStartRefusal({ code: errorCode, failureCause: start && 'failureCause' in start ? start.failureCause : undefined,
+    ? describeInlineMachineAgentStartRefusal({ code: errorCode, failureCause: start && 'launchError' in start ? start.launchError?.failureCause : undefined,
         agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
     : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)

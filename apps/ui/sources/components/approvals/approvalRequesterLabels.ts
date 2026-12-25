@@ -53,28 +53,28 @@ export function describeUnnamedApprovalSession(
  * Run's recorded caller takes precedence in both request families.
  */
 export function readApprovalRequesterSurface(
-  request: ApprovalRequest | Readonly<{
+  request: Readonly<{
+    v?: number;
     createdBy: Readonly<{ surface?: string }>;
     requestedSurface?: string;
-    executionOriginV1?: Readonly<{ authority?: string; caller?: Readonly<{ kind?: string }> }>;
+    executionOriginV1?: Readonly<{ authority?: string; surface?: string; caller?: Readonly<{ kind?: string }> }>;
   }> | null,
   builtIn: boolean,
 ): string {
   if (!request) return '';
   // The immutable caller decides first: a contributed Action a Workflow dispatched is the Run's (R21-D2).
-  const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+  const origin = request.executionOriginV1;
   if (origin?.caller?.kind === 'workflowRun') return 'workflow_run';
   if (!builtIn) {
     // A mounted plugin can dispatch on the UI surface without a person's press.
     if (origin?.caller?.kind === 'plugin') return 'plugin';
-    const surface = 'requestedSurface' in request ? request.requestedSurface : undefined;
+    const surface = request.requestedSurface;
     if (surface === 'ui') return origin?.authority === 'present_user' && origin.caller?.kind === 'host' ? 'ui' : '';
     if (surface === 'api' || surface === 'plugin' || surface === 'voice') return surface;
     return request.createdBy.surface ?? '';
   }
-  const approval = request as ApprovalRequest;
-  if (approval.v !== 2) return approval.requestedSurface ?? '';
-  return approval.requestedSurface === 'mcp' ? 'mcp' : approval.executionOriginV1.surface;
+  if (request.v !== 2) return request.requestedSurface ?? '';
+  return request.requestedSurface === 'mcp' ? 'mcp' : origin?.surface ?? '';
 }
 
 /**

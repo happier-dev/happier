@@ -58,6 +58,10 @@ import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDispl
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 
+/** Where the request came from, as far as its words need it. */
+export type ApprovalPresentationOrigin = Readonly<{ accountId?: string; machineId?: string; serverId?: string | null }>
+    & Partial<Pick<StoredApprovalRequestV2['executionOriginV1'], 'caller' | 'target' | 'externalActionExecutionAuthorization'>>;
+
 export type ActionApprovalPresentationInput = Readonly<{
     actionId: string;
     /** Immediate product consent names the operation; retained requests keep their approval verb. */
@@ -69,7 +73,7 @@ export type ActionApprovalPresentationInput = Readonly<{
     authoredTitle?: string | null;
     authoredSummary?: string | null;
     subject?: string | null;
-    executionOriginV1?: StoredApprovalRequestV2['executionOriginV1'];
+    executionOriginV1?: ApprovalPresentationOrigin;
     serverId?: string | null;
     incomingDiscussionNames?: IncomingDiscussionApprovalNames;
     role?: RoleCatalogEntry | null;
@@ -314,8 +318,9 @@ function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMember
 
 /** A Workflow that a Session on another person's computer asked for: why it still asks, and what goes along. */
 function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInput): string | null {
-    const target = input.executionOriginV1?.target;
-    if (!isRequesterAppWorkflowStartV1(input) || target?.kind !== 'machine') return null;
+    const { target, caller } = input.executionOriginV1 ?? {};
+    if (!caller || target?.kind !== 'machine'
+        || !isRequesterAppWorkflowStartV1({ ...input, executionOriginV1: { ...input.executionOriginV1, caller } })) return null;
     const { custodian } = readRecord(readRecord(input.preview).requesterCredentialDisclosure);
     const state = readRegisteredStorageState();
     const known = state && resolveServerScopedMachine(state, input.serverId ?? input.executionOriginV1?.serverId, target.machineId);

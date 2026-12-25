@@ -555,12 +555,13 @@ export function DiscussionComposer(props: Readonly<{
     const addExpression = React.useCallback<ExpressionAttachmentHandler>((attachment, delivery) => {
         if (disabled || !accountLifetime.isCurrent()) return;
         if (delivery === 'send') {
-            onSendProp(buildDiscussionContent('', [], undefined, undefined, [{ t: 'expression', attachment }]));
+            const parts = projectDiscussionEntryParts([attachment], scope.accountId);
+            if (parts) onSendProp(buildDiscussionContent('', [], undefined, undefined, parts));
             return;
         }
         const latest = latestRef.current;
         write({ ...latest, attachments: [...(latest.attachments ?? []), attachment] });
-    }, [accountLifetime, disabled, onSendProp, write]);
+    }, [accountLifetime, disabled, onSendProp, scope.accountId, write]);
     const entries = React.useMemo(() => projectDiscussionEntryParts(draftAttachments, scope.accountId), [draftAttachments, scope.accountId]);
     const entryAttachmentRows = React.useMemo(() => projectComposerAttachmentRowItems({
         attachments: (draftAttachments ?? []).map(record => composerAttachmentDraftToView(record, attachmentCatalog)),

@@ -169,8 +169,9 @@ function readApprovalProject(reference: ApprovalReference | undefined, rows: Pro
 /** A Project without its own label reads by its baseline checkout, as the Project list names it. */
 function readApprovalProjectBaseline(reference: ApprovalReference | undefined, rows: ProjectAccountRowsSnapshot | null,
     viewer: ApprovalReferenceSources['viewer'], approvalServerId: string | null): WorkspaceRefV1 | null {
-    if (!isApprovalProjectInScope(reference, rows, viewer, approvalServerId) || !rows.scope.serverId) return null;
-    return readProjectBaselineRef(rows.workspaceRefs, { serverId: rows.scope.serverId, projectKey: reference!.id });
+    const projectKey = reference?.id;
+    if (!projectKey || !isApprovalProjectInScope(reference, rows, viewer, approvalServerId) || !rows.scope.serverId) return null;
+    return readProjectBaselineRef(rows.workspaceRefs, { serverId: rows.scope.serverId, projectKey });
 }
 
 /** A Provider model always has a name to show: its catalog's, else the id it is asked for by (a hand-typed model is in no catalog). */

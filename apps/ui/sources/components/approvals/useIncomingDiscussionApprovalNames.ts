@@ -1,17 +1,16 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import type { StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { useAppShellPluginUiProjection, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
-import { readIncomingDiscussionApprovalSource, type IncomingDiscussionApprovalNames } from './actionApprovalPresentation';
+import { readIncomingDiscussionApprovalSource, type ApprovalPresentationOrigin, type IncomingDiscussionApprovalNames } from './actionApprovalPresentation';
 
 /** Shared approval titles consume public names from their existing scoped owners. */
 export function useIncomingDiscussionApprovalNames(input: Readonly<{
     actionId?: string | null;
     actionArgs?: unknown;
-    executionOriginV1?: StoredApprovalRequestV2['executionOriginV1'];
+    executionOriginV1?: ApprovalPresentationOrigin;
 }>, serverId: string | null): IncomingDiscussionApprovalNames | undefined {
     const source = React.useMemo(() => readIncomingDiscussionApprovalSource({ actionId: input.actionId, actionArgs: input.actionArgs }),
         [input.actionId, input.actionArgs]);

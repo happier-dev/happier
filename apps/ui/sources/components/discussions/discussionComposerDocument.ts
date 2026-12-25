@@ -24,7 +24,7 @@ import {
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import type { StoredAttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
-import { readComposerExpressionV1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { PortableComposerAttachmentV1Schema, readComposerExpressionV1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
 
 /** The passage travels inside C3's admitted content, beside the human comment. */
@@ -63,7 +63,7 @@ export function readDiscussionContentPassage(content: DiscussionMessageContentV1
     switch (content.kind) {
         case 'doc_passage_comment': return content.passage;
         case 'doc_edit_proposal': return content.proposal.target;
-        case 'workflow_result': return null;
+        default: return null;
     }
 }
 
@@ -151,7 +151,9 @@ export function projectDiscussionEntryParts(attachments: readonly PortableCompos
     const parts: DiscussionEntryPart[] = [];
     for (const attachment of attachments ?? []) {
         if (readComposerExpressionV1(attachment)) {
-            parts.push({ t: 'expression', attachment });
+            const expression = PortableComposerAttachmentV1Schema.safeParse(attachment);
+            if (!expression.success) return null;
+            parts.push({ t: 'expression', attachment: expression.data });
             continue;
         }
         const entry = readTriageEntryComposerAttachmentRefV1(attachment, viewerAccountId);

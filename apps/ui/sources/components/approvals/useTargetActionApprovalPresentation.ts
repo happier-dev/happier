@@ -60,7 +60,7 @@ export function useTargetActionApprovalPresentation(
             detail: presentPluginActionApprovalDescription(action.description === undefined ? null : localize(identity.pluginId, action.description)),
         };
         return { undeclared, actionTitle: localize(identity.pluginId, action.title), decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
-            draftInput: draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : undefined };
+            draftInput: isRecord(draft) ? draft : undefined };
     }, [localize, projection, request]);
     const requests = React.useMemo(() => (review?.fields ?? []).flatMap(field =>
         (field.widget === 'select' || field.widget === 'multiselect') && (field.inputType || field.optionsSourceId)

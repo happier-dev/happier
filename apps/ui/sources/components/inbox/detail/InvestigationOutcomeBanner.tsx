@@ -46,7 +46,7 @@ export function InvestigationOutcomeBanner(props: Readonly<{
           : { tone: 'danger' as const, title: t('inbox.work.healthNotice.unavailableTitle'),
             description: resolveActionExecutionFailureMessage({ ok: false, errorCode: outcome.code }, t('common.requestFailed')) };
   return <AttentionBanner testID={`${testID}.${outcome.kind}`} tone={copy.tone} title={copy.title}
-    description={copy.description}
+    description={copy.description ?? undefined}
     action={'action' in copy ? copy.action : undefined} placement={props.placement} />;
 }
 

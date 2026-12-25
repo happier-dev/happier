@@ -900,7 +900,8 @@ it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold priv
         expect(approvalOwners).toContain('agent-content-layer');
         expect(approvalOwners).not.toContain('agent-content-input-footer');
         // The private draft reads as the answer it is, not as the Action's operands.
-        expect(JSON.stringify(screen.findHostByTestId('session-discussion-waiting-approval-draft')?.props.children)).toContain('A private answer');
+        expect(screen.findHostByTestId('session-discussion-waiting-approval-draft')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('A private answer');
         // Who is waiting leads the card once the draft's Session is known; until then the generic line stands.
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId,
             metadata: { path: '/repo', host: 'box', machineId: 'machine', flavor: 'codex', homeDir: '/home/a',

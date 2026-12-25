@@ -433,8 +433,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
     if (input.discussions) {
         const { scope } = input.discussions;
         const participantMaps = new WeakMap<
-            NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>,
-            ReadonlyMap<string, NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>[number]>
+            NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>,
+            ReadonlyMap<string, NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>[number]>
         >();
         for (const { discussion, message, type, newMessageCount } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'

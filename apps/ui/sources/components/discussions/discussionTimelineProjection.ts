@@ -304,7 +304,7 @@ export function projectDiscussionMessageLabels(
  */
 export function readDiscussionQuotedAnswer(
   anchor: DiscussionAnchorV1 | null,
-  message: Pick<DiscussionOpenedMessageV1, 'seq' | 'content'>,
+  message: Pick<DiscussionOpenedMessageV1, 'seq'> & Partial<Pick<DiscussionOpenedMessageV1, 'content'>>,
 ): Readonly<{
   sessionId: string;
   answer: NonNullable<DiscussionOpenedMessageV1['content']>;
@@ -623,9 +623,8 @@ function discussionMessageProducerClass(
   // Each producer speaks for itself: two Sessions or two Runs in a row never share one byline.
   const producer = message.producerV1;
   if (producer === null) return 'human';
-  return producer.kind === 'agent'
-    ? `agent:${producer.sessionId}`
-    : `workflow:${producer.runId}`;
+  if (producer.kind === 'agent') return `agent:${producer.sessionId}`;
+  return producer.kind === 'workflow' ? `workflow:${producer.runId}` : `guest:${producer.shareId}`;
 }
 
 /**

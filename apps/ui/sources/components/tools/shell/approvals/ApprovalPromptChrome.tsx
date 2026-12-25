@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { AccessibilityRole, StyleProp, TextStyle } from 'react-native';
+import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierApprovalPromptChrome,
@@ -120,7 +120,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
     chrome?: 'card' | 'inline';
     /** Preserve a host body's own spacing when it meets the decision row. */
     bodyBottomInset?: number;
-    accessibilityRole?: AccessibilityRole;
+    accessibilityRole?: HappierApprovalPromptChromeProps['accessibilityRole'];
     /** The exact facts being decided; omitted when there are none. */
     children?: React.ReactNode;
     /** The decision row (or its settled outcome). */

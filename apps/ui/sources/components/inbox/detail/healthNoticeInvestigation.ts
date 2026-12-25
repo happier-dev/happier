@@ -109,7 +109,7 @@ export function useHealthNoticeInvestigate(
 export type InvestigationAgentAction = FailureAgentAction;
 
 /** The task default a failure page leads with before (or without) its catalog's answer: Investigate, with review first. */
-export function defaultInvestigateAction(): Readonly<Omit<InvestigationAgentAction, 'actionId'>> {
+export function defaultInvestigateAction(): Readonly<Pick<InvestigationAgentAction, 'label' | 'launchMode' | 'startable'>> {
   return { label: t('inbox.work.healthNotice.investigate'), launchMode: 'review', startable: true };
 }
 
