@@ -188,7 +188,7 @@ describe('exact remote Voice Agent catalog admission', () => {
     });
     it('refuses an unknown model target without treating the Custom ACP declaration as executable', async () => {
         const catalog = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { pluginIds: [] } });
+            runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] } });
         try {
             expect([...readCurrentContributionRegistry().agentDefinitionsById.values()].some(entry => entry.id === 'custom-acp')).toBe(true);
             const services = createCliSettingsCatalogServices({});
@@ -208,7 +208,7 @@ describe('exact remote Voice Agent catalog admission', () => {
     it('derives sharing risks from every current Agent declaration', async () => {
         // A previous external fixture retires to an authoritative empty catalog.
         const catalog = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { pluginIds: [] } });
+            runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex'] } });
         try {
             const entries = [...readCurrentContributionRegistry().agentDefinitionsById.values()];
             const services = createCliSettingsCatalogServices({});
@@ -230,6 +230,7 @@ describe('exact remote Voice Agent catalog admission', () => {
                 'daemon.mjs': `export function createAgent() { throw new Error('Sharing settings must not execute an Agent'); }
                     export function activate(api) { api.agents.register('assistant', createAgent); }`,
             } }],
+            runtimeOptions: { pluginIds: ['acme.sharing-catalog', 'happier.agent.codex'] },
         });
         const services = createCliSettingsCatalogServices({});
         try {
