@@ -15278,6 +15278,13 @@ export type ActionDtoShape_3e261b062b255f58 = [
         plan: ActionDtoShape_a936d579d9dc0965;
     }
 ][0];
+export type ActionDtoShape_3e3290c7b64d57d1 = [
+    {
+        roleId: string;
+        name: string;
+        reason: 'library_document' | 'plugin' | 'provider_connection';
+    }
+][0];
 export type ActionDtoShape_3e3ca09160064fe0 = [
     {
         status: 'unavailable';
