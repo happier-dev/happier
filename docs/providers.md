@@ -4793,6 +4793,14 @@ select the requested variant through the OpenCode runtime.
 
 ## Session lifecycle
 
+In unreleased 0.3, CodeBuddy, Devin, Antigravity and Goose from the ACP Registry
+use the native mode on Default and restore the mode reported at open when
+switching back. Droid's Default prefers Auto (Medium), then Auto (Low), then
+its reported opening mode. FX uses `auto` from a fresh native profile because
+its saved mode has no provenance. FX applies permissions by process argument
+and restarts on a permission change with the next message. Droid and FX use
+their asking mode for Default when an accepted tool list requires it.
+
 In unreleased 0.3, Provider authorization retains the selected model's generation
 settings in the Session binding metadata. Managed Agent launches use those
 admitted values when opening a fresh or retained binding, including through a

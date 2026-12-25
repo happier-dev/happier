@@ -255,7 +255,7 @@ it.each([
 // agy 1.5.18 `agy acp` advertises default, accept-edits and plan; auto only on eligible accounts (probed 2026-11-26).
 const AGY_MODES = ['default', 'accept-edits', 'plan'].map(id => ({ id, name: id }));
 it.each([
-  ['default', false, 'default'],
+  ['default', false, null],
   ['read-only', false, 'default'],
   ['safe-yolo', false, 'accept-edits'],
   ['safe-yolo', true, 'auto'],

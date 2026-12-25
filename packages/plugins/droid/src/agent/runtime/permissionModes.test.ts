@@ -25,14 +25,14 @@ async function withDroid(run: (droid: Readonly<{
   open: (request: Partial<AgentSessionOpenRequest>) => ReturnType<typeof createPublicAcpSession>;
   openRun: (permission: AgentPermissionIntentV1) => ReturnType<typeof createPublicAcpExecutionRunConversation>;
   mode: () => string;
-}>) => Promise<void>, answer: 'takes_modes' | 'refuses_modes' = 'takes_modes', offered: readonly string[] = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high']) {
+}>) => Promise<void>, answer: 'takes_modes' | 'refuses_modes' = 'takes_modes', offered: readonly string[] = ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'], openedMode = 'auto-medium') {
   await withTempDir('droid-permission-modes-', async dir => {
     const modePath = join(dir, 'mode');
     const peer = writeAcpTestAgentScript({ dir, fileName: 'droid.mjs', source: `
       import { writeFileSync } from 'node:fs';
       import { createInterface } from 'node:readline';
       const modes = ${JSON.stringify(offered)};
-      let mode = 'auto-medium';
+      let mode = ${JSON.stringify(openedMode)};
       const save = () => writeFileSync(${JSON.stringify(modePath)}, mode);
       save();
       const autonomy = () => [{ id: 'autonomy_level', name: 'Autonomy', category: 'mode', type: 'select', currentValue: mode, options: modes.map(value => ({ value, name: value })) }];
@@ -42,7 +42,7 @@ async function withDroid(run: (droid: Readonly<{
         let result = {}; let error;
         if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: true } };
         else if (method === 'session/new' || method === 'session/load') {
-          mode = 'auto-medium'; save();
+          mode = ${JSON.stringify(openedMode)}; save();
           result = { ...(method === 'session/new' ? { sessionId: 'native' } : {}),
             modes: { currentModeId: mode, availableModes: modes.map(id => ({ id, name: id })) }, configOptions: autonomy() };
         } else if (method === 'session/set_config_option') {
@@ -83,7 +83,7 @@ async function withDroid(run: (droid: Readonly<{
 
 describe('Droid permission modes', () => {
   it.each([
-    [null, 'normal'], ['default', 'normal'], ['read-only', 'normal'], ['safe-yolo', 'auto-low'], ['yolo', 'auto-high'], ['plan', 'spec'],
+    [null, 'auto-medium'], ['default', 'auto-medium'], ['read-only', 'normal'], ['safe-yolo', 'auto-low'], ['yolo', 'auto-high'], ['plan', 'spec'],
   ] as const)('starts and reopens a Session with %s in Droid\'s own %s', async (permission, mode) => {
     await withDroid(async droid => {
       for (const request of [{}, { kind: 'resume', providerSessionId: 'native' }] as const) {
@@ -95,14 +95,14 @@ describe('Droid permission modes', () => {
 
   it('follows a change of the permission mode in a running Session', async () => {
     await withDroid(async droid => {
-      const session = await droid.open({ configuration: configured('yolo') });
+      const session = await droid.open({ configuration: configured('default') });
       try {
         const seen = [];
-        for (const [at, permission] of (['default', 'safe-yolo', 'read-only'] as const).entries()) {
+        for (const [at, permission] of (['read-only', 'default', 'safe-yolo', 'plan', 'yolo', 'default'] as const).entries()) {
           await expect(session.updateConfiguration!(configured(permission, at + 2))).resolves.toMatchObject({ status: 'applied' });
           seen.push(droid.mode());
         }
-        expect(seen).toEqual(['normal', 'auto-low', 'normal']);
+        expect(seen).toEqual(['normal', 'auto-medium', 'auto-low', 'spec', 'auto-high', 'auto-medium']);
       } finally { await session.dispose(); }
     });
   });
@@ -112,10 +112,10 @@ describe('Droid permission modes', () => {
       const autonomy = (value: string, updatedAtMs: number) => ({ options: { autonomy_level: { value, updatedAtMs } } });
       const session = await droid.open({ configuration: { ...configured('default'), ...autonomy('auto-high', 1) } });
       try {
-        expect(droid.mode()).toBe('normal');
+        expect(droid.mode()).toBe('auto-medium');
         await expect(session.updateConfiguration!({ ...configured('default'), ...autonomy('auto-medium', 2) })).resolves
           .toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_config_option_read_only' } });
-        expect(droid.mode()).toBe('normal');
+        expect(droid.mode()).toBe('auto-medium');
       } finally { await session.dispose(); }
     });
   });
@@ -140,9 +140,29 @@ describe('Droid permission modes', () => {
     }, 'takes_modes', offered);
   });
 
+  it.each([
+    [['normal', 'auto-low'], 'normal', 'auto-low'],
+    [['normal', 'custom'], 'custom', 'custom'],
+  ] as const)('restores Default when Droid advertises %j', async (offered, openedMode, expectedMode) => {
+    await withDroid(async droid => {
+      for (const permission of ['default', 'read-only'] as const) {
+        const session = await droid.open({ configuration: configured(permission) });
+        try {
+          expect(droid.mode()).toBe(permission === 'default' ? expectedMode : 'normal');
+          await session.updateConfiguration!(configured('read-only', 2));
+          expect(droid.mode()).toBe('normal');
+          await session.updateConfiguration!(configured('default', 3));
+          expect(droid.mode()).toBe(expectedMode);
+        } finally { await session.dispose(); }
+      }
+    }, 'takes_modes', offered, openedMode);
+  });
+
   it('refuses the start when Droid does not take the mode', async () => {
     await withDroid(async droid => {
-      await expect(droid.open({ configuration: configured('default') })).rejects.toThrow();
+      const session = await droid.open({ configuration: configured('default') });
+      try { expect(droid.mode()).toBe('auto-medium'); } finally { await session.dispose(); }
+      await expect(droid.open({ configuration: configured('read-only') })).rejects.toThrow();
     }, 'refuses_modes');
   });
 

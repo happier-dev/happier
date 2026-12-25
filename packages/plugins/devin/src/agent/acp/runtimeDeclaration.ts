@@ -15,8 +15,7 @@ type DevinHostOwnedAcpRuntime = Extract<
  * beyond the standard ACP contract is declared as data so the out-of-process
  * Session runner composes the same Session from the attested manifest alone:
  *
- * - `default` takes Devin's `ask` mode when Devin offers it, and leaves Devin
- *   in its own mode otherwise; `safe-yolo` is Devin's `smart` mode.
+ * - `default` follows Devin's own mode and `safe-yolo` selects `smart`.
  * - Devin reads MCP servers only from its own `mcp_config.json`, so the host
  *   delivers this Session's servers into a session-private config root that
  *   links the user's real Devin state, and `drop` keeps the same servers out
@@ -57,7 +56,7 @@ export const DEVIN_ACP_RUNTIME_DECLARATION = {
     },
     skills: { sessionDelivery: { kind: 'native_config_skills_dir', subdirectory: 'skills' } },
     permissionModeMapping: {
-      default: ['ask'],
+      default: null,
       'read-only': 'ask',
       'safe-yolo': 'smart',
       yolo: 'bypass',

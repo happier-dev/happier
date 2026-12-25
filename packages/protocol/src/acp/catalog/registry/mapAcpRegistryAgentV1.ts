@@ -17,7 +17,7 @@ function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): strin
 
 // Goose opens in `auto`, which runs every action, unless the person set another mode.
 export const GOOSE_PERMISSION_MODE_MAPPING = Object.freeze({
-  default: 'approve',
+  default: null,
   'read-only': 'approve',
   plan: 'approve',
   'safe-yolo': 'smart_approve',
@@ -39,8 +39,9 @@ export function resolveAcpRegistryRuntimeV1(definition: AcpBackendDefinitionV1):
     || provenance.format !== source.format || provenance.itemId !== 'goose' || provenance.ref.kind !== 'version'
     || definition.id !== deriveAcpRegistryDefinitionId(source.url, provenance.itemId)) return { definition };
 
-  // An installed definition keeps the mapping of its day, where Default was null.
-  const chosen = Object.fromEntries(Object.entries(definition.runtime?.permissionModeMapping ?? {}).filter(([, mode]) => mode !== null));
+  // Keep the installed definition's explicit presets. Default always follows Goose.
+  const chosen = Object.fromEntries(Object.entries(definition.runtime?.permissionModeMapping ?? {})
+    .filter(([intent, mode]) => intent !== 'default' && mode !== null));
   return {
     registryRuntime: 'goose',
     definition: {

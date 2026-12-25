@@ -18,10 +18,12 @@ export { droidExternalSessionsContribution } from '../externalSessions/contribut
 /** Droid's own refusal of session/load for a conversation it doesn't have, for example one that never got a message. Observed on 1.40.0. */
 const MISSING_SESSION_REQUEST_ERROR = Object.freeze({ code: -32602, message: 'Invalid params: Unknown session identifier' });
 
-export function createDroidAcpDefinition() {
+export function createDroidAcpDefinition(restrictsTools = false) {
   return {
     modelConfigOptionId: 'model',
-    permissionModeMapping: DROID_PERMISSION_MODE_MAPPING,
+    permissionModeMapping: restrictsTools
+      ? { ...DROID_PERMISSION_MODE_MAPPING, default: DROID_ASK_MODE_ID }
+      : DROID_PERMISSION_MODE_MAPPING,
     mcp: { policy: 'pass_through' },
     history: DROID_ACP_HISTORY,
     managedHookFiles: DROID_ACP_MANAGED_HOOK_FILES,
@@ -36,10 +38,11 @@ export function createDroidAcpDefinition() {
 
 function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
   const args: string[] = [...DROID_ACP_COMMAND.args];
-  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = createDroidAcpDefinition();
+  const restrictsTools = request.configuration?.unlistedTools === 'deny';
+  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = createDroidAcpDefinition(restrictsTools);
   const options = {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }, args },
-    initialSessionModeId: DROID_ASK_MODE_ID,
+    ...(restrictsTools ? { initialSessionModeId: DROID_ASK_MODE_ID } : {}),
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),
     definition,
   } satisfies AgentAcpRuntimeOptions;

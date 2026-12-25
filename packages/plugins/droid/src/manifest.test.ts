@@ -12,7 +12,7 @@ describe('Factory Droid plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'droid',
-        runtime: { kind: 'custom', cloud: true, permissionModeMapping: { default: 'normal', 'read-only': 'normal', 'safe-yolo': ['auto-low', 'normal'], yolo: ['auto-high', 'auto-medium', 'auto-low'], plan: 'spec' },
+        runtime: { kind: 'custom', cloud: true, permissionModeMapping: { default: ['auto-medium', 'auto-low'], 'read-only': 'normal', 'safe-yolo': ['auto-low', 'normal'], yolo: ['auto-high', 'auto-medium', 'auto-low'], plan: 'spec' },
           readOnlyPermissionModeConfigOptionId: 'autonomy_level' },
         connectedAccounts: expect.arrayContaining([
           expect.objectContaining({ purpose: 'openai-api-key', materializationKinds: ['environment'] }),

@@ -16,8 +16,8 @@ import { PLUGIN_MANIFEST } from '../../manifest.js';
 // Read from FX 0.0.21: `fx acp --permission-mode` holds for that process and saves nothing,
 // while a `session/set_mode` call replaces the default the person keeps in FX.
 const CASES = [
-    [null, 'ask'],
-    ['default', 'ask'],
+    [null, 'auto'],
+    ['default', 'auto'],
     ['read-only', 'ask'],
     ['plan', 'ask'],
     ['safe-yolo', 'auto'],
@@ -28,7 +28,7 @@ const CASES = [
 const OLD_FX = "process.stderr.write('fx: unknown option --permission-mode\\n'); process.exit(2);";
 
 describe('FX permission presets through host ACP configuration', () => {
-  it.each([...CASES.flatMap(row => [['create', ...row] as const, ['resume', ...row] as const]), ['create', 'default', null] as const])(
+  it.each([...CASES.flatMap(row => [['create', ...row] as const, ['resume', ...row] as const]), ['create', 'read-only', null] as const])(
     '%s: starts FX for %s in %s and saves nothing there', async (kind, permissionIntent, expectedMode) => {
     await withTempDir('happier-fx-permission-', async dir => {
       const startsPath = join(dir, 'starts.json');
@@ -105,25 +105,28 @@ describe('FX permission presets through host ACP configuration', () => {
   });
 
   it.each([
-    [['Read'], 'default', true],
-    [['Read', 'WebFetch'], 'default', false],
-    [['Read', 'WebFetch'], 'safe-yolo', true],
-    [[], 'safe-yolo', false],
-  ] as const)('refuses the tool list %j under %s: %s', async (allowedTools, permissionIntent, refused) => {
+    [['Read'], 'default', null],
+    [['Read', 'WebFetch'], 'default', 'ask'],
+    [['Read', 'WebFetch'], 'safe-yolo', null],
+    [[], 'safe-yolo', 'auto'],
+  ] as const)('opens under %s with %s in %s, or refuses the list', async (allowedTools, permissionIntent, expectedMode) => {
     const signal = new AbortController().signal;
     const factory = await createFxAgentRuntime({
       plugin: { id: 'happier.agent.fx', version: '0.0.0' }, agent: { id: 'fx' }, signal,
     });
     const opened = { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => {} };
     // Only the host's ACP port is replaced; the refusal is decided before it.
-    const context = { signal, protocols: { acp: { open: async () => opened } } } as unknown as AgentSessionRuntimeContext;
+    const context = { signal, protocols: { acp: { open: async (_request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => {
+      expect(options.transport).toMatchObject({ args: ['acp', '--permission-mode', expectedMode] });
+      return opened;
+    } } } } as unknown as AgentSessionRuntimeContext;
     const opening = Promise.resolve(factory.sessions!.open({ kind: 'create', sessionId: 'host-fx', cwd: '/workspace',
       configuration: {
         mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
         permissionIntent: { value: permissionIntent, updatedAtMs: 1 }, options: {}, allowedTools: [...allowedTools], unlistedTools: 'deny',
       },
     }, context));
-    if (refused) await expect(opening).rejects.toMatchObject({ code: 'agent_tool_list_unsupported' });
+    if (expectedMode === null) await expect(opening).rejects.toMatchObject({ code: 'agent_tool_list_unsupported' });
     else await (await opening).dispose();
   });
 });

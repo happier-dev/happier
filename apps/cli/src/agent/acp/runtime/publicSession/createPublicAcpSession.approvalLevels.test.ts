@@ -55,7 +55,7 @@ const AGENTS = {
 } as const;
 
 async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string | null, permission: AgentPermissionIntentV1,
-  native: Readonly<{ modes?: readonly string[] }> = {}) {
+  native: Readonly<{ modes?: readonly string[]; resume?: boolean }> = {}) {
   const agent = { ...AGENTS[agentId], ...native };
   const modePath = join(dir, 'mode');
   const peer = writeAcpTestAgentScript({ dir, fileName: 'peer.mjs', source: `
@@ -72,8 +72,8 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
       const { id, method, params } = JSON.parse(line);
       if (id === undefined) continue;
       let result = {};
-      if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {} };
-      else if (method === 'session/new') result = { sessionId: 'native', configOptions: options(),
+      if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: true } };
+      else if (method === 'session/new' || method === 'session/load') result = { sessionId: 'native', configOptions: options(),
         modes: { currentModeId: mode, availableModes: modes.map(value => ({ id: value, name: value })) } };
       else if (method === 'session/set_mode') { mode = params.modeId; save(); }
       else if (method === 'session/set_config_option') { mode = params.value; save(); result = { configOptions: options() }; }
@@ -87,7 +87,7 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
   let time = 1;
   let configuration = { mode: { value: mode, updatedAtMs: time }, model: { value: null, updatedAtMs: time },
     permissionIntent: { value: permission, updatedAtMs: time }, options: {} };
-  const session = await createPublicAcpSession({ kind: 'create', cwd: dir, sessionId: `host-${agentId}`, configuration }, {
+  const session = await createPublicAcpSession({ ...(native.resume ? { kind: 'resume', providerSessionId: 'native' } : { kind: 'create' }), cwd: dir, sessionId: `host-${agentId}`, configuration }, {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'peer' } },
     definition: { mcp: { policy: 'drop' }, ...('flag' in agent
       ? { permissionModeArgv: { flag: agent.flag, map: agent.mapping } } : { permissionModeMapping: agent.mapping }) },
@@ -121,20 +121,22 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
 
 describe('the native mode under Default', () => {
   it.each([
-    ['customAcp', 'approve', {}],
-    ['codebuddy', 'default', {}],
-    ['devin', 'ask', { modes: ['bypass', 'smart', 'ask'] }],
-    ['antigravity', 'default', {}],
-  ] as const)('opens %s in its asking mode and returns to it', async (agentId, askMode, native) => {
+    ['customAcp', 'auto', 'approve', {}],
+    ['codebuddy', 'bypassPermissions', 'dontAsk', {}],
+    ['devin', 'bypass', 'ask', { modes: ['bypass', 'smart', 'ask'] }],
+    ['antigravity', 'accept-edits', 'default', {}],
+  ] as const)('opens and resumes %s in its own mode and restores it after Read only', async (agentId, ownMode, readOnlyMode, native) => {
     await withTempDir('approval-levels-', async dir => {
-      const agent = await openAgent(dir, agentId, null, 'default', native);
-      try {
-        expect(agent.nativeMode()).toBe(askMode);
-        await agent.choose({ permission: 'yolo' });
-        expect(agent.nativeMode()).not.toBe(askMode);
-        await agent.choose({ permission: 'default' });
-        expect(agent.nativeMode()).toBe(askMode);
-      } finally { await agent.session.dispose(); }
+      for (const resume of [false, true]) {
+        const agent = await openAgent(dir, agentId, null, 'default', { ...native, resume });
+        try {
+          expect(agent.nativeMode()).toBe(ownMode);
+          await expect(agent.choose({ permission: 'read-only' })).resolves.toMatchObject({ status: 'applied' });
+          expect(agent.nativeMode()).toBe(readOnlyMode);
+          await expect(agent.choose({ permission: 'default' })).resolves.toMatchObject({ status: 'applied' });
+          expect(agent.nativeMode()).toBe(ownMode);
+        } finally { await agent.session.dispose(); }
+      }
     });
   });
 
@@ -154,7 +156,7 @@ describe('the native mode under Default', () => {
     await withTempDir('approval-levels-', async dir => {
       const agent = await openAgent(dir, 'customAcp', 'auto', 'default');
       try {
-        expect(agent.nativeMode()).toBe('approve');
+        expect(agent.nativeMode()).toBe('auto');
         expect(agent.offeredModes()).toEqual(['chat']);
         // The level belongs to the permission mode, so Mode reports none of its own.
         expect(agent.reportedMode()).toBe('default');
@@ -203,15 +205,23 @@ describe('native approval levels sent as a Mode', () => {
     });
   });
 
-  it('leaves FX for a restart when the permission changes, and opens it in full access only under YOLO', async () => {
+  it('restarts FX for permission changes and restores its fresh mode under Default', async () => {
     await withTempDir('approval-levels-', async dir => {
       const agent = await openAgent(dir, 'fx', 'full-access', 'yolo');
       try {
         expect(agent.nativeMode()).toBe('full-access');
         await expect(agent.choose({ permission: 'read-only' })).resolves.toMatchObject({ status: 'unsupported' });
       } finally { await agent.session.dispose(); }
-      const reopened = await openAgent(dir, 'fx', 'full-access', 'read-only');
-      try { expect(reopened.nativeMode()).toBe('ask'); } finally { await reopened.session.dispose(); }
+      const reopened = await openAgent(dir, 'fx', 'full-access', 'read-only', { resume: true });
+      try {
+        expect(reopened.nativeMode()).toBe('ask');
+        await expect(reopened.choose({ permission: 'default' })).resolves.toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'acp_permission_intent_update_requires_provider_restart' },
+        });
+        expect(reopened.nativeMode()).toBe('ask');
+      } finally { await reopened.session.dispose(); }
+      const restored = await openAgent(dir, 'fx', 'full-access', 'default', { resume: true });
+      try { expect(restored.nativeMode()).toBe('auto'); } finally { await restored.session.dispose(); }
     });
   });
 
@@ -279,7 +289,7 @@ describe('the Mode and options a message carries', () => {
     });
   }
 
-  it.each([['qwen', 'default', 'yolo'], ['fx', 'ask', 'full-access']] as const)(
+  it.each([['qwen', 'default', 'yolo'], ['fx', 'auto', 'full-access']] as const)(
     'keeps %s within the permission limit of the computer', async (agentId, allowed, level) => {
       Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
         schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' } })) });

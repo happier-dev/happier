@@ -51,7 +51,7 @@ describe('Antigravity plugin manifest', () => {
       id: 'antigravity',
       title: 'Antigravity',
       runtime: { kind: 'custom', permissionModeMapping: {
-        default: ['default'], 'read-only': 'default', 'safe-yolo': ['auto', 'accept-edits'], yolo: ['auto', 'accept-edits'], plan: 'plan',
+        default: null, 'read-only': 'default', 'safe-yolo': ['auto', 'accept-edits'], yolo: ['auto', 'accept-edits'], plan: 'plan',
       } },
       primary: 'sessions',
       connectedAccounts: [

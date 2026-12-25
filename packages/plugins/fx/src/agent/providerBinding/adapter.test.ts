@@ -296,7 +296,7 @@ describe('registered FX Provider binding', () => {
       } } }, protocols: { acp: { open: async (openedRequest: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => {
         opened += 1;
         expect(openedRequest).toEqual(request);
-        expect(options.transport).toEqual({ kind: 'stdio', executable: { kind: 'systemTool', id: 'fx-cli' }, args: ['acp', '--permission-mode', 'ask'] });
+        expect(options.transport).toEqual({ kind: 'stdio', executable: { kind: 'systemTool', id: 'fx-cli' }, args: ['acp', '--permission-mode', 'auto'] });
         return { send: async () => ({ status: 'admitted' as const }), cancel: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose() {} };
       } } } } as unknown as AgentSessionRuntimeContext;
       await expect(runtime.sessions!.open(request, context)).rejects.toMatchObject({ code: 'fx_provider_credential_source_mismatch' });
@@ -366,7 +366,7 @@ describe('registered FX Provider binding', () => {
       let opened = 0;
       const open = async (actual: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => {
         expect(actual).toEqual(request);
-        expect(options.transport).toMatchObject({ args: ['acp', '--permission-mode', 'ask'] });
+        expect(options.transport).toMatchObject({ args: ['acp', '--permission-mode', 'auto'] });
         opened += 1;
         return { send: async () => ({ status: 'admitted' as const }), stop: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose() {} };
       };

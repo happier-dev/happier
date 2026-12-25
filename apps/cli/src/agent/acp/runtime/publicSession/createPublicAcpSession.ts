@@ -2573,9 +2573,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // policy: the mode it opened with. An Agent that reported none keeps the mode it is in.
         const permissionIntent = nextConfiguration.permissionIntent.value;
         let selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
-        const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, backend.getSessionModeState());
-        if (Array.isArray(selection) && mappedMode === undefined && (permissionIntent ?? 'default') === 'default') {
-          logger.infoFile(`[${dependencies.agentId}] The Agent offers no known asking mode; Default leaves it in its own`);
+        const advertisedModes = backend.getSessionModeState();
+        const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, advertisedModes);
+        const defaultCandidates = permissionIntent === 'default' && Array.isArray(selection);
+        if (defaultCandidates && mappedMode === undefined) {
           selection = null;
         } else if (Array.isArray(selection) && mappedMode === undefined) {
           return {
@@ -2586,7 +2587,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         const leavesAgentMode = selection === undefined && previousAgentModeId !== null;
         const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
-        if (typeof nextMode === 'string' && nextMode.trim().length > 0) {
+        if (typeof nextMode === 'string' && nextMode.trim().length > 0
+          && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
           await applyAcpRuntimeSessionMode(controlContext, nextMode);
         }
       }

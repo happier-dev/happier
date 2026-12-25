@@ -47,10 +47,10 @@ the key you chose from their environment. CodeBuddy sends the text of its
 commands to its own service, so don't put the key into one.
 
 Happier permission modes select CodeBuddy's native approval preset. Happier
-separately enforces permissions for host-mediated tools:
+separately enforces permissions for host-mediated tools.
 
-- **Default** uses `default`: CodeBuddy asks before it acts, even if your own
-  settings open it in another mode. Rules you set in CodeBuddy still count.
+- **Default** uses CodeBuddy's own CLI settings. Returning to **Default**
+  restores the mode CodeBuddy reported when it opened.
 - **Read Only Mode** uses `dontAsk`: safe actions run, and everything that would
   need approval is denied without a prompt.
 - **Auto** uses `auto`: CodeBuddy's classifier approves safe actions and denies

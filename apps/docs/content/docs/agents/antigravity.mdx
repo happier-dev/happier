@@ -134,9 +134,9 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
   the mode control offers **Build** and **Plan**, and the permission mode chooses
   the approval level. Plan appears when authenticated ACP discovery advertises it;
   an unavailable discovery result does not create mode choices.
-- **Permission modes** choose the `agy` mode a Build session starts or resumes in:
-  CLI settings and Read only use its Default mode (which asks before edits and
-  commands), and Auto and YOLO use Auto when `agy`
+- **Permission modes** choose the `agy` mode a Build session starts or resumes in.
+  **Default** follows your CLI settings and restores the mode `agy` reported when
+  it opened. Read only uses `agy`'s asking mode. Auto and YOLO use Auto when `agy`
   offers it for your account and platform and Accept edits otherwise. Auto approves
   workspace edits and runs commands in Antigravity's terminal sandbox. Antigravity
   has no read-only mode, so Read only still asks you about each edit or command.

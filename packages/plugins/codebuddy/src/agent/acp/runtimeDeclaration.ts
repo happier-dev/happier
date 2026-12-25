@@ -14,7 +14,7 @@ export const CODEBUDDY_ACP_RUNTIME_DECLARATION = {
     // CodeBuddy Code 2.162.0 native approval presets. `dontAsk` denies actions
     // that would require approval. A person's own `bypassPermissions` doesn't replace Default.
     permissionModeMapping: {
-      default: 'default',
+      default: null,
       'read-only': 'dontAsk',
       'safe-yolo': 'auto',
       yolo: 'bypassPermissions',

@@ -191,17 +191,17 @@ Codex can run via **App Server** (default, resumable), **ACP** (optional, resuma
 
 ### Devin (experimental)
 
-Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. Happier maps permission choices to Devin's modes: **Default** and **Read only** (`ask`), **Auto** (`smart`), **YOLO** (`bypass`), and **Plan** (`plan`).
+Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. **Default** follows Devin's CLI settings. **Read only** uses `ask`, **Auto** uses `smart`, **YOLO** uses `bypass`, and **Plan** uses `plan`.
 
 Happier can resume Devin sessions and switch live models reported by the CLI. Because the current Devin ACP server does not accept MCP servers via the standard launch field, Happier merges session-selected MCP servers with your `mcp_config.json` into a temporary config root (`XDG_CONFIG_HOME` on macOS/Linux or `APPDATA` on Windows), links other Devin/Cognition config entries into it, and removes it when the session closes without modifying your MCP files. If linking fails or a project MCP server shadows a session-selected server name, Happier stops before launch with an actionable error.
 
 ### Factory Droid
 
-Happier maps permission choices to Droid's modes: **Default** and **Read only** (`normal`), **Auto** (`auto-low`), **YOLO** (`auto-high`), and **Plan** (`spec`). In **Auto**, Droid also fetches pages and writes outside the working folder without asking. Droid's own reads and commands such as `ls` run without asking in every mode.
+**Default** uses Droid's Auto (Medium), Auto (Low) if available, or the mode Droid opened in. **Read only** uses `normal`, **Auto** uses `auto-low`, **YOLO** uses `auto-high`, and **Plan** uses `spec`. In **Auto**, Droid also fetches pages and writes outside the working folder without asking. Droid's own reads and commands such as `ls` run without asking in every mode.
 
 ### Goose
 
-Happier sets Goose's mode at every start, whatever `GOOSE_MODE` says: **Default**, **Read only**, and **Plan** (`approve`), **Auto** (`smart_approve`), and **YOLO** (`auto`). A tool you set to always allow in Goose runs without asking in every mode, **Read only** included.
+For Goose from the ACP Registry, **Default** follows Goose's settings, including `GOOSE_MODE`, and restores the mode Goose reported when it opened. **Read only** and **Plan** use `approve`, **Auto** uses `smart_approve`, and **YOLO** uses `auto`. A tool you set to always allow in Goose runs without asking in every mode, **Read only** included.
 
 ### Pi
 

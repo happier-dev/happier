@@ -29,9 +29,11 @@ const options = {
   prepareExternalTranscriptSource: ({ environment }) => prepareOpenedFxTranscriptSource(environment),
 } satisfies AgentAcpRuntimeOptions;
 
-function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment' | 'configuration'>): AgentAcpRuntimeOptions {
+function createFxAcpOptions(
+  request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment'>,
+  permissionMode: string,
+): AgentAcpRuntimeOptions {
   // The start argument holds for this process only; an ACP mode call would replace the person's own FX default.
-  const permissionMode = FX_PERMISSION_MODE_MAPPING[request.configuration?.permissionIntent.value ?? 'default'];
   const launched = { ...options, transport: { ...options.transport, args: [...options.transport.args, '--permission-mode', permissionMode] } };
   if (!request.providerBinding && !hasFxConnectedAccount(request.launchEnvironment)) return launched;
   const selectedKey = FX_NATIVE_KEY_PURPOSES.find(row => Object.hasOwn(request.launchEnvironment?.values ?? {}, row.environmentKey));
@@ -87,20 +89,25 @@ async function verifyProviderBinding(
 
 // A list holds only while FX asks: `auto` edits files itself, and pages are fetched without asking in every mode.
 // The host refuses a list under YOLO. An empty one stays open, because Happier's own text tasks arrive that way.
-function refuseUnenforceableToolList(configuration: AgentSessionOpenRequest['configuration']): void {
-  if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length
-    || (configuration.allowedTools.includes('WebFetch') && configuration.permissionIntent.value !== 'safe-yolo')) return;
+function readFxLaunchPermissionMode(configuration: AgentSessionOpenRequest['configuration']): string {
+  const intent = configuration?.permissionIntent.value ?? 'default';
+  if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length) {
+    return FX_PERMISSION_MODE_MAPPING[intent];
+  }
+  if (configuration.allowedTools.includes('WebFetch') && intent !== 'safe-yolo') {
+    return FX_PERMISSION_MODE_MAPPING[intent === 'default' ? 'read-only' : intent];
+  }
   throw new PluginError({ code: 'agent_tool_list_unsupported', retryable: false,
     message: 'FX cannot keep to this tool list. Use Ask with WebFetch in the list, or choose another Agent.' });
 }
 
 export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
   open: createAcpConversationOpener(async (request, context) => {
-    refuseUnenforceableToolList(request.configuration);
+    const permissionMode = readFxLaunchPermissionMode(request.configuration);
     await verifyProviderBinding(request, context);
     const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
     return {
-      options: createFxAcpOptions(request),
+      options: createFxAcpOptions(request, permissionMode),
       request: launchEnvironment ? { launchEnvironment } : {},
     };
   }),

@@ -38,18 +38,19 @@ organization policy. Droid's own autonomy level isn't a separate choice; the
 permission sets it.
 
 The Session's permission sets Droid's own mode when a Session or execution run
-starts, when a Session is reopened, and when you change the permission:
+starts, when a Session is reopened, and when you change the permission.
 
 | Permission | Droid mode |
 | --- | --- |
-| **Default**, **Read only** | Auto (Off) |
+| **Default** | Auto (Medium), Auto (Low) if available, or the mode Droid opened in |
+| **Read only** | Auto (Off) |
 | **Auto** | Auto (Low) |
 | **YOLO** | Auto (High) |
 | **Plan** | Spec |
 
-In **Default** and **Read only**, Droid asks before it edits files, runs
-commands that change something or fetches pages; an execution run in
-**Read only** refuses edits and such commands without asking. Droid ends its
+In **Read only**, Droid asks before editing files, running commands that change
+something, or fetching pages. An execution run in **Read only** refuses edits
+and such commands without asking. Droid ends its
 turn after a refusal. If it said nothing by then, the run fails and names the
 refused tool; a run that you can keep writing to takes your next message. In **Auto**, Droid also fetches pages and writes outside
 the working folder without asking. If Droid doesn't offer the mode for **Auto**
@@ -58,8 +59,8 @@ the Session does not start and shows the reason.
 
 Droid never asks about reading: file reads and commands such as `ls` or
 `git status` run in every mode, also when a Preset lists the allowed tools. A
-tool list needs a permission in which Droid asks, so it can't be combined with
-**Auto** or **YOLO**.
+tool list uses Auto (Off) under **Default**. It can't be combined with **Auto**
+or **YOLO**.
 
 Droid receives selected Happier tools as per-session ACP MCP descriptors.
 Existing Droid user and project MCP configuration remains under Droid's normal
