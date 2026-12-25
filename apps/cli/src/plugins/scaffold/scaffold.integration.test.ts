@@ -78,6 +78,8 @@ async function copyPublicSdk(targetDir: string): Promise<void> {
     filter: (entry) => !entry.split('/').includes('node_modules'),
   });
   await symlink(join(source, 'node_modules'), join(destination, 'node_modules'), 'dir');
+  // The workspace installs zod above the SDK, out of reach of the copy.
+  await linkInstalledDependency(targetDir, 'zod');
 }
 
 async function linkPublicPluginUi(targetDir: string): Promise<void> {
@@ -123,6 +125,14 @@ async function copyInstalledDependency(targetDir: string, packageName: string): 
   await cp(source, destination, { recursive: true });
 }
 
+/** The compiler an author's project uses, with what it prints: nothing when the project is correct. */
+function runCompiler(targetDir: string, ...args: string[]): string {
+  const compiler = resolveNativeTypeScriptBin(fileURLToPath(new URL('../../../../../', import.meta.url)));
+  const run = spawnSync(process.execPath, [compiler, '--project', 'tsconfig.json', ...args], { cwd: targetDir, encoding: 'utf8' });
+  if (run.error) throw run.error;
+  return run.stdout + run.stderr;
+}
+
 /**
  * Type-checks the generated plugin and materializes the built output the
  * scaffold's own `entrypoints.daemon` and generated test suite expect.
@@ -134,24 +144,13 @@ async function copyInstalledDependency(targetDir: string, packageName: string): 
  * result into `dist/` to stand in for that build, instead of depending on the
  * two-producer collision the scaffold no longer has.
  */
-async function compileGeneratedPlugin(targetDir: string): Promise<readonly ts.Diagnostic[]> {
+async function compileGeneratedPlugin(targetDir: string): Promise<string> {
   await linkPublicSdk(targetDir);
-  const config = ts.readConfigFile(join(targetDir,
-  'tsconfig.json'),
-  ts.sys.readFile);
-  if (config.error) return [config.error];
-  const parsed = ts.parseJsonConfigFileContent(config.config,
-  ts.sys,
-  targetDir);
+  await linkInstalledDependency(targetDir, '@types/node');
   const compilerOutDir = join(targetDir, '.tsc-out');
-  const program = ts.createProgram({ rootNames: parsed.fileNames,
-  options: { ...parsed.options, noEmit: false, outDir: compilerOutDir } });
-  const diagnostics = ts.getPreEmitDiagnostics(program);
-  if (diagnostics.length === 0) {
-    program.emit();
-    await cp(compilerOutDir, join(targetDir, 'dist'), { recursive: true });
-  }
-  return diagnostics;
+  const output = runCompiler(targetDir, '--noEmit', 'false', '--outDir', compilerOutDir);
+  if (output === '') await cp(compilerOutDir, join(targetDir, 'dist'), { recursive: true });
+  return output;
 }
 
 async function runRealGeneratedPluginTest(targetDir: string) {
@@ -291,7 +290,7 @@ describe('scaffoldLocalPlugin',
       if (!scaffold.ok) return;
 
       const packageJson = await readJsonFile<Record<string, unknown>>(scaffold.packageJsonPath);
-      expect(packageJson.files).toEqual(['.agents/skills/happier-plugin-authoring', 'dist']);
+      expect(packageJson.files).toEqual(['.agents/skills/happier-plugin-authoring', 'dist', 'assets']);
 
       // This focused archive assertion is about package-file selection, not
       // SDK resolution. Keep the canonical pack operation's package-root path
@@ -380,7 +379,7 @@ describe('scaffoldLocalPlugin',
       expect(testSource).toContain('sessionRunnerFactory');
       expect(testSource).not.toContain('save-note');
 
-      expect(await compileGeneratedPlugin(targetDir)).toEqual([]);
+      expect(await compileGeneratedPlugin(targetDir)).toBe('');
       const generatedSuite = spawnSync(
         process.execPath,
         ['--test', 'test/index.test.mjs'],
@@ -415,7 +414,7 @@ describe('scaffoldLocalPlugin',
     await expect(readFile(join(targetDir, 'dist', 'index.js'), 'utf8')).rejects.toMatchObject({
       code: 'ENOENT',
     });
-    expect(await compileGeneratedPlugin(targetDir)).toEqual([]);
+    expect(await compileGeneratedPlugin(targetDir)).toBe('');
     const generatedSuite = spawnSync(
       process.execPath,
       ['--test', 'test/index.test.mjs'],
@@ -511,10 +510,7 @@ describe('scaffoldLocalPlugin',
       incremental: true,
       tsBuildInfoFile: 'node_modules/.cache/happier/plugin-author.tsbuildinfo',
     });
-    const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, targetDir);
-    const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options });
-    const diagnostics = ts.getPreEmitDiagnostics(program);
-    expect(diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))).toEqual([]);
+    expect(runCompiler(targetDir)).toBe('');
   });
 
   it('scaffolds a TypeScript config whose compiler cannot overwrite the daemon bundle', async () => {
@@ -547,7 +543,7 @@ describe('scaffoldLocalPlugin',
     expect(config.error).toBeUndefined();
     const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, targetDir);
     expect(parsed.errors).toEqual([]);
-    ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options }).emit();
+    runCompiler(targetDir);
 
     // The compiler runs even when the project does not type-check, so the
     // surviving bytes — not a diagnostic count — are the contract.
@@ -785,24 +781,16 @@ describe('scaffoldLocalPlugin',
     expect(uiSource).toContain('export const renderSurface = defineUiSurface');
     expect(uiSource).not.toContain("from 'react-native'");
     await linkPublicPluginUi(targetDir);
-    await linkInstalledDependency(
-      targetDir,
-      'react',
-      fileURLToPath(new URL('../../../../../packages/plugins/inspector/node_modules/react', import.meta.url)),
-    );
+    await linkInstalledDependency(targetDir, 'react');
     await linkInstalledDependency(
       targetDir,
       'react-native',
       // The generated semantic test is a Node/RNW consumer; resolve the same
       // public imports through the RNW platform alias.
-      fileURLToPath(new URL('../../../../../packages/plugins/inspector/node_modules/react-native-web', import.meta.url)),
+      fileURLToPath(new URL('../../../../../node_modules/react-native-web', import.meta.url)),
     );
-    await linkInstalledDependency(
-      targetDir,
-      '@types/react',
-      fileURLToPath(new URL('../../../../../packages/plugins/inspector/node_modules/@types/react', import.meta.url)),
-    );
-    expect(await compileGeneratedPlugin(targetDir)).toEqual([]);
+    await linkInstalledDependency(targetDir, '@types/react');
+    expect(await compileGeneratedPlugin(targetDir)).toBe('');
     const reactNativeModule = await import(pathToFileURL(join(targetDir, 'dist', 'index.js')).href) as {
       manifest: unknown;
     };

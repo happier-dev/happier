@@ -16,7 +16,7 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[] | 'c
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/toolchain.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/packaging/pack.integration.test.ts': ['@happier-dev/plugin-sdk'],
-  'src/plugins/scaffold/scaffold.integration.test.ts': ['@happier-dev/plugin-sdk'],
+  'src/plugins/scaffold/scaffold.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui'],
   'src/utils/externalSessionsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
   'src/utils/protocolBugReportsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
 }
