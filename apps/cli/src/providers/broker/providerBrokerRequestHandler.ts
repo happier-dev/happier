@@ -2,7 +2,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import type {
     ManagedProviderEndpointHttpAccess,
 } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
-import type { ManagedServiceRequest, ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+import { toManagedServiceResponse, type ManagedServiceRequest, type ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import type {
     ProviderBrokerAdmissionFailureCodeV1,
     ProviderBrokerApplicationBindingV1,
@@ -59,6 +59,12 @@ async function requestProviderAccess(
     }
 }
 
+/** Reads a refusal's body before its account's gateway may be released, so it can still be answered. */
+async function keepRefusalBody(result: Extract<ProviderBrokerRequestHandlerResult, { ok: true }>) {
+    const body = await toManagedServiceResponse(result.response).arrayBuffer();
+    return { ...result, response: { ...result.response, body: new Response(body).body } };
+}
+
 export type ProviderBrokerRequestAdmission = Readonly<{
     authority: SignedProviderBrokerModelRouteGrantV1;
     streamLifetime?: ProviderBrokerApplicationStreamLifetime;
@@ -74,6 +80,8 @@ export type ProviderBrokerRequestAdmission = Readonly<{
         modelId: string;
         reasoningEffort: string | null;
     }>;
+    /** The pool accounts that already refused this request; it is never admitted for one of them again. */
+    refusedSourceMemberKeys?: ReadonlySet<string>;
 }>;
 
 export type ProviderBrokerRequestPolicySnapshot = Readonly<{
@@ -322,7 +330,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         reasonCode: ProviderBrokerAdmissionFailureCodeV1;
     }>>;
     createRequestId: () => string;
-    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess; quotaVisible?: boolean }>
+    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess; quotaVisible?: boolean; sourceMemberKey: string }>
         | Readonly<{ ok: true; poolUsageEventId: string }> | Extract<ProviderBrokerRequestHandlerResult, { ok: false }>>;
     resolveExternalRequestPolicy?: (input: Readonly<{
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
@@ -722,30 +730,46 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             return { ok: false, reasonCode: 'route_not_allowed' };
         }
 
-        const admitted = await runProviderBrokerApplicationPhase('home_admission', requestId, () =>
-            input.admit({
-                authority,
-                ...(streamLifetime ? { streamLifetime } : {}),
-                expectedResourceRevision: policySnapshot.resourceRevision,
-                expectedSourceRevision: policySnapshot.sourceRevision,
-                selectedSource: policySnapshot.source,
-                share,
-                requestId,
-                request: evaluated.request,
-                requestFacts: {
-                    generation: evaluated.generation,
-                    routeKind: evaluated.routeKind,
-                    modelId: evaluated.modelId,
-                    reasoningEffort: evaluated.reasoningEffort,
-                },
-            }));
+        const admission: ProviderBrokerRequestAdmission = {
+            authority,
+            ...(streamLifetime ? { streamLifetime } : {}),
+            expectedResourceRevision: policySnapshot.resourceRevision,
+            expectedSourceRevision: policySnapshot.sourceRevision,
+            selectedSource: policySnapshot.source,
+            share,
+            requestId,
+            request: evaluated.request,
+            requestFacts: {
+                generation: evaluated.generation,
+                routeKind: evaluated.routeKind,
+                modelId: evaluated.modelId,
+                reasoningEffort: evaluated.reasoningEffort,
+            },
+        };
+        let admitted = await runProviderBrokerApplicationPhase('home_admission', requestId, () => input.admit(admission));
         if (!admitted.ok) return admitted;
         if (!request.signal?.aborted) input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
-        if ('poolUsageEventId' in admitted) {
-            return { ok: true, poolUsageEventId: admitted.poolUsageEventId,
-                response: { status: 204, statusText: '', ok: true, headers: {}, body: null } };
+        const refusedSourceMemberKeys = new Set<string>();
+        while (true) {
+            if ('poolUsageEventId' in admitted) {
+                return { ok: true, poolUsageEventId: admitted.poolUsageEventId,
+                    response: { status: 204, statusText: '', ok: true, headers: {}, body: null } };
+            }
+            const { access, quotaVisible, sourceMemberKey } = admitted;
+            const result = await runProviderBrokerApplicationPhase('upstream_forward', requestId, () =>
+                requestProviderAccess(access, evaluated.request, quotaVisible === true));
+            // Nothing of an answer has gone out yet. The gateway has already told the pool about this account;
+            // when the pool moved on, the same request goes to its next account, admitted by Home like any other.
+            if (policySnapshot.source.kind !== 'connected_pool' || !result.ok
+                || (result.response.status !== 429 && result.response.status !== 402)) return result;
+            const refusal = await keepRefusalBody(result);
+            if (request.signal?.aborted) return refusal;
+            refusedSourceMemberKeys.add(sourceMemberKey);
+            const nextRequestId = input.createRequestId();
+            const next = await runProviderBrokerApplicationPhase('home_admission', nextRequestId, () =>
+                input.admit({ ...admission, requestId: nextRequestId, refusedSourceMemberKeys })).catch(() => null);
+            if (!next?.ok || 'poolUsageEventId' in next) return refusal;
+            admitted = next;
         }
-        return await runProviderBrokerApplicationPhase('upstream_forward', requestId, () =>
-            requestProviderAccess(admitted.access, evaluated.request, admitted.quotaVisible === true));
     };
 }

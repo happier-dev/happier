@@ -2636,7 +2636,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       /** Credential acquisition at the source transport needs a reconnect. */
       sourceReconnectRequired?: () => boolean;
       sourceCustodyUnavailable?: boolean;
-      borrowed?: Readonly<{ memberKey: string; endpointUrl: string }>;
+      /** `after` names the pool's own account that is used until the pool moves on to the borrowed one. */
+      borrowed?: Readonly<{ memberKey: string; endpointUrl: string; after?: string }>;
       shareAdmission?: ReturnType<typeof recordedShareAdmission>;
       catalogError?: ProviderErrorV1;
       sourceError?: ProviderErrorV1;
@@ -2714,6 +2715,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         isCurrent: async () => true,
       };
     });
+    const readBrokerSelection = async () => borrowed!.after && options.pool!.currentMember() === borrowed!.after
+      ? { displayName: 'Account 1', account: { service: options.pool!.source.target.service, accountId: borrowed!.after } }
+      : { borrowedMemberKey: borrowed!.memberKey };
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission: options.shareAdmission ?? plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
@@ -2746,12 +2750,12 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         custody,
         selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
-          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
+          ...(borrowed ? { readBrokerSelection } : {}),
           resolveBindingIntentSelection,
         }),
         openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
-          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
+          ...(borrowed ? { readBrokerSelection } : {}),
           resolveBindingIntentSelection,
           custody,
           ...(options.sourceCatalogError ? { readModelProjection: async () => ({ status: 'error' as const, error: options.sourceCatalogError! }) } : {}),
@@ -2882,6 +2886,61 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(response).toContain('HTTP/1.1 429');
     expect(response).toContain('"code":"usage_limit"');
     expect(target.order).toEqual(['home-admission', 'source-custody']);
+  });
+
+  it.each([{ status: 429, code: 'usage_limit_reached' }, { status: 402, code: 'insufficient_quota' }])(
+    'answers a request refused for one pool account ($status) with the next, each account once', async ({ status, code }) => {
+    const members = ['account-a', 'account-b', 'account-c'];
+    let current = 0;
+    let working = 'account-c';
+    const admittedMembers: string[] = [];
+    const bodies: string[] = [];
+    const reply = (replyStatus: number, body: object) => ({ ok: replyStatus < 400, status: replyStatus, statusText: '',
+      headers: { 'content-type': 'application/json' }, body: Response.json(body).body });
+    // The gateway reports the used-up account and the pool moves on, before the refusal reaches the broker.
+    const target = await startTarget(async request => {
+      admittedMembers.push(request.sourceMemberKey);
+      return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source: connectedPoolSource,
+        operation: request.authority.payload.consumer, usageEventId: `usage-${admittedMembers.length}`, quotaVisible: true };
+    }, {
+      pool: { source: connectedPoolSource, currentMember: () => members[current]! },
+      providerRequest: async request => {
+        bodies.push(new TextDecoder().decode(request.body as Uint8Array));
+        const account = members[current]!;
+        if (account === working) return reply(200, { answered: account });
+        if (current < members.length - 1) current += 1;
+        return reply(status, { error: { code, refused: account } });
+      },
+    });
+    const answered = await target.infer();
+    expect(answered).toContain('200 OK');
+    expect(answered).toContain('"answered":"account-c"');
+    expect(answered).not.toContain('refused');
+    expect(new Set(admittedMembers).size).toBe(3);
+    expect(bodies).toEqual(Array(3).fill(JSON.stringify({ model: 'gpt-5', input: 'hello' })));
+
+    // All used up: the last refusal comes back, and no account is asked twice.
+    current = 0; working = 'none'; admittedMembers.length = 0;
+    const usedUp = await target.infer();
+    expect(usedUp).toContain(String(status));
+    expect(usedUp).toContain('"refused":"account-c"');
+    expect(admittedMembers).toHaveLength(3);
+  });
+
+  it('does not ask Home for a borrowed account a refused request can no longer reach', async () => {
+    let current = 'account-a';
+    const target = await startTarget(async () => ({ ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+      source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true }), {
+      pool: { source: connectedPoolSource, currentMember: () => current },
+      borrowed: { memberKey: 'opaque-member', endpointUrl: 'http://127.0.0.1:8317/v1', after: 'account-a' },
+      providerRequest: async () => {
+        current = 'borrowed';
+        return { ok: false, status: 429, statusText: '', headers: { 'content-type': 'application/json' },
+          body: Response.json({ error: { code: 'usage_limit_reached' } }).body };
+      },
+    });
+    expect(await target.infer()).toContain('usage_limit_reached');
+    expect(target.order.filter(step => step === 'home-admission')).toHaveLength(1);
   });
 
   it('preserves the admitted source catalog refusal without materializing or repeating admission', async () => {

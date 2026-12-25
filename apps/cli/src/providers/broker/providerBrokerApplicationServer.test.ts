@@ -213,7 +213,7 @@ describe('Provider broker target application integration', () => {
         application: payload.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => 'broker-source-refusal',
-      admit: async () => ({ ok: true, access: { endpointUrl: () => 'http://127.0.0.1:43120/v1',
+      admit: async () => ({ ok: true, sourceMemberKey: 'member', access: { endpointUrl: () => 'http://127.0.0.1:43120/v1',
         // Managed access is the Provider effect boundary. Preserve the real
         // broker handler, phase, signature and HTTP response path around it.
         request: async () => { throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'source_unavailable' }); },
@@ -285,7 +285,7 @@ describe('Provider broker target application integration', () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => requestPolicy,
       createRequestId: () => 'broker-quota-visibility',
-      admit: async () => ({ ok: true, quotaVisible, access: {
+      admit: async () => ({ ok: true, sourceMemberKey: 'member', quotaVisible, access: {
         endpointUrl: () => 'http://127.0.0.1:43120/v1',
         quotaTelemetry: definition.quotaTelemetry,
         request: async () => ({ ok: false, status, statusText: 'Provider refusal',
@@ -326,7 +326,7 @@ describe('Provider broker target application integration', () => {
     const requestPolicy = { resourceRevision: 7, sourceRevision: payload.sourceRevision,
       application: payload.application, source, policy: null,
       modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) } };
-    const admit = async () => ({ ok: true as const, quotaVisible, access: {
+    const admit = async () => ({ ok: true as const, sourceMemberKey: 'member', quotaVisible, access: {
       endpointUrl: () => 'http://127.0.0.1:43120/v1',
       quotaTelemetry: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION).quotaTelemetry,
       request: async () => {
@@ -449,7 +449,7 @@ describe('Provider broker target application integration', () => {
         policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => 'broker-request-stream',
-      admit: async () => ({ ok: true, access: { endpointUrl: () => upstreamUrl,
+      admit: async () => ({ ok: true, sourceMemberKey: 'member', access: { endpointUrl: () => upstreamUrl,
         request: async request => {
           const response = await fetch(`${upstreamUrl}${request.pathAndQuery}`, {
             method: request.method, body: request.body ? new TextDecoder().decode(request.body) : undefined, signal: request.signal,
@@ -501,7 +501,7 @@ describe('Provider broker target application integration', () => {
       createRequestId: () => `broker-request-${++requestIdsCreated}`,
       admit: async input => {
         admissionIds.push(input.requestId);
-        return { ok: true, access: { endpointUrl: () => 'http://127.0.0.1:43120/v1',
+        return { ok: true, sourceMemberKey: 'member', access: { endpointUrl: () => 'http://127.0.0.1:43120/v1',
         request: async () => ({ ok: ++effects === 1, status: effects === 1 ? 200 : 429,
           statusText: '', headers: {}, body: null }) } };
       },
@@ -838,7 +838,7 @@ describe('Provider broker target application integration', () => {
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) },
       }),
       createRequestId: () => 'request-large',
-      admit: async () => ({ ok: true, access }),
+      admit: async () => ({ ok: true, sourceMemberKey: 'member', access }),
     });
     const server = await startProviderBrokerApplicationServer({ handler });
     const context = {
@@ -1051,7 +1051,7 @@ describe('Provider broker target application integration', () => {
       endpointUrl: () => 'http://127.0.0.1:1',
       request: upstreamRequest,
     };
-    const admit = vi.fn(async () => ({ ok: true as const, access }));
+    const admit = vi.fn(async () => ({ ok: true as const, access, sourceMemberKey: 'member' }));
     const handler = createProviderBrokerRequestHandler({
       shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({
         resourceRevision: 7,
@@ -1117,7 +1117,7 @@ describe('Provider broker target application integration', () => {
       }),
       createRequestId: () => 'request-1',
       admit: async () => accessRemoved ? { ok: false, reasonCode: 'access_removed' }
-        : { ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1', request: upstreamRequest } },
+        : { ok: true, sourceMemberKey: 'member', access: { endpointUrl: () => 'http://127.0.0.1:1', request: upstreamRequest } },
     }) });
     const send = async () => requestThroughApplicationTarget({
       ...await server.createStreamTarget({ authenticatedRemoteEndpointId: payload.initiator.endpointId,
@@ -1142,7 +1142,7 @@ describe('Provider broker target application integration', () => {
       endpointUrl: () => 'http://127.0.0.1:1',
       request: vi.fn(async () => ({ ok: true, status: 204, statusText: 'No Content', headers: {}, body: null })),
     };
-    const admit = vi.fn(async () => ({ ok: true as const, access }));
+    const admit = vi.fn(async () => ({ ok: true as const, access, sourceMemberKey: 'member' }));
     const handler = createProviderBrokerRequestHandler({
       shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({
         resourceRevision: 7,

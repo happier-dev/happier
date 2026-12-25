@@ -502,6 +502,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         })).catch(preserveBrokerSourceHealthFailure);
       if (!selectedMember) return unavailable;
       const { sourceMemberKey } = selectedMember;
+      if (request.refusedSourceMemberKeys?.has(sourceMemberKey)) return unavailable;
+      // A borrowed account answers through its own owner's computer, so a refused request can't be repeated there.
+      if (request.refusedSourceMemberKeys && 'borrowedMemberKey' in selectedMember) return unavailable;
       // A borrowed member opens nothing here; its own owner's record decides.
       if (!('borrowedMemberKey' in selectedMember)) share.requireMember(selectedMember.sourceMember);
       const admitted = await runProviderBrokerApplicationPhase('home_admission', request.requestId, () =>
@@ -543,6 +546,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         ok: true as const,
         access: selected.access,
         quotaVisible: admitted.quotaVisible,
+        sourceMemberKey,
       };
     },
     ...(input.admitExternalRequest ? {

@@ -131,7 +131,7 @@ describe('createProviderBrokerRequestHandler', () => {
         });
         if (!projection) throw new Error('Expected opened Provider transport');
         onTestFinished(() => projection.cleanup());
-        const admit = vi.fn(async () => ({ ok: true as const, access: projection.access }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: projection.access, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
 
         const result = await handle({ context, request: {
@@ -170,7 +170,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('retains the managed carrier size refusal for the broker HTTP writer', async () => {
         const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity,
-            admit: async () => ({ ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1234',
+            admit: async () => ({ ok: true, sourceMemberKey: 'member', access: { endpointUrl: () => 'http://127.0.0.1:1234',
                 request: async () => { throw new PluginError({ code: 'plugin_managed_service_request_too_large',
                     details: { resource: 'body_bytes', limit: 16 * 1024 * 1024, actual: 16 * 1024 * 1024 + 1 } }); } } }),
         });
@@ -489,7 +489,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('uses carrier-admitted authority, checks Home activity, strips auth, and delegates', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
         await expect(handle({ context, request })).resolves.toEqual({ ok: true, response: expect.any(Object) });
         expect(admit).toHaveBeenCalledTimes(1);
@@ -512,7 +512,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('strips authentication headers case-insensitively while retaining ordinary provider headers', async () => {
         const endpoint = access();
-        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit: async () => ({ ok: true as const, access: endpoint }) });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit: async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }) });
         await handle({ context, request: { ...request, headers: { Authorization: 'Bearer secret', 'X-API-KEY': 'secret', 'Content-Length': '999', 'X-Provider-Header': 'kept' } } });
         expect(vi.mocked(endpoint.request).mock.calls[0]![0].headers).toEqual({ 'x-provider-header': 'kept' });
     });
@@ -525,7 +525,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('rejects a request route that does not match the signed application protocol', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
         await expect(handle({
             context,
@@ -541,7 +541,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('fails closed when the current resource policy projection is unavailable', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => null,
@@ -557,7 +557,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('rejects a stream when its signed exact selection is stale at the current catalog owner', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
@@ -581,7 +581,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('does not consume admission or forward when strict body policy rejects', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
@@ -608,7 +608,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('consumes the current catalog resolver before Home admission and provider dispatch', async () => {
         const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
+        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint, sourceMemberKey: 'member' }));
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
@@ -654,6 +654,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const secondAccess = access();
         const admit = vi.fn(async ({ authority: admitted }: Parameters<Parameters<typeof createProviderBrokerRequestHandler>[0]['admit']>[0]) => ({
             ok: true as const,
+            sourceMemberKey: 'member',
             access: admitted.payload.resourceId === payload.resourceId ? firstAccess : secondAccess,
         }));
         const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
