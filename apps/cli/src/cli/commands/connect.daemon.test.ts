@@ -399,10 +399,11 @@ describe('handleConnectCommand daemon facade', () => {
     credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null, scopes: [],
     providerIdentity: { accountId: `provider-${accountId}` },
   });
+  let renameAccountForClient: ((account: unknown, name: string) => Promise<void>) | undefined;
   const labelledClient = (labels: Record<string, string> | null) => {
     const readAccountLabels = vi.fn(async () => labels);
     createClientMock.mockReturnValueOnce({
-      authenticate: authenticateMock, control: controlMock, readAccountLabels,
+      authenticate: authenticateMock, control: controlMock, readAccountLabels, renameAccount: renameAccountForClient,
       listAccounts: vi.fn(async () => [unnamedAccount('acct_a'), unnamedAccount('acct_labelled'),
         unnamedAccount('acct_signed_out', 'needs_reauth'), unnamedAccount('acct_d')]),
       readContributions: async () => (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
@@ -478,6 +479,47 @@ describe('handleConnectCommand daemon facade', () => {
       expect(await connect('Codex account 9')).toContain('acct_a)');
       expect(authenticateMock).not.toHaveBeenCalled();
     } finally {
+      output.restore();
+    }
+  });
+
+  it('signs in to a new account under a --profile name nothing has yet, and to the named one otherwise', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const renameAccount = vi.fn(async (_account: unknown, _name: string) => undefined);
+    const connect = async (names: Record<string, string> | null, ...flags: string[]) => {
+      labelledClient(names);
+      controlMock.mockReset();
+      controlMock.mockResolvedValueOnce({ ...describedCodex(), accounts: [unnamedAccount('acct_a'), unnamedAccount('acct_labelled')] });
+      authenticateMock.mockReset();
+      authenticateMock.mockResolvedValueOnce({ status: 'connected', attemptId: 'attempt-9',
+        account: { service: CODEX_SERVICE, accountId: 'acct_d' } });
+      renameAccount.mockClear();
+      const { handleConnectCommand } = await import('./connect');
+      const failure = await handleConnectCommand(['openai-codex', ...flags]).then(() => null, (error: unknown) => String(error));
+      return failure ?? authenticateMock.mock.calls[0]?.[0].operation;
+    };
+    renameAccountForClient = renameAccount;
+    try {
+      expect(await connect(labels, '--profile', 'Travel')).toBe('beginConnect');
+      expect(renameAccount.mock.calls).toEqual([[{ service: CODEX_SERVICE, accountId: 'acct_d' }, 'Travel']]);
+      expect(output.logs.join('\n')).toContain('Travel');
+
+      expect(await connect(labels, '--profile', 'work')).toBe('beginReconnect');
+      expect(await connect(labels, '--profile', 'acct_a')).toBe('beginReconnect');
+      expect(renameAccount).not.toHaveBeenCalled();
+
+      expect(await connect(labels, '--account', 'Travel')).toContain('No Codex account is called');
+      // The name may exist: adding a second account under it would be a guess.
+      expect(await connect(null, '--profile', 'Travel')).toContain('could not be read');
+      expect(authenticateMock).not.toHaveBeenCalled();
+
+      // The sign-in stands when only the name could not be saved.
+      renameAccount.mockRejectedValueOnce(new Error('no'));
+      expect(await connect(labels, '--profile', 'Travel')).toBe('beginConnect');
+    } finally {
+      renameAccountForClient = undefined;
+      errors.mockRestore();
       output.restore();
     }
   });

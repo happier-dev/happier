@@ -652,10 +652,15 @@ async function handleConnectTarget(
   const nativeImport = options.import ? resolveConnectNativeImportIntent(described.descriptor.authentication.modes, options.source) : null;
   let labels: ReturnType<NonNullable<ConnectedAccountDaemonClient['readAccountLabels']>> | undefined;
   const readAccountLabels = () => labels ??= client.readAccountLabels?.() ?? Promise.resolve(null);
-  const chosen =
-    options.accountId ??
-    (options.profileId !== 'default' ? options.profileId : null);
-  const accountId = chosen ? await resolveChosenAccountId({ readAccountLabels }, described.accounts, target, chosen) : null;
+  const profileName = options.accountId === null && options.profileId !== 'default' ? options.profileId : null;
+  const chosen = options.accountId ?? profileName;
+  // `--profile` names an account whether or not it exists yet; `--account` only ever means one that does.
+  const accountId = chosen
+    ? await resolveChosenAccountId({ readAccountLabels }, described.accounts, target, chosen, { allowNew: profileName !== null }) : null;
+  const newAccountName = accountId === null ? profileName : null;
+  if (newAccountName) {
+    console.log(`No ${localizedText(target.descriptor.title) || target.commandId} account is called "${newAccountName}". Adding a new account with that name.\n`);
+  }
   const intent: AuthenticationIntent = accountId
     ? {
         kind: 'reconnect',
@@ -690,6 +695,17 @@ async function handleConnectTarget(
     ...(signal ? { signal } : {}),
     ...(nativeImport ? { nativeImportFields: nativeImport.fields } : {}),
   });
+  if (newAccountName) {
+    try {
+      if (!client.renameAccount) throw new Error('Accounts cannot be named here');
+      await client.renameAccount(connected.account, newAccountName);
+      console.log(ok(`${localizedText(described.descriptor.title) || target.commandId}: connected (${newAccountName})`));
+      return;
+    } catch (error) {
+      if (process.env.DEBUG) console.error(gray('[debug] failed to name the account:'), error);
+      console.log(warn(`The account is connected, but the name "${newAccountName}" could not be saved. Rename it in Settings > Connected services.`));
+    }
+  }
   // The list after connecting: a new account and its number are not in the one read before.
   const accounts = await client.listAccounts?.([target.service]).catch(() => null) ?? described.accounts;
   const name = (await nameAccounts({ readAccountLabels }, accounts, [target]))(connected.account).join(' · ');
@@ -722,10 +738,14 @@ async function resolveChosenAccountId(
   accounts: readonly QualifiedConnectedAccountProfileV4[],
   target: ConnectTarget,
   text: string,
-): Promise<string> {
+  { allowNew }: Readonly<{ allowNew: boolean }>,
+): Promise<string | null> {
   if (accounts.some(account => account.ref.accountId === text)) return text;
   const title = localizedText(target.descriptor.title) || target.commandId;
-  if (accounts.length === 0) throw new Error(`There is no ${title} account to reconnect. To add one, leave "${text}" out.`);
+  if (accounts.length === 0) {
+    if (allowNew) return null;
+    throw new Error(`There is no ${title} account to reconnect. To add one, use --profile "${text}".`);
+  }
   const nameOf = await nameAccounts(client, accounts, [target]);
   const wanted = text.toLowerCase();
   const matches = accounts.filter(({ ref }) => {
@@ -733,9 +753,13 @@ async function resolveChosenAccountId(
     return [...parts, parts.join(' · ')].some(shown => shown.toLowerCase() === wanted);
   });
   if (matches.length === 1) return matches[0]!.ref.accountId;
+  if (matches.length === 0 && allowNew) {
+    if (await client.readAccountLabels?.()) return null;
+    throw new Error(`Your account names could not be read, so an account called "${text}" may already exist. Try again, or pass an account id.`);
+  }
   throw new Error([
     matches.length > 0 ? `"${text}" fits several ${title} accounts. Pass one of these ids:`
-      : `No ${title} account is called "${text}". To add another account, leave the name out. Your accounts:`,
+      : `No ${title} account is called "${text}". To add an account with that name, use --profile. Your accounts:`,
     ...(matches.length > 0 ? matches : accounts).map(({ ref }) => `  ${nameOf(ref).join(' · ')} (${ref.accountId})`),
   ].join('\n'));
 }

@@ -54,6 +54,8 @@ export type ConnectedAccountDaemonClient = Readonly<{
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   /** The person's own account names, read once per call; `null` when they cannot be read. */
   readAccountLabels?(): Promise<ConnectedAccountLabels>;
+  /** Saves the person's own name for an account. */
+  renameAccount?(account: QualifiedConnectedAccountProfileV4['ref'], name: string): Promise<void>;
   readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors' | 'catalogEntriesById'>>;
   dispose(): Promise<void>;
 }>;
@@ -182,6 +184,9 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
         // Names are a display help: without them an account still shows, only without its number.
         return null;
       }
+    },
+    async renameAccount(account, label) {
+      await execute('connectedServices.accounts.rename', { account, label });
     },
     async dispose() {
       if (lifetime.signal.aborted) return;

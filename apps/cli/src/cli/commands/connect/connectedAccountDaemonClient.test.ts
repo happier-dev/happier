@@ -89,6 +89,14 @@ describe('createConnectedAccountDaemonClient', () => {
     })).rejects.toMatchObject({ code: 'approvals_not_supported' });
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
+  it('names an account through the Action that renames it', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { ok: true } }));
+    const client = createConnectedAccountDaemonClient({ credentials, serverId: 'home', serverHttpBaseUrl: 'http://home.test',
+      machineId: 'machine-1', actionExecutor: { execute } as never });
+    const account = { service, accountId: 'account-1' };
+    await client.renameAccount!(account, 'Travel');
+    expect(execute).toHaveBeenCalledWith('connectedServices.accounts.rename', { account, label: 'Travel' }, expect.anything());
+  });
   it('uses the one account-scoped machine RPC for auth and control commands', async () => {
     const previousAdapter = axios.defaults.adapter;
     onTestFinished(() => { axios.defaults.adapter = previousAdapter; });
