@@ -6,6 +6,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { configuration } from '@/configuration';
@@ -262,7 +263,10 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
     directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload,
     runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, guestAgents, openTarget, ensureRuntime,
     countProjectCensusReads: () => post.mock.calls.filter(([url, body]) => url.endsWith('/list')
-      && Array.isArray(body?.kinds) && body.kinds.includes('workspace-ref') && body.kinds.includes('relationship-graph')).length,
+      && ['workspace-ref', 'relationship-graph'].every(kind => {
+        const kinds = readCapturedField(body, 'kinds');
+        return Array.isArray(kinds) && kinds.includes(kind);
+      })).length,
     buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
   };
 }

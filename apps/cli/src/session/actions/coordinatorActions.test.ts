@@ -40,7 +40,7 @@ function fixture(marked = false) {
       if (!result.ok) return { ok: false, errorCode: result.reason, error: result.reason };
       return { ok: true, sessionId: write.sessionId, bot: write.value, version: result.version };
     },
-    sessionOrganizationPinSet: async ({ sessionId, request }) => {
+    sessionOrganizationPinSet: async ({ sessionIds: [sessionId], request }) => {
       const surface = request.surface ?? 'list';
       pins.push({ surface, pinned: request.pinned });
       return { pin: { sessionId, sortKey: null, pinnedAt: 1,

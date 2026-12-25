@@ -51,7 +51,7 @@ describe('prepareReviewWalkthroughTurn', () => {
           narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
         } }));
       expect(comparisonReads).toBe(loaded ? 0 : 1);
-      expect(prepared.intentInput.comparison).toEqual(admitted);
+      expect('comparison' in prepared.intentInput ? prepared.intentInput.comparison : undefined).toEqual(admitted);
     } finally {
       if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
       await rm(fixture.rootPath, { recursive: true, force: true });

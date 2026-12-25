@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { dirname, join } from 'node:path';
@@ -107,7 +108,10 @@ it.each([
     targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
     requesterAccountId: 'owner', credentials, accountRowsCustody: custody };
   const countCensusReads = () => post.mock.calls.filter(([url, body]) => url.endsWith('/list')
-    && Array.isArray(body?.kinds) && body.kinds.includes('workspace-ref') && body.kinds.includes('relationship-graph')).length;
+    && ['workspace-ref', 'relationship-graph'].every(kind => {
+        const kinds = readCapturedField(body, 'kinds');
+        return Array.isArray(kinds) && kinds.includes(kind);
+      })).length;
   const before = countCensusReads();
   let beforeChild: number | undefined;
   const outcome = runtime.prepareManagedProjectFilesSeed({ ...address, sourceWorkspace,

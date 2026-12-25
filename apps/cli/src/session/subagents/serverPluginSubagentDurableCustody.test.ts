@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 
 import { createHostSubagentStore } from './hostSubagentStore';
 import { createPluginSubagentsService, type PluginSubagentHostIdentity } from './pluginSubagentsService';
@@ -60,7 +61,7 @@ describe('server-backed plugin subagent custody', () => {
       const path = String(url);
       if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
       if (path.endsWith('/subagents/custody')) {
-        const selected = config?.params?.contentFor;
+        const selected = readCapturedField(config?.params, 'contentFor');
         return { status: 200, data: selected
           ? { records: retained && retained.record.subagentId === selected ? [{ ...retained.record, content: retained.content }] : [] }
           : { records: retained ? [retained.record] : [] } } as never;
@@ -113,7 +114,7 @@ describe('server-backed plugin subagent custody', () => {
       transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
     });
     await restored.service.list();
-    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(3);
+    expect(get.mock.calls.filter(([, request]) => readCapturedField(request?.params, 'contentFor'))).toHaveLength(3);
   });
 
   it('follows scoped summary pages and refuses the complete read when a later page fails', async () => {
@@ -153,7 +154,7 @@ describe('server-backed plugin subagent custody', () => {
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = String(url);
       if (path.endsWith('/capability')) return { status: 200, data: capability } as never;
-      if (path.endsWith('/subagents/custody')) return { status: 200, data: { records: [config?.params?.contentFor
+      if (path.endsWith('/subagents/custody')) return { status: 200, data: { records: [readCapturedField(config?.params, 'contentFor')
         ? { ...record, content: { t: 'plain', v: { nativeChild: { vendorSessionId: 'data-only', sidechainId: 'custom-detail' }, detail: null } } }
         : record] } } as never;
       return { status: 200, data: { session: rawSession('plain') } } as never;
@@ -250,7 +251,7 @@ describe('server-backed plugin subagent custody', () => {
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const href = String(url);
       if (href.endsWith('/capability')) return { status: 200, data: capability } as never;
-      if (href.includes('/subagents/custody')) return { status: 200, data: { records: [config?.params?.contentFor
+      if (href.includes('/subagents/custody')) return { status: 200, data: { records: [readCapturedField(config?.params, 'contentFor')
         ? { ...record, content: { t: 'plain', v: { progress: 'working' } } }
         : record] } } as never;
       return { status: 200, data: { session: rawSession('plain') } } as never;
@@ -670,7 +671,7 @@ describe('server-backed plugin subagent custody', () => {
                 status: 'running',
                 revision: 0,
                 updatedAt: 500,
-                ...(config?.params?.contentFor ? { content: { t: 'plain', v: null } } : {}),
+                ...(readCapturedField(config?.params, 'contentFor') ? { content: { t: 'plain', v: null } } : {}),
               }],
             },
           } as never

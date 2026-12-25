@@ -1363,7 +1363,7 @@ describe('callMachineRpc', () => {
         installationPrivateKey: keys.secretKey, purpose: { kind: 'machine_rpc', method, params: decoded.params, reviewedChild,
           recipient: { machineId, installationId } } }))
         .toMatchObject({ token: custodianAccountId === accountId ? credentials.token : createOtherComputerSignInToken(accountId, machineId) });
-      ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { deployed: job.deploymentId }, decoded.callId) });
+      ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { deployed: 'deploymentId' in job ? job.deploymentId : undefined }, decoded.callId) });
     });
     const port = createHostReviewedChildPortV1({ actionId: rootAction, input: rootInput, reviewAdmitted: true,
       context: { surface: 'cli', runtimeAccountId: accountId, externalActionExecutionAuthorization: authorization,

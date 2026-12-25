@@ -461,7 +461,7 @@ it('sends a matching Session Agent Account Action to the invoking App and refuse
         entryPath: resolve(import.meta.dirname, '../../../../../packages/plugin-sdk/fixtures/account-actions/src/index.ts'),
         manifestExport: null,
         manifest: { ...manifest, contributes: { ...manifest.contributes,
-            actions: manifest.contributes?.actions?.map(action => action.id === 'echo' && action.execution?.target === 'account'
+            actions: manifest.contributes?.actions?.map(action => action.id === 'echo' && action.execution && 'target' in action.execution && action.execution.target === 'account'
                 ? { ...action, execution: { ...action.execution, invokingUi: true,
                     agentInvokingUi: { when: { op: 'eq', path: 'key', value: 'compose' } } } } : action),
         } },
@@ -1034,7 +1034,7 @@ it('replays a same-Account Workflow policy approval for an Account-target contri
             matched: true,
             result: { ok: false, errorCode: 'authorityChanged', error: expect.stringMatching(/sign-in no longer matches/u) },
         });
-        expect((crossAccount.result as { error?: string }).error).not.toBe('authorityChanged');
+        expect(crossAccount).not.toHaveProperty('result.error', 'authorityChanged');
     } finally {
         restore();
         await app.close();

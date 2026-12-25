@@ -1269,8 +1269,8 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
       conflictCount: 0,
       lastCleanSyncAtMs: null,
     })]);
-    expect(sessionState?.identifier).toBe(originalIdentifier);
-    expect(sessionState?.paused).toBe(true);
+    expect(sessionState).toHaveProperty('identifier', originalIdentifier);
+    expect(sessionState).toHaveProperty('paused', true);
 
     // 3. Edit ONLY alpha while paused (beta stays 'v1').
     alphaFiles['seed.txt'] = 'v2-alpha-only';

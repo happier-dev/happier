@@ -5,6 +5,7 @@ import { createAccountSessionFollowRuleCache } from '@/agent/runtime/session/fol
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
 import { createRequesterSessionFollowSourceReconciliation } from './requesterSessionFollowSourceReconciliation';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
@@ -28,11 +29,11 @@ it('observes requester Follow only for receiver changes, reconnect and matching 
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
     if (path === '/v2/account/session-follow-rules') {
-      if (options?.params?.destinationSessionId) ruleSourceReads++;
+      if (readCapturedField(options?.params, 'destinationSessionId')) ruleSourceReads++;
       return { status: 200, data: { rules: enabled ? [{ ruleId: 'added-rule', version: 0,
         receiver: { kind: 'session', sessionId: destinationSessionId }, content: { t: 'plain', v: { v: 1, enabled: true,
           filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' }), policy: { preset: 'quiet' } } } }] : [],
-        ...(options?.params?.destinationSessionId ? { sourceRanges: { status: 'available', sources: [] } } : {}) } };
+        ...(readCapturedField(options?.params, 'destinationSessionId') ? { sourceRanges: { status: 'available', sources: [] } } : {}) } };
     }
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
@@ -237,8 +238,8 @@ it.each(['complete', 'failure', 'abort', 'dispose', 'rebind', 'retire'] as const
       if (path === '/v2/account/session-follow-rules') {
         // Exact source recovery waits on its rule-source read, rather than
         // rediscovering unrelated configured Run sources as a test barrier.
-        if (options?.params?.destinationSessionId && ++sourceRangeReads === 1) await gate;
-        if (boundary === 'failure' && options?.params?.sourceSessionId === 'source-b') {
+        if (readCapturedField(options?.params, 'destinationSessionId') && ++sourceRangeReads === 1) await gate;
+        if (boundary === 'failure' && readCapturedField(options?.params, 'sourceSessionId') === 'source-b') {
           throw new Error('Source-specific network unavailable');
         }
         return { status: 200, data: { rules: [{

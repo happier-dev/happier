@@ -325,7 +325,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
         if (String(url).endsWith('/submit')) machine = ManagedMachineV1Schema.parse({ ...machine, allocation: 'may-exist' });
         if (String(url).endsWith('/report')) {
             const report = ManagedControllerReportV1Schema.parse(body);
-            if (report.result.kind === 'bound') machine = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', resource: report.result.resource });
+            if (report.result.kind === 'bound' && 'resource' in report.result) machine = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', resource: report.result.resource });
         }
         return { status: 200, data: { machine, ...(String(url).endsWith('/admit') ? { replayed: false } : {}),
             ...(String(url).endsWith('/submit') ? { submitted: true } : {}) } };

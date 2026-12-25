@@ -100,7 +100,7 @@ it.each([
     const observation = broker.subscribeHost({
         target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
         isCurrent: () => true,
-        listener(event) { if (event.payload.kind === 'worktreeRemoved') removals.push(event.payload.removal); },
+        listener(event) { if ('kind' in event.payload && event.payload.kind === 'worktreeRemoved' && 'removal' in event.payload) removals.push(event.payload.removal); },
     });
     try {
         expect(await ports.assign({ rootPath: physical, slots: 1, listenerKeys: [] })).toMatchObject({ kind: 'ready' });

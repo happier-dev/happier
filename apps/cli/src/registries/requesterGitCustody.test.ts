@@ -185,7 +185,7 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     const linked = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'link', url }));
     if (linked.op !== 'link') throw new Error(`Expected linked skills, got ${JSON.stringify(linked)}`);
     const item = linked.items.find(entry => entry.summary.title === 'review');
-    if (item?.payload.kind !== 'skill') throw new Error('Expected the linked skill');
+    if (item?.payload.kind !== 'skill' || !('skill' in item.payload)) throw new Error('Expected the linked skill');
     relays = 0;
     const files = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'linkFiles', url, itemId: item.summary.itemId,
       version: item.summary.version, ref: item.payload.skill.ref }));

@@ -444,11 +444,13 @@ describe('CLIProxyAPI ordinary Provider binding', () => {
       binding: { ...result.authorization.binding, roleModels }, prepared: managedPreparation });
     const captured = readLeasedAgentProviderBindingAdapter({ lease: runtimeLease, agentId: 'claude' });
     if (!captured) throw new Error('Expected Claude adapter');
+    const endpoint = result.authorization.binding.endpoint;
+    if (!('normalizedUrl' in endpoint)) throw new Error('Expected an admitted endpoint address');
     const retained = await materializeRunnerManagedProviderAgentBinding({
       capturedAgentBinding: captured,
       runtimeBindingBasis: basis, model: claudeModel,
       modelSettings: result.authorization.sessionBindingMetadata.modelSettings,
-      endpointUrl: result.authorization.binding.endpoint.normalizedUrl,
+      endpointUrl: endpoint.normalizedUrl,
       compatibilityFingerprint: result.authorization.binding.compatibilityFingerprint,
       credential: { kind: 'apiKey', transport: result.authorization.binding.runtimeCredentialTransport!, value: 'gateway-placeholder' },
       isCapturedAgentRegistrationCurrent: () => true,

@@ -47,7 +47,7 @@ it.each(['http', 'socket'] as const)('treats a concurrent interactive run refusa
         } });
         expect(result).toMatchObject({ delivered: false, reason: 'session_turn_mutation_rejected',
             diagnostic: { code: 'concurrent_interactive_runs_limit' } });
-        if (result.delivered || result.reason !== 'session_turn_mutation_rejected') throw new Error('Missing turn refusal');
+        if (result.delivered || result.reason !== 'session_turn_mutation_rejected' || !('diagnostic' in result)) throw new Error('Missing turn refusal');
         const issue = classifyPrimarySessionRuntimeIssue({ provider: 'codex', cause: 'usage_limit',
             occurredAt: 200, error: new SessionTurnPublicationRejectedError(result.diagnostic) });
         expect(issue).toMatchObject({ source: 'usage_limit', failureCause: { code: 'concurrent_interactive_runs_limit' } });

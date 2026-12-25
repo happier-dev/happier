@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import axios from 'axios';
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -587,7 +588,7 @@ it('keeps configuration push-owned while 100 receiver arrivals use fresh progres
       filter: normalizeSessionListFilterV1({ homeServerIds: ['home'] }), policy: { preset: 'quiet' as const } } } });
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
-    const receiverRange = options?.params?.destinationSessionId;
+    const receiverRange = readCapturedField(options?.params, 'destinationSessionId');
     reads.push(receiverRange ? `${path}?receiver` : path);
     if (path === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
@@ -840,13 +841,13 @@ it.each([
         presence: { turnId: 'source-turn', publisherFence: 0 }, effectiveDelivery: preset === 'quiet' ? 'next_turn' : 'wake' } }],
       content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset },
         filter: normalizeSessionListFilterV1({ homeServerIds: ['home'] }) } },
-    }] : [], ...(relation === 'rule' && options?.params?.destinationSessionId
+    }] : [], ...(relation === 'rule' && readCapturedField(options?.params, 'destinationSessionId')
       ? { sourceRanges: { status: 'available', sources: [{ sourceSessionId, delivered, throughSeq: 0 }] } } : {}) } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200, data: { assigned: false, direct: false, team: false, group: false } };
     if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: source } };
     if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: destination() } };
     if (path.endsWith('/messages')) return { status: 200, data: { messages: sidechainSuffix
-      && (options?.params?.scope ?? new URL(String(url)).searchParams.get('scope')) === 'all'
+      && (readCapturedField(options?.params, 'scope') ?? new URL(String(url)).searchParams.get('scope')) === 'all'
       ? [{ id: 'sidechain-row', seq: 1, localId: null, createdAt: 1, sidechainId: 'child-run',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Child run output' } } } }] : [], hasMore: false } };
     if (path.endsWith('/execution-runs')) return { status: 200, data: { runs: [] } };
@@ -941,7 +942,7 @@ it.each(['rules', 'source_ranges'] as const)('identifies a pending and refused r
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path === '/v2/account/session-follow-rules') {
-      if (phase === 'source_ranges' && !options?.params?.destinationSessionId) return { status: 200, data: { rules: [{
+      if (phase === 'source_ranges' && !readCapturedField(options?.params, 'destinationSessionId')) return { status: 200, data: { rules: [{
         ruleId: 'private-rule', version: 0, receiver: { kind: 'session', sessionId: destinationSessionId },
         content: { t: 'plain', v: { v: 1, enabled: true,
           filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' }), policy: { preset: 'quiet' } } },
@@ -1053,9 +1054,9 @@ it.each([
     if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200,
       data: { sessions: [], hasNext: false, nextCursor: null } };
     if (path === '/v2/account/session-follow-rules') {
-      if (!options?.params?.destinationSessionId) configurationReads++;
+      if (!readCapturedField(options?.params, 'destinationSessionId')) configurationReads++;
       if (entry === 'overlapping-receiver') return { status: 200, data: { rules: [] } };
-      const demanded = options?.params?.destinationSessionId;
+      const demanded = readCapturedField(options?.params, 'destinationSessionId');
       return { status: 200, data: { rules: privateRules, ...(demanded ? { sourceRanges: { status: 'available', sources: [{
         sourceSessionId, delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 1 }, throughSeq: 2,
       }] } } : {}) } };
@@ -1072,7 +1073,7 @@ it.each([
     if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: destination } };
     if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     if (path.includes('/messages')) {
-      afterSequences.push(Number(options?.params?.afterSeq ?? parsed.searchParams.get('afterSeq')));
+      afterSequences.push(Number(readCapturedField(options?.params, 'afterSeq') ?? parsed.searchParams.get('afterSeq')));
       const original = { id: 'original-2', seq: 2, localId: authoredLocalId, createdAt: 200,
         content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'event', id: 'goal', data: { type: 'goal-changed' } } } } };
       return { status: 200, data: { messages: [original],

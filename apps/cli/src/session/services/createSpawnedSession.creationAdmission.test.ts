@@ -1634,7 +1634,7 @@ describe('canonical Session creation admission', () => {
       expect(settlement).toMatchObject({ ok: false, error: { code: 'creation_conflict' } });
     } else {
       expect(spawn).toHaveBeenCalledTimes(1);
-      expect(settlement, settlement.ok ? undefined : String(settlement.error)).toMatchObject({ ok: true,
+      expect(settlement, 'error' in settlement ? String(settlement.error) : undefined).toMatchObject({ ok: true,
         result: { sessionId: 'session-created', disposition: 'created', initialInput: { status: 'notRequested' } },
       });
     }

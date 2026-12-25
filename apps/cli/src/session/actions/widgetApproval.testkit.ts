@@ -165,7 +165,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
             }));
         }
         credentialStore.write(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...credential,
-            health: patch.health, ...(patch.exportProjection ? { exportProjection: patch.exportProjection } : {}) }));
+            health: patch.health, ...('exportProjection' in patch && patch.exportProjection ? { exportProjection: patch.exportProjection } : {}) }));
         return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ success: true,
             credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
     });

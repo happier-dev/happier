@@ -124,13 +124,13 @@ describe('Qwen ACP Provider binding', () => {
           const session = await opening;
           await session.dispose();
         } else if (mode === 'missing-key') {
-          const error = await opening.catch((failure: unknown) => failure);
+          const error = await Promise.resolve(opening).catch((failure: unknown) => failure);
           expect(error).toMatchObject({ diagnostic: { code: 'provider_endpoint_auth_required',
             details: { source: 'auth_error', failureCause: { phase: 'authentication',
               failureReason: 'authentication_required', providerErrorCode: -32000 } } } });
           expect(JSON.stringify(error)).not.toContain('HAPPIER_QWEN_PROVIDER_API_KEY');
         } else {
-          const error = await opening.catch((failure: unknown) => failure);
+          const error = await Promise.resolve(opening).catch((failure: unknown) => failure);
           expect(error).toMatchObject({ diagnostic: { code: 'acp_configuration_update_failed' } });
           expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error }).failureCause)
             .toMatchObject({ code: 'native_model_not_selectable', phase: 'turn_start',

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountServiceListV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -86,7 +87,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
     }
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v2/changes') return { status: 200, data: {
-      changes: [], nextCursor: Number(config?.params?.after ?? 0),
+      changes: [], nextCursor: Number(readCapturedField(config?.params, 'after') ?? 0),
     } };
     if (path === '/v2/sessions/bob-session') return { status: 200, data: { session: createSessionRecordFixture({
       id: 'bob-session', ownerAccountId: 'bob', encryptionMode: 'plain', share: null, dataEncryptionKey: null,

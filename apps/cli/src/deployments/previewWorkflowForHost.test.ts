@@ -55,7 +55,7 @@ async function nativeCatalogFixture() {
     } });
     const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
         sourceId: source.id, kind: 'app', itemId: 'postgresql' })).item;
-    if (selected.payload.kind !== 'app') throw new Error('Expected PostgreSQL catalog item');
+    if (selected.payload.kind !== 'app' || !('app' in selected.payload)) throw new Error('Expected PostgreSQL catalog item');
     const templateRef = { sourceId: source.id, itemId: 'postgresql', version: selected.summary.version!, ref: selected.payload.ref };
     const { origin: _origin, removable: _removable, ...sourceRow } = source;
     const originalGet = axios.get.bind(axios);

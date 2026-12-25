@@ -30,7 +30,7 @@ it.each([
 }) => {
   const definition = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
   const family = definition.connectedAccounts?.find(row => row.purpose === purpose);
-  if (!family) throw new Error('Missing managed Account family');
+  if (!family || typeof family.service === 'string') throw new Error('Missing managed Account family');
   const service = { pluginId: family.service.pluginId, localId: family.service.localId };
   const account = { service, accountId: 'source-account' };
   const identity = { pluginId: CLIPROXYAPI_PLUGIN_ID, localId: definition.id };

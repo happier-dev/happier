@@ -65,6 +65,6 @@ it('keeps fake Home credential-health publication strict and revision-fenced', a
         expect(QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(published.json())).toEqual({
             success: true, credentialRevision: original.credentialRevision, configurationRevision: original.configurationRevision,
         });
-        expect(credential).toEqual({ ...original, health: patch.health, exportProjection: patch.exportProjection });
+        expect(credential).toEqual({ ...original, health: patch.health, exportProjection: 'exportProjection' in patch ? patch.exportProjection : undefined });
     } finally { await app.close(); }
 });

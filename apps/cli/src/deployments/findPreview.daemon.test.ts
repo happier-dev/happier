@@ -47,7 +47,7 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
         const token = `hdr.${tokenPayload}.sig`;
         const credentials = { token, encryption: null };
         const ingested = ingestPluginManifestV2(cloudflarePlugin.manifest);
-        if (!ingested.ok) throw new Error(`Invalid Cloudflare manifest: ${JSON.stringify(ingested.issues)}`);
+        if (!ingested.ok) throw new Error(`Invalid Cloudflare manifest: ${JSON.stringify(ingested.diagnostics)}`);
         const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: {
                 loadedPlugins: [{
@@ -158,7 +158,7 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                 context: { surface: 'cli', signal: new AbortController().signal },
             });
             expect(prepared).not.toBeNull();
-            if (!prepared || 'ok' in prepared || !prepared.executeAdmittedAction) {
+            if (!prepared || 'ok' in prepared || !('executeAdmittedAction' in prepared) || !prepared.executeAdmittedAction) {
                 throw new Error(`Expected prepared children, got ${JSON.stringify(prepared)}`);
             }
             expect(prepared.children).toHaveLength(1);
@@ -238,7 +238,7 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                 },
                 context: { surface: 'cli', signal: new AbortController().signal },
             });
-            if (!batchPrepared || 'ok' in batchPrepared || !batchPrepared.executeAdmittedAction) {
+            if (!batchPrepared || 'ok' in batchPrepared || !('executeAdmittedAction' in batchPrepared) || !batchPrepared.executeAdmittedAction) {
                 throw new Error(`Expected batch prepared children, got ${JSON.stringify(batchPrepared)}`);
             }
             expect(batchPrepared.children).toHaveLength(1);
@@ -296,7 +296,7 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                 input: listInput,
                 context: { surface: 'cli', signal: new AbortController().signal },
             });
-            if (!needsGitPrepared || 'ok' in needsGitPrepared || !needsGitPrepared.executeAdmittedAction) {
+            if (!needsGitPrepared || 'ok' in needsGitPrepared || !('executeAdmittedAction' in needsGitPrepared) || !needsGitPrepared.executeAdmittedAction) {
                 throw new Error(`Expected needsGitAccess prepared result, got ${JSON.stringify(needsGitPrepared)}`);
             }
             expect(needsGitPrepared.children).toHaveLength(0);

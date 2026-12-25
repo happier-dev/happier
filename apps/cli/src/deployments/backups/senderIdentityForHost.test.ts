@@ -18,8 +18,8 @@ describe('backup sender identity custody', () => {
             expect(result.status).toBe('ready');
             if (result.status !== 'ready') throw new Error('Credentials were not saved');
             expect(fixture.writes).toHaveLength(2);
-            const key = fixture.opened(fixture.writes[0]!)?.value;
-            const password = fixture.opened(fixture.writes[1]!)?.value;
+            const key = fixture.openedValue(fixture.writes[0]!);
+            const password = fixture.openedValue(fixture.writes[1]!);
             expect(typeof key).toBe('string');
             expect(typeof password).toBe('string');
             if (typeof key !== 'string' || typeof password !== 'string') throw new Error('Saved credential unavailable');

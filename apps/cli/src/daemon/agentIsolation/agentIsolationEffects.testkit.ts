@@ -103,6 +103,8 @@ export function createAgentIsolationEffectsBoundary(input: Pick<AgentIsolationEf
           const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(next.value));
           if (frame.mode === 'check' && !('steps' in frame))
             throw new Error('Isolation OS fixture requires a step-based setup check');
+          if (frame.mode === 'apply' && !('intent' in frame) && !('plans' in frame))
+            throw new Error('Isolation OS fixture requires planned setup effects');
           const result = frame.mode === 'check'
             ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
             : await machineSetup.applyMachineSetupEffectPlans({

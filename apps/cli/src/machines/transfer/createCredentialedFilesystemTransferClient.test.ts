@@ -332,6 +332,7 @@ describe('credentialed deployment archive byte transport', () => {
             const archivePath = join(sourceRoot, `${transport.sha256}.tar`);
             await writeFile(archivePath, bytes);
             const receivingRoot = join(directory, 'receiver-deployments');
+            if (!('deploymentId' in fixture.job)) throw new Error('Expected a job of one deployment');
             const receivingArchiveRoot = join(receivingRoot,
                 resolveOwnServerDeploymentEnvironmentInstanceIdForHost(fixture.homeIdentityId, fixture.job.input.environmentId),
                 'image-archives', fixture.job.deploymentId);

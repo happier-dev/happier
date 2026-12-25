@@ -63,7 +63,7 @@ it.each([
     services: { sessionId: 'session-1' },
   });
   expect(prepared.requiredPrompt).toContain(`context=${JSON.stringify(fallback)}`);
-  expect(prepared.structuredInput?.resolvedComposerAttachments).toEqual([attachment]);
+  expect(prepared.structuredInput).toHaveProperty('resolvedComposerAttachments', [attachment]);
 });
 
 it('prepares and dispatches real app-context annotations into the shared reference block before the user instruction', async () => {

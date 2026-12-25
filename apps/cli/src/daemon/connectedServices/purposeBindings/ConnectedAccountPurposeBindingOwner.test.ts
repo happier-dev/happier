@@ -222,7 +222,7 @@ describe('Session request-auth register-then-serve', () => {
         });
         // The owner's typed refusal: the helper's closed vocabulary maps it to request_auth_unavailable,
         // and the daemon log keeps the cause.
-        const refusal = await subject.registerRedaction(['dummy-unregistered-credential']).then(() => null, (error: unknown) => error);
+        const refusal = await Promise.resolve(subject.registerRedaction(['dummy-unregistered-credential'])).then(() => null, (error: unknown) => error);
         expect(refusal).toBeInstanceOf(ConnectedAccountRequestAuthError);
         expect(refusal).toMatchObject({ code: 'request_auth_credential_unavailable',
             diagnostic: { causeCode: 'session_transcript_runtime_unavailable' } });

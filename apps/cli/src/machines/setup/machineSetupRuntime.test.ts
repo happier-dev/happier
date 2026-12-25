@@ -36,9 +36,11 @@ describe('Machine admin Setup runtime', () => {
     const input = { homeId: 'srv_home', machineId: fixture.machine.id,
       desiredRevision: plan.desiredRevision, sources: plan.sources, exclusions: plan.exclusions,
       recipePlans: plan.recipePlans ?? [] };
+    const presetSource = sources[0];
+    if (!presetSource || !('setup' in presetSource)) throw new Error('Expected the reviewed preset source');
     for (const [index, changed] of [
       { ...sources[0], ref: { pluginId: ref.pluginId, localId: 'reviewed', revision: '2' } },
-      { ...sources[0], setup: { ...sources[0]!.setup, scripts: [{ body: 'echo substituted' }] } },
+      { ...sources[0], setup: { ...presetSource.setup, scripts: [{ body: 'echo substituted' }] } },
       { ...sources[0], setup: { items: [{ kind: 'setupRecipe', selection: { ref: { ...ref, revision: '2' }, inputs: { package: 'jq' } } }] } },
       { ...sources[0], setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: { package: 'jq' } } }] } },
     ].entries()) {

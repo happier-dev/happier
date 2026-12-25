@@ -455,7 +455,7 @@ describe('settlement notice admission and arrival cost', () => {
       const artifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
       const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
       expect(notice).toMatchObject({ healthPhase: 'open', title: expect.stringContaining(title) });
-      expect(notice?.body).toContain(readDeploymentFailureRecoveryV1('backup_source_not_running', { missingServices: ['database-2'] }).remedy);
+      expect(notice && 'body' in notice ? notice.body : undefined).toContain(readDeploymentFailureRecoveryV1('backup_source_not_running', { missingServices: ['database-2'] }).remedy);
     }
 
     environment.content.backup = {

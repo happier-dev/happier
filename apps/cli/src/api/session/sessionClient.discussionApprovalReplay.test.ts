@@ -718,6 +718,7 @@ it.each([
           secondKeyResults.push(await client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', {
             request: markerSubstitution, approvedActionReplay: options?.approvedActionReplay,
           }, options));
+          if (opened.kind !== 'doc_passage_comment' && !('proposal' in opened)) throw new Error('Expected a document proposal');
           if (opened.kind === 'workflow_result') throw new Error('Doc discussion fixture opened a workflow result');
           const changed = opened.kind === 'doc_passage_comment'
             ? { ...opened, content: { v: 1, parts: [{ t: 'text', text: 'Unreviewed comment' }] } }

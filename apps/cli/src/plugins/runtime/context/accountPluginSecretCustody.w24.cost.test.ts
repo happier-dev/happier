@@ -7,6 +7,7 @@ import {
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -127,7 +128,7 @@ function createBoundCustodyFixture() {
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/saved-secrets/resources/materials') {
-      const selected = config?.params?.resourceIds as string[] | undefined;
+      const selected = readCapturedField(config?.params, 'resourceIds') as string[] | undefined;
       materialReads.push(selected);
       return {
         status: 200,

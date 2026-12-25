@@ -389,7 +389,8 @@ it.each(['subscription', 'api-key'] as const)('launches selected Grok %s B over 
       grok_com_config: { preferred_method: mode === 'subscription' ? 'oidc' : 'api_key' }, model: { first: { max_tokens: 123 } } });
     expect(await realpath(join(child.GROK_HOME, 'sessions'))).toBe(await realpath(join(native, 'sessions')));
     const context = { advertisedMethodIds: ['cached_token', 'xai.api_key'], initializeMetadata: { defaultAuthMethodId: 'xai.api_key' } };
-    expect(buildGrokAcpRuntimeDefinition(child).auth?.selectMethod?.(context)).toEqual({ methodId: mode === 'subscription' ? 'cached_token' : 'xai.api_key', metadata: { headless: true } });
+    const acpAuth = buildGrokAcpRuntimeDefinition(child).auth;
+    expect(acpAuth && 'selectMethod' in acpAuth ? acpAuth.selectMethod?.(context) : undefined).toEqual({ methodId: mode === 'subscription' ? 'cached_token' : 'xai.api_key', metadata: { headless: true } });
     expect(GROK_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
       initializeResult: { authMethods: context.advertisedMethodIds.map(id => ({ id })), _meta: context.initializeMetadata },
       probe: { accountSettings: null, environment: Object.fromEntries(Object.keys(child).map(key => [key, true])),

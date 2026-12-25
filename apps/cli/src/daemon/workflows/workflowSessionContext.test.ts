@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { evaluateWorkflowCondition } from './input';
@@ -229,7 +230,7 @@ describe('production workflow session context', () => {
           transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 1 } },
         { turnId: 'new', initiator: 'workflow', status: 'completed', startedAt: 3, updatedAt: 4,
           transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 3 } },
-      ].slice(-Number(config?.params?.recentCommittedTurns)) } };
+      ].slice(-Number(readCapturedField(config?.params, 'recentCommittedTurns'))) } };
       return get(url, config);
     });
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
@@ -247,7 +248,7 @@ describe('production workflow session context', () => {
         const all = Array.from({ length: historySize }, (_, i) => ({ turnId: `turn-${i}`, initiator: 'workflow',
           status: 'completed', startedAt: i, updatedAt: i,
           transcriptAnchors: { startSeqInclusive: i + 1, endSeqInclusive: i + 1 } }));
-        const demanded = config?.params?.recentCommittedTurns;
+        const demanded = readCapturedField(config?.params, 'recentCommittedTurns');
         const turns = typeof demanded === 'number' ? all.slice(-demanded) : all;
         deliveredTurns += turns.length;
         return { status: 200, data: { v: 1, sessionId, updatedAt: historySize, turns } };

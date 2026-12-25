@@ -473,7 +473,9 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
       }) } : {}),
     };
     if (scenario === 'first-forged-absent') {
-      const firstPresence = Object.fromEntries((reviewed.sources[0]?.setup.items ?? []).filter(item => item.kind !== 'app')
+      const firstSource = reviewed.sources[0];
+      if (!firstSource || !('setup' in firstSource)) throw new Error('Expected a reviewed setup source');
+      const firstPresence = Object.fromEntries((firstSource.setup.items ?? []).filter(item => item.kind !== 'app')
         .map(item => [createCanonicalJsonSigningInput(item), 'absent']));
       for (const target of [
         { ...input.targets[0], sourceFacts: { direct: { firstPresence } } },

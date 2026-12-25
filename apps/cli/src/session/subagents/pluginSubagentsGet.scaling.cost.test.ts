@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 
 import { createHostSubagentStore } from './hostSubagentStore';
 import { createPluginSubagentsService, type PluginSubagentHostIdentity } from './pluginSubagentsService';
@@ -95,7 +96,7 @@ function createScaledSubagentHarness(count: number) {
     if (href.endsWith('/capability')) return { status: 200, data: capability } as never;
     if (href.includes('/subagents/custody')) {
       if (httpFailure) return httpFailure as never;
-      const selected = config?.params?.contentFor;
+      const selected = readCapturedField(config?.params, 'contentFor');
       if (typeof selected === 'string') {
         counters.contentForCalls.push(selected);
         const record = records.get(selected);

@@ -249,7 +249,7 @@ it('reconciles an admitted binding for a credentialless external connection on t
       readModelProjection: (request, signal) => services.projectModels(request, signal),
     });
     const probe = await services.probe({ machineId, connectionId });
-    if (probe.status !== 'success') throw new Error(`Fixture catalog probe refused: ${probe.error.code}`);
+    if (probe.status !== 'success') throw new Error(`Fixture catalog probe refused: ${'error' in probe ? probe.error.code : probe.status}`);
     expect(probe.models).toMatchObject([{ id: modelId }]);
     const registry = providerContributions.resolveProviderContributionRegistryView(
       lease.registry.contributes, lease.registry.generation, lease.registry.readPluginOccurrenceId,
@@ -1156,7 +1156,7 @@ describe('runtime provider model-management composition', () => {
       getAccountSettingsSnapshot: () => fixture.snapshot,
       resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
       listProviderConnectedAccountProfiles: async (_signal, service) => {
-        if (service?.pluginId !== first.pluginId) return [];
+        if (!service || !('pluginId' in service) || service.pluginId !== first.pluginId) return [];
         started.push(service.localId);
         if (service.localId === first.localId) {
           firstStarted();

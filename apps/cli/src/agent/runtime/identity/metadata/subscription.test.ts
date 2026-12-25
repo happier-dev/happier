@@ -1056,7 +1056,7 @@ describe('subscribeSessionRuntimePublicationToMetadata — matched native resume
     try {
       publication.observeRuntimeEvent({ ...identity, nativeSessionLogPath: '/home/u/.claude/projects/project/claude-1.jsonl' });
       await publication.waitForProviderSessionIdPublication(identity.providerSessionId, signal);
-      expect(readRuntimeDescriptorV1(metadata.runtimeDescriptorV1)?.nativeExternalTranscriptSource?.source).toEqual(source);
+      expect(readRuntimeDescriptorV1(metadata.runtimeDescriptorV1)?.nativeExternalTranscriptSource).toHaveProperty('source', source);
       publication.observeRuntimeEvent({ ...identity, sequence: 2 });
       await publication.waitForProviderSessionIdPublication(identity.providerSessionId, signal);
       expect(metadata.claudeSessionId).toBe(identity.providerSessionId);

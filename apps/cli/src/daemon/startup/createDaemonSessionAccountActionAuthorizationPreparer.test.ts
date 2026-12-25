@@ -502,7 +502,7 @@ describe('Session preset acquisition controller', () => {
     } else {
       // An acquire that starts no Agent keeps its placement and signs its input unchanged.
       expect(presetReads).toBe(0);
-      expect(minted.map(request => request.envelope.input)).toEqual([
+      expect(minted.map(({ envelope }) => 'input' in envelope ? envelope.input : undefined)).toEqual([
         { selection: { kind: 'preset', homeId: 'srv_home', id: 'team-preset', revision: 1 } }]);
     }
   });

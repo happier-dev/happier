@@ -123,10 +123,12 @@ describe('registered Agent contribution contracts', () => {
             }
           }
           const registration = fixture.registration('agents', id);
+          const primary = 'primary' in declaration ? declaration.primary : undefined;
+          const runtimeKind = 'runtime' in declaration ? declaration.runtime?.kind : undefined;
           // Declarative ACP owns its native session/new model catalog. A finite
           // execution-only contribution declares no Session model surface.
-          if (declaration.connectedAccounts?.length && declaration.primary !== 'executionRuns'
-            && declaration.runtime.kind !== 'acp') {
+          if (declaration.connectedAccounts?.length && primary !== 'executionRuns'
+            && runtimeKind !== 'acp') {
             const preflight = registration?.preflightSessionControls;
             if (!preflight?.models && !preflight?.probeModels && !preflight?.catalogs && !preflight?.probeCatalogs) {
               offenders.push(`${id}: account model source omitted`);
@@ -135,7 +137,7 @@ describe('registered Agent contribution contracts', () => {
           // Coding Agent installation accepts the package spelling (ohmypi /
           // ohMyPi) through its existing flavor owner. Finite reviewers use
           // their contributed id and do not participate in that flavor catalog.
-          if (declaration.primary !== 'executionRuns' && declaration.cli
+          if (primary !== 'executionRuns' && declaration.cli
             && resolveCanonicalAgentIdFromFlavor(metadata.pluginPackageId) !== binding.implementationOwnerId) {
             offenders.push(`${id}: package install identity does not resolve to the catalog identity`);
           }

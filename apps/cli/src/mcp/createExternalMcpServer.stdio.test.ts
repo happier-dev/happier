@@ -189,7 +189,7 @@ describe('standalone MCP stdio startup', () => {
         executor: createActionExecutor({ listContributedActionDefinitions: list,
           readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
           invokeContributedAction: createDaemonExternalActionContributedInvoker({
-            acquireRuntimeRegistryLease: async ({ signal }) => await pluginReloadController.acquireExecutableRuntimeRegistry(signal),
+            acquireRuntimeRegistryLease: async () => await pluginReloadController.acquireExecutableRuntimeRegistry(),
           }),
         }),
         resolvePluginExecutionOriginContext: async () => ({ machineId, serverIdentityId }),

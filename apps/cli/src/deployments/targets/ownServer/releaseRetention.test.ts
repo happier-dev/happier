@@ -191,7 +191,7 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             }
             // Docker's all-state listing protects the stopped holder. When it
             // disappears, the next deployment must still consider the old project.
-            expect((await tools.readNetworkIds()).sort()).toEqual(scenario === 'staging-only' && index === windowSize + 3
+            expect([...await tools.readNetworkIds()].sort()).toEqual(scenario === 'staging-only' && index === windowSize + 3
                 ? [...networksBefore, heldNetworkId].sort() : networksBefore);
             for (const [releaseIndex, archive] of archivePaths.entries()) {
                 if (releaseIndex <= expiredIndex && !liveReferences.includes(history[releaseIndex]!.deployment.id)) {

@@ -478,8 +478,8 @@ describe('daemon control server: /stop', () => {
       trackedSessionsByKey: runners,
       // The filesystem boundary has no terminal attachment for this owned child.
       readHostAttachmentState: async () => ({ status: 'absent' }),
-      waitForTrackedRunnersExit: async ({ trackedPids }) => await waitForTrackedRunnerProcessesExit({
-        runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
+      waitForTrackedRunnersExit: async ({ runners: exiting }) => await waitForTrackedRunnerProcessesExit({
+        runners: exiting.map(({ pid }) => ({ pid })), timeoutMs: 0, pollIntervalMs: 0,
       }),
     });
     const app = createDaemonControlApp({

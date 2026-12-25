@@ -443,7 +443,7 @@ describe('managed inventory CLI Home adapter', () => {
       allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
       reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
         retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
-    const { launch: _launch, resource: _resource, ...structural } = machine;
+    const { launch: _launch, ...structural } = machine;
     const publicMachine = opaque ? { ...structural, controller: undefined, enrolledMachineId: 'guest-account', allocation: 'bound', preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } } : retained;
     const presetContent = { content: { t: 'plain', v: { v: 1, name: 'Private guest', launch,
       reviewedFacts: retained.reviewedFacts, nativeResult: { kind: 'bound', resource: retained.resource } } }, recipientEnvelope: null };
@@ -587,9 +587,9 @@ describe('managed inventory CLI Home adapter', () => {
     app.post('/v1/machines/managed/controller/submit-intent', async () => ({ machine: retained, submitted: true }));
     app.post('/v1/machines/managed/controller/report', async request => {
       const report = ManagedControllerReportV1Schema.parse(request.body);
-      retained = { ...retained, ...(report.result.kind === 'bound'
+      retained = { ...retained, ...(report.result.kind === 'bound' && 'resource' in report.result
         ? { allocation: 'bound', resource: report.result.resource, nativeOperationRef: undefined }
-        : report.result.kind === 'unknown' ? { recovery: report.result.recovery } : {}),
+        : report.result.kind === 'unknown' && 'recovery' in report.result ? { recovery: report.result.recovery } : {}),
         ...(report.observation ? { observation: report.observation } : {}) };
       return { machine: retained };
     });

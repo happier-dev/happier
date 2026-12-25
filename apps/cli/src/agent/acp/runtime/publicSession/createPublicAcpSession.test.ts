@@ -7750,7 +7750,8 @@ describe('createPublicAcpSession', () => {
       const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(plugin => plugin.pluginId === 'happier.agent.devin')!;
       const bundled = ingestBundledPluginManifest(locator, readBundledPluginManifestInput(locator));
       if (!bundled.ok) throw new Error('Bundled Devin manifest was refused');
-      const declaration = bundled.manifest.contributes.agents?.find(agent => agent.id === 'devin')?.runtime;
+      const devin = bundled.manifest.contributes.agents?.find(agent => agent.id === 'devin');
+      const declaration = devin && 'runtime' in devin ? devin.runtime : undefined;
       if (declaration?.kind !== 'acp') throw new Error('Bundled Devin ACP runtime missing');
       const runtime = normalizePluginDeclarativeAcpRuntime(declaration);
       const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd: dir }, {

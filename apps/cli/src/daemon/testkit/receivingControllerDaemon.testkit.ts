@@ -180,7 +180,7 @@ export async function createReceivingControllerDaemon(
           ? {
               // Home stamps the authenticated caller's authority and the root's Session origin.
               callerAuthority:
-                authorization.binding.authentication.kind === 'terminal'
+                'authentication' in authorization.binding && authorization.binding.authentication.kind === 'terminal'
                   ? 'account_automation'
                   : 'present_user',
               ...(authorization.binding.sessionActionOrigin

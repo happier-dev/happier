@@ -1608,14 +1608,14 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         expect(granted).toEqual([expect.objectContaining({ decision: 'approved_for_session', ...grant })]);
         await new Promise(resolve => setImmediate(resolve));
         expect(asks).toBe(1);
-        const completed = state.completedRequests?.[requestId] ?? {};
+        const completed = state.completedRequests?.[requestId] ?? null;
         if (secrets.length) {
           // Every stored copy (top-level grants and the embedded offer) takes the masked form.
           expect(JSON.stringify(completed)).not.toContain('postgres');
           expect(completed).toMatchObject({ status: 'approved', arguments: { command: `psql ${TRANSCRIPT_SECRET_REDACTED} -c "select 1"` },
             allowedTools: [`Bash(psql ${TRANSCRIPT_SECRET_REDACTED}:*)`], execPolicyAmendment: { command: ['psql', TRANSCRIPT_SECRET_REDACTED] },
             updatedPermissions: [{ rules: [{ toolName: 'Bash', ruleContent: `psql ${TRANSCRIPT_SECRET_REDACTED}:*` }] }] });
-          expect(completed.nativeChoices?.choices[0]?.response).toMatchObject({
+          expect(completed?.nativeChoices?.choices[0]?.response).toMatchObject({
             allowedTools: [`Bash(psql ${TRANSCRIPT_SECRET_REDACTED}:*)`], execPolicyAmendment: { command: ['psql', TRANSCRIPT_SECRET_REDACTED] } });
         } else {
           expect(completed).toMatchObject({ status: 'approved', arguments: { command }, ...grant, nativeChoices: offer });

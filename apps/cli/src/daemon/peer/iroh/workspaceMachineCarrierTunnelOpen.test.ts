@@ -50,7 +50,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       },
     });
     const openTunnel = vi.fn(async (request: Parameters<
-      Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0]['runtime']['openTunnel']
+      Extract<Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0]['runtime'], { available: true }>['openTunnel']
     >[0]) => {
       // Replace the native dial with the receiving daemon's real admission route.
       const response = await app.inject({

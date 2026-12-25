@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 
 import { createHostSubagentStore } from './hostSubagentStore';
@@ -63,8 +64,9 @@ describe('plugin subagents & durable custody cost contracts', () => {
       if (href.endsWith('/capability')) return { status: 200, data: capability } as never;
       if (href.includes('/subagents/custody')) {
         custodyListGetCalls += 1;
-        if (typeof config?.params?.contentFor === 'string') {
-          const record = records.get(config.params.contentFor);
+        const contentFor = readCapturedField(config?.params, 'contentFor');
+        if (typeof contentFor === 'string') {
+          const record = records.get(contentFor);
           return { status: 200, data: { records: record ? [{ ...record, content: { t: 'plain', v: null } }] : [] } } as never;
         }
         return { status: 200, data: { records: [...records.values()] } } as never;

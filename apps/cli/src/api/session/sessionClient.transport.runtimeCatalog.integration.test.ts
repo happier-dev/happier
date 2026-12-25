@@ -249,7 +249,7 @@ describe('ApiSessionClient injected transport', () => {
         const refresh = client.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
         if (scope === 'another Session') {
             await expect(refresh).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
-            expect(client.getPendingQueueState().pendingCount).toBe(0);
+            expect(client.getPendingQueueState()).toMatchObject({ pendingCount: 0 });
             return;
         }
         await refresh;

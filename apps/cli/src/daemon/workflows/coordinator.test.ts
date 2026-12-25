@@ -428,7 +428,7 @@ describe('workflow coordinator', () => {
     await run('alert-second-recovery', 10, 10, cause);
     deliveryOutcome = 0;
     await run('alert-undelivered', 40, 11, cause);
-    expect(alertState?.signal).toBe('recovered');
+    expect(alertState).toHaveProperty('signal', 'recovered');
     deliveryOutcome = 1;
     const beforeManualState = alertState;
     await run('alert-manual', 40, 12, undefined);
@@ -2829,22 +2829,22 @@ describe('workflow coordinator', () => {
     // If block: running update only for ordinal 1; ordinal 2 folded into commitContainerResult.
     expect(commitFact.mock.calls.filter(([f]) => f.key === ifKey && f.lifecycle === 'running' && f.container?.kind === 'if')
       .map(([f]) => f.container)).toEqual([{ kind: 'if', selected: 'then', nextBlockOrdinal: '1' }]);
-    expect(store.read(ifKey)?.container).toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '2' });
+    expect((await store.read(ifKey))?.container).toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '2' });
 
     // Nested workflow: final nextBlockOrdinal: '1' folded into commitContainerResult (0 running commitFact for ordinal 1).
     expect(commitFact.mock.calls.filter(([f]) => f.key === nestedKey && f.lifecycle === 'running'
       && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
-    expect(store.read(nestedKey)?.container).toMatchObject({ kind: 'body', nextBlockOrdinal: '1' });
+    expect((await store.read(nestedKey))?.container).toMatchObject({ kind: 'body', nextBlockOrdinal: '1' });
 
     // Iteration body frame: final nextBlockOrdinal: '1' folded into commitContainerResult.
     expect(commitFact.mock.calls.filter(([f]) => f.key === iter0Key && f.lifecycle === 'running'
       && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
-    expect(store.read(iter0Key)?.container).toEqual({ kind: 'body', nextBlockOrdinal: '1' });
+    expect((await store.read(iter0Key))?.container).toEqual({ kind: 'body', nextBlockOrdinal: '1' });
 
     // Count loop (2 iterations): iteration 0 updates nextMemberIndex: '1' running; iteration 1 folds nextMemberIndex: '2' into commitContainerResult.
     expect(commitFact.mock.calls.filter(([f]) => f.key === loopKey && f.lifecycle === 'running' && f.container?.kind === 'loop')
       .map(([f]) => (f.container?.kind === 'loop' ? f.container.nextMemberIndex : undefined))).toEqual(['1']);
-    expect(store.read(loopKey)?.container).toMatchObject({ kind: 'loop', nextMemberIndex: '2', nextBodyBlockOrdinal: '0' });
+    expect((await store.read(loopKey))?.container).toMatchObject({ kind: 'loop', nextMemberIndex: '2', nextBodyBlockOrdinal: '0' });
   });
 
   it('persists sequential loop body frames and reconstructs every source-ordered outcome after restart', async () => {

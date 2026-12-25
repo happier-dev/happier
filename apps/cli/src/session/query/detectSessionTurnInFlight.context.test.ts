@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectSessionTurnActivity, SessionTurnActivityUnavailableError } from './detectSessionTurnInFlight';
 
@@ -98,7 +99,7 @@ describe('legacy transcript activity context', () => {
     const response = http.getMockImplementation()!;
     let contextStarted = false;
     http.mockImplementation(async (url, config) => {
-      if (config?.params?.beforeSeq !== undefined || new URL(String(url), 'http://boundary.test').searchParams.has('beforeSeq')) {
+      if (readCapturedField(config?.params, 'beforeSeq') !== undefined || new URL(String(url), 'http://boundary.test').searchParams.has('beforeSeq')) {
         contextStarted = true;
         const result = await response(url, config);
         controller.abort(new Error('cancelled'));

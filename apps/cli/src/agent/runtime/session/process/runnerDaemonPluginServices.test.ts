@@ -358,9 +358,11 @@ describe('runner daemon PluginServices proxy', () => {
                     if (operation.kind === 'plugin_services.prepare_v1') return preparedSnapshot();
                     if (operation.kind === 'plugin_services.close_v1') return null;
                     if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
-                        expect(operation.sessionMcpContext !== undefined
-                            && operation.sessionMcpContext.socketPath === transport.localContext?.socketPath
-                            && operation.sessionMcpContext.bearerToken === transport.localContext?.bearerToken).toBe(true);
+                        const localContext = transport.localContext;
+                        expect(operation.sessionMcpContext !== undefined && 'socketPath' in operation.sessionMcpContext
+                            && localContext !== undefined && localContext !== null && 'socketPath' in localContext
+                            && operation.sessionMcpContext.socketPath === localContext.socketPath
+                            && operation.sessionMcpContext.bearerToken === localContext.bearerToken).toBe(true);
                         return { authorizationId: 'native-managed-launch', launch: operation.launch };
                     }
                     if (operation.kind === 'plugin_exec.launch.release_v1') return null;

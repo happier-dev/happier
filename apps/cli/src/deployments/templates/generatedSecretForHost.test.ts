@@ -35,7 +35,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }));
             const created = SharedSavedSecretCreateInputV1Schema.parse(fixture.writes[0]);
-            const value = fixture.opened(fixture.writes[0]!)?.value;
+            const value = fixture.openedValue(fixture.writes[0]!);
             expect(fixture.writes).toHaveLength(1);
             expect(created.displayName).toBe('Database password');
             expect(created.teamGrants).toEqual(['team-reviewed']);
@@ -72,11 +72,11 @@ describe('template generated secrets through canonical Saved Secret creation', (
                 for (const secret of prepared.generatedSecrets) refs.push(await create({ ...common, name: secret.name, key: secret.key, phase: secret.phase, profile: secret.profile }));
                 return refs;
             }));
-            const signing = fixture.opened(fixture.writes[0]!)?.value;
+            const signing = fixture.openedValue(fixture.writes[0]!);
             if (typeof signing !== 'string') throw new Error('Missing signing key');
             expect(fixture.writes).toHaveLength(3);
             for (const [index, role] of ['anon', 'service_role'].entries()) {
-                const token = fixture.opened(fixture.writes[index + 1]!)?.value;
+                const token = fixture.openedValue(fixture.writes[index + 1]!);
                 if (typeof token !== 'string') throw new Error('Missing JWT');
                 const [header, payload, signature] = token.split('.');
                 expect(JSON.parse(Buffer.from(header!, 'base64url').toString())).toEqual({ alg: 'HS256', typ: 'JWT' });
@@ -117,8 +117,8 @@ describe('template generated secrets through canonical Saved Secret creation', (
                         payload: { role: 'anon', iss: 'supabase', exp: 1893456000 } } });
             }));
             for (const index of [0, 1]) {
-                const key = fixture.opened(fixture.writes[index]!)?.value;
-                const token = fixture.opened(fixture.writes[index + 2]!)?.value;
+                const key = fixture.openedValue(fixture.writes[index]!);
+                const token = fixture.openedValue(fixture.writes[index + 2]!);
                 if (typeof key !== 'string' || typeof token !== 'string') throw new Error('Missing generated value');
                 const [header, payload, signature] = token.split('.');
                 expect(signature).toBe(createHmac('sha256', key).update(header + '.' + payload).digest('base64url'));
@@ -182,7 +182,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }));
             expect(fixture.writes).toHaveLength(1);
-            expect(fixture.opened(fixture.writes[0]!)?.value).toHaveLength(64 * 1024);
+            expect(fixture.openedValue(fixture.writes[0]!)).toHaveLength(64 * 1024);
         } finally { await fixture.close(); }
     });
 

@@ -158,7 +158,7 @@ describe('retained Workflow authority at local Action execution', () => {
       const sessionSendMessage = vi.fn(async () => ({ status: 'accepted', localId: 'msg-1' }));
       const executor = createActionExecutor({
         sessionSendMessage,
-        sessionRead: async ({ sessionId }) => ({
+        sessionRead: async ({ sessionIds: [sessionId] }) => ({
           id: sessionId,
           active: true,
           metadata: { machineId: sessionId === 's-m2' ? 'm2' : 'm1', path: '/repo', parentSessionId: 'starter-session' },

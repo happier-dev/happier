@@ -1416,9 +1416,11 @@ describe('createCliActionExecutorHarness', () => {
       const store = createCliApprovalsArtifactStore({ credentials: requester, serverId: 'home',
         serverIdentityId, serverHttpBaseUrl: home, getAccountEncryptionMode: async () => 'plain' });
       const seeded = await runWithServerHttpBaseUrl(home, async () => {
-        const { sourceId } = await store.approvalsReadContinuation({
+        const continuation = await store.approvalsReadContinuation({
           accountId, actionId, occurrence, context: { surface: 'cli' },
         });
+        if (!('sourceId' in continuation)) throw new Error('Expected a readable approval continuation');
+        const { sourceId } = continuation;
         return await store.approvalsCreate({ continuationSourceId: sourceId,
           request: ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'agent' }, actionId, actionArgs: {}, summary: 'Start reviewer',

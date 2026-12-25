@@ -866,7 +866,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     const serverId = configuration.activeServerId;
     const isRetainedOwner = (stored: Awaited<ReturnType<typeof readStoredCredentialsForServerId>>) =>
       stored?.token === 'tok' && stored.encryption?.type === 'legacy'
-      && stored.accountE2eeCustody === 'historical'
+      && 'accountE2eeCustody' in stored && stored.accountE2eeCustody === 'historical'
       && stored.encryption.legacyContentKey !== undefined
       && Buffer.from(stored.encryption.legacyContentKey).equals(originalDataKey);
     let readRetainedOwner = false;

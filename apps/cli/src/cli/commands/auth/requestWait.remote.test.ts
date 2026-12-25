@@ -96,7 +96,7 @@ describe('buffered normal auth request/wait', () => {
           ...(admission === 'current' ? { machineDisplayName: 'Managed design box' } : {}),
           ...('source' in enrollment ? { deploymentAppBinding } : {}),
         })]));
-      const request = JSON.parse(outputs[0]!) as { publicKey: string; remoteProfileId: string; pairing: { secretB64Url: string; createdAtMs: number; expiresAtMs: number } };
+      const request = JSON.parse(outputs[0]!) as { machineId: string; installationId: string; publicKey: string; remoteProfileId: string; pairing: { secretB64Url: string; createdAtMs: number; expiresAtMs: number } };
       expect(JSON.parse(outputs[0]!)).toMatchObject({ kind: 'remote_home_enrollment_pairing_request', homeServerIdentityId: descriptor.homeServerIdentityId });
       const pending = (await readdir(homeDir, { recursive: true })).find((path) => /auth[\\/]pending[\\/].*\.json$/u.test(path));
       expect(pending).toBeDefined();

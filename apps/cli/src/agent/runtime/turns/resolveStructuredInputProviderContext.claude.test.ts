@@ -154,7 +154,8 @@ it('delivers two native user-only skills from Claude catalog through identity re
       input: { text: 'Use $first', structuredInput: { v: 1, skillMentions: [{ name: 'first' }] } },
     })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'claude_skill_source_unavailable' } });
     expect(exec.written.filter(item => item !== null && typeof item === 'object' && Reflect.get(item, 'type') === 'user')).toHaveLength(1);
-    const refreshed = session.refreshSkills!({ skills: { ...skills,
+    if (!('refreshSkills' in session) || !session.refreshSkills) throw new Error('Expected refreshable Session Skills');
+    const refreshed = session.refreshSkills({ skills: { ...skills,
       items: [{ ...skills.items[0]!, skillId: 'replacement-skill' }] } });
     let reloadId: unknown;
     await vi.waitFor(() => {

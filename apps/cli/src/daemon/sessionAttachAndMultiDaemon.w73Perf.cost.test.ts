@@ -10,7 +10,7 @@ import {
 import './controlClient';
 import { stopAllDaemonsBestEffort } from './multiDaemon';
 
-describe.sequential('Daemon sessionAttachFile pruning & multiDaemon stop concurrency cost contract (W73)', () => {
+describe('Daemon sessionAttachFile pruning & multiDaemon stop concurrency cost contract (W73)', () => {
   it('stops multiple published daemons concurrently in stopAllDaemonsBestEffort', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-w73-multi-daemon-' }, async ({ homeDir }) => {
       await writeDaemonSettingsFixture(homeDir);

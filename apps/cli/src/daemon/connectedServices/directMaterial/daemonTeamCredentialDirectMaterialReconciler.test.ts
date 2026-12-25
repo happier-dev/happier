@@ -245,7 +245,7 @@ describe('daemon Team credential direct-material reconciler', () => {
         }); },
         mutateCredentialHealth: async input => {
           if (input.patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
-          exportProjection = input.patch.exportProjection;
+          exportProjection = 'exportProjection' in input.patch ? input.patch.exportProjection : undefined;
           return { success: true, credentialRevision: input.patch.expectedCredentialRevision, configurationRevision: null };
         },
         configuration: { read: async () => null, secrets: { admit: async () => undefined, has: async () => false, read: async () => null } },

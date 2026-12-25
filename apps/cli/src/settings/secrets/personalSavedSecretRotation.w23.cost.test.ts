@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -98,7 +99,7 @@ function createRotationFixture() {
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/resources/materials')) {
-      const selected = config?.params?.resourceIds as string[] | undefined;
+      const selected = readCapturedField(config?.params, 'resourceIds') as string[] | undefined;
       materialReads.push(selected);
       return {
         status: 200,
