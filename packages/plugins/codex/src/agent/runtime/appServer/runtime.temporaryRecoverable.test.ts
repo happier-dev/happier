@@ -1408,6 +1408,30 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     );
   });
 
+  it('tells when a usage limit resets from the limits Codex reports before the error', async () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 3_600;
+    const runtime = createRuntime();
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe((event) => events.push(event));
+
+    await runtime.send({ v: 1, text: 'limited prompt' }, { turnId: 'codex-turn-limited' });
+    // Codex 0.180.0 (core/src/session/turn.rs): the refusal's limits first, then an error without a time.
+    emitNotification('account/rateLimits/updated', { rateLimits: {
+      limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt },
+      secondary: { usedPercent: 40, windowDurationMins: 10_080, resetsAt: resetsAt + 86_400 },
+    } });
+    emitNotification('turn/completed', failedUsageLimitTurn('turn-1', {
+      codex_error_info: 'usageLimitExceeded', resets_at: undefined, rate_limits: undefined,
+    }));
+
+    await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow();
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: 'turn-failed',
+      runtimeAuthClassification: expect.objectContaining({ kind: 'usage_limit', resetsAtMs: resetsAt * 1000 }),
+      issue: expect.objectContaining({ usageLimit: expect.objectContaining({ resetAtMs: resetsAt * 1000 }) }),
+    }));
+  });
+
   it('does not project provider-echoed transcript or startup content into failed-turn diagnostics', async () => {
     const providerMessageSentinel = 'VOICE_PRIVATE_MESSAGE_SENTINEL: user transcript';
     const providerAdditionalDetailsSentinel = 'VOICE_PRIVATE_DETAILS_SENTINEL: startup instructions';

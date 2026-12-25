@@ -686,6 +686,7 @@ export function createCodexAppServerTurnFailure(
     authContext?: CodexAppServerTurnFailureAuthContext | null;
     sourceAccountIdentity?: CodexAppServerTurnFailureSourceAccountIdentity | null;
     providerConnectionId?: string | null;
+    turnRateLimits?: unknown;
     /** The native request owner proved application rejection before any provider work. */
     providerStartRejected?: 'thread/start' | 'turn/start';
   }>,
@@ -752,6 +753,7 @@ export function createCodexAppServerTurnFailure(
       serviceId: 'openai-codex',
       profileId: authContext.profileId,
       groupId: authContext.groupId,
+      turnRateLimits: params.turnRateLimits,
       sourceAccountIdentity: params.sourceAccountIdentity
         ? {
             providerAccountId: params.sourceAccountIdentity.providerAccountId,

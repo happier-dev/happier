@@ -319,6 +319,8 @@ type PendingTurn = {
   failureSettling?: boolean;
   retryAttempt?: number;
   retrying?: boolean;
+  /** Codex sends the limits of a refused request just before the turn's error. */
+  rateLimits?: unknown;
   endpointFailureOnRetry?: Error;
   /** The host could not renew the account's sign-in; Codex then reports only a failed request. */
   refusedRenewal?: Error;
@@ -910,10 +912,12 @@ function createErrorFromAppServerNotification(
   value: unknown,
   sourceAccountIdentity: CodexConnectedServiceRuntimeIdentity | null,
   providerConnectionId?: string | null,
+  turnRateLimits?: unknown,
 ): Error {
   return createCodexAppServerTurnFailure({
     value,
     providerConnectionId,
+    turnRateLimits,
     sourceAccountIdentity: sourceAccountIdentity
       ? {
           providerAccountId: sourceAccountIdentity.providerAccountId,
@@ -2316,6 +2320,7 @@ export function createCodexAppServerRuntime(
         notificationParams,
         pendingTurn?.providerOperationIdentity ?? null,
         params.initialProviderConnectionId,
+        pendingTurn?.rateLimits,
       );
       const cause = readCodexAppServerFailureCause(failure);
       // Native retry exhaustion can replace a structured disconnect with Other.
@@ -2442,6 +2447,7 @@ export function createCodexAppServerRuntime(
       mcpServerKeys,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
+      if (pendingTurn) pendingTurn.rateLimits = notificationParams;
       void recordProviderAccountUsageSnapshot(notificationParams, { operationIdentity: null });
     });
     const publishUsageObservation = (observation: CodexTokenUsageRuntimeObservation, notificationParams: unknown, responseBound: boolean): void => {

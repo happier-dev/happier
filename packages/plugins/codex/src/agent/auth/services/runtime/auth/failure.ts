@@ -1,5 +1,6 @@
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
+import { readCodexUsageLimitRecoveryEvidence } from '../../quota/rateLimitSnapshot.js';
 
 type ProviderLimitCategory = ReturnType<typeof classifyProviderLimitEvidence>['category'];
 
@@ -56,6 +57,8 @@ export type ClassifyCodexConnectedServiceAuthFailureInput = Readonly<{
   profileId: string | null;
   groupId: string | null;
   nowMs?: number | null;
+  /** Limits Codex reported during the failed turn. Its usage-limit error itself carries no reset time. */
+  turnRateLimits?: unknown;
   genericRuntimeIssueSource?: CodexConnectedServiceGenericRuntimeIssueSource;
   sourceAccountIdentity?: Readonly<{
     providerAccountId?: string | null;
@@ -345,7 +348,8 @@ export function classifyCodexConnectedServiceAuthFailure(
       quotaScope: readAccountUsageLimitScope(text),
       resetsAtMs:
         readProviderResetAtMs(record)
-        ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now()),
+        ?? readStableRetryTimeResetAtMs(text, input.nowMs ?? Date.now())
+        ?? readCodexUsageLimitRecoveryEvidence(input.turnRateLimits, input.nowMs ?? Date.now())?.resetAtMs,
       retryAfterMs: readRetryAfterMs(record),
       planType: readString(record?.planType ?? record?.plan_type),
       rateLimits: record?.rateLimits ?? record?.rate_limits ?? null,
