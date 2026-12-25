@@ -238,12 +238,18 @@ function ProjectFilesReturnModal(
             retainApplyFailure(outcome.failure);
             return;
           }
-          setAppliedFiles((current) => new Set([...current, path]));
+          const applied = new Set([...appliedFiles, path]);
+          // The last file is back: nothing is left to apply, so the dialog says it is done.
+          if (review.paths.every((group) => group.files.every((file) => isSettled(file.path, applied)))) {
+            setPhase({ kind: 'applied', count: applied.size });
+            return;
+          }
+          setAppliedFiles(applied);
         })(),
         { tag: 'ProjectFilesReturn.useSandbox' },
       );
     },
-    [busy, context, retainApplyFailure, review, target],
+    [appliedFiles, busy, context, retainApplyFailure, review, target],
   );
 
   const footer = React.useMemo(

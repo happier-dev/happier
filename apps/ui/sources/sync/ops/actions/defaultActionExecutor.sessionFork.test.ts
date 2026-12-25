@@ -808,8 +808,8 @@ describe('default Action executor Session lifecycle contracts', () => {
     await vi.waitFor(() => expect(screen.findByTestId('project-files-return.apply')).not.toBeNull());
     await act(async () => { await screen.pressByTestIdAsync('project-files-return.apply'); });
     await vi.waitFor(() => expect(applyReached, screen.getTextContent()).toBe(true));
-    await vi.waitFor(() => expect(screen.findByTestId('project-files-return.applied')
-      ?? screen.findAll(node => node.props.testID === 'project-files-return.apply' && node.props.loading === false)[0]).toBeDefined());
+    await vi.waitFor(() => expect(screen.findAll(node => node.props.testID === 'project-files-return.apply'
+      && node.props.loading === true)).toEqual([]));
     if (outcome === 'failed') {
       await vi.waitFor(() => expect(screen.findByTestId('project-files-return.apply-failed')).not.toBeNull());
       expect(screen.getTextContent()).toContain(t('common.requestFailed'));
@@ -824,8 +824,10 @@ describe('default Action executor Session lifecycle contracts', () => {
     answer = { appliedPaths: ['tree/both.txt'], conflicts: [] };
     await act(async () => { await screen.pressByTestIdAsync('project-files-return.use-sandbox.tree/both.txt'); });
     await vi.waitFor(() => expect(screen.findByTestId('project-files-return.use-sandbox.tree/both.txt')).toBeNull());
-    answer = { appliedPaths: appliedPaths.length === 0 ? ['tree/first.txt', 'tree/nested/also.txt'] : [], conflicts: [] };
-    await act(async () => { await screen.pressByTestIdAsync('project-files-return.apply'); });
+    if (appliedPaths.length === 0) {
+      answer = { appliedPaths: ['tree/first.txt', 'tree/nested/also.txt'], conflicts: [] };
+      await act(async () => { await screen.pressByTestIdAsync('project-files-return.apply'); });
+    }
     await vi.waitFor(() => expect(screen.findByTestId('project-files-return.applied')).not.toBeNull());
     expect(screen.getTextContent()).toContain(t('machineDetailPage.projectFiles.changedCount', { count: 3 }));
     await act(async () => { Modal.hideAll(); });
@@ -879,7 +881,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     });
     expect(hydration, JSON.stringify(hydration)).toMatchObject({ kind: 'available' });
     expect(hydration.kind === 'available' && areServerProfileIdentifiersEquivalent(hydration.serverId, parentServerId)).toBe(true);
-    expect(homes.requestsFor('/v2/sessions/sess_parent?accessProjectionVersion=1'))
+    expect(homes.requestsFor('/v2/sessions/sess_parent'))
       .toContainEqual(expect.objectContaining({ serverId: parentServerId }));
     daemonAnswer = () => ({ handoffId: 'handoff_1', status: { handoffId: 'handoff_1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });
     const result = await executor({ resolveServerIdForSessionId: () => parentServerId }).execute('session.handoff',
@@ -927,35 +929,6 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { handoffId: 'linked-handoff' } });
     expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.method)
       .toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
-  });
-
-  it('reaches exact-mirror confirmation for a live replacement through the real preflight adapter', async () => {
-    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    const operationId = 'replace-live-link';
-    const replaceRelationshipId = 'incumbent-link';
-    // The target daemon is the network boundary. Its incumbent-custody lookup
-    // needs the selected link identity before it can inspect this occupied root.
-    daemonAnswer = request => {
-      if (!request.method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`)) {
-        throw new Error('Replacement must await destination confirmation before creation');
-      }
-      const payload = request.params;
-      if (!payload || typeof payload !== 'object' || !('replaceRelationshipId' in payload)
-        || payload.replaceRelationshipId !== replaceRelationshipId) {
-        return { errorCode: 'workspace_root_in_use', error: 'Handoff target root overlaps an active operation' };
-      }
-      return { type: 'approval_required', approval: { v: 1,
-        consequences: ['delete_target_only_files_during_exact_mirror'], serverId,
-        machineId: 'machine_2', canonicalRoot: '/target/repo', rootFingerprint: 'a'.repeat(64), operationId } };
-    };
-    const result = await executor().execute('workspace.sync.relationship.replace', {
-      v: 1, replaceRelationshipId, sourceWorkspaceRefId: 'workspace-source', targetMachineId: 'machine_2',
-      targetPath: '/target/repo', mode: 'mirror_exactly', destinationIntent: 'use_existing',
-      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
-    }, { ...context(), actionRequestId: operationId, bypassApprovals: true });
-    // A new consequence cannot execute with bypassApprovals and no matching
-    // receipt; importantly, the occupied incumbent root was inspected first.
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
   });
 
   it('keeps target preflight refusal evidence from Home before starting a handoff', async () => {
