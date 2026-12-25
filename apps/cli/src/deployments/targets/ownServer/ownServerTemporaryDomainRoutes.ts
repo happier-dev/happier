@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/cli-common/relayAccess';
 import { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import type { DeploymentDomainHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import { logger } from '@/ui/logger';

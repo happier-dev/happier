@@ -62,7 +62,7 @@ function selectSessionWorkspaceSource(tracked: TrackedSession, custodianAccountI
     return selectWorkspaceSource({ workspace, ...(requesterAccountId ? { requesterAccountId } : {}) }, resolveSessionTargetWorkspace);
   }
   return selectWorkspaceSource({ sessionId: tracked.happySessionId }, resolveSessionTargetWorkspace,
-    async () => ({ requiresManagedTarget: tracked.spawnOptions?.managedTargetPlacement !== undefined }));
+    async () => tracked.spawnOptions?.managedTargetPlacement ? { requiresManagedTarget: true } : {});
 }
 
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */
