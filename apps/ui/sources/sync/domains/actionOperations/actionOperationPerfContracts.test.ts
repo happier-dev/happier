@@ -254,7 +254,7 @@ describe('actionOperations performance contracts (COORD-FIX-ACTION-OPS-PERF-1126
             ...baseSnapshot,
             operationId: 'managed-1',
             actionId: 'machines.managed.acquire',
-            domainRef: { kind: 'managedMachine', id: 'managed-1', providerId: 'provider-1', machineId: 'machine-1' },
+            domainRef: { kind: 'managedMachine', id: 'managed-1', machineId: 'machine-1' },
         };
         store.mergeSnapshots({ serverId: 'home-1', snapshots: [failed, scriptOp, openOp, managedOp] });
 

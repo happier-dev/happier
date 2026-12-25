@@ -32,7 +32,7 @@ const MINUTE = 60_000;
 
 function run(fields: Partial<DaemonExecutionRunEntry> & Pick<DaemonExecutionRunEntry, 'runId'>): DaemonExecutionRunEntry {
     return { pid: 123, happySessionId: null, callId: `call-${fields.runId}`, sidechainId: `side-${fields.runId}`,
-        intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        intent: 'review', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral',
         status: 'running', startedAtMs: Date.now() - 5 * MINUTE, updatedAtMs: Date.now(), ...fields };
 }

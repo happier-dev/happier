@@ -33,7 +33,7 @@ describe('project defaults whole-editor adapter', () => {
 
     it('projects the next inherited scope through the defaults resolver', async () => {
         const input: ProjectSessionDefaultsSectionInput = { defaults: { placement }, save: async () => {}, scope: 'personal-project',
-            teamName: 'Acme', source: { id: 'source-a', revision: 1, name: 'acme/web' }, projectName: 'local alias',
+            teamName: 'Acme', source: { id: 'source-a', revision: 1, name: 'acme/web', owner: { kind: 'team', teamId: 'team-acme' } }, projectName: 'local alias',
             context: { personalProjectDefaults: { placement },
                 projectDefaults: { placement: { kind: 'machine' as const, target: { serverId: 'home-a', machineId: 'project-machine' } } },
                 memberDefaults: { placement: { kind: 'machine' as const, target: { serverId: 'home-a', machineId: 'member-machine' } } } } };

@@ -23,7 +23,7 @@ describe('favorite model selections', () => {
         const available = resolveAvailableFavoriteModelsForBackend({
             favorites: [stored], backend,
             availabilityById: buildFavoriteModelAvailabilityById({
-                mode: 'static-only', modelOptions: [{ value: 'gpt-5', label: 'GPT-5' }], preflightModels: null,
+                mode: 'static-only', modelOptions: [{ value: 'gpt-5', label: 'GPT-5', description: '' }], preflightModels: null,
             }),
         });
         expect(available[0]?.reasoningEffort).toBe('high');
@@ -154,7 +154,7 @@ describe('favorite model selections', () => {
         });
 
         expect(providerFavorites).toHaveLength(1);
-        expect(providerFavorites[0]?.selection.ref.providerConnectionId).toBe('pc_01J00000000000000000000000');
+        expect(providerFavorites[0]?.selection.ref).toMatchObject({ providerConnectionId: 'pc_01J00000000000000000000000' });
         expect(nativeFavorites).toEqual([]);
         expect(() => FavoriteModelSelectionV1Schema.parse({
             selection: {

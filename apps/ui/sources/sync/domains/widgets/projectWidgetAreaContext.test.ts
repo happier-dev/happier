@@ -11,7 +11,7 @@ import { ScmHostingProviderKindSchema, type ScmHostingProviderRef } from '@happi
 it('keeps a repository-less Source authoritative over stale checkout facts and publishes only real changes', () => {
     const checkout = WorkspaceRefV1Schema.parse({ id: 'checkout', projectKey: 'project', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
         source: { sourceId: 'source', revision: 1 }, repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' } });
-    const source: ProjectSourceV1 = { id: 'source', revision: 2, name: 'Production', audience: [], createdByAccountId: 'owner' };
+    const source: ProjectSourceV1 = { id: 'source', revision: 2, name: 'Production', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' };
     const input = { serverId: 'home', projectRef: checkout, activeCheckout: checkout, source: { serverId: 'home', source } };
     const first = readProjectWidgetAreaContextV1(input);
     expect(first.status).toBe('ready');
@@ -164,7 +164,7 @@ it('supplies the plural Usage projects slot from admitted identity without chang
 it('projects only a same-Home authorized matching Source, without treating provenance revision as an eligibility gate', () => {
     const checkout = { id: 'checkout', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
         projectKey: 'project', source: { sourceId: 'source', revision: 1 } };
-    const source: ProjectSourceV1 = { id: 'source', revision: 9, name: 'Renamed', audience: [], createdByAccountId: 'owner',
+    const source: ProjectSourceV1 = { id: 'source', revision: 9, name: 'Renamed', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } };
     const read = (serverId: string, value: ProjectSourceV1 | null) => readProjectWidgetAreaContextV1({ serverId: 'home', activeCheckout: checkout,

@@ -9,7 +9,7 @@ import { encodeBase64 } from '@/encryption/base64';
 
 describe('ArtifactEncryption', () => {
   it('projects the authored Role name for every display consumer without changing its stored header', async () => {
-    const header = buildRoleArtifactHeaderV1({ name: 'Code reviewer', instructions: 'Review changes',
+    const header = buildRoleArtifactHeaderV1({ name: 'Code reviewer', instructions: [{ kind: 'inline', id: 'review', text: 'Review changes', scope: 'session' }],
       runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     expect(projectArtifactHeaderForDisplay(header).title).toBe('Code reviewer');
     const encryption = new ArtifactEncryption(new Uint8Array(32).fill(7));
