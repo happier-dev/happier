@@ -179,7 +179,16 @@ describe('installed web transcript retention', () => {
             const box = await thread.boundingBox();
             if (!box) throw new Error('Thread viewport missing');
             await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-            await page.mouse.wheel(0, exit === 'home' ? -500 : -900);
+            if (exit === 'home') await page.mouse.wheel(0, -500);
+            else {
+                // Read just below the tall note-16: with any font that is far from the first rows, which a list
+                // that lost its place draws instead, and the row above is near enough to load its picture.
+                const nextRowTop = () => thread.evaluate(el => el.querySelector('[data-testid="message-note-17"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+                for (let step = 0; step < 40 && await nextRowTop() < 40; step += 1) {
+                    await page.mouse.wheel(0, -40);
+                    await page.waitForTimeout(100);
+                }
+            }
             await expect.poll(() => thread.evaluate(el => {
                 const scroll = el.querySelector<HTMLElement>('[style*="overflow"]');
                 return scroll ? scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop : 0;
@@ -195,6 +204,13 @@ describe('installed web transcript retention', () => {
             await page.getByTestId('image-row').fill(`note-${Math.max(0, Number(anchor.replace('message-note-', '')) - 1)}`);
             const offset = () => page.getByTestId(anchor).evaluate(row => row.getBoundingClientRect().top - document.querySelector('[data-testid="thread"]')!.getBoundingClientRect().top);
             const before = await offset();
+            const rowsInView = () => thread.evaluate(el => {
+                const v = el.getBoundingClientRect();
+                return [...el.querySelectorAll<HTMLElement>('[data-testid^="message-"]')].filter(row => {
+                    const r = row.getBoundingClientRect(); return r.bottom > v.top + 1 && r.top < v.bottom - 1;
+                }).map(row => row.dataset.testid).sort();
+            });
+            const rowsBefore = await rowsInView();
             await page.getByTestId(exit).click();
             await page.getByTestId('notes').click();
             // Participants is display:none in the live shell, not a route remount.
@@ -205,6 +221,10 @@ describe('installed web transcript retention', () => {
             }
             await page.getByTestId(exit === 'home' ? 'back' : 'chat').click();
             await thread.waitFor({ state: 'visible' });
+            // The same rows are back at once, not only when the next message arrives. The reading row alone proves
+            // little: it can be left over from before while the rows below it are missing.
+            await expect.poll(rowsInView, { timeout: 5000 }).toEqual(rowsBefore);
+            expect(await offset()).toBeCloseTo(before, 0);
             const imageRequested = page.waitForRequest('**/delayed-image.svg');
             await page.getByTestId('grow').click();
             await imageRequested;

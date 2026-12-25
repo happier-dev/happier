@@ -197,7 +197,7 @@ function LegendListTranscriptRendererInner<TItem>(
             captureRetainedViewportRef.current();
         }, LEGEND_USER_SCROLL_WRITE_SUPPRESSION_MS);
     }, [cancelWebRetainedViewportCapture]);
-    const restoreRetainedViewportRef = React.useRef<(snapshot: RetainedViewport) => void>(() => undefined);
+    const restoreRetainedViewportRef = React.useRef<(snapshot: RetainedViewport, options?: Readonly<{ shownAgain?: boolean }>) => void>(() => undefined);
     const hiddenRetainedViewportRef = React.useRef<Readonly<{
         dataKey: string;
         lifetime: object;
@@ -875,7 +875,7 @@ function LegendListTranscriptRendererInner<TItem>(
                 const hidden = hiddenRetainedViewportRef.current;
                 hiddenRetainedViewportRef.current = null;
                 if (hidden?.dataKey === props.dataKey && hidden.lifetime === props.viewportRetention) {
-                    restoreRetainedViewportRef.current(hidden.viewport);
+                    restoreRetainedViewportRef.current(hidden.viewport, { shownAgain: true });
                 }
             }
         }
@@ -1394,7 +1394,7 @@ function LegendListTranscriptRendererInner<TItem>(
     const retainedEntryIndex = retainedEntry?.anchor
         ? data.findIndex((item, index) => props.keyExtractor(item, resolveSourceIndex(index)) === retainedEntry.anchor?.itemId)
         : -1;
-    const restoreRetainedViewport = React.useCallback((snapshot: RetainedViewport) => {
+    const restoreRetainedViewport = React.useCallback((snapshot: RetainedViewport, options?: Readonly<{ shownAgain?: boolean }>) => {
         if (snapshot.isPinned) {
             scrollRendererToEnd({ animated: false });
             return;
@@ -1407,6 +1407,15 @@ function LegendListTranscriptRendererInner<TItem>(
             ...snapshot.anchor,
             reason: 'entry-restore',
         });
+        if (options?.shownAgain) {
+            // While hidden, Legend read offset 0 and drew the first rows. A mount brings the reading row through
+            // its initial index; a list shown again has to ask for it, or the hold waits for a row nobody draws.
+            pendingViewportCauseRef.current = 'command';
+            settleLegendScroll(legendListRef.current?.scrollToIndex({
+                animated: false, index, viewOffset: snapshot.anchor.itemOffsetPx, viewPosition: 0,
+            }), requestHeldIntentSettle);
+            return;
+        }
         requestHeldIntentSettle({ deferFirstVerification: true });
     }, [data, holdIndexTarget, props.keyExtractor, requestHeldIntentSettle, resolveSourceIndex, scrollRendererToEnd]);
     useCommittedTranscriptRef(restoreRetainedViewportRef, restoreRetainedViewport);
