@@ -219,7 +219,10 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
                 });
             } else {
                 entry.transientFailures = 0;
-                publish(entry, { ...entry.snapshot, data: result.status === 'forbidden' || result.status === 'not_found' ? null : entry.snapshot.data, loading: 'idle', freshness: 'stale', reachability: 'reachable', lastError: result });
+                // "There is no such record" is a current answer, like a record: its own change, reported by
+                // the Home, is what makes it out of date. Any other refusal is asked again when next observed.
+                const freshness = result.status === 'not_found' && !entry.invalidatedWhileLoading ? 'fresh' : 'stale';
+                publish(entry, { ...entry.snapshot, data: result.status === 'forbidden' || result.status === 'not_found' ? null : entry.snapshot.data, loading: 'idle', freshness, reachability: 'reachable', lastError: result });
             }
         }).finally(() => {
             if (entry.controller !== controller) return;

@@ -551,6 +551,36 @@ describe('Account-scoped Session System Record repository', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('remembers that a record does not exist until its own change is reported', async () => {
+        let requests = 0;
+        let stored: typeof record | null = null;
+        const repository = createSessionSystemRecordRepository({ scope, request: async () => {
+            requests += 1;
+            return new Response(JSON.stringify({ record: stored }));
+        } });
+        const read = { type: 'read', address: record.address } as const;
+        const stop = repository.subscribe(session, read, () => {});
+        await flushHookEffects();
+        expect(repository.getSnapshot(session, read)).toMatchObject({ data: null, loading: 'idle', lastError: { status: 'not_found' } });
+        expect(requests).toBe(1);
+
+        // Every Account catch-up asks the observed records to converge; another surface may join.
+        repository.refreshObserved();
+        repository.refreshObserved({ session });
+        const stopSecond = repository.subscribe(session, read, () => {});
+        repository.invalidate(session, [{ ...record.address, localId: 'another-run' }]);
+        await flushHookEffects();
+        expect(requests).toBe(1);
+
+        stored = record;
+        repository.invalidate(session, [record.address]);
+        await flushHookEffects();
+        expect(requests).toBe(2);
+        expect(repository.getSnapshot(session, read)).toMatchObject({ data: record, freshness: 'fresh', lastError: null });
+        stopSecond();
+        stop();
+    });
+
     it('joins non-forced observed refreshes to a pending read without scheduling another GET', async () => {
         let requests = 0;
         let settle!: (response: Response) => void;
