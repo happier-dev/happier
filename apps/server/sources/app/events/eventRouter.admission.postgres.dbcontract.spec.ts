@@ -153,10 +153,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         const f = await fixture(true);
         await f.deliver();
         expect(f.delivered).toEqual(f.sockets.map(socket => socket.id));
-        // The runtime verifier reads Session authority before checking activation,
-        // a distinct fact from the delivery projection. Its read moves the whole delivery into one
-        // snapshot (the row-only pass's single read runs on the primary client, outside this log).
-        expect(sessionSelects()).toHaveLength(2);
+        // The runtime verifier's own Session read moves the whole delivery into one snapshot
+        // (the row-only pass's single read runs on the primary client, outside this log).
+        expect(sessionSelects()).toHaveLength(1);
         expect(statements.filter(({ query }) => /^BEGIN\b/.test(query))).toHaveLength(1);
     });
 

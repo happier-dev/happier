@@ -25,7 +25,7 @@ afterAll(async () => {
 
 it.each([
     { comments: 3, events: 6, updates: 2, conflict: null },
-    { comments: 203, events: 2_101, updates: 15, conflict: null },
+    { comments: 203, events: 2_101, updates: 16, conflict: null },
     { comments: 3, events: 6, updates: 2, conflict: 'comment' },
     { comments: 3, events: 6, updates: 2, conflict: 'event' },
 ])(

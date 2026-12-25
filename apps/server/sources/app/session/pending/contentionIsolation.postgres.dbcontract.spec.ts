@@ -520,10 +520,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             expect(await db.sessionSystemRecord.count({ where: { sessionId: boardSession.id } })).toBe(1);
             expect(await db.accountChange.findMany({ where: { accountId: account.id }, orderBy: { cursor: 'asc' },
                 select: { sessionId: true, cursor: true } })).toEqual([
-                { sessionId: publisherSession.id, cursor: 2 }, { sessionId: null, cursor: 3 },
-                { sessionId: destination.id, cursor: 4 },
+                { sessionId: publisherSession.id, cursor: 1 }, { sessionId: null, cursor: 2 },
+                { sessionId: destination.id, cursor: 3 },
             ]);
-            const boardChange = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, cursor: 3 } });
+            const boardChange = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, cursor: 2 } });
             expect(readSessionSystemRecordChangeV1(boardChange)).toMatchObject({ sessionId: boardSession.id });
         } finally {
             db.$transaction = originalTransaction;

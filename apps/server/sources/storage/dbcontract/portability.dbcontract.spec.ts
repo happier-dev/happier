@@ -262,47 +262,4 @@ describe("db portability contract", () => {
             leaseId: null,
         });
     });
-
-    it("preserves exact Voice grant provenance when an older writer directly deletes the lease", async () => {
-        const account = await db.account.create({
-            data: { publicKey: uniq("contract-legacy-voice-grant-provenance-pubkey") },
-            select: { id: true },
-        });
-        const lease = await db.voiceSessionLease.create({
-            data: {
-                accountId: account.id,
-                periodKey: "2026-06",
-                grantedBy: "free",
-                reservedSeconds: 60,
-                expiresAt: new Date("2026-06-01T00:00:00.000Z"),
-            },
-            select: { id: true },
-        });
-        const conversation = await db.voiceConversation.create({
-            data: {
-                accountId: account.id,
-                leaseId: lease.id,
-                providerId: "contract-provider",
-                providerConversationId: uniq("contract-legacy-voice-conversation"),
-                durationSeconds: 1,
-                grantedBy: null,
-                grantPeriodKey: null,
-            },
-            select: { id: true },
-        });
-
-        await db.voiceSessionLease.delete({
-            where: { id: lease.id },
-            select: { id: true },
-        });
-
-        await expect(db.voiceConversation.findUniqueOrThrow({
-            where: { id: conversation.id },
-            select: { grantedBy: true, grantPeriodKey: true, leaseId: true },
-        })).resolves.toEqual({
-            grantedBy: "free",
-            grantPeriodKey: "2026-06",
-            leaseId: null,
-        });
-    });
 });

@@ -4,15 +4,14 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, attachAccountEncryptionMigrateProofSignatureV1,
-    createAccountEncryptionMigrateProofSigningInputV1, type AccountEncryptionMigrateTodosDirective,
+import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, type AccountEncryptionMigrateTodosDirective,
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol/account/encryptionMigrate';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { db, getDbProviderFromEnv, initDbPostgres, initDbMysql } from '@/storage/db';
 import { initEncrypt } from '@/modules/encrypt';
 import { auth } from '@/app/auth/auth';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createAccountPqMigrationRecipient, createSignedAccountContentBinding, signAccountPqModeConversion } from '@/testkit/accountEncryption';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import { migrateAccountJsonKvEncryptionInTx, matchAccountJsonKvEncryptionMigrationPostStateInTx } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -44,14 +43,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
     afterAll(async () => { await db.$disconnect(); vi.unstubAllEnvs(); });
 
     it('converts the same shared row both ways with its grants and complete target key census', async () => {
-        const generatedSigning = tweetnacl.sign.keyPair();
-        const signing = { publicKey: new Uint8Array(generatedSigning.publicKey), secretKey: new Uint8Array(generatedSigning.secretKey) };
-        const ownerContentKey = { publicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) };
-        const ownerBinding = { publicKey: privacyKit.encodeHex(signing.publicKey), contentPublicKey: ownerContentKey.publicKey,
-            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: ownerContentKey.publicKey }) };
-        const recipientBinding = createSignedAccountContentBinding();
-        const owner = await db.account.create({ data: { ...ownerBinding, encryptionMode: 'plain' } });
-        const recipient = await db.account.create({ data: { ...recipientBinding, encryptionMode: 'e2ee' } });
+        const owner = await createAccountPqMigrationRecipient('plain', 41);
+        const recipient = await createAccountPqMigrationRecipient('e2ee', 43);
         const taskId = randomUUID();
         const plain = { t: 'plain', v: { id: taskId, title: 'Retained shared task', done: false, createdAt: 1, updatedAt: 1 } };
         const row = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, value: bytes(plain), version: 3 } });
@@ -60,13 +53,12 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
         await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
         const grant = await db.taskGrant.create({ data: { principalKind: 'team', taskId: row.id, teamId: team.id, accessLevel: 'edit', createdByAccountId: owner.id } });
         const dataKey = tweetnacl.randomBytes(32);
-        const envelope = (recipientAccountId: string, contentPublicKey: Uint8Array) => ({ recipientAccountId,
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })) });
-        const targetKeys = [envelope(owner.id, ownerBinding.contentPublicKey), envelope(recipient.id, recipientBinding.contentPublicKey)];
+        const envelope = (account: typeof owner) => sealAccountRecipientDataKey({ purpose: 'task', dataKey, randomBytes: tweetnacl.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(account.enrollment.binding) } });
+        const targetKeys = [await envelope(owner), await envelope(recipient)];
         const sealed = { t: 'encrypted', k: 'task', c: 'resource-ciphertext' };
         await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
-            const convert = async (fromMode: 'plain' | 'e2ee', toMode: 'plain' | 'e2ee', directive: AccountEncryptionMigrateTodosDirective) => {
+            const convert = async (toMode: 'plain' | 'e2ee', directive: AccountEncryptionMigrateTodosDirective) => {
                 const current = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
                 const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
                 const historyResponse = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/settings-history/inventory', headers: { 'x-test-user-id': owner.id } });
@@ -79,24 +71,21 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
                     todos: directive, artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' }, reviewComments: { action: 'assert_empty' },
                     sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
                 } satisfies AccountEncryptionMigrateUnsignedRequest;
-                const candidate = { ...unsigned, keyProof: { v: 1 as const, publicKey: privacyKit.encodeBase64(signing.publicKey),
-                    contentPublicKey: privacyKit.encodeBase64(ownerBinding.contentPublicKey), contentPublicKeySig: privacyKit.encodeBase64(ownerBinding.contentPublicKeySig) } };
-                const payload = toMode === 'plain' ? unsigned : attachAccountEncryptionMigrateProofSignatureV1({ request: candidate,
-                    signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(createAccountEncryptionMigrateProofSigningInputV1({ accountId: owner.id, sourceMode: fromMode, request: candidate }), signing.secretKey))) });
+                const payload = toMode === 'plain' ? unsigned : await signAccountPqModeConversion(unsigned, owner);
                 const response = await app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': owner.id }, payload });
-                if (response.statusCode !== 200) throw new Error(`Task conversion refused: ${response.statusCode}`);
+                if (response.statusCode !== 200) throw new Error(`Task conversion refused: ${response.statusCode} ${response.body}`);
                 return response.json();
             };
             const encryptedDirective = { action: 'migrate' as const, items: [{ key: row.key, expectedVersion: 3, value: encoded(sealed), recipientKeyEnvelopes: targetKeys }] };
-            await expect(convert('plain', 'e2ee', { action: 'migrate', items: [{ ...encryptedDirective.items[0]!, recipientKeyEnvelopes: targetKeys.slice(1) }] })).rejects.toThrow();
+            await expect(convert('e2ee', { action: 'migrate', items: [{ ...encryptedDirective.items[0]!, recipientKeyEnvelopes: targetKeys.slice(1) }] })).rejects.toThrow();
             expect(await db.userKVStore.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('plain');
             expect(await db.taskKeyEnvelope.count({ where: { taskId: row.id } })).toBe(0);
-            expect(await convert('plain', 'e2ee', encryptedDirective)).toMatchObject({ success: true, mode: 'e2ee' });
+            expect(await convert('e2ee', encryptedDirective)).toMatchObject({ success: true, mode: 'e2ee' });
             expect(await db.userKVStore.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ version: 4, value: bytes(sealed) });
             expect(await db.taskKeyEnvelope.count({ where: { taskId: row.id } })).toBe(2);
             expect(await inTx(tx => matchAccountJsonKvEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, namespace: 'todo', toMode: 'e2ee', directive: encryptedDirective }))).toEqual({ status: 'matched' });
-            expect(await convert('e2ee', 'plain', { action: 'migrate', items: [{ key: row.key, expectedVersion: 4, value: encoded(plain), recipientKeyEnvelopes: [] }] })).toMatchObject({ success: true, mode: 'plain' });
+            expect(await convert('plain', { action: 'migrate', items: [{ key: row.key, expectedVersion: 4, value: encoded(plain), recipientKeyEnvelopes: [] }] })).toMatchObject({ success: true, mode: 'plain' });
             expect(await db.userKVStore.findMany({ where: { accountId: owner.id } })).toMatchObject([{ id: row.id, key: row.key, version: 5, value: bytes(plain) }]);
             expect(await db.taskGrant.findUniqueOrThrow({ where: { taskId_teamId: { taskId: row.id, teamId: team.id } } })).toEqual(grant);
             expect(await db.taskKeyEnvelope.count({ where: { taskId: row.id } })).toBe(0);

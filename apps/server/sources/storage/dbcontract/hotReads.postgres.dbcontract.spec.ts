@@ -177,9 +177,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
                 readsByTransaction.add(identity);
             }
             expect(commands.BEGIN, request.name).toBe(commands.COMMIT);
-            // Credential currentness at authentication, then mode and cursor inside
-            // the snapshot that reads the rows they describe.
-            if (request.name.startsWith("collection-")) expect(models.Account, request.name).toBe(2);
+            // One Account read decides the credential; mode and cursor come with the rows they describe.
+            if (request.name.startsWith("collection-")) expect(models.Account, request.name).toBe(1);
             // Persist only counts/model names, never SQL parameters or content.
             measurements.push({ name: request.name, statements: statements.length,
                 transactions: statements.filter(({ query }) => /^BEGIN\b/.test(query)).length,
@@ -189,13 +188,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
         console.info("HOT_READ_SQL_COSTS", JSON.stringify(measurements));
         // Requests emitting no gated diagnostics log do not read Home settings
         // (Coordination ruling, 2026-11-04 11:21 UTC).
-        expect(measurements.find(row => row.name === "changes")!.transactions).toBe(2);
+        expect(measurements.find(row => row.name === "changes")!.transactions).toBe(0);
         for (const measurement of measurements) {
-            // Changes deliberately rereads its retention floor under READ
-            // COMMITTED. The race below proves that this fresh phase must stay.
-            // Other repeated SELECTs cross transaction/disclosure boundaries.
-            expect(measurement.repeatedReadsInTransaction, measurement.name)
-                .toBe(measurement.name === "changes" ? 1 : 0);
+            // Repeated SELECTs cross transaction/disclosure boundaries. Changes reads its
+            // rows and its retention floor in one statement.
+            expect(measurement.repeatedReadsInTransaction, measurement.name).toBe(0);
         }
         await drainQueryEvents();
         statements.length = 0;
@@ -288,41 +285,5 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
             expect(counts[0]!.reads).toBeGreaterThan(0);
             expect(counts.map(row => row.reads)).toEqual(counts.map(() => counts[0]!.reads));
         }
-    });
-
-    it("rejects a page when retention commits after its rows but before the fresh floor read", async () => {
-        const owner = await db.account.create({ data: { encryptionMode: "plain", seq: 2 } });
-        await db.accountChange.create({ data: { accountId: owner.id, cursor: 2, kind: "automation", entityId: "retained" } });
-        const currentToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-        const transaction = db.$transaction;
-        let advanced = false;
-        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
-            const callback: unknown = args[0];
-            if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => {
-                const observed = new Proxy(tx, { get(client, property, txReceiver) {
-                    if (property !== "accountChange") return Reflect.get(client, property, txReceiver);
-                    return new Proxy(client.accountChange, { get(delegate, method, delegateReceiver) {
-                        if (method !== "findMany") return Reflect.get(delegate, method, delegateReceiver);
-                        return async (...readArgs: Parameters<typeof delegate.findMany>) => {
-                            const rows = await delegate.findMany(...readArgs);
-                            if (!advanced) {
-                                advanced = true;
-                                await db.account.update({ where: { id: owner.id }, data: { changesFloor: 1 } });
-                            }
-                            return rows;
-                        };
-                    } });
-                } });
-                return Reflect.apply(callback, undefined, [observed]);
-            }, args[1]]);
-        } });
-        try {
-            const response = await app.inject({ method: "GET", url: "/v2/changes?after=0",
-                headers: { authorization: `Bearer ${currentToken}` } });
-            expect(advanced).toBe(true);
-            expect(response.statusCode, response.body).toBe(410);
-            expect(response.json()).toMatchObject({ error: "cursor-gone", currentCursor: 2 });
-        } finally { db.$transaction = transaction; }
     });
 });

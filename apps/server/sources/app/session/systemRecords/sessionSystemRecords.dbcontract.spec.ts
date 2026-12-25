@@ -194,25 +194,18 @@ describe("SessionSystemRecord native CONTRACT database behavior", () => {
             const operation: unknown = args[0];
             if (typeof operation !== 'function') return Reflect.apply(transaction, receiver, args);
             return Reflect.apply(transaction, receiver, [async (tx: Tx) => operation(new Proxy(tx, { get(client, property, txReceiver) {
-                if (property !== 'sessionFollowEdge' && property !== 'sessionSystemRecord') return Reflect.get(client, property, txReceiver);
-                const delegate = client[property];
-                return new Proxy(delegate, { get(model, method, modelReceiver) {
-                    const query: unknown = Reflect.get(model, method, modelReceiver);
-                    if (method !== (property === 'sessionFollowEdge' ? 'findMany' : 'findFirst') || typeof query !== 'function') return query;
-                    return async (...values: unknown[]) => {
-                        // Old standalone writers first reach the record lookup;
-                        // admitted writers first discover their Session audience.
-                        // In either shape the real transition wins before entry locks.
-                        if (!changed) {
-                            changed = true;
-                            await inTx(async peer => {
-                                await acquireAccountSessionOwnerMetadataFenceInTx(peer, account.id, 'exclusive');
-                                await peer.session.update({ where: { id: session.id }, data: { encryptionMode: 'e2ee' } });
-                            });
-                        }
-                        return await Reflect.apply(query, model, values);
-                    };
-                } });
+                if (property !== '$queryRawUnsafe') return Reflect.get(client, property, txReceiver);
+                return async (query: string, ...values: unknown[]) => {
+                    // The transition commits right before the statement that locks the Session.
+                    if (!changed && query.includes('FROM "Session"') && query.includes('FOR NO KEY UPDATE')) {
+                        changed = true;
+                        await inTx(async peer => {
+                            await acquireAccountSessionOwnerMetadataFenceInTx(peer, account.id, 'exclusive');
+                            await peer.session.update({ where: { id: session.id }, data: { encryptionMode: 'e2ee' } });
+                        });
+                    }
+                    return client.$queryRawUnsafe(query, ...values);
+                };
             } })), ...args.slice(1)]);
         } });
         try {

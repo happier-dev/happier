@@ -14,6 +14,7 @@ import { updateArtifactHttpMutation } from "./artifactMutationHttpResponse";
 import { createArtifact, createArtifactTx, deleteArtifact, updateArtifact, updateArtifactTx } from "./artifactWriteService";
 import { readArtifactStorageUsageInTx } from "./artifactStorageService";
 import { inTx } from "@/storage/inTx";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readArtifactForCaller, removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from "./artifactAccessService";
 import { decideArtifactEditProposalInTx } from "./artifactEditProposalService";
 import { createDiscussion, postDiscussionMessage } from "@/app/discussions/mutations";
@@ -488,6 +489,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         try {
             initFilesLocalFromEnv();
             await loadFiles();
+            await getOrCreateServerIdentityId();
             const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
             const member = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
             const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });

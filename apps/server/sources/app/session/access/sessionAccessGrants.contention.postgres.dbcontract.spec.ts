@@ -77,7 +77,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Session grant w
                         return Reflect.apply(target, receiver, [async (tx: Tx) => {
                             const query = tx.$queryRawUnsafe.bind(tx);
                             const intercepted = new Proxy(query, { async apply(ownerQuery, queryReceiver, values: Parameters<typeof query>) {
-                                if (contention === "retired actor" && interleavings === 0 && values[0].startsWith('SELECT "id" FROM "Account"')) {
+                                if (contention === "retired actor" && interleavings === 0
+                                    && values[0].includes('FROM "Account"') && /\bFOR (?:KEY SHARE|NO KEY UPDATE|UPDATE)\b/.test(values[0])) {
                                     interleavings++;
                                     // Commit after audience discovery but before entry admission.
                                     // A ReadCommitted-only change with late admission would

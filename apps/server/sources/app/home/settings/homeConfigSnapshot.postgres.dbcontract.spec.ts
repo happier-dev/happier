@@ -48,7 +48,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
 
     async function measure<T>(operation: () => Promise<T>) {
         const spans: Span[] = [];
-        const sink = vi.spyOn(logging, 'log').mockImplementation((metadata) => {
+        logging.logger.level = 'trace';
+        const sink = vi.spyOn(logging.logger, 'trace').mockImplementation((metadata: unknown) => {
             if (typeof metadata === 'object' && metadata !== null && 'module' in metadata
                 && metadata.module === 'web-latency' && 'phase' in metadata && typeof metadata.phase === 'string') {
                 spans.push(metadata as Span);
@@ -93,21 +94,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
             return { name: env.HAPPIER_HOME_DISPLAY_NAME ?? null };
         });
         const request = async (): Promise<LightMyRequestResponse> => app.inject({ method: 'GET', url: '/snapshot', headers: { authorization: `Bearer ${token}` } });
-        const measured = await measure(request);
+        const homeReads: string[] = [];
+        const stop = observePrismaRequests(db, { before: read => {
+            if (JSON.stringify([read.model, read.args]).includes('HomeSettings')) homeReads.push(read.action);
+        } });
+        const measured = await measure(request).finally(stop);
         expect(measured.value.statusCode, measured.value.body).toBe(200);
-        const home = measured.spans.find(span => span.phase === 'auth.home_env');
-        expect(home?.spanId).toBeDefined();
-        const belongsToHome = (span: Span): boolean => {
-            if (span.parentSpanId === home!.spanId) return true;
-            const parent = measured.spans.find(candidate => candidate.spanId === span.parentSpanId);
-            return parent !== undefined && belongsToHome(parent);
-        };
-        const homeOps = measured.orm.filter(belongsToHome);
-        const homeData = homeOps.filter(span => !['db.raw.$executeRaw', 'db.raw.$executeRawUnsafe', 'db.raw.$queryRaw'].includes(span.phase));
-        console.info('HOME_REQUEST_COST', JSON.stringify({ homeOps: homeOps.map(span => span.phase), totalOrm: measured.orm.length }));
-        // This distinguishes a single joined read from the previous two model reads.
-        expect(homeData.map(span => span.phase)).toHaveLength(1);
-        expect(homeOps.length).toBeLessThanOrEqual(4);
+        console.info('HOME_REQUEST_COST', JSON.stringify({ homeReads, totalOrm: measured.orm.length }));
+        expect(homeReads).toHaveLength(1);
         expect(measured.orm.length).toBeLessThanOrEqual(8);
 
         await db.homeSettings.create({ data: { id: 'home', values: { HAPPIER_HOME_DISPLAY_NAME: 'next request' } } });

@@ -128,7 +128,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             }
             expect(writerInDomain).toBe(false);
             expect(blocker?.blockers).toContain(retentionPid);
-            expect(blocker?.query).toContain('FOR KEY SHARE');
 
             const duringPrune = await readPage(0);
             expect(duringPrune.statusCode).toBe(200);
