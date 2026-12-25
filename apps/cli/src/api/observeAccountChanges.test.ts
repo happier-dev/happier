@@ -93,6 +93,31 @@ it('waits for the admitted SEO crawl without repeating requester checks or polli
   }
 });
 
+it('saves the Automation of a site with a very long name under a name that fits', async () => {
+  const created: Array<{ executionRecipe: { template: { v: { display: { name: string } } } } }> = [];
+  const get = vi.spyOn(credentialAxios, 'get').mockImplementation(async url => {
+    if (String(url).includes('/account/encryption')) return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    throw new Error(`Unexpected read ${url}`);
+  });
+  const request = vi.spyOn(credentialAxios, 'request').mockImplementation(async config => {
+    if (config.method !== 'POST') return { status: 404, data: {} };
+    created.push(config.data);
+    return { status: 200, data: { id: config.data.automationId, name: 'Crawl', description: null, enabled: true, targetType: null,
+      existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+      observationOnly: { kind: 'observationOnly', templateVersion: 1 } } };
+  });
+  const post = vi.spyOn(credentialAxios, 'post').mockResolvedValue({ status: 409, data: { ok: false, error: 'crawl_usage_limited' } });
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester-account' })).toString('base64url')}.fixture`;
+  try {
+    expect(await runGrowthSeoCrawl({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://crawl-home.test', isCurrent: async () => true },
+      'site-one', { baseUrl: 'https://example.test', displayName: 'Garden '.repeat(40).trim(), maxPages: 1 }, 'fixture',
+      new AbortController().signal)).toEqual({ ok: false, error: 'crawl_usage_limited' });
+    const { name } = created[0]!.executionRecipe.template.v.display;
+    expect(name).toBe(`Crawl · ${'Garden '.repeat(17).trim()}`);
+    expect(name.length).toBeLessThanOrEqual(128);
+  } finally { get.mockRestore(); request.mockRestore(); post.mockRestore(); }
+});
+
 describe('Entity-scoped Account observation cost', () => {
   it('only wakes for an exact Artifact row on the requesting Account socket', async () => {
     vi.useFakeTimers();
