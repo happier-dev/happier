@@ -221,10 +221,14 @@ describe('Web cold-boot preload chunk killer contracts: modal, AuthContext, and 
         expect(credAuthoritySpecs).toContain('@happier-dev/protocol/auth/accountApiTokenCredentialV1');
 
         const credAuthorityReachable = walkRepoWebStaticGraph('apps/ui/sources/auth/context/credentialAuthority.ts');
-        // BEFORE: 1,318 modules. AFTER: <= 20 modules.
-        expect(credAuthorityReachable.size).toBeLessThanOrEqual(20);
+        expect(['packages/protocol/src/auth/accountApiTokens.ts', 'packages/protocol/src/actions/actionSpecs.ts']
+            .filter((rel) => credAuthorityReachable.has(rel))).toEqual([]);
+        // BEFORE: 1,318 modules. AFTER: a few schemas and the Action id lists a restricted computer's scope names.
+        expect(credAuthorityReachable.size).toBeLessThanOrEqual(30);
 
-        const authReachable = walkRepoWebStaticGraph('apps/ui/sources/auth/context/AuthContext.tsx');
+        // The English texts load with the App however many files they are split into.
+        const authReachable = new Set([...walkRepoWebStaticGraph('apps/ui/sources/auth/context/AuthContext.tsx')]
+            .filter((rel) => !rel.startsWith('apps/ui/sources/text/translations/')));
         // BEFORE: 7,523 transitive repo modules. AFTER: <= 2,000.
         expect(authReachable.size).toBeLessThanOrEqual(2_000);
     });

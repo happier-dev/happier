@@ -1,4 +1,4 @@
-import { DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN } from '@happier-dev/deployment-protocol/v1/receiptTitle';
 
 import type { SupportedLanguage } from '../_all';
 
