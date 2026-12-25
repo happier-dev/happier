@@ -141,7 +141,7 @@ export async function readOwnAgentVersionSourceInContext(account: LazyActionAcco
     const [{ catalog }, secrets] = await Promise.all([readAcpCatalogInContext(account, signal), readSavedSecretCatalogMetadataInContext(account, signal)]);
     if (catalog.status !== 'ready' || !secrets.ok) throw createActionExecuteFailureError({
         ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false });
-    return createOwnAgentVersionSourceV1(catalog.record.definitions, secrets.resources);
+    return createOwnAgentVersionSourceV1(catalog.record.definitions, secrets.resources.filter(secret => 'ref' in secret));
 }
 
 /** The accounts and own Agents themselves, for a saved start that another person's computer keeps, and which version of each that is. */

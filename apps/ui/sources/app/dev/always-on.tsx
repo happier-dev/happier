@@ -21,7 +21,7 @@ import { Text } from '@/components/ui/text/Text';
  * for a Home selling Always-On, an Account already on it, and a self-hosted Home (`plans: []`).
  */
 const PRICE = { amount: '$19', amountMinor: 1900, currency: 'USD' };
-const FREE: AlwaysOnOffer = {
+const FREE = {
   kind: 'hosted',
   homeName: 'Fathom Cloud',
   status: 'available',
@@ -29,7 +29,19 @@ const FREE: AlwaysOnOffer = {
   includedManagedServers: 3,
   includedServerMonitors: 25,
   managedServerCapacity: 0,
-};
+  planName: 'Pro',
+  planId: null,
+  activeManagedServers: 0,
+  extraServerPrice: { amount: '$4', amountMinor: 400, currency: 'USD' },
+  managedServerAddOnUnits: 0,
+  checkPack: null,
+  activeServerMonitors: 0,
+  serverMonitorCapacity: 0,
+  serverMonitorAddOnUnits: 0,
+  voiceMinutesPerMonth: null,
+  machines: null,
+  agentsAtOnce: null,
+} satisfies AlwaysOnOffer;
 const ACTIVE: AlwaysOnOffer = { ...FREE, status: 'active', managedServerCapacity: 3 };
 const SELF_HOSTED: AlwaysOnOffer = {
   kind: 'selfHosted',
@@ -186,7 +198,6 @@ function AlwaysOnSpecimen() {
         />
         {caption('Deployments · Runs on · billing (Free)')}
         <ManagedServerBillingBlock
-          compact={compact}
           offer={FREE}
           activeManagedServers={0}
           locale="en"
@@ -194,7 +205,6 @@ function AlwaysOnSpecimen() {
         />
         {caption('Deployments · Runs on · billing (4th server)')}
         <ManagedServerBillingBlock
-          compact={compact}
           offer={ACTIVE}
           activeManagedServers={3}
           locale="en"

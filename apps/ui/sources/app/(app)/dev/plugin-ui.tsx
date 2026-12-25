@@ -350,7 +350,6 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         readClipboard: async () => '',
         writeClipboard: async () => undefined,
         openExternalLink: async () => undefined,
-        openDeployment: async () => undefined,
     } satisfies PluginUiHostApi;
 
     const renderContext = {

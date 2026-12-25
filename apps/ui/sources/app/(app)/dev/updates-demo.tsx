@@ -160,7 +160,7 @@ function MachineHoldsSpecimen() {
     const updates: MachineUpdatesModel = {
         observation: { backend: 'apt', status, heldPackages, pendingAll, pendingSecurity: pendingAll, rebootNeeded: false },
         backend: 'apt', status, reason: null, pendingSecurity: pendingAll, pendingAll, rebootNeeded: false,
-        stale: false, refreshing: false, read: { kind: 'settled' }, failure: null, approval: null, refresh: asyncNoop,
+        stale: false, refreshing: false, read: { kind: 'settled' }, failure: null, approval: null, checkedAt: null, refresh: asyncNoop,
     };
     return (
         <View style={styles.screen} testID="updates-demo.machine-holds">

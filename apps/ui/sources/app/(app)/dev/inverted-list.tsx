@@ -126,7 +126,6 @@ export default function InvertedListTest() {
                     const ListHeaderComponent = paddingType === 'header-footer' ? 
                         <View style={{ height: paddingValue }} /> : undefined;
                     
-                    const ListContainer = paddingType === 'animated' ? Animated.View : View;
                     const containerStyle = { 
                         flex: 1, 
                         paddingTop: paddingType === 'non-animated' ? paddingValue : 
@@ -135,7 +134,7 @@ export default function InvertedListTest() {
                     
                     if (listType === 'flat') {
                         return (
-                            <ListContainer style={containerStyle as any}>
+                            <Animated.View style={containerStyle as any}>
                                 <FlatList
                                     data={[...messages].reverse()}
                                     renderItem={renderItem}
@@ -148,11 +147,11 @@ export default function InvertedListTest() {
                                     ListEmptyComponent={ListEmptyComponent}
                                     ListHeaderComponent={ListHeaderComponent}
                                 />
-                            </ListContainer>
+                            </Animated.View>
                         );
                     }
                     return (
-                        <ListContainer style={containerStyle as any}>
+                        <Animated.View style={containerStyle as any}>
                             <LegendList
                                 data={messages}
                                 renderItem={renderItem}
@@ -162,7 +161,7 @@ export default function InvertedListTest() {
                                 ListEmptyComponent={ListEmptyComponent}
                                 ListHeaderComponent={ListHeaderComponent}
                             />
-                        </ListContainer>
+                        </Animated.View>
                     );
                 })()}
 

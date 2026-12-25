@@ -15,7 +15,7 @@ export default function HealthNoticeDevScreen() {
             body={`${deviceName} · ${t('settingsAccount.deviceSignIns.methods.password')}`}
             source={null} createdAt={Date.now() - 60_000} serverId="specimen"
             onDismiss={async () => {}}
-            accountSignIn={{ changePassword: false, signOut: async () => {
+            accountSignIn={{ signOut: async () => {
                 await Modal.confirm(t('settingsAccount.deviceSignIns.confirmTitle', { name: deviceName }),
                     t('settingsAccount.deviceSignIns.consequence'),
                     { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true });

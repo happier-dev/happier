@@ -149,7 +149,7 @@ export default function ModalDemoScreen() {
                             const actionId = MACHINE_REMOVE_ACTION_ID_V1;
                             const actionArgs = { machineId: 'devbox' };
                             const review = presentActionApproval({ actionId, actionArgs, kind: 'confirmation', subject: 'devbox' });
-                            const result = await confirmActionReview({ actionId, actionArgs,
+                            const result = await confirmActionReview({ actionId, actionArgs, preview: null,
                                 title: review.title ?? 'Remove machine', summary: review.summary,
                                 confirmLabel: review.confirmLabel ?? 'Remove', irreversible: true, destructive: true, serverId: null });
                             setLastResult(result ? 'Confirmed removal preview' : 'Cancelled removal preview');

@@ -41,6 +41,8 @@ export const SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS = {
 export type UseSessionExecutionRunLaunchabilityResult = Readonly<{
     canLaunchExecutionRuns: boolean;
     canShowExecutionRunLauncher: boolean;
+    /** The computer sleeps and this App never read its Agents: a Run may start, and the computer checks it. */
+    startsUnreadMachine: boolean;
     /** `null` exactly when `canShowExecutionRunLauncher` is true. */
     launchUnavailableReason: SessionExecutionRunLaunchUnavailableReason | null;
     executionRunsBackends: ExecutionRunBackendCapabilityMap;

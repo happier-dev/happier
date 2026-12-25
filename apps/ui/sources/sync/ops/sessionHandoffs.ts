@@ -1,7 +1,7 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, SessionHandoffStatusSchema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { HandoffTargetReplacementPreflightResultV1Schema, SessionHandoffWorkspaceEndpointsHandbackV1Schema, type HandoffWorkspaceActionV1, type SessionHandoffWorkspaceEndpointsSettledV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -138,7 +138,7 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
         };
         const account = await captureLazyActionAccountContext(normalizeId(options.serverId) || getActiveServerSnapshot().serverId, options.signal);
         try {
-            const send = (invocation?: ReturnType<typeof projectExternalActionRequesterInvocationV1>) => executeOriginalAccountMachineAction({ account,
+            const send = (invocation?: ExternalActionRequesterInvocationV1) => executeOriginalAccountMachineAction({ account,
                 actionId: 'session.handoff', machineId, requestId,
                 input: payload, handoffAdmission: projectExternalActionHandoffAdmissionV1({
                     actionId: 'session.handoff', input: payload, sourceMachineId: machineId }),
