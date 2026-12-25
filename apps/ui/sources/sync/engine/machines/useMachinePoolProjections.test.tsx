@@ -304,6 +304,7 @@ describe('useMachinePoolProjections', () => {
     });
 
     it('retains signed-out rows inert when the canonical credential owner removes access', async () => {
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64')}.signature` };
         await expect(TokenStorage.setCredentialsForServerUrl(
             'https://machine-pool-projections.test',
@@ -320,7 +321,7 @@ describe('useMachinePoolProjections', () => {
                 { serverId: boundary.serverId },
             );
         });
-        expect(hook.getCurrent()[0]).toMatchObject({ pools: [pool], status: 'signedOut', ready: false });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ pools: [pool], status: 'signedOut', ready: false }));
         await hook.unmount();
     });
 

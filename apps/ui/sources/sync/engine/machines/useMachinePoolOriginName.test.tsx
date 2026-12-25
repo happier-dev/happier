@@ -3,8 +3,10 @@ import { act } from 'react-test-renderer';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
-import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage, storage } from '@/sync/domains/state/storage';
@@ -13,18 +15,8 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { useMachinePoolOriginName } from './useMachinePoolOriginName';
 import { resetMachinePoolSyncRuntimeForTests } from './machinePoolSyncRuntime';
 
-const pool = {
-    pool: {
-        id: '00000000-0000-4000-8000-000000000051',
-        name: 'Development',
-        description: null,
-        revision: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        members: [],
-    },
-    availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
-};
+const pool = createMachinePoolViewFixture();
+const poolWire = createMachinePoolPrivateViewFixture(pool);
 const initialStorageState = getStorage().getState();
 const boundary = { serverId: '', requests: [] as string[] };
 
@@ -41,17 +33,9 @@ describe('useMachinePoolOriginName', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'viewer-account' })).toString('base64')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         const features = buildServerFeaturesResponse();
-        vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-            ...features,
-            features: {
-                ...features.features,
-                machines: { ...features.features.machines, pools: { enabled: true } },
-            },
-        })));
-        await getServerFeaturesSnapshot({ serverId: boundary.serverId, force: true });
-        setRuntimeFetch(async (url) => {
+        setRuntimeFetch(async (url, init) => {
             boundary.requests.push(String(url));
-            if (String(url).endsWith('/v1/features')) {
+            if (/\/v1\/features(?:\/authenticated)?$/.test(String(url))) {
                 return Response.json({
                     ...features,
                     features: {
@@ -60,7 +44,7 @@ describe('useMachinePoolOriginName', () => {
                     },
                 });
             }
-            return Response.json({ pools: [pool] });
+            return createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init) ?? Response.json({ pools: [poolWire] });
         });
         retireActiveServerAccountScopeLifetime();
         storage.setState({
@@ -77,7 +61,6 @@ describe('useMachinePoolOriginName', () => {
         resetRuntimeFetch();
         resetServerFeaturesClientForTests();
         vi.restoreAllMocks();
-        vi.unstubAllGlobals();
         getStorage().setState(initialStorageState, true);
     });
 
@@ -88,7 +71,7 @@ describe('useMachinePoolOriginName', () => {
         }));
 
         await vi.waitFor(() => expect(hook.getCurrent()).toBe('Development'));
-        expect(boundary.requests.filter((url) => !url.endsWith('/v1/features'))).toEqual([
+        expect(boundary.requests.filter((url) => url.includes('/v1/machines/'))).toEqual([
             'https://session-origin-pools.test/v1/machines/pools/list',
         ]);
         await act(async () => {
@@ -98,7 +81,7 @@ describe('useMachinePoolOriginName', () => {
             }
         });
         expect(hook.getCurrent()).toBeNull();
-        expect(boundary.requests.filter((url) => !url.endsWith('/v1/features'))).toHaveLength(1);
+        expect(boundary.requests.filter((url) => url.includes('/v1/machines/'))).toHaveLength(1);
         await hook.unmount();
     });
 
@@ -122,7 +105,7 @@ describe('useMachinePoolOriginName', () => {
         }));
         await vi.waitFor(() => expect(boundary.requests).toContain('https://session-origin-pools.test/v1/machines/pools/list'));
         expect(hook.getCurrent()).toBeNull();
-        expect(boundary.requests.filter((url) => !url.endsWith('/v1/features'))).toEqual([
+        expect(boundary.requests.filter((url) => url.includes('/v1/machines/'))).toEqual([
             'https://session-origin-pools.test/v1/machines/pools/list',
         ]);
         await hook.unmount();
