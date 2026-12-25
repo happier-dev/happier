@@ -23,7 +23,8 @@ export const MCP_REQUESTER_SDK_FIXTURE_KEY = 'happier.test.mcp-requester-sdk';
  * Keep the real parent alive while public child operations consume its controls. */
 export async function startMcpRequesterParent(input: Readonly<{
   credentials: StoredCredentials;
-  session: ApiSessionClient;
+  /** Leave out for a parent opened from its row: a second client also answers the Session's requests, without the runtime's controls. */
+  session?: ApiSessionClient;
   sessionRow?: Parameters<ApiClient['sessionSyncClient']>[0];
   api: ApiClient;
   machineId: string;
@@ -38,7 +39,7 @@ export async function startMcpRequesterParent(input: Readonly<{
   agentConfig?: Pick<HostSessionRuntimeConfig, 'flavor' | 'policyAgentId' | 'backendDisplayName' | 'providerName'
     | 'uiLogPrefix' | 'waitingForCommandLabel' | 'agentMessageType'>;
 }>) {
-  const metadata = input.session.getMetadataSnapshot();
+  const metadata = input.session ? input.session.getMetadataSnapshot() : input.sessionRow?.metadata;
   if (!metadata) throw new Error('Missing parent Session metadata');
   const ready = createDeferred<void>();
   const finish = createDeferred<void>();
@@ -47,13 +48,21 @@ export async function startMcpRequesterParent(input: Readonly<{
   let controls: SessionRuntimeControls | null = null;
   let requestRuntimeStop: (() => Promise<void>) | undefined;
   let startedRuntime: RuntimeTurnOperations | undefined;
-  let liveSession = input.session;
-  let originalControls = liveSession.setSessionRuntimeControls;
+  let liveSession!: ApiSessionClient;
+  let originalControls!: ApiSessionClient['setSessionRuntimeControls'];
   const installControls: typeof originalControls = next => {
     controls = next;
     originalControls.call(liveSession, next);
   };
-  if (!input.nativeParentSelection) liveSession.setSessionRuntimeControls = installControls;
+  const openLiveSession = (session: ApiSessionClient) => {
+    liveSession = session;
+    originalControls = session.setSessionRuntimeControls;
+    session.setSessionRuntimeControls = installControls;
+  };
+  if (!input.nativeParentSelection) {
+    if (!input.session) throw new Error('Parent requires its Session client');
+    openLiveSession(input.session);
+  }
   const vendorModel = { currentModelId: 'default', models: [{ id: 'default', name: 'Default' }] };
   let completeCurrentTurn: (() => void) | undefined;
   const providerInputs: Parameters<AgentSessionRuntime['send']>[0][] = [];
@@ -176,9 +185,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     initializeBackendRunSessionFn: async params => {
       if (input.nativeParentSelection) {
         if (!input.sessionRow) throw new Error('Native parent requires its original Session row');
-        liveSession = await params.api.sessionSyncClient(input.sessionRow);
-        originalControls = liveSession.setSessionRuntimeControls;
-        liveSession.setSessionRuntimeControls = installControls;
+        openLiveSession(await params.api.sessionSyncClient(input.sessionRow));
       }
       return { session: liveSession, reconnectionHandle: null,
         reportedSessionId: liveSession.sessionId, attachedToExistingSession: false };
@@ -237,7 +244,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     } };
   } catch (error) {
     restoreSdkFixture();
-    if (liveSession.setSessionRuntimeControls === installControls) liveSession.setSessionRuntimeControls = originalControls;
+    if (liveSession?.setSessionRuntimeControls === installControls) liveSession.setSessionRuntimeControls = originalControls;
     throw error;
   }
 }
