@@ -113,7 +113,6 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { assertActionOutputContract, withActionOutputContract } from '@/testkit/actionOutputContract';
 import { buildLocalServiceRows } from '../../../../../../../apps/ui/sources/sync/domains/local/services/serviceRow';
 import { executeMachineActionAtDaemon } from '../../../../../../../apps/ui/sources/sync/ops/actions/executeMachineActionAtDaemon';
-import { bindPresentUserActionConfirmation } from '../../../../../../../apps/ui/sources/sync/ops/actions/presentUserConfirmation';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { inspectProjectSetup } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
@@ -4071,11 +4070,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             actionCaller: { kind: 'host' as const }, runtimeAccountId: 'owner', serverIdentityId: h.serverIdentityId,
             actionRequestId: request.requestId, actionsSettings: normalizeActionsSettingsV1(null) };
         const result = surface === 'ui' ? await executeMachineActionAtDaemon('localServices.actions.restartManaged', input, context,
-            async (actionInput, reviewDigest) => {
+            async actionInput => {
                 const actionId = 'localServices.actions.restartManaged';
-                // The confirmed press is a fresh transport invocation of the exact reviewed input.
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1,
-                    requestId: `${request.requestId}-${reviewDigest ? 'confirmed' : 'initial'}`, target: { kind: 'machine', machineId: 'machine' }, input: actionInput });
+                    requestId: `${request.requestId}-press`, target: { kind: 'machine', machineId: 'machine' }, input: actionInput });
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-received-restart', binding: {
                     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
                     serverIdentityId: h.serverIdentityId, machineId: 'machine', installationId: h.ingress.machineAdmission!.installationId,
@@ -4084,32 +4082,13 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 } });
                 const addressedContext = { ...context, actionRequestId: envelope.requestId,
                     externalActionTarget: envelope.target };
-                const receive = (digest?: string, confirmed = false) => rpc.invokeLocal(getActionSpec(actionId).bindings!.rpcMethod!, actionInput, {
+                return rpc.invokeLocal(getActionSpec(actionId).bindings!.rpcMethod!, actionInput, {
                     rpcContext: { ...h.ingress, callerAuthority: 'present_user', originalActionEnvelope: envelope },
-                    // As in the UI transport, bind the native decision before Home adds its signed authorization.
-                    localActionContext: { ...(confirmed
-                        ? bindPresentUserActionConfirmation(actionId, actionInput, addressedContext, digest) : addressedContext),
-                        externalActionExecutionAuthorization: authorization },
+                    localActionContext: { ...addressedContext, externalActionExecutionAuthorization: authorization },
                 });
-                if (reviewDigest) {
-                    expect(await receive('A'.repeat(43), true)).toMatchObject({ ok: false,
-                        errorCode: 'action_interactive_review_required', details: { reviewDigest,
-                            review: { preview: { hostReviewedChildren: { children: [{ action: 'localServices.launcher.start' }] } } } } });
-                    expect(old.snapshot().state).toBe('running');
-                    expect(approvals).toEqual([]);
-                }
-                const received = await receive(reviewDigest, !!reviewDigest);
-                if (!reviewDigest) {
-                    expect(received, JSON.stringify({ received, approvals })).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-                    expect(old.snapshot().state).toBe('running');
-                    expect(approvals).toEqual([]);
-                }
-                return received;
-            }, async ({ preview }) => {
-                // Native presentation is the human boundary; admission and consequence matching remain real.
-                expect(preview).toMatchObject({ hostReviewedChildren: { children: [{ action: 'localServices.launcher.start' }] } });
-                expect(old.snapshot().state).toBe('running');
-                return true;
+            }, async () => {
+                // The person's press on their own Machine answers for the inner Start as well.
+                throw new Error('Restart asked a second question');
             }) : await rpc.handleRequest({ method: 'machine:daemon.localServices.actions.restartManaged', params: input,
             requestId: request.requestId, callerAuthority: 'present_user', machineAdmission: h.ingress.machineAdmission });
         if (surface === 'ui') {
