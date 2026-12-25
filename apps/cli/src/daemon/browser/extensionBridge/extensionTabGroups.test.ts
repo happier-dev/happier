@@ -320,6 +320,37 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('stays disconnected with its tab groups kept until the person presses Reconnect', async () => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      const [tab] = [...ext.mock.tabs.values()];
+      const connections = () => ext.mock.chrome.runtime.connectNative.mock.calls.length;
+      const before = connections();
+      await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      ext.mock.openPopup(() => {})();
+      ext.mock.tabs.set(77, { id: 77, url: 'https://example.test/other', title: 'Other', groupId: tab!.groupId, windowId: 1 });
+      ext.mock.emitTabUpdated(77, { groupId: tab!.groupId });
+
+      ext.mock.stopWorker();
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      const restarted = createExtensionController(ext.mock.chrome);
+      await restarted.init();
+      ext.mock.openPopup(() => {});
+      expect(connections()).toBe(before);
+      expect([...restarted.getAttachedTabs().keys()]).toEqual([tab!.id]);
+      expect((await ext.mock.sendPopupMessage({ kind: 'popup_status' }) as { groups: readonly Group[] }).groups).toHaveLength(1);
+
+      await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+      expect(connections()).toBe(before + 1);
+      // From now on the menu connects by itself again.
+      ext.mock.emitNativeDisconnect();
+      ext.mock.openPopup(() => {});
+      expect(connections()).toBe(before + 2);
+      restarted.disconnect();
+    } finally { ext.dispose(); }
+  });
+
   it('clears the toolbar dot an earlier worker left once its last tab is closed', async () => {
     const ext = await connectExtension();
     try {

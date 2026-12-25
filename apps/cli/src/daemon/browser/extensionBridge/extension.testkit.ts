@@ -230,6 +230,7 @@ export function createMockChrome() {
     stopWorker: () => {
       for (const listeners of [groupUpdatedListeners, connectListeners, debuggerDetachListeners, debuggerEventListeners,
         tabUpdatedListeners, tabRemovedListeners, alarmListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
+      chrome.runtime.onMessage.addListener.mockClear();
     },
     emitTabRemoved: (tabId: number) => { tabs.delete(tabId); tabRemovedListeners.forEach((fn) => fn(tabId)); },
     emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {

@@ -8,7 +8,7 @@ export const RECONNECT_ALARM_NAME = 'happier-reconnect';
 const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
-/** Set while the person wants this browser connected: from a connection until they press Disconnect. */
+/** `true` from a connection until the person presses Disconnect, then `false` until they press Reconnect. */
 const STAY_CONNECTED_STORAGE_KEY = 'happierStayConnected';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
 const CHUNK_DATA_CHARS = 600 * 1024;
@@ -174,6 +174,7 @@ export function createExtensionController(chromeApi) {
   }
 
   let nativePort = null;
+  let stayConnected;
   let connected = false;
   let connectionErrorCode;
   let machineLabel;
@@ -411,6 +412,7 @@ export function createExtensionController(chromeApi) {
   }
 
   function rememberStayConnected(stay) {
+    stayConnected = stay;
     void chromeApi.storage?.local?.set({ [STAY_CONNECTED_STORAGE_KEY]: stay }).catch(() => {
       console.warn('Happier could not save the browser connection choice.');
     });
@@ -453,7 +455,8 @@ export function createExtensionController(chromeApi) {
 
   function ensureNativeConnection() {
     if (nativePort) return nativePort;
-    if (!chromeApi.runtime?.connectNative) return null;
+    // After Disconnect, only Reconnect connects again.
+    if (stayConnected === false || !chromeApi.runtime?.connectNative) return null;
     const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
     nativePort = port;
 
@@ -1173,9 +1176,8 @@ export function createExtensionController(chromeApi) {
     if (initialized) return;
     initialized = true;
     let restored = false;
-    let stayConnected = false;
     const restoring = (async () => {
-      stayConnected = (await chromeApi.storage?.local?.get(STAY_CONNECTED_STORAGE_KEY))?.[STAY_CONNECTED_STORAGE_KEY] === true;
+      stayConnected = (await chromeApi.storage?.local?.get(STAY_CONNECTED_STORAGE_KEY))?.[STAY_CONNECTED_STORAGE_KEY];
       agentPointerVisible = (await chromeApi.storage?.local?.get(AGENT_POINTER_STORAGE_KEY))?.[AGENT_POINTER_STORAGE_KEY] !== false;
       await restoreAttachedTabs();
       restored = true;
@@ -1396,6 +1398,7 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_connect') {
+          if (stayConnected === false) rememberStayConnected(null);
           sendResponse(connect());
           return false;
         }
@@ -1439,7 +1442,7 @@ export function createExtensionController(chromeApi) {
 
     await restoring;
     // Connecting settles the dot. Otherwise clear what an earlier worker left.
-    if (attachedTabs.size > 0 || stayConnected) connect();
+    if (stayConnected !== false && (attachedTabs.size > 0 || stayConnected)) connect();
     else publishToolbarDot();
   }
 
