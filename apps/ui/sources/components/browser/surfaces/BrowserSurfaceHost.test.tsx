@@ -737,8 +737,10 @@ describe('BrowserSurfaceHost', () => {
             pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
             browserContext={{ state: createBrowserContextState(), contextCapabilities: annotationContextCapabilities,
                 accountScope: scope, onStateChange: () => {} }} browserFeatureDecision={enabledBrowserDecision} />);
-        const query = screen.findByType(BrowserShell).props.browserContext.queryElementAtPoint;
-        expect(await query({ x: 30, y: 15 }, 0)).toMatchObject({ status: 'selected', selectorPath: '#picked-source' });
+        const query = (...args: unknown[]) => screen.findByType(BrowserShell).props.browserContext.queryElementAtPoint(...args);
+        // The first query is answered once the mounted Account is ready.
+        await vi.waitFor(async () => expect(await query({ x: 30, y: 15 }, 0))
+            .toMatchObject({ status: 'selected', selectorPath: '#picked-source' }));
         expect(await query({ x: 30, y: 15 }, 0)).toMatchObject({ status: 'selected', componentName: 'PickSource1110',
             sourceLocation: { file: 'fixture.js', line: 42, column: 7 } });
     });
@@ -834,7 +836,10 @@ describe('BrowserSurfaceHost', () => {
         { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: true },
         { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: true },
         { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: false },
-    ])('opens a service this Home will not relay in the managed Browser of its own Machine ($refusal.reasonCode, opened: $opened)', async ({ refusal, opened }) => {
+        // A Project's Dev servers open their page without a Session, and the App lists the service by that address.
+        { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: true, sessionId: null },
+        { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: false, sessionId: null },
+    ])('opens a service this Home will not relay in the managed Browser of its own Machine ($refusal.reasonCode, opened: $opened, sessionId: $sessionId)', async ({ refusal, opened, sessionId = 'session_1' }) => {
         const { BrowserShell } = await import('../BrowserShell');
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected Browser Account');
@@ -871,7 +876,10 @@ describe('BrowserSurfaceHost', () => {
                     previewId: resource.previewId, accessUrl: null, expiresAt: null, diagnostics: [] }],
             })} localServicePreviewServerId={scope.serverId} keepAliveAboveRouter={false}
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
-            pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
+            localServiceTargets={sessionId ? undefined : [{ id: 'managed:docs', source: 'managed_service',
+                sourceClass: { kind: 'managed_service', managedServiceId: 'docs' }, machineId: 'machine_1', title: 'docs', confidence: 'high',
+                state: 'available', serviceState: 'running', actions: ['open_preview'], endpointUrl: 'http://localhost:5173/', browserTarget: target }]}
+            pluginBrowserActionContext={{ sessionId, machineId: 'machine_1', serverId: scope.serverId }}
             testID="unrelayed" />);
         try {
             await vi.waitFor(() => expect(opens).toMatchObject([{ engineOverride: 'managed',

@@ -2510,11 +2510,8 @@ describe('BrowserShell', () => {
       />,
     );
 
-    expect(
-      screen.findByTestId(
-        'browser-shell-launchpad-card:localService:launcher_preview-disabled',
-      ),
-    ).toBeTruthy();
+    const card = screen.findHostByTestId('browser-shell-launchpad-card:localService:launcher_preview');
+    expect(card?.props.accessibilityState?.disabled ?? card?.props.disabled).toBe(true);
   });
 
   it('renders the workspace-selected active view (driven by the viewId prop), not an inner tab strip', async () => {

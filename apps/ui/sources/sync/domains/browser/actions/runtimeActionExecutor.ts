@@ -368,7 +368,9 @@ async function executeBrowserControlAction(
     const control = input.control ?? input.resolveControl?.(command.data, scope ?? undefined) ?? undefined;
     const machineBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
         ? args.context.defaultSessionId?.trim() || command.data.browserSessionId : undefined;
-    if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl') {
+    // The managed Browser runs on the service's own Machine: it reaches a localhost address without a preview.
+    if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl'
+        && command.data.engineOverride !== 'managed') {
         const resolved = await resolveBrowserAddressTarget({ target: command.data.target,
             facts: control.readAddressFacts?.(), accountLifetime: control.accountLifetime, context: args.context,
             execute: input.fallback ?? createUnavailableRuntimeActionExecutor() });
