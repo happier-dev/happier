@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -14,6 +15,7 @@ import {
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { isApprovalHref } from '@/components/approvals/approvalNavigation';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
 import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
@@ -243,6 +245,11 @@ export function createPluginSurfaceLocalHostHandlers(
             if (!parsed.success) return invalidPayload('plugin_surface_external_link_payload_invalid');
             const refusal = preflight(input, options, 'plugin_surface_external_link_cancelled');
             if (refusal) return refusal;
+            // The surface's own waiting approval is a page of this App.
+            if (isApprovalHref(parsed.data.url)) {
+                router.push(parsed.data.url);
+                return null;
+            }
             if (!input.executeAction) return unavailable('plugin_surface_external_link_unavailable');
             const result = await input.executeAction({ ...request, method: 'executeAction',
                 payload: { action: 'links.openExternal', input: { url: parsed.data.url } } }, options);

@@ -1,5 +1,6 @@
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { router } from 'expo-router';
 import { expect, it, vi } from 'vitest';
 
 import { createConsoleDeviceStorage } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleDeviceStorage';
@@ -7,6 +8,7 @@ import { createConsoleState } from '../../../../../../packages/plugins/database-
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { Modal } from '@/modal/ModalManager';
 import type { ModalShowConfig } from '@/modal/types';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
@@ -14,6 +16,8 @@ import { showDocumentShareSheet } from '@/components/sharing/documents/showDocum
 import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
 vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
+
+vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -304,5 +308,23 @@ it('keeps cleared Console history gone through a second mount, a late draft and 
         expect(reopenedRail.console.get()).toEqual({ sql: 'select late_draft', history: [] });
     } finally {
         for (const mount of mounts) mount.dispose();
+    }
+});
+
+it('opens the waiting approval of a plugin surface in the App, not as an external address', async () => {
+    const executeAction = vi.fn(async () => ({ status: 'opened' }));
+    const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
+        handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, executeAction }) });
+    const open = (url: string) => host.handleRequest({ version: 1, requestId: url, surface: workbench, method: 'openExternalLink', payload: { url } });
+    try {
+        const href = buildApprovalHref('approval-1', 'home');
+        await open(href);
+        expect(router.push).toHaveBeenCalledWith(href);
+        expect(executeAction).not.toHaveBeenCalled();
+        await open('https://example.test/inbox/approvals/approval-1?serverId=home');
+        expect(router.push).toHaveBeenCalledTimes(1);
+        expect(executeAction).toHaveBeenCalledTimes(1);
+    } finally {
+        host.dispose?.();
     }
 });
