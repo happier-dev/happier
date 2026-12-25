@@ -7,6 +7,7 @@ import { RetainedArmedWorkflowV1Schema, sealRetainedArmedWorkflowV1,
   type RetainedArmedWorkflowHolderV1, type RetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveArmedWorkflowRunKeySeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 /** What a person's device leaves on somebody else's computer for one schedule, and the Run that is due there. */
@@ -16,7 +17,9 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
   const accountXWingPublicKey = start.accountXWingPublicKey ?? (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
   const { homeId, accountId, automationId, triggerId } = holder;
+  const contentRoot = new Uint8Array(32).fill(2);
   const material = RetainedArmedWorkflowV1Schema.parse({ v: 1,
+    runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, holder)),
     scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae' },
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: session ? { conversation: { kind: 'origin_session' } }
       : { agentTarget: start.agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -31,5 +34,5 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
     installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey });
   const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 3, triggerKind: 'schedule',
     occurrenceKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), occurredAt: 1000, evidence: { scheduledFor: 1000 } });
-  return { material, armedWorkflow, accountCurrentness, accountXWingPublicKey, automationCause };
+  return { contentRoot, material, armedWorkflow, accountCurrentness, accountXWingPublicKey, automationCause };
 }

@@ -13,7 +13,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { isAvailableE2eeAutomationAccountEncryptionV1, resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -109,13 +109,16 @@ function createCliTriggerRequesterCustody(params: Readonly<{
             ? tryDecryptSessionOwnerMetadataView({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee', ctx: session.ctx }) : null;
           return session.ok && session.ctx && metadata?.machineId === machineId ? Uint8Array.from(session.ctx.encryptionKey) : null;
         };
-        const [start, census, { settings }] = await Promise.all([
+        const [start, census, { settings }, encryption] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
             credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start), readSessionKey),
           options.readRunKeyCensus?.(signal),
           readAccountSettings(credentials, signal),
+          createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })(),
         ]);
-        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
+        if (!contentRoot) return refuse('content_unavailable');
+        return await sealKeptWorkflowStartV1({ start, settings, contentRoot, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
           computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
           armingGrantId: randomUUID(), randomBytes: getRandomBytes });
       }) : undefined;

@@ -1,6 +1,11 @@
+import tweetnacl from 'tweetnacl';
+
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { encodeBase64 } from '../crypto/base64.js';
-import { deriveChildSessionDataKeyV1, deriveChildSessionOwnerFactsRootV1 } from '../crypto/keyDerivation.js';
+import {
+  deriveChildSessionDataKeyV1, deriveChildSessionOwnerFactsRootV1,
+  deriveArmedWorkflowRunKeyV1, deriveArmedWorkflowRunKeySeedV1,
+} from '../crypto/keyDerivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import type { RestrictedSessionBirthV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '../sessions/metadata/sessionMetadataEnvelopesV1.js';
@@ -35,6 +40,22 @@ export function sealWorkflowStepSessionBirthV1(input: Readonly<{
   }
 }
 
+export function matchesArmedWorkflowRunKeyV1(
+  contentRoot: Uint8Array,
+  scope: Parameters<typeof deriveArmedWorkflowRunKeySeedV1>[1] & Parameters<typeof deriveArmedWorkflowRunKeyV1>[1],
+  runDataKey: Uint8Array,
+): boolean {
+  const seed = deriveArmedWorkflowRunKeySeedV1(contentRoot, scope);
+  try {
+    const expected = deriveArmedWorkflowRunKeyV1(seed, scope);
+    const matches = tweetnacl.verify(expected, runDataKey);
+    expected.fill(0);
+    return matches;
+  } finally {
+    seed.fill(0);
+  }
+}
+
 /** The owner facts of the Run's own step Session, or `null` for a Session whose key this Run key doesn't produce. */
 export function openWorkflowStepSessionOwnerFactsV1(input: Readonly<{
   runDataKey: Uint8Array;
@@ -44,7 +65,7 @@ export function openWorkflowStepSessionOwnerFactsV1(input: Readonly<{
   ownerMetadata: unknown;
 }>): SessionOwnerMetadataV1 | null {
   const expected = deriveChildSessionDataKeyV1(input.runDataKey, input.sessionId);
-  const genuine = encodeBase64(expected) === encodeBase64(input.sessionDataKey);
+  const genuine = tweetnacl.verify(expected, input.sessionDataKey);
   expected.fill(0);
   if (!genuine) return null;
   const contentRoot = deriveChildSessionOwnerFactsRootV1(input.runDataKey, input.sessionId);

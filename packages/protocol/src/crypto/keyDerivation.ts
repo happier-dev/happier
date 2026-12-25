@@ -141,6 +141,27 @@ export function deriveSessionGitIdentitySeedV1(input: Readonly<{ installationPri
     encodeUtf8(JSON.stringify(['happier:session-git-identity:v1', input.homeId, input.sessionId])), 32);
 }
 
+type ArmedWorkflowRunScopeV1 = Readonly<{
+  homeId: string; accountId: string; automationId: string;
+}>;
+
+export function deriveArmedWorkflowRunKeySeedV1(contentRoot: Uint8Array, scope: ArmedWorkflowRunScopeV1 & Readonly<{ machineId?: string }>): Uint8Array {
+  const { homeId, accountId, automationId, machineId } = scope;
+  const root = deriveContentRootChild(contentRoot, machineId === undefined ? 'happier:home-armed-run-key:v1' : 'happier:armed-run-key:v1');
+  try {
+    const path = [homeId, accountId, automationId];
+    if (machineId !== undefined) path.push(machineId);
+    return deriveKey(root, 'Happier armed Workflow', path);
+  } finally {
+    root.fill(0);
+  }
+}
+
+export function deriveArmedWorkflowRunKeyV1(seed: Uint8Array, scope: ArmedWorkflowRunScopeV1 & Readonly<{ runId: string }>): Uint8Array {
+  const { homeId, accountId, automationId, runId } = scope;
+  return deriveKey(seed, 'Happier armed Workflow Run', [homeId, accountId, automationId, runId]);
+}
+
 /**
  * What one Run on another person's computer needs to seal its questions to the person who started it. Only the person's
  * own devices can derive it; it opens no other Run's questions.

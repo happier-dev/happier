@@ -303,14 +303,17 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
             return named?.dataKey ?? null;
         };
-        const [start, settings, census] = await Promise.all([
+        const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
                 start => readKeptWorkflowSignInsInContext(account, start, machineId, access.custodian.accountId, account.invocationSignal), readSessionKey), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
+            resolveEncryption(account.invocationSignal),
         ]);
         account.assertCurrent();
-        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
+        if (!contentRoot) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return await sealKeptWorkflowStartV1({ start, settings, contentRoot, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
             computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
             armingGrantId: randomUUID(), randomBytes: getRandomBytes });
     };

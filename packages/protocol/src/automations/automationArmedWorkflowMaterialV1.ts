@@ -12,6 +12,7 @@ import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretRe
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { deriveArmedWorkflowRunKeySeedV1 } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
@@ -157,6 +158,7 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
   return z.strictObject({ ...kept,
     scope: z.omit(armMaterialScopeSchema, { presetId: true }),
     workflowCopy: ArmedWorkflowCopyV1Schema,
+    runKeySeed: dataKeySchema,
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
     /** The Session the schedule belongs to. */
@@ -220,6 +222,7 @@ export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkf
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
 export async function sealKeptWorkflowStartV1(input: Readonly<{
   start: KeptWorkflowStartV1;
+  contentRoot: Uint8Array;
   computer: Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'machineId' | 'installationId'>
     & Readonly<{ installationXWingPublicKey: string }>;
   settings: ArmedStartSettings;
@@ -229,11 +232,15 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
 }>): Promise<string> {
   const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns, session, namedSessions }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
-  return await sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
+  const holder = { ...computer, automationId, triggerId };
+  const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
+  const runKeySeed = encodeBase64(seed);
+  seed.fill(0);
+  return await sealRetainedArmedWorkflowV1({ holder,
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
-    ...(signIns ? { signIns } : {}),
+    ...(signIns ? { signIns } : {}), runKeySeed,
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });

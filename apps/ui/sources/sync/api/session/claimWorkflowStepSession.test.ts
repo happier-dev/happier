@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { openRetainedArmedWorkflowV1, sealKeptWorkflowStartV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1, prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
@@ -11,6 +14,7 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -29,6 +33,8 @@ const STEP = 'step-session';
 async function guestHome(name: string, forge: Readonly<{
     /** Whose Session the friend's key and owner facts were made for. */
     bornAs?: string;
+    keptStart?: 'schedule' | 'manual';
+    wrongScheduledMachine?: boolean;
     /** A Home that made up the Session's key, keeping the genuine owner facts. */
     homeChoosesSessionKey?: boolean;
     /** A Home that made up the whole Run and addressed its key to the guest. */
@@ -49,15 +55,55 @@ async function guestHome(name: string, forge: Readonly<{
     const { scope } = await captureFixtureServerCredentialScope(serverId);
     const recipient = projectVerifiedOtherResourceRecipientV1(currentness.signedXWingRecipient!.binding);
     const kem = await loadXWingDraft11();
-    const runDataKey = bytes(32);
-    const birth = sealWorkflowStepSessionBirthV1({ runDataKey, sessionId: forge.bornAs ?? STEP, recipient,
-        ownerMetadata: forge.namesOwnComputer ? { ...ownerMetadata, workspace: { ...ownerMetadata.workspace, machineId: 'own-computer' } } : ownerMetadata, kem, randomBytes: bytes });
-    const sessionKey = forge.homeChoosesSessionKey ? bytes(32) : decodeBase64(birth.sessionDataKey, 'base64');
+    const { homeId } = currentness.signedXWingRecipient!.binding;
+    const automationId = '44444444-4444-4444-8444-444444444444';
+    const triggerId = '55555555-5555-4555-8555-555555555555';
+    const machineId = ownerMetadata.workspace.machineId;
+    const cause = AutomationRunCauseSchema.parse(forge.keptStart === 'manual' ? { kind: 'manual', invokedAt: 1000 }
+        : { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1000,
+            occurrenceKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), evidence: { scheduledFor: 1000 } });
+    const birthForRun = (runDataKey: Uint8Array) => sealWorkflowStepSessionBirthV1({
+        runDataKey, sessionId: forge.bornAs ?? STEP, recipient,
+        ownerMetadata: { ...ownerMetadata, workspace: { ...ownerMetadata.workspace,
+            machineId: forge.namesOwnComputer ? 'own-computer' : forge.wrongScheduledMachine ? 'second-friend-computer' : machineId,
+        } },
+        kem, randomBytes: bytes,
+    });
     const addressed = (dataKey: Uint8Array, purpose: 'session' | 'workflow-run') =>
         prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient, dataKey, purpose, kem, randomBytes: bytes }).encryptedDataKey;
-    const runEnvelope = forge.homeChoosesRunKey ? addressed(runDataKey, 'workflow-run')
-        : encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', dataKey: runDataKey,
-            contentRoot: deriveAccountContentRootV2(secret), randomBytes: bytes }), 'base64');
+    const { birth, runEnvelope } = await (async () => {
+        if (!forge.keptStart) {
+            const runDataKey = bytes(32);
+            const runEnvelope = forge.homeChoosesRunKey ? addressed(runDataKey, 'workflow-run')
+                : encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run', dataKey: runDataKey,
+                    contentRoot: deriveAccountContentRootV2(secret), randomBytes: bytes }), 'base64');
+            return { birth: birthForRun(runDataKey), runEnvelope };
+        }
+        const holder = { homeId, accountId, automationId, triggerId, machineId, installationId: 'installation' };
+        const installationXWingSeed = bytes(32);
+        const accountCurrentness = { mode: 'e2ee' as const, version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint };
+        const sealedStart = await sealKeptWorkflowStartV1({ randomBytes: bytes, contentRoot: deriveAccountContentRootV2(secret),
+            armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', settings: AccountSettingsSchema.parse({}),
+            computer: { ...holder, installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(installationXWingSeed)).publicKey, 'base64url') },
+            start: { automationId, triggerId, templateVersion: 1, content: { inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ id: 'step', kind: 'step',
+                    input: [], document: { text: 'Check the site', references: [], attachments: [] }, result: { kind: 'text' } }] },
+                    workspace: { directory: '/work/site' }, executionTarget: { kind: 'session' } },
+                workflowCopy: { children: {} } },
+            runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness, ownerWriteRecipient: {
+                kind: 'other', publicKey: encodeBase64(recipient.publicKey, 'base64'), bindingFingerprint: recipient.bindingFingerprint,
+            } },
+        });
+        const material = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed, holder });
+        if (!material) throw new Error('The saved schedule did not open on its computer');
+        const runDataKey = forge.homeChoosesRunKey ? bytes(32)
+            : deriveArmedWorkflowRunKeyV1(decodeBase64(material.runKeySeed, 'base64'), { ...holder, runId: RUN });
+        const created = await useArmedWorkflowRunClaimV1({ material, runId: RUN, accountCurrentness, runDataKey, randomBytes: bytes,
+            use: async claim => ({ birth: birthForRun(claim.runDataKey), runEnvelope: claim.recipientKeyEnvelopes[0]!.encryptedDataKey }),
+        });
+        if (!created) throw new Error('The saved schedule did not start its Run');
+        return created;
+    })();
+    const sessionKey = forge.homeChoosesSessionKey ? bytes(32) : decodeBase64(birth.sessionDataKey, 'base64');
     const [metadata] = await new AES256Encryption(sessionKey).encrypt([{ v: 1, summary: { text: 'Check the site', updatedAt: 1 } }]);
     const row = { id: STEP, seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null, encryptionMode: 'e2ee',
         metadataLayoutVersion: 1, metadata: encodeBase64(metadata!, 'base64'), metadataVersion: 2, agentState: null, agentStateVersion: 0,
@@ -77,7 +123,10 @@ async function guestHome(name: string, forge: Readonly<{
     homes.answer(serverId, `POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, { select: input => {
         if (forge.runReadStatus) return { status: forge.runReadStatus, body: { error: forge.runReadStatus === 403 ? 'run_access_denied' : 'storage_unavailable' } };
         const { operation } = input as { operation: string };
-        if (operation === 'get') return forge.runGone ? { status: 404, body: { error: 'run_not_found' } } : { body: { run: { id: RUN } } };
+        if (operation === 'get') return forge.runGone ? { status: 404, body: { error: 'run_not_found' } }
+            : { body: { run: createWorkflowRunSummaryFixture({ id: RUN, ownerAccountId: accountId, machineId,
+                origin: { kind: 'automation', automationId, ...(forge.keptStart ? { cause } : {}) },
+            }) } };
         // Like the real Home: a missing Run gets the census of one that is about to start, without a key.
         const envelope = forge.runGone ? null : runEnvelope;
         return { body: { runId: RUN, visibleTeamId: null, ownerAccountId: accountId, encryptionMode: 'e2ee', access: 'owner',
@@ -131,10 +180,26 @@ describe('a step Session another person’s computer started', () => {
         expect(writes()).toBe(taken);
     });
 
+    it.each(['schedule', 'manual'] as const)('opens and reopens the guest’s step Session from a %s Run', async keptStart => {
+        const { open, row, original, writes, shown, factsForPlain } = await guestHome(keptStart, { keptStart });
+        expect(await factsForPlain()).toEqual(ownerMetadata);
+        const opened = { metadata: { summary: { text: 'Check the site' } },
+            ownerMetadataView: { path: '/work/site', machineId: 'friend-computer' } };
+        expect(await open()).toMatchObject(opened);
+        expect(writes()).toBe(1);
+        expect(await open()).toMatchObject(opened);
+        expect(writes()).toBe(1);
+        expect(shown).toEqual(['ready', 'ready']);
+        expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    });
+
     it.each([
         ['another step’s key and owner facts', { bornAs: 'step-other' }],
         ['a key the Home chose', { homeChoosesSessionKey: true }],
         ['a Run whose key the Home chose', { homeChoosesRunKey: true }],
+        ['a scheduled Run with a mismatched key', { keptStart: 'schedule' as const, homeChoosesRunKey: true }],
+        ['a scheduled Session naming a different computer', { keptStart: 'schedule' as const, wrongScheduledMachine: true }],
         ['a Run that can no longer be read', { runGone: true }],
         ['owner facts that name the guest’s own computer', { namesOwnComputer: true }],
     ])('stays locked with %s', async (_name, forge) => {

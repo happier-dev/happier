@@ -1,8 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { matchesArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { expect, it } from 'vitest';
 
@@ -42,7 +46,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
         payload: { v: 1 as const, values: { accessToken: 'lent', expiresAtMs: String(expiresAtMs) } } } });
     const current = account('current', Date.now() + 86_400_000);
     const ended = account('ended', Date.now() - 1);
-    const { material, armedWorkflow, automationCause: cause, accountXWingPublicKey: guestKey } =
+    const { contentRoot, material, armedWorkflow, automationCause: cause, accountXWingPublicKey: guestKey } =
       await createRetainedArmedWorkflowFixture(holder, installationXWingSeed, { defaultsByAgentTargetKey: {}, accounts: [current, ended] });
     const usable = { defaultsByAgentTargetKey: {}, accounts: [current, { account: ended.account, content: { refusal: 'access_only_expired', label: 'ended' } }] };
     const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
@@ -60,9 +64,9 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     const claim: WorkflowClaimForCoordination = { runId, automationId, attempt: 1, expectedRevision: 1, accountCurrentness: witness,
       definitionEnvelope: 'sealed-for-the-guest', automationCause: cause };
     const { armedWorkflow: kept } = acquired;
-    const start = async (change: Partial<WorkflowClaimForCoordination> = {}, from: Partial<typeof attribution> = {}) =>
+    const start = async (change: Partial<WorkflowClaimForCoordination> = {}, from: Partial<typeof attribution> = {}, armedWorkflow = kept) =>
       await runRetainedArmedWorkflow({ claim: { ...claim, ...change }, homeId, home: { token: 'computer', serverId: 'home-profile', serverHttpBaseUrl: origin }, happyHomeDir, installationXWingSeed,
-        requester: { credentials: acquired.credentials, attribution: { ...attribution, ...from }, armedWorkflow: kept },
+        requester: { credentials: acquired.credentials, attribution: { ...attribution, ...from }, armedWorkflow },
         run: async (opened, held) => ({ runKey: encodeBase64(opened.restrictedFirstStart?.runDataKey ?? new Uint8Array()), opened, held }) });
 
     const first = await start();
@@ -70,6 +74,8 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     expect(first.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(first.held).toMatchObject({ token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey,
       heldWorkflowRun: { runId, birth: { runDataKey: first.runKey, signIns: usable } } });
+    expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId },
+      decodeBase64(first.runKey))).toBe(true);
     // Before its first saved snapshot the Run already has its own record; the same Run opens with the same key and seal.
     await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: runId, attribution, credentials: first.held, machineAdmission: admission, fromRunClaim: true });
     const again = await start();
@@ -89,7 +95,20 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     if (!('held' in now)) throw new Error('Run now did not start');
     expect(now.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(now.runKey).not.toBe(first.runKey);
+    expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId: now.opened.runId },
+      decodeBase64(now.runKey))).toBe(true);
     expect(now.held.heldWorkflowRun?.birth.signIns).toEqual(usable);
+    const { runKeySeed: _runKeySeed, ...oldMaterial } = material;
+    const oldStart = await sealMachineSecretGrantBoxV1({
+      plaintext: new TextEncoder().encode(JSON.stringify(oldMaterial)),
+      context: new TextEncoder().encode(`happier:retained-armed-workflow:v1\0${JSON.stringify([
+        holder.homeId, holder.accountId, holder.automationId, holder.triggerId, holder.machineId, holder.installationId,
+      ])}`),
+      recipientXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+      randomBytes,
+    });
+    expect(await start({ runId: 'b64b55a0-33b9-4fdd-b878-c46459a57988' }, {}, { triggerId, sealedStart: oldStart }))
+      .toEqual({ state: 'failed', reason: 'workflow_trigger_target_save_required', admission: 'refused' });
     for (const [change, from] of [
       [{ automationId: 'other' }], [{ automationCause: { ...cause, triggerId: runId } }],
       [{ accountCurrentness: { ...witness, contentKeyFingerprint: 'changed-key' } }], [{}, { accountId: 'custodian' }], [{}, { installationId: 'replacement' }],

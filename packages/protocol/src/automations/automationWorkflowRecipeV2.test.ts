@@ -7,7 +7,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/acc
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { digestScopedSessionKey } from '../crypto/scopedSessionKeyDigestV1.js';
-import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '../deployments/machineSecretGrantV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -184,10 +184,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     // The same start kept for a schedule on somebody else's computer: it names no preset and opens only there, for that trigger.
     const { presetId: _presetId, ...keptScope } = scope;
     const { scopedPreset: _keptPreset, ...keptRest } = material;
-    const kept = { ...keptRest, scope: keptScope, workflowCopy: { children: {} } };
     const computerSeed = new Uint8Array(32).fill(41);
     const holder = { homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId, triggerId: 'trigger-1',
       machineId: 'shared-machine', installationId: 'shared-installation' };
+    const kept = { ...keptRest, scope: keptScope, workflowCopy: { children: {} },
+      runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, holder)) };
     const sealedStart = await armMaterial.sealRetainedArmedWorkflowV1({ material: kept, holder, randomBytes,
       installationXWingPublicKey: (await createXWingDraft11Recipient(computerSeed)).publicKey });
     const open = (change: Partial<typeof holder> = {}, seed = computerSeed) =>
@@ -203,7 +204,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const lent = { ...signIns, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'usual' },
       content: { kind: 'connectedService' as const, authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
         payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }] };
-    const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
+    const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ contentRoot, randomBytes, armingGrantId: scope.armingGrantId,
       start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: scope.templateVersion,
         content: material.definition, workflowCopy: { children: {} }, signIns: lent },
       computer: { homeId: holder.homeId, accountId: holder.accountId, machineId: holder.machineId, installationId: holder.installationId,
@@ -217,7 +218,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const session = { id: 'own-session', keyDigest: digestScopedSessionKey('own-session', new Uint8Array(32).fill(43)) };
     const namedSessions = [{ id: 'other-session', keyDigest: digestScopedSessionKey('other-session', new Uint8Array(32).fill(44)) }];
     const { homeId, accountId, automationId, triggerId, machineId, installationId } = holder;
-    const forSession = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
+    const forSession = await armMaterial.sealKeptWorkflowStartV1({ contentRoot, randomBytes, armingGrantId: scope.armingGrantId,
       start: { automationId, triggerId, templateVersion: scope.templateVersion, content: material.definition, workflowCopy: { children: {} }, session, namedSessions },
       computer: { homeId, accountId, machineId, installationId,
         installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },

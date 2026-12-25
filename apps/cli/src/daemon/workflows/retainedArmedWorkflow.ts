@@ -1,7 +1,8 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openRetainedArmedWorkflowV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -38,18 +39,16 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   // A Run that began before a restart keeps its first key, also when the person saved the schedule again since.
   const kept = await readHeldWorkflowRun({ ...attribution, happyHomeDir: input.happyHomeDir, scopeId: runId });
   if (kept && claim.acceptedEnvelope !== undefined) return await input.run(claim, bindHeldRunKey(credentials, { runId, ...kept }));
-  // The time that was due, or the moment the person pressed "Run now".
-  const startedFor = cause?.kind === 'manual' ? `manual:${cause.invokedAt}`
-    : cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId ? String(cause.evidence.scheduledFor) : undefined;
-  if (!automationId || !startedFor) return saveRequired;
+  if (!automationId || !cause || (cause.kind === 'trigger' && cause.triggerId !== triggerId)) return saveRequired;
   const { accountId, machineId, installationId } = attribution;
   const saved = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
     holder: { homeId, accountId, automationId, triggerId, machineId, installationId } });
   const material = saved?.signIns ? { ...saved, signIns: readKeptSignInsForStart(saved.signIns, Date.now()) } : saved;
   // The Session comes from the person's device; one that only the Home names is not theirs to write into.
   if (!material || (material.session?.id ?? null) !== (claim.scopeSessionId ?? null)) return saveRequired;
-  const runDataKey = deriveKey(installationXWingSeed, 'Happier retained Workflow schedule occurrence',
-    [homeId, accountId, automationId, triggerId, runId, startedFor]);
+  const seed = decodeBase64(material.runKeySeed);
+  const runDataKey = deriveArmedWorkflowRunKeyV1(seed, { homeId, accountId, automationId, runId });
+  seed.fill(0);
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness, runDataKey,
     randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
