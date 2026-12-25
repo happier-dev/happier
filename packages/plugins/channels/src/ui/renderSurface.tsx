@@ -15,7 +15,7 @@ import {
   useConversationProviderDisplayNameResolver,
 } from './providerDisplayName.js';
 import { useDiscussionCandidatePages, useSessionCandidatePages, type SessionCandidate as BindingCreateSessionCandidate } from './useSessionCandidatePages.js';
-import { BindingTargetCandidateList, BindingDiscussionTargetControls, BindingAutomationTargetControls,
+import { BindingTargetCandidateList, BindingTargetLoadControls,
   useBindingAutomationTargetPages, type BindingCreateAutomationExecution } from './bindingTargetCandidates.js';
 import {
   hostRefusalDescription,
@@ -92,6 +92,7 @@ import {
   usePluginHostApi,
   usePluginHostReadiness,
   usePluginSurfaceActivity,
+  resolveHappierViewportClass,
   usePluginTheme,
   usePluginTranslation,
   usePluginUiFocusTarget,
@@ -4059,7 +4060,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             },
           ] : draft.target.kind === 'automation' ? [
             {
-              label: t('plugins.channels.surface.bindingEditResultDelivery', 'Result delivery'),
+              label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
               value: bindingDeliveryModeLabel(draft.target.policy.resultDelivery, t),
             },
           ] : [
@@ -4413,7 +4414,7 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
         title={newSessionLabel}
         subtitle={props.t(
           'plugins.channels.surface.bindingCreateNewSessionCommandDescription',
-          'Senders can start a fresh session by sending /new. You choose its recipe.',
+          'Senders can start a fresh session by sending /new. You choose its Agent, model and folder.',
         )}
         accessoryOutsidePressable
         accessory={(
@@ -5376,6 +5377,26 @@ function BindingCreatePairingRecovery(props: Readonly<{
   );
 }
 
+/** The link for another device to scan. On a phone the person opens it right there, so no code stands in the way. */
+function PairingScan(props: Readonly<{ url: string; t: Translate }>): React.ReactElement {
+  const { platform } = useSurfaceContext();
+  const [width, setWidth] = React.useState<number>();
+  // The measured width decides; before the first measurement a phone platform stands in.
+  const onPhone = width === undefined
+    ? platform === 'ios' || platform === 'android'
+    : resolveHappierViewportClass({ width, height: width }) === 'compact';
+  return (
+    <Stack onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+      {onPhone ? null : (
+        <Stack gap="medium" align="flex-start">
+          <QRCode testID="channels-binding-create-pairing-qr" data={props.url} size={180} />
+          <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
 /**
  * A pairing handoff retains only the Action-issued identifiers and expiry.
  * The authenticated pairing Resource remains the current source for token,
@@ -5911,7 +5932,6 @@ function BindingCreatePairingHandoff(props: Readonly<{
               'Open the link and start the chat there. Or send the code to your bot yourself, in a private message.',
             )}
         />
-        {remaining}
         {offer.kind !== 'chat' ? null : (
           <Banner
             testID="channels-binding-create-pairing-chat-known"
@@ -5943,12 +5963,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
           representation: the code and link below stay copyable, so a host
           without the QR renderer loses no way to send the code.
         */}
-        {challenge.deepLinkUrl === null ? null : (
-          <Stack gap="medium" align="flex-start">
-            <QRCode testID="channels-binding-create-pairing-qr" data={challenge.deepLinkUrl} size={180} />
-            <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
-          </Stack>
-        )}
+        <Stack gap="medium">
+          {remaining}
+          {challenge.deepLinkUrl === null ? null : <PairingScan url={challenge.deepLinkUrl} t={props.t} />}
+        </Stack>
         <ItemGroup title={props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link')}>
           {copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
@@ -6089,7 +6107,6 @@ function BindingCreateJourney(props: Readonly<{
   >();
   const {
     candidates: sessionCandidates,
-    nextCursor: sessionNextCursor,
     load: loadSessions,
     reset: resetSessionPages,
   } = sessionsAction;
@@ -6106,8 +6123,8 @@ function BindingCreateJourney(props: Readonly<{
   const [permissionCeiling, setPermissionCeiling] = React.useState<AgentPermissionIntentV1>(CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1);
   const [approvals, setApprovals] = React.useState<BindingEditorSessionTarget['policy']['approvals']>({ kind: 'off' });
   const [retainedApprovalPrincipalIds, setRetainedApprovalPrincipalIds] = React.useState<readonly string[] | undefined>();
-  const [linkPreviewPolicy, setLinkPreviewPolicy] = React.useState('suppress');
-  const [senderFeedbackOverride, setSenderFeedbackOverride] = React.useState<string | undefined>();
+  const [linkPreviewPolicy, setLinkPreviewPolicy] = React.useState<BindingPolicyFields['linkPreviewPolicy']>('suppress');
+  const [senderFeedbackOverride, setSenderFeedbackOverride] = React.useState<BindingPolicyFields['senderFeedback'] | undefined>();
   const [feedback, setFeedback] = React.useState<BindingCreateFeedback | undefined>();
   const [resolverRefusal, setResolverRefusal] = React.useState<ResolverRefusal | undefined>();
   const showResolverNotReady = React.useCallback((failure: ConversationProviderFailureV1) => {
@@ -7160,15 +7177,7 @@ function BindingCreateJourney(props: Readonly<{
                     testID="channels-binding-target-router"
                     icon={<Icon name="conversations" />}
                     title={props.t('plugins.channels.surface.bindingCreateRouter', 'Route new threads')}
-                    subtitle={pairingRequired
-                      ? props.t(
-                        'plugins.channels.surface.bindingCreateRouterPairingSubtitle',
-                        'The person who sends the code starts in a group',
-                      )
-                      : props.t(
-                        'plugins.channels.surface.bindingCreateRouterSubtitle',
-                        'Everyone you let in starts in the same group',
-                      )}
+                    showChevron
                     disabled={actionLocked}
                     onPress={() => {
                       setTarget({
@@ -7193,7 +7202,6 @@ function BindingCreateJourney(props: Readonly<{
                 sessionCandidates={sessionCandidates}
                 discussionCandidates={discussionPages.candidates}
                 automationCandidates={automationCandidates}
-                viewportHeight={EMBEDDED_LIST_VIEWPORT_PX}
                 disabled={actionLocked}
                 onSession={(candidate) => {
                   setTarget({ kind: 'session', sessionId: candidate.id, label: candidate.label });
@@ -7217,26 +7225,7 @@ function BindingCreateJourney(props: Readonly<{
                 }}
                 t={props.t}
               />
-              <BindingDiscussionTargetControls pages={discussionPages} disabled={actionLocked} t={props.t} />
-              <Row gap="small" align="center" wrap>
-                <Button
-                  title={props.t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions')}
-                  variant="plain"
-                  busy={sessionsAction.execution.status === 'pending'}
-                  disabled={actionLocked}
-                  onPress={() => { void loadSessions(); }}
-                />
-                {sessionNextCursor === undefined ? null : (
-                  <Button
-                    title={props.t('plugins.channels.surface.bindingCreateSessionLoadMore', 'Show more Sessions')}
-                    variant="plain"
-                    busy={sessionsAction.execution.status === 'pending'}
-                    disabled={actionLocked}
-                    onPress={() => { void loadSessions(sessionNextCursor); }}
-                  />
-                )}
-                <BindingAutomationTargetControls pages={automationPages} disabled={actionLocked} t={props.t} />
-              </Row>
+              <BindingTargetLoadControls sessions={sessionsAction} discussions={discussionPages} automations={automationPages} disabled={actionLocked} t={props.t} />
               <BindingCreateStepActions
                 disabled={actionLocked}
                 onBack={backToPrincipal}
@@ -7252,22 +7241,27 @@ function BindingCreateJourney(props: Readonly<{
                 value={props.t('plugins.channels.surface.bindingCreatePolicies', 'How this conversation works')}
                 focusTarget={stageFocusTarget}
               />
-              <BindingInputModeCapabilityNotice
-                deliverableInputModes={deliverableInputModes}
-                testID="channels-binding-create-input-mode-capability"
-                t={props.t}
-              />
-              <Form.Select
-                testID="channels-binding-create-input-mode"
-                label={props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages')}
-                options={bindingInputModeOptions(deliverableInputModes, props.t)}
-                value={inputMode}
-                disabled={actionLocked}
-                onChange={(next) => {
-                  if (isBindingInputMode(next) && deliverableInputModes.includes(next)) {
-                    setInputModeOverride(next === defaultInputMode ? undefined : next);
-                  }
+              <BindingPolicyControls
+                fields={{
+                  allowBotSenders,
+                  inputMode,
+                  linkPreviewPolicy,
+                  senderFeedback,
+                  ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }),
                 }}
+                signal={props.signal}
+                showApprovalProfile={target.kind === 'session' || target.kind === 'threadRouter'}
+                disabled={actionLocked}
+                botSendersLocked={false}
+                deliverableInputModes={deliverableInputModes}
+                onChange={(patch) => {
+                  if (patch.allowBotSenders !== undefined) setAllowBotSenders(patch.allowBotSenders);
+                  if (patch.inputMode !== undefined) setInputModeOverride(patch.inputMode === defaultInputMode ? undefined : patch.inputMode);
+                  if (patch.linkPreviewPolicy !== undefined) setLinkPreviewPolicy(patch.linkPreviewPolicy);
+                  if (patch.senderFeedback !== undefined) setSenderFeedbackOverride(patch.senderFeedback);
+                  if (patch.defaultApprovalProfileId !== undefined) setDefaultApprovalProfileId(patch.defaultApprovalProfileId);
+                }}
+                t={props.t}
               />
               {target.kind === 'session' ? (
                 createSessionTarget === undefined ? null : (
@@ -7298,59 +7292,13 @@ function BindingCreateJourney(props: Readonly<{
                 />
               ) : null}
               {target.kind === 'automation' ? (
-                <Form.Select
-                  testID="channels-binding-create-automation-result-delivery"
-                  label={props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Workflow result delivery')}
-                  options={[
-                    { value: 'none', label: bindingDeliveryModeLabel('none', props.t) },
-                    { value: 'finalResult', label: bindingDeliveryModeLabel('finalResult', props.t) },
-                  ]}
-                  value={automationResultDelivery}
+                <BindingAutomationTargetPolicyControls
+                  resultDelivery={automationResultDelivery}
                   disabled={actionLocked}
-                  onChange={(resultDelivery) => {
-                    if (resultDelivery !== 'none' && resultDelivery !== 'finalResult') return;
-                    setAutomationResultDelivery(resultDelivery);
-                  }}
-                />
-              ) : null}
-              <Form.Toggle
-                testID="channels-binding-create-allow-bots"
-                label={props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write')}
-                value={allowBotSenders}
-                disabled={actionLocked}
-                onChange={setAllowBotSenders}
-              />
-              {target.kind === 'session' || target.kind === 'threadRouter' ? (
-                <BindingApprovalProfileField
-                  profileId={defaultApprovalProfileId}
-                  onChange={setDefaultApprovalProfileId}
-                  signal={props.signal}
-                  disabled={actionLocked}
+                  onChange={setAutomationResultDelivery}
                   t={props.t}
                 />
               ) : null}
-              <Form.Select
-                testID="channels-binding-create-link-preview"
-                label={props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews')}
-                options={[
-                  { value: 'suppress', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewSuppress', 'Don’t show them') },
-                  { value: 'providerDefault', label: props.t('plugins.channels.surface.bindingCreateLinkPreviewProviderDefault', 'As the app does it') },
-                ]}
-                value={linkPreviewPolicy}
-                disabled={actionLocked}
-                onChange={(next) => { if (typeof next === 'string') setLinkPreviewPolicy(next); }}
-              />
-              <Form.Select
-                testID="channels-binding-create-sender-feedback"
-                label={props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on')}
-                options={[
-                  { value: 'off', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackOff', 'Say nothing') },
-                  { value: 'eligibleRefusals', label: props.t('plugins.channels.surface.bindingCreateSenderFeedbackRefusals', 'Tell the sender why') },
-                ]}
-                value={senderFeedback}
-                disabled={actionLocked}
-                onChange={(next) => { if (typeof next === 'string') setSenderFeedbackOverride(next); }}
-              />
               <BindingCreateStepActions
                 disabled={actionLocked}
                 onBack={backToTarget}
@@ -7630,7 +7578,7 @@ function BindingCreateJourney(props: Readonly<{
                       },
                     ] : [
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Workflow result delivery'),
+                        label: props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
                         value: bindingDeliveryModeLabel(
                           automationResultDelivery,
                           props.t,
@@ -7765,28 +7713,6 @@ function deliverableBindingInputModes(input: Readonly<{
   });
 }
 
-/**
- * Says out loud that the integration itself withholds the missing policies, so
- * an absent option reads as a platform fact rather than a broken surface.
- */
-function BindingInputModeCapabilityNotice(props: Readonly<{
-  deliverableInputModes: readonly BindingInputMode[];
-  testID?: string;
-  t: Translate;
-}>): React.ReactElement | null {
-  if (props.deliverableInputModes.length >= 3) return null;
-  return (
-    <Text
-      {...(props.testID === undefined ? {} : { testID: props.testID })}
-      tone="secondary"
-      value={props.t(
-        'plugins.channels.surface.bindingInputModeCapability',
-        'This integration only delivers messages that address it in a shared conversation, so broader incoming message policies are unavailable.',
-      )}
-    />
-  );
-}
-
 function BindingApprovalProfileField(props: Readonly<{
   profileId: string | null | undefined;
   onChange: (profileId: string | null) => void;
@@ -7854,14 +7780,15 @@ function BindingApprovalProfileField(props: Readonly<{
  * or beneath it (the described incoming-message choices, the grouping delay).
  */
 function BindingPolicyControls(props: Readonly<{
-  fields: BindingPolicyFields;
+  /** A conversation being linked has no on switch and no grouping delay yet. */
+  fields: Omit<BindingPolicyFields, 'enabled' | 'inboundDebounceMs'> & Partial<Pick<BindingPolicyFields, 'enabled' | 'inboundDebounceMs'>>;
   signal: AbortSignal;
   showApprovalProfile: boolean;
   disabled: boolean;
   botSendersLocked: boolean;
-  debounceValid: boolean;
+  debounceValid?: boolean;
   deliverableInputModes: readonly BindingInputMode[];
-  onChange: (update: (current: BindingPolicyFields) => BindingPolicyFields) => void;
+  onChange: (patch: Partial<BindingPolicyFields>) => void;
   t: Translate;
 }>): React.ReactElement {
   const { fields, onChange } = props;
@@ -7877,6 +7804,7 @@ function BindingPolicyControls(props: Readonly<{
       title={props.t('plugins.channels.surface.bindingPolicySection', 'Messages')}
       description={props.t('plugins.channels.surface.bindingPolicySectionDescription', 'What this conversation takes in, and how it answers.')}
     >
+      {fields.enabled === undefined ? null : (
       <Item
         title={enabledLabel}
         accessoryOutsidePressable
@@ -7885,10 +7813,11 @@ function BindingPolicyControls(props: Readonly<{
             label={enabledLabel}
             value={fields.enabled}
             disabled={props.disabled}
-            onChange={(enabled) => onChange((current) => ({ ...current, enabled }))}
+            onChange={(enabled) => onChange({ enabled })}
           />
         )}
       />
+      )}
       <Item
         title={allowBotsLabel}
         accessoryOutsidePressable
@@ -7897,7 +7826,7 @@ function BindingPolicyControls(props: Readonly<{
             label={allowBotsLabel}
             value={fields.allowBotSenders}
             disabled={props.disabled || props.botSendersLocked}
-            onChange={(allowBotSenders) => onChange((current) => ({ ...current, allowBotSenders }))}
+            onChange={(allowBotSenders) => onChange({ allowBotSenders })}
           />
         )}
       />
@@ -7922,7 +7851,7 @@ function BindingPolicyControls(props: Readonly<{
             disabled={props.disabled}
             onChange={(inputMode) => {
               if (!isBindingInputMode(inputMode)) return;
-              onChange((current) => ({ ...current, inputMode }));
+              onChange({ inputMode });
             }}
           />
         )}
@@ -7930,16 +7859,17 @@ function BindingPolicyControls(props: Readonly<{
       {props.showApprovalProfile ? (
         <BindingApprovalProfileField
           profileId={fields.defaultApprovalProfileId}
-          onChange={(defaultApprovalProfileId) => onChange((current) => ({ ...current, defaultApprovalProfileId }))}
+          onChange={(defaultApprovalProfileId) => onChange({ defaultApprovalProfileId })}
           signal={props.signal}
           disabled={props.disabled}
           t={props.t}
         />
       ) : null}
       {/* Seven durations: a field that opens the shared menu. */}
+      {fields.inboundDebounceMs === undefined ? null : (
       <Item
         title={debounceLabel}
-        {...(props.debounceValid ? {} : {
+        {...(props.debounceValid !== false ? {} : {
           detail: props.t('plugins.channels.surface.bindingEditDebounceInvalid', 'Enter a whole number of milliseconds.'),
           detailTone: 'danger' as const,
         })}
@@ -7957,11 +7887,12 @@ function BindingPolicyControls(props: Readonly<{
             onChange={(inboundDebounceMs) => {
               const selected = readActionInputOptionValue(inboundDebounceMs);
               if (typeof selected !== 'string') return;
-              onChange((current) => ({ ...current, inboundDebounceMs: selected }));
+              onChange({ inboundDebounceMs: selected });
             }}
           />
         )}
       />
+      )}
       <Item
         title={linkPreviewLabel}
         accessoryWraps
@@ -7978,7 +7909,7 @@ function BindingPolicyControls(props: Readonly<{
             disabled={props.disabled}
             onChange={(linkPreviewPolicy) => {
               if (linkPreviewPolicy !== 'suppress' && linkPreviewPolicy !== 'providerDefault') return;
-              onChange((current) => ({ ...current, linkPreviewPolicy }));
+              onChange({ linkPreviewPolicy });
             }}
           />
         )}
@@ -7999,7 +7930,42 @@ function BindingPolicyControls(props: Readonly<{
             disabled={props.disabled}
             onChange={(senderFeedback) => {
               if (senderFeedback !== 'off' && senderFeedback !== 'eligibleRefusals') return;
-              onChange((current) => ({ ...current, senderFeedback }));
+              onChange({ senderFeedback });
+            }}
+          />
+        )}
+      />
+    </ItemGroup>
+  );
+}
+
+/** What a Workflow sends back to the conversation. */
+function BindingAutomationTargetPolicyControls(props: Readonly<{
+  resultDelivery: 'none' | 'finalResult';
+  disabled: boolean;
+  onChange: (resultDelivery: 'none' | 'finalResult') => void;
+  t: Translate;
+}>): React.ReactElement {
+  const label = props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back');
+  return (
+    <ItemGroup title={props.t('plugins.channels.surface.bindingEditAutomationPolicyTitle', 'In the Workflow')}>
+      <Item
+        title={label}
+        accessoryWraps
+        accessoryOutsidePressable
+        accessory={(
+          <Form.Select
+            testID="channels-binding-automation-result-delivery"
+            presentation="segmented"
+            label={label}
+            options={[
+              { value: 'none', label: bindingDeliveryModeLabel('none', props.t) },
+              { value: 'finalResult', label: bindingDeliveryModeLabel('finalResult', props.t) },
+            ]}
+            value={props.resultDelivery}
+            disabled={props.disabled}
+            onChange={(resultDelivery) => {
+              if (resultDelivery === 'none' || resultDelivery === 'finalResult') props.onChange(resultDelivery);
             }}
           />
         )}
@@ -8066,7 +8032,6 @@ function BindingEditJourney(props: Readonly<{
   const [audienceResolution, setAudienceResolution] = React.useState<BindingEditorAudienceResolution>('none');
   const {
     candidates: sessionCandidates,
-    nextCursor: sessionNextCursor,
     load: loadSessions,
   } = sessionsAction;
   const { candidates: automationCandidates } = automationPages;
@@ -8782,9 +8747,7 @@ function BindingEditJourney(props: Readonly<{
               audience: editorEndpointAudience,
               ...(currentConnection === undefined ? {} : { connection: currentConnection }),
             })}
-            onChange={(update) => setDraft((current) => (
-              current === undefined ? current : { ...current, ...update(current) }
-            ))}
+            onChange={(patch) => setDraft((current) => (current === undefined ? current : { ...current, ...patch }))}
             t={props.t}
           />
           {draft.target.kind === 'session' ? (
@@ -8819,29 +8782,15 @@ function BindingEditJourney(props: Readonly<{
               t={props.t}
             />
           ) : draft.target.kind === 'discussion' ? null : (
-            <Stack gap="small">
-              <Heading
-                level={3}
-                value={props.t('plugins.channels.surface.bindingEditAutomationPolicyTitle', 'Workflow target policy')}
-              />
-              <Form.Select
-                testID="channels-binding-edit-automation-result-delivery"
-                label={props.t('plugins.channels.surface.bindingEditResultDelivery', 'Result delivery')}
-                options={[
-                  { value: 'none', label: bindingDeliveryModeLabel('none', props.t) },
-                  { value: 'finalResult', label: bindingDeliveryModeLabel('finalResult', props.t) },
-                ]}
-                value={draft.target.policy.resultDelivery}
-                disabled={actionLocked || finalizingDelete}
-                onChange={(resultDelivery) => {
-                  if (resultDelivery !== 'none' && resultDelivery !== 'finalResult') return;
-                  updateAutomationTarget((target) => ({
-                    ...target,
-                    policy: { ...target.policy, resultDelivery },
-                  }));
-                }}
-              />
-            </Stack>
+            <BindingAutomationTargetPolicyControls
+              resultDelivery={draft.target.policy.resultDelivery}
+              disabled={actionLocked || finalizingDelete}
+              onChange={(resultDelivery) => updateAutomationTarget((target) => ({
+                ...target,
+                policy: { ...target.policy, resultDelivery },
+              }))}
+              t={props.t}
+            />
           )}
         </Stack>
       ) : null}
@@ -8873,10 +8822,13 @@ function BindingEditJourney(props: Readonly<{
             }}
             t={props.t}
           />
-          <Stack gap="small">
-            <Button title={props.t('plugins.channels.surface.bindingCreateBack', 'Back')} variant="plain" disabled={actionLocked} onPress={() => setStage('policies')} />
-            <Button title={props.t('plugins.channels.surface.cancel', 'Cancel')} variant="plain" disabled={actionLocked && !outcomeUnknown} onPress={() => props.onClose(true)} />
-          </Stack>
+          <BindingCreateStepActions
+            disabled={actionLocked && !outcomeUnknown}
+            backDisabled={actionLocked}
+            onBack={() => setStage('policies')}
+            onCancel={() => props.onClose(true)}
+            t={props.t}
+          />
         </Stack>
       ) : null}
       {stage === 'principal' ? (
@@ -8903,15 +8855,20 @@ function BindingEditJourney(props: Readonly<{
                 : [...current, { ...candidate, query: principalQuery }]);
             }}
           />
-          <Button
-            title={props.t('plugins.channels.surface.bindingEditUseAudience', 'Use selected conversation and senders')}
-            disabled={actionLocked || finalizingDelete || selectedPrincipals.length === 0}
-            onPress={applyAudienceSelection}
+          <BindingCreateStepActions
+            disabled={actionLocked && !outcomeUnknown}
+            backDisabled={actionLocked}
+            onBack={() => setStage('endpoint')}
+            onCancel={() => props.onClose(true)}
+            primary={(
+              <Button
+                title={props.t('plugins.channels.surface.bindingCreateContinue', 'Continue')}
+                disabled={actionLocked || finalizingDelete || selectedPrincipals.length === 0}
+                onPress={applyAudienceSelection}
+              />
+            )}
+            t={props.t}
           />
-          <Stack gap="small">
-            <Button title={props.t('plugins.channels.surface.bindingCreateBack', 'Back')} variant="plain" disabled={actionLocked} onPress={() => setStage('endpoint')} />
-            <Button title={props.t('plugins.channels.surface.cancel', 'Cancel')} variant="plain" disabled={actionLocked && !outcomeUnknown} onPress={() => props.onClose(true)} />
-          </Stack>
         </Stack>
       ) : null}
       {stage === 'target' && draft !== undefined ? (
@@ -8922,7 +8879,6 @@ function BindingEditJourney(props: Readonly<{
             sessionCandidates={sessionCandidates}
             discussionCandidates={discussionPages.candidates}
             automationCandidates={automationCandidates}
-            viewportHeight={EMBEDDED_LIST_VIEWPORT_PX}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onSession={(candidate) => {
               setDraft((current) => {
@@ -8971,30 +8927,14 @@ function BindingEditJourney(props: Readonly<{
             }}
             t={props.t}
           />
-          <BindingDiscussionTargetControls pages={discussionPages} disabled={actionLocked || !providerControlsAvailable || finalizingDelete} t={props.t} />
-          <Stack gap="small">
-            <Button
-              title={props.t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions')}
-              variant="plain"
-              busy={sessionsAction.execution.status === 'pending'}
-              disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
-              onPress={() => { void loadSessions(); }}
-            />
-            {sessionNextCursor === undefined ? null : (
-              <Button
-                title={props.t('plugins.channels.surface.bindingCreateSessionLoadMore', 'Show more Sessions')}
-                variant="plain"
-                busy={sessionsAction.execution.status === 'pending'}
-                disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
-                onPress={() => { void loadSessions(sessionNextCursor); }}
-              />
-            )}
-            <BindingAutomationTargetControls pages={automationPages} disabled={actionLocked || !providerControlsAvailable || finalizingDelete} t={props.t} />
-          </Stack>
-          <Stack gap="small">
-            <Button title={props.t('plugins.channels.surface.bindingCreateBack', 'Back')} variant="plain" disabled={actionLocked} onPress={() => setStage('policies')} />
-            <Button title={props.t('plugins.channels.surface.cancel', 'Cancel')} variant="plain" disabled={actionLocked && !outcomeUnknown} onPress={() => props.onClose(true)} />
-          </Stack>
+          <BindingTargetLoadControls sessions={sessionsAction} discussions={discussionPages} automations={automationPages} disabled={actionLocked || !providerControlsAvailable || finalizingDelete} t={props.t} />
+          <BindingCreateStepActions
+            disabled={actionLocked && !outcomeUnknown}
+            backDisabled={actionLocked}
+            onBack={() => setStage('policies')}
+            onCancel={() => props.onClose(true)}
+            t={props.t}
+          />
         </Stack>
       ) : null}
       {stage === 'review' && draft !== undefined ? (
@@ -10028,9 +9968,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
             ? {}
             : { connection: props.presentation.connection }),
         })}
-        onChange={(update) => setDraft((current) => (
-          current === undefined ? current : { ...current, ...update(current) }
-        ))}
+        onChange={(patch) => setDraft((current) => (current === undefined ? current : { ...current, ...patch }))}
         t={props.t}
       />
       {/*

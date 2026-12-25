@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Button, List, Stack, Text, useExecutePluginAction, type ListSectionData } from '@happier-dev/plugin-ui';
+import { Button, List, Row, Stack, Text, useExecutePluginAction, type ListSectionData } from '@happier-dev/plugin-ui';
 import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/channels-protocol/v1';
 import { AutomationConversationTargetsListResultV1Schema,
   type AutomationConversationTargetExecutionV1, type AutomationConversationTargetsListItemV1 } from '@happier-dev/plugin-sdk/automations';
 import type { Translate } from './conversationRows.js';
-import type { SessionCandidate, useDiscussionCandidatePages } from './useSessionCandidatePages.js';
+import type { SessionCandidate, useDiscussionCandidatePages, useSessionCandidatePages } from './useSessionCandidatePages.js';
 
 /** Facts projected by the Workflow target-list owner, never inferred here. */
 export type BindingCreateAutomationExecution = Readonly<AutomationConversationTargetExecutionV1>;
@@ -70,41 +70,18 @@ export function useBindingAutomationTargetPages(options: Readonly<{
   return { candidates, nextCursor, load, reset, loading: action.execution.status === 'pending' };
 }
 
-/** Keep Workflow load controls and their cursor identical in both journeys. */
-export function BindingAutomationTargetControls(props: Readonly<{
-  pages: ReturnType<typeof useBindingAutomationTargetPages>;
-  disabled: boolean;
-  t: Translate;
-}>): React.ReactElement {
-  const { pages, t } = props;
-  return <>
-    {pages.candidates.length === 0 ? <Button
-      title={t('plugins.channels.surface.bindingCreateAutomationLoad', 'Show Workflows')}
-      variant="secondary"
-      busy={pages.loading}
-      disabled={props.disabled}
-      onPress={() => { void pages.load(); }}
-    /> : null}
-    {pages.nextCursor === undefined ? null : <Button
-      title={t('plugins.channels.surface.bindingCreateAutomationLoadMore', 'Show more Workflows')}
-      variant="plain"
-      busy={pages.loading}
-      disabled={props.disabled}
-      onPress={() => { void pages.load(pages.nextCursor); }}
-    />}
-  </>;
-}
-
 type TargetRow =
   | Readonly<{ kind: 'session' | 'discussion'; candidate: SessionCandidate }>
   | Readonly<{ kind: 'automation'; candidate: BindingCreateAutomationCandidate }>;
+
+/** Each kind of target is its own page section, as tall as its rows; the page's own scroller windows them. */
+const TARGET_PAGE_LAYOUT = { sectionSheets: { gap: 'medium' } } as const;
 
 /** One virtualized collection for every paged binding target family. */
 export function BindingTargetCandidateList(props: Readonly<{
   sessionCandidates: readonly SessionCandidate[];
   discussionCandidates: readonly SessionCandidate[];
   automationCandidates: readonly BindingCreateAutomationCandidate[];
-  viewportHeight: number;
   disabled: boolean;
   onSession: (candidate: SessionCandidate) => void;
   onDiscussion: (candidate: SessionCandidate) => void;
@@ -112,17 +89,18 @@ export function BindingTargetCandidateList(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const sections = React.useMemo<readonly ListSectionData<TargetRow>[]>(() => [
-    { key: 'session', title: props.t('plugins.channels.surface.bindingCreateSession', 'Session'),
+    { key: 'session', title: props.t('plugins.channels.surface.bindingCreateSession', 'Sessions'),
       data: props.sessionCandidates.map(candidate => ({ kind: 'session' as const, candidate })) },
-    { key: 'discussion', title: props.t('plugins.channels.surface.bindingTargetDiscussion', 'Discussion'),
+    { key: 'discussion', title: props.t('plugins.channels.surface.bindingTargetDiscussions', 'Discussions'),
       data: props.discussionCandidates.map(candidate => ({ kind: 'discussion' as const, candidate })) },
-    { key: 'automation', title: props.t('plugins.channels.surface.bindingCreateAutomation', 'Workflow'),
+    { key: 'automation', title: props.t('plugins.channels.surface.bindingCreateAutomation', 'Workflows'),
       data: props.automationCandidates.map(candidate => ({ kind: 'automation' as const, candidate })) },
   ], [props.automationCandidates, props.discussionCandidates, props.sessionCandidates, props.t]);
   const renderItem = React.useCallback((row: TargetRow) => (
     <List.Item
       testID={`channels-binding-target-${row.kind}:${row.kind === 'automation' ? row.candidate.automationId : row.candidate.id}`}
       title={row.candidate.label}
+      showChevron
       disabled={props.disabled}
       onPress={() => {
         if (row.kind === 'automation') props.onAutomation(row.candidate);
@@ -135,6 +113,7 @@ export function BindingTargetCandidateList(props: Readonly<{
   return (
     <List
       sections={sections}
+      pageLayout={TARGET_PAGE_LAYOUT}
       keyForItem={row => `${row.kind}:${row.kind === 'automation' ? row.candidate.automationId : row.candidate.id}`}
       renderItem={renderItem}
       search={{
@@ -144,42 +123,45 @@ export function BindingTargetCandidateList(props: Readonly<{
       }}
       accessibilityLabel={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose where messages go')}
       testID="channels-binding-target-candidates"
-      style={{ height: props.viewportHeight }}
     />
   );
 }
 
-/** The same explicit load and recovery controls in create and retarget. */
-export function BindingDiscussionTargetControls(props: Readonly<{
-  pages: ReturnType<typeof useDiscussionCandidatePages>;
+/** What the list doesn't show yet, loaded from one row right under it, in create and retarget alike. */
+export function BindingTargetLoadControls(props: Readonly<{
+  sessions: ReturnType<typeof useSessionCandidatePages>;
+  discussions: ReturnType<typeof useDiscussionCandidatePages>;
+  automations: ReturnType<typeof useBindingAutomationTargetPages>;
   disabled: boolean;
   t: Translate;
 }>): React.ReactElement {
-  const { pages, t } = props;
+  const { sessions, discussions, automations, t } = props;
+  const load = (title: string, busy: boolean, onPress: () => void) => (
+    <Button variant="secondary" title={title} busy={busy} disabled={props.disabled} onPress={onPress} />
+  );
   return (
     <Stack gap="small">
-      {pages.unavailable ? <Text tone="warning" value={t('plugins.channels.surface.bindingDiscussionUnavailable', 'Discussions could not be loaded. Try again.')} /> : null}
-      {pages.incomplete ? <Text tone="secondary" value={t('plugins.channels.surface.bindingDiscussionIncomplete', 'Some Discussions could not be opened.')} /> : null}
-      {pages.loaded && !pages.unavailable && !pages.incomplete && pages.candidates.length === 0 && pages.nextCursor === undefined
+      {discussions.unavailable ? <Text tone="warning" value={t('plugins.channels.surface.bindingDiscussionUnavailable', 'Discussions could not be loaded. Try again.')} /> : null}
+      {discussions.incomplete ? <Text tone="secondary" value={t('plugins.channels.surface.bindingDiscussionIncomplete', 'Some Discussions could not be opened.')} /> : null}
+      {discussions.loaded && !discussions.unavailable && !discussions.incomplete && discussions.candidates.length === 0 && discussions.nextCursor === undefined
         ? <Text tone="secondary" value={t('plugins.channels.surface.bindingDiscussionEmpty', 'There are no active Discussions you can post to.')} /> : null}
-      <Button
-        variant="plain"
-        title={pages.unavailable
+      <Row gap="small" align="center" wrap>
+        {load(t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions'), sessions.loading, () => { void sessions.load(); })}
+        {sessions.nextCursor === undefined ? null
+          : load(t('plugins.channels.surface.bindingCreateSessionLoadMore', 'Show more Sessions'), sessions.loading, () => { void sessions.load(sessions.nextCursor); })}
+        {automations.candidates.length > 0 ? null
+          : load(t('plugins.channels.surface.bindingCreateAutomationLoad', 'Show Workflows'), automations.loading, () => { void automations.load(); })}
+        {automations.nextCursor === undefined ? null
+          : load(t('plugins.channels.surface.bindingCreateAutomationLoadMore', 'Show more Workflows'), automations.loading, () => { void automations.load(automations.nextCursor); })}
+        {load(discussions.unavailable
           ? t('plugins.channels.surface.bindingDiscussionRetry', 'Retry Discussions')
-          : pages.loaded
+          : discussions.loaded
             ? t('plugins.channels.surface.bindingDiscussionReload', 'Reload Discussions')
-            : t('plugins.channels.surface.bindingDiscussionLoad', 'Show Discussions')}
-        busy={pages.loading}
-        disabled={props.disabled}
-        onPress={() => { void (pages.unavailable ? pages.retry() : pages.load()); }}
-      />
-      {pages.nextCursor === undefined ? null : <Button
-        variant="plain"
-        title={t('plugins.channels.surface.bindingDiscussionLoadMore', 'Show more Discussions')}
-        busy={pages.loading}
-        disabled={props.disabled}
-        onPress={() => { void pages.load(pages.nextCursor); }}
-      />}
+            : t('plugins.channels.surface.bindingDiscussionLoad', 'Show Discussions'),
+        discussions.loading, () => { void (discussions.unavailable ? discussions.retry() : discussions.load()); })}
+        {discussions.nextCursor === undefined ? null
+          : load(t('plugins.channels.surface.bindingDiscussionLoadMore', 'Show more Discussions'), discussions.loading, () => { void discussions.load(discussions.nextCursor); })}
+      </Row>
     </Stack>
   );
 }

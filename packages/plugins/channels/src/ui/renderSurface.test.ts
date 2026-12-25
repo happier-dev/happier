@@ -3041,7 +3041,7 @@ describe('Channels mounted binding creation', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
+      adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
         executeAction,
@@ -3060,17 +3060,10 @@ describe('Channels mounted binding creation', () => {
       await selectPrincipalAndOpenTarget(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Project review' }));
 
-      const select = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-input-mode"]');
-      expect(select, 'Expected the policies step to offer an incoming message policy.').not.toBeNull();
-      // The retained binding in this fixture is `directMentionsOnly`, so the
-      // only place "All allowed messages" could appear is this chooser.
-      expect(document.body.textContent).toContain('Only when the bot is mentioned');
-      expect(document.body.textContent).toContain('Mentions and replies to the bot');
+      expectFieldValue('Incoming messages', 'Only when the bot is mentioned');
+      expect(document.body.textContent).toContain('only delivers messages that address it');
+      await chooseFieldOption('Incoming messages', 'Mentions and replies to the bot');
       expect(document.body.textContent).not.toContain('Every message from people you let in');
-      const capability = document.querySelector<HTMLElement>(
-        '[data-testid="channels-binding-create-input-mode-capability"]',
-      );
-      expect(capability?.textContent).toContain('only delivers messages that address it');
     } finally {
       await fixture.dispose();
     }
@@ -3393,10 +3386,7 @@ describe('Channels mounted binding creation', () => {
       })).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Continue' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Project review' }));
-      await expect(fixture.getByRole('radio', {
-        name: 'Every message from people you let in',
-        state: { checked: true },
-      })).resolves.toBeDefined();
+      expectFieldValue('Incoming messages', 'Every message from people you let in');
       // A mailbox can only answer a mail, so there is no delivery to choose.
       expect(document.querySelector('[data-testid="channels-binding-target-delivery-mode"]') === null).toBe(answersOnly);
       await fixture.press(await fixture.getByRole('switch', {
@@ -4725,7 +4715,6 @@ describe('Channels mounted binding creation', () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-binding-target-router"]')).not.toBeNull();
       });
-      expect(document.body.textContent).toContain('The person who sends the code starts in a group');
       await pressByTestId('channels-binding-target-router');
 
       // The one group is named by the owner and has no typed members.
@@ -4837,7 +4826,7 @@ describe('Channels mounted binding creation', () => {
       identity: { instanceId: 'fixture-instance-92', mountNonce: 'fixture-mount-92' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surfaceContext: { ...createChannelsSurfaceContext(), platform: 'ios' as const },
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -4903,6 +4892,8 @@ describe('Channels mounted binding creation', () => {
       // The existing private challenge: link and token, no shared command.
       await expect(fixture.findByRole('button', { name: 'Copy link' })).resolves.toBeDefined();
       expect(document.querySelector('[data-testid="channels-binding-create-pairing-command"]')).toBeNull();
+      // On the phone itself there is nothing to scan: the link opens right there.
+      expect(document.body.textContent).not.toContain('Scan with your phone');
     } finally {
       await fixture.dispose();
     }
@@ -6186,7 +6177,7 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Show Discussions' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Show more Discussions' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Release decisions' }));
-      await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
+      await expect(fixture.queryByText('What goes back')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: flow === 'create' ? 'Review conversation' : 'Review changes' }));
       expect(document.body.textContent).not.toContain('Selected machine ID');
       await expect(fixture.getByText('Answers only')).resolves.toBeDefined();
@@ -6233,7 +6224,7 @@ describe('Channels mounted binding editor', () => {
       // The offline page names this target in both its retained overview and
       // editor summary; the online editor has one exact-detail target label.
       if (mode === 'online') await expect(fixture.getByText('discussion-1')).resolves.toBeDefined();
-      await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
+      await expect(fixture.queryByText('What goes back')).resolves.toBeUndefined();
       await expect(fixture.queryByText('Workflow target changes need your selected machine')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('switch', { name: 'Turn this conversation on' }));
       if (mode === 'online') await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
@@ -6564,7 +6555,7 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
       await fixture.press(await fixture.getByRole('checkbox', { name: 'Another reviewer: external-reviewer-8', state: { checked: false } }));
       await fixture.press(await fixture.getByRole('button', {
-        name: 'Use selected conversation and senders',
+        name: 'Continue',
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
@@ -6741,7 +6732,7 @@ describe('Channels mounted binding editor', () => {
         state: { checked: false },
       }));
       await fixture.press(await fixture.getByRole('button', {
-        name: 'Use selected conversation and senders',
+        name: 'Continue',
       }));
     };
 
