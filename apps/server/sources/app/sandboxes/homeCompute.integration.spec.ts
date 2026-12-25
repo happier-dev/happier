@@ -5,7 +5,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
 import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1, type CloudComputerOfferV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -407,7 +407,7 @@ it('keeps the hours of a person\'s own plan and of each of their Teams apart', a
     for (const team of [paying!, other!]) await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
     const full = { includedMillicredits: 30_000, availableMillicredits: 30_000 };
     const named = ({ id, name }: { id: string; name: string }) => ({ team: { id, name } });
-    const byTeam = (sources: { team?: { id: string } }[]) => sources.toSorted((left, right) => (left.team?.id ?? '').localeCompare(right.team?.id ?? ''));
+    const byTeam = (sources: Partial<CloudComputerOfferV1['sources'][number]>[]) => sources.toSorted((left, right) => (left.team?.id ?? '').localeCompare(right.team?.id ?? ''));
     expect(await offer()).toEqual({ sizes: expect.arrayContaining(['small']), sources: byTeam([full, { ...full, ...named(paying!) }, { ...full, ...named(other!) }]) });
 
     const { body: { machine: { id } } } = await press();
