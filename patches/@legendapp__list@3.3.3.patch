@@ -77,7 +77,7 @@ index 8204015..9ae4454 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react-native.js b/react-native.js
-index 229f09a..6953a05 100644
+index 229f09a..f81b299 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -796,9 +796,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -738,6 +738,15 @@ index 229f09a..6953a05 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3502,7 +3749,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4379,6 +4626,17 @@ function calculateItemsInView(ctx, params = {}) {
          }
        }
@@ -1130,7 +1139,7 @@ index 229f09a..6953a05 100644
    }, [state]);
    React2.useLayoutEffect(() => {
 diff --git a/react-native.mjs b/react-native.mjs
-index c2e0f38..7949dcd 100644
+index c2e0f38..ebeee6b 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -775,9 +775,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -1791,6 +1800,15 @@ index c2e0f38..7949dcd 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3481,7 +3728,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4358,6 +4605,17 @@ function calculateItemsInView(ctx, params = {}) {
          }
        }
@@ -2222,7 +2240,7 @@ index db7841d..846d452 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react-native.web.js b/react-native.web.js
-index 544cca8..a5ea59f 100644
+index 544cca8..cccf66d 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -773,9 +773,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -2817,6 +2835,15 @@ index 544cca8..a5ea59f 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3524,7 +3762,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4119,7 +4357,7 @@ function findFirstVisibleIndexInCachedRange(ctx, scroll) {
    }
    return null;
@@ -3291,7 +3318,7 @@ index 544cca8..a5ea59f 100644
    }, [state]);
    React3.useLayoutEffect(() => {
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index 6b2d901..5cbdb32 100644
+index 6b2d901..ad79c9b 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -752,9 +752,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -3886,6 +3913,15 @@ index 6b2d901..5cbdb32 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3503,7 +3741,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4098,7 +4336,7 @@ function findFirstVisibleIndexInCachedRange(ctx, scroll) {
    }
    return null;
@@ -4399,7 +4435,7 @@ index db7841d..846d452 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react.js b/react.js
-index 544cca8..a5ea59f 100644
+index 544cca8..cccf66d 100644
 --- a/react.js
 +++ b/react.js
 @@ -773,9 +773,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -4994,6 +5030,15 @@ index 544cca8..a5ea59f 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3524,7 +3762,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4119,7 +4357,7 @@ function findFirstVisibleIndexInCachedRange(ctx, scroll) {
    }
    return null;
@@ -5468,7 +5513,7 @@ index 544cca8..a5ea59f 100644
    }, [state]);
    React3.useLayoutEffect(() => {
 diff --git a/react.mjs b/react.mjs
-index 6b2d901..5cbdb32 100644
+index 6b2d901..ad79c9b 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -752,9 +752,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -6063,6 +6108,15 @@ index 6b2d901..5cbdb32 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
+@@ -3503,7 +3741,7 @@ function updateItemPositions(ctx, dataChanged, {
+         notifyPosition$(ctx, id, currentRowTop);
+       }
+     }
+-    if (needsIndexByKey) {
++    if (needsIndexByKey || !indexByKey.has(id)) {
+       indexByKey.set(id, i);
+     }
+     if (!hasColumns) {
 @@ -4098,7 +4336,7 @@ function findFirstVisibleIndexInCachedRange(ctx, scroll) {
    }
    return null;

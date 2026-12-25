@@ -247,7 +247,7 @@ patchedDependencies:
   '@elevenlabs/client@1.18.0': 5be51d7d24380180cbd1717d8a1edf9ca671646bdbcec45b0141bb8428e9bfd6
   '@expo/cli@58.1.24': d9eb721b73b0078e999c216c592df80d901697135ce96ff19ab956760a7691c9
   '@expo/metro-config@58.0.26': 1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365
-  '@legendapp/list@3.3.3': 3ed815b2193ed8d7a13c5c7ce4337e853e7bb73886a0c67824cf4e5f12f73f8f
+  '@legendapp/list@3.3.3': 03636d7dad79e826d6dd76b924a77a052cfd3fbf1139bc17b72203d867cef8b7
   '@more-tech/react-native-libsodium@1.5.6': 3049d2f313754b32665ca438e2a020d3e5ce8590edf7455f28315e8dee0841f1
   '@noble/curves@1.9.7': 3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63
   '@pierre/diffs@1.7.3': cd9929c85964dc8f940d9d15ad428145c45fc3cc9d2b6daacf4fb82799e841ce
@@ -1942,7 +1942,7 @@ importers:
         version: 1.0.15(react-native-svg@15.16.0(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@legendapp/list':
         specifier: 3.3.3
-        version: 3.3.3(patch_hash=3ed815b2193ed8d7a13c5c7ce4337e853e7bb73886a0c67824cf4e5f12f73f8f)(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
+        version: 3.3.3(patch_hash=03636d7dad79e826d6dd76b924a77a052cfd3fbf1139bc17b72203d867cef8b7)(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
@@ -21836,7 +21836,7 @@ snapshots:
 
   '@js-sdsl/ordered-map@4.4.2': {}
 
-  '@legendapp/list@3.3.3(patch_hash=3ed815b2193ed8d7a13c5c7ce4337e853e7bb73886a0c67824cf4e5f12f73f8f)(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
+  '@legendapp/list@3.3.3(patch_hash=03636d7dad79e826d6dd76b924a77a052cfd3fbf1139bc17b72203d867cef8b7)(react-dom@19.3.0(patch_hash=a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6)(react@19.3.0))(react-native@0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
     dependencies:
       react: 19.3.0
       use-sync-external-store: 1.6.0(react@19.3.0)
