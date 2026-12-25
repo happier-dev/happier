@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createVoicePlaybackController } from './VoicePlaybackController';
 
 describe('VoicePlaybackController', () => {
-    it('plays one waiting cue for each piece of work, does no idle work, and stops on departure', async () => {
+    it('fills a silence: first after 1.5 s, then slowly on, and ends with it', async () => {
         vi.useFakeTimers();
         const controller = createVoicePlaybackController();
         const stopped = vi.fn();
@@ -12,22 +12,49 @@ describe('VoicePlaybackController', () => {
             const release = register(() => { stopped(); release(); });
         });
         try {
-            controller.setWaitingCue(null, play);
-            expect(play).not.toHaveBeenCalled();
-            controller.setWaitingCue('first', play);
-            for (let i = 0; i < 20; i++) controller.setWaitingCue('first', play);
-            await vi.advanceTimersByTimeAsync(60_000);
-            expect(play).toHaveBeenCalledTimes(1);
+            void controller.setWaitingCue(null, play);
             expect(vi.getTimerCount()).toBe(0);
-            controller.setWaitingCue('second', play);
-            expect(stopped).toHaveBeenCalledTimes(1);
-            expect(play).toHaveBeenCalledTimes(2);
-            controller.setWaitingCue(null, play);
-            expect(stopped).toHaveBeenCalledTimes(2);
+            void controller.setWaitingCue(Date.now(), play);
+            await vi.advanceTimersByTimeAsync(1_400);
+            void controller.setWaitingCue(null, play);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(play).not.toHaveBeenCalled();
+
+            // Voice took a second to begin its work; the silence began when the person stopped.
+            const since = Date.now() - 1_000;
+            void controller.setWaitingCue(since, play);
+            await vi.advanceTimersByTimeAsync(500);
+            expect(play).toHaveBeenCalledTimes(1);
+            // The same silence goes on across a short change of what Voice does.
+            for (let i = 0; i < 5; i++) {
+                void controller.setWaitingCue(null, play);
+                void controller.setWaitingCue(since, play);
+            }
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(play).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(9_000);
+            expect(play).toHaveBeenCalledTimes(4);
+
+            void controller.setWaitingCue(null, play);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(play).toHaveBeenCalledTimes(4);
         } finally {
             controller.interrupt();
             vi.useRealTimers();
         }
+    });
+
+    it('stops a waiting sound that still plays when the silence ends', async () => {
+        const controller = createVoicePlaybackController();
+        const stopped = vi.fn();
+        const play = vi.fn(async (register: typeof controller.registerStopper) =>
+            await new Promise<void>(done => { register(() => { stopped(); done(); }); }));
+        const cue = controller.setWaitingCue(Date.now() - 60_000, play);
+        await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+        await controller.setWaitingCue(null, play);
+        await cue;
+        expect(stopped).toHaveBeenCalledTimes(1);
     });
 
     it('increments the playback epoch even when no stopper is registered', () => {

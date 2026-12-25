@@ -22399,7 +22399,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       duringConversationDescription: "你說話時語音會做什麼。",
       canApproveRequestsTitle: "語音代理可以核准請求",
       waitingSoundTitle: "等待提示音",
-      waitingSoundDescription: "語音還沒說話就開始處理你的請求時，播放輕柔的提示音。",
+      waitingSoundDescription: "語音處理你的請求但還沒說話時，不時播放輕柔的提示音。",
       canApproveRequestsDescription: "它會朗讀每個請求，並按你說的方式回覆。關閉後，每個請求都由你點按決定。",
       itMaySafe: '安全變更',
       itMaySafeDescription: '它會自行進行安全的工作區變更，其餘會先詢問。',

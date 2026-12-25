@@ -22439,7 +22439,7 @@ const ja: VoiceSettingsPagesCopy = {
       duringConversationDescription: "話している間に音声が行うこと。",
       canApproveRequestsTitle: "音声エージェントにリクエストの承認を任せる",
       waitingSoundTitle: "待機音",
-      waitingSoundDescription: "音声が何も言わずに依頼の作業を始めると、控えめな音を鳴らします。",
+      waitingSoundDescription: "音声が何も言わずに依頼の作業をしている間、ときどき控えめな音を鳴らします。",
       canApproveRequestsDescription: "リクエストを読み上げ、あなたの指示どおりに応答します。オフにすると、毎回タップで決めます。",
       itMaySafe: '安全な変更',
       itMaySafeDescription: 'ワークスペースの安全な変更は自分で行い、それ以外は確認します。',

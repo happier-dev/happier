@@ -10006,10 +10006,11 @@ writes preserve admitted values without a transition, shim or parallel policy.
 The deliberate Account preference `voice.audibleWaitingCue` defaults to false
 in unreleased 0.3 source, so a stored true is a person's choice. Readers ignore
 `voice.waitingSound`, an interim key whose stored default was true. The existing
-Settings declaration and Action writer own edits. When enabled, each reply
-whose tool work begins before Voice said a word in it starts one finite cue;
-speech, opt-out and disposal stop it through the existing playback owner. A
-plain answer is quiet. There is no periodic cue timer or inference from silence.
+Settings declaration and Action writer own edits. When enabled, a finite cue
+plays about 1.5 seconds after the person stopped speaking and then every few
+seconds, only while Voice works and has said nothing since. Voice's first sound,
+the person's next words, opt-out and disposal end it through the existing
+playback owner. A tool step starts none of its own.
 This adds no recording, progress or install state to Settings and requires no migration. The clean scoped 0.2 predecessor inspected
 at `7a01417876753a916563b8df70cf25a6c563e2d8` has no cue preference; its
 Voice parser can discard this additive choice on an older-client edit, after

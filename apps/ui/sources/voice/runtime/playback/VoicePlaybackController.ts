@@ -27,9 +27,13 @@ export type VoicePlaybackController = Readonly<{
     interrupt: () => void;
     registerTarget: (target: VoicePlaybackTarget) => () => void;
     registerStopper: VoicePlaybackStopperRegistrar;
-    /** One finite earcon for each piece of silent work, never a timer. Another piece, or none, ends the last one. */
-    setWaitingCue: (work: string | null, play: (register: VoicePlaybackStopperRegistrar) => Promise<void>) => Promise<void>;
+    /** Fills the silence that began at `since` with a soft sound now and then. `null` ends it. */
+    setWaitingCue: (since: number | null, play: (register: VoicePlaybackStopperRegistrar) => Promise<void>) => Promise<void>;
 }>;
+
+/** An answer that comes about this soon after the person stopped needs no sound. */
+const WAITING_CUE_AFTER_MS = 1_500;
+const WAITING_CUE_AGAIN_MS = 4_000;
 
 export function createVoicePlaybackController(): VoicePlaybackController {
     // The playback "epoch" is a latest-wins generation token: callers capture it
@@ -42,7 +46,8 @@ export function createVoicePlaybackController(): VoicePlaybackController {
     let pendingInterrupt = false;
     let candidateActive = false;
     let candidateMode: VoicePlaybackInterruptionMode = 'unsupported';
-    let waitingWork: string | null = null;
+    let waitingSince: number | null = null;
+    let lastWaitingCueAt = 0;
 
     const stopTarget = (target: VoicePlaybackTarget): void => {
         try {
@@ -172,11 +177,23 @@ export function createVoicePlaybackController(): VoicePlaybackController {
         interrupt,
         registerTarget,
         registerStopper,
-        setWaitingCue: async (work, play) => {
-            if (waitingWork === work) return;
-            waitingWork = work;
+        setWaitingCue: async (since, play) => {
+            if (waitingSince === since) return;
+            waitingSince = since;
             interrupt();
-            if (work !== null) await play(registerStopper.captureAttempt!());
+            if (since === null) return;
+            const epoch = playbackEpoch;
+            const register = registerStopper.captureAttempt!();
+            while (playbackGuard.isCurrent(epoch)) {
+                const nextAt = Math.max(since + WAITING_CUE_AFTER_MS, lastWaitingCueAt + WAITING_CUE_AGAIN_MS);
+                await new Promise<void>(resolve => {
+                    const timer = setTimeout(() => { release(); resolve(); }, Math.max(0, nextAt - Date.now()));
+                    const release = register(() => { clearTimeout(timer); resolve(); });
+                });
+                if (!playbackGuard.isCurrent(epoch)) return;
+                lastWaitingCueAt = Date.now();
+                await play(register);
+            }
         },
     };
 }

@@ -22542,7 +22542,7 @@ const ru: VoiceSettingsPagesCopy = {
       duringConversationDescription: "Что делает Голос, пока вы говорите.",
       canApproveRequestsTitle: "Голосовой агент может одобрять запросы",
       waitingSoundTitle: "Звук ожидания",
-      waitingSoundDescription: "Тихий звук, когда Голос начинает работать над вашей просьбой, ещё ничего не сказав.",
+      waitingSoundDescription: "Время от времени звучит тихий сигнал, пока Голос молча работает над вашей просьбой.",
       canApproveRequestsDescription: "Он зачитывает каждый запрос и отвечает на него так, как вы скажете. Выключено: вы решаете каждый касанием.",
       itMaySafe: 'Безопасные изменения',
       itMaySafeDescription: 'Сам вносит безопасные изменения в рабочую область, об остальном спрашивает.',

@@ -22516,7 +22516,7 @@ const ca: VoiceSettingsPagesCopy = {
       duringConversationDescription: "Què fa Veu mentre parles.",
       canApproveRequestsTitle: "L’agent de Veu pot aprovar sol·licituds",
       waitingSoundTitle: "So d’espera",
-      waitingSoundDescription: "Reprodueix un so suau quan Veu comença a treballar en la teva petició abans de dir res.",
+      waitingSoundDescription: "Reprodueix un so suau de tant en tant mentre Veu treballa en la teva petició sense dir res.",
       canApproveRequestsDescription: "Llegeix cada sol·licitud en veu alta i la respon com tu diguis. Desactivat: decideixes cadascuna amb un toc.",
       itMaySafe: 'Canvis segurs',
       itMaySafeDescription: 'Fa pel seu compte els canvis segurs a l’espai de treball i pregunta per la resta.',

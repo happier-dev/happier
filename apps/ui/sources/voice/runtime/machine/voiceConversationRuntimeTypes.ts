@@ -83,8 +83,8 @@ export type VoiceConversationRuntimeSnapshot = Readonly<{
     inUseVoice?: VoiceConversationInUseVoice;
     hostedLeaseWarningMinutes?: number;
     preparedInstructionsFor?: SessionAddress;
-    /** While thinking: the silent tool work it is about. */
-    silentWorkId?: string;
+    /** When the person stopped speaking, while nothing was said since. */
+    silentSince?: number;
     agentRuntime?: VoiceAgentRuntimeProjection;
     error: VoiceMachineError | null;
 }>;

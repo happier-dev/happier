@@ -230,8 +230,8 @@ export type VoiceConversationController = Readonly<{
   captureFollowUp(): () => boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
-  /** The reply whose tool work began before Voice said a word in it, until Voice speaks or the person does. */
-  silentWorkId(): string | null;
+  /** When the person stopped speaking, until Voice's first sound, the person's next words or the end of the work. */
+  silentSince(): number | null;
   hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
@@ -312,9 +312,7 @@ type Attempt = {
   /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
   replySign: 'response' | 'sound' | null;
   personSpeaking: boolean;
-  /** Something of the current reply was heard. */
-  replySounded: boolean;
-  silentWorkId: string | null;
+  silentSince: number | null;
   decisionLedger: VoiceSpokenDecisionLedger;
   unregisterDecisionLedger: () => void;
   currentResponseInterrupted: boolean;
@@ -367,7 +365,7 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.replyAwaited = false;
   attempt.followUpsSettled += 1;
   attempt.personSpeaking = false;
-  attempt.silentWorkId = null;
+  attempt.silentSince = null;
 }
 
 function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
@@ -929,6 +927,8 @@ export function createVoiceConversationController(
             continue;
           }
           if (event.type === 'input_audio_committed') {
+            // Hold to talk may end without a detected stop.
+            attempt.silentSince ??= Date.now();
             const input: ResponseInput = { origin: 'synthetic', audioItemId: event.itemId };
             recordResponseInput(attempt, input, true);
             continue;
@@ -939,7 +939,6 @@ export function createVoiceConversationController(
               // identity. A later host input replaces this conservative fallback.
               const personTurnSeq = attempt.decisionLedger.beginPersonTurn();
               deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-              attempt.replySounded = false;
               const input: ResponseInput = { origin: 'person', personTurnSeq };
               recordResponseInput(attempt, input, true);
             } else {
@@ -971,11 +970,12 @@ export function createVoiceConversationController(
             // A reply that is still made, or whose provider cuts it by itself, ends here. A finished one plays on until the speech is taken for an interruption.
             if (deps.clientRequestsResponses && attempt.replyFinishedForReadout && attempt.pendingReadoutForReply?.size) attempt.speechOverReadoutAtMs ??= Date.now();
             else invalidatePendingReadout(attempt);
-            attempt.silentWorkId = null;
           }
+          if (event.type === 'input_speech_stopped') attempt.silentSince = Date.now();
+          if (event.type === 'input_speech_started' || event.type === 'assistant_output_started') attempt.silentSince = null;
+          // The end of words that the person spoke over: the silence begins only here.
+          if (event.type === 'assistant_output_stopped' && attempt.silentSince !== null) attempt.silentSince = Date.now();
           if (event.type === 'assistant_output_started') {
-            attempt.replySounded = true;
-            attempt.silentWorkId = null;
             if (attempt.pendingReadoutForReply && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
               attempt.decisionLedger.markReadoutBegun(attempt.pendingReadoutForReply);
             }
@@ -1012,7 +1012,6 @@ export function createVoiceConversationController(
           if (event.type === 'response_created') {
             attempt.replySign = 'response';
             attempt.replyAwaited = false;
-            attempt.replySounded = false;
             if (attempt.pendingResponseInput?.stopped) {
               readResponseStop(attempt, event.responseId).abort();
               attempt.pendingResponseInput = null;
@@ -1044,7 +1043,7 @@ export function createVoiceConversationController(
               attempt.pendingReadoutForReply = null;
             } else {
               attempt.replyFinishedForReadout = true;
-              attempt.silentWorkId = null;
+              if (!isAnswering()) attempt.silentSince = null;
               maybeMarkPendingReadoutComplete(attempt);
             }
             continue;
@@ -1079,7 +1078,6 @@ export function createVoiceConversationController(
             const personTurnSeq = attributedInput?.personTurnSeq;
             if (attributedInput) attributedInput.hasToolCalls = true;
             attempt.activeToolResponseIds.add(responseId);
-            if (!attempt.replySounded && !attempt.personSpeaking) attempt.silentWorkId = responseId;
             const runBarrier = async () => await barrier.run({
               responseId,
               calls: event.calls,
@@ -1211,8 +1209,7 @@ export function createVoiceConversationController(
       followUpsSettled: 0,
       replySign: null,
       personSpeaking: false,
-      replySounded: false,
-      silentWorkId: null,
+      silentSince: null,
       decisionLedger: (() => {
         const ledger = createVoiceSpokenDecisionLedger();
         return ledger;
@@ -1762,7 +1759,7 @@ export function createVoiceConversationController(
     isTurnQuiet,
     captureFollowUp,
     isAnswering,
-    silentWorkId: () => current?.silentWorkId ?? null,
+    silentSince: () => current?.silentSince ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,

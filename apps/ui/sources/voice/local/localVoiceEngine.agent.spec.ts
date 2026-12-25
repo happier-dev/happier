@@ -1812,8 +1812,8 @@ describe('local voice engine agent behavior', () => {
 
         await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
 
-        // Nothing was said before this tool, so the person hears the waiting sound.
-        expect(whileCreating).toMatchObject({ state: 'thinking', silentWorkId: expect.any(String) });
+        // Nothing was said since the person stopped, so a longer wait has the waiting sound.
+        expect(whileCreating).toMatchObject({ state: 'thinking', silentSince: expect.any(Number) });
         expect(creationInputs).toHaveLength(1);
         expect(creationInputs[0]?.agentTarget).toEqual({ kind: 'agent',
             identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });

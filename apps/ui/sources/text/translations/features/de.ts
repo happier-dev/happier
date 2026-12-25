@@ -22020,7 +22020,7 @@ const de: VoiceSettingsPagesCopy = {
       duringConversationDescription: "Was Voice tut, während du sprichst.",
       canApproveRequestsTitle: "Der Voice-Agent darf Anfragen genehmigen",
       waitingSoundTitle: "Warteton",
-      waitingSoundDescription: "Spielt einen leisen Ton ab, wenn Voice an deiner Anfrage zu arbeiten beginnt, bevor es etwas sagt.",
+      waitingSoundDescription: "Spielt ab und zu einen leisen Ton ab, solange Voice an deiner Anfrage arbeitet und noch nichts sagt.",
       canApproveRequestsDescription: "Er liest jede Anfrage vor und beantwortet sie so, wie du es sagst. Aus: Du entscheidest jede per Tippen.",
       itMaySafe: 'Sichere Änderungen',
       itMaySafeDescription: 'Er macht sichere Änderungen im Arbeitsbereich selbst und fragt beim Rest.',

@@ -53,7 +53,7 @@ function areVoiceConversationRuntimeSnapshotsEqual(
         && a.reconnecting === b.reconnecting
         && a.reconnectRetryAvailable === b.reconnectRetryAvailable
         && a.micMuted === b.micMuted
-        && a.silentWorkId === b.silentWorkId
+        && a.silentSince === b.silentSince
         && a.preparedInstructionsFor?.serverId === b.preparedInstructionsFor?.serverId
         && a.preparedInstructionsFor?.sessionId === b.preparedInstructionsFor?.sessionId
         && retainDeep(a.agentRuntime, b.agentRuntime) === a.agentRuntime

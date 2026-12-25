@@ -1564,7 +1564,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('plays one soft sound for each tool that starts in silence, and none for an answer, over words or after the person speaks', async () => {
+  it('fills a silence of 1.5 s with a soft sound, without a new one for each tool, and none for an answer or over words', async () => {
     const context = new TestVoiceAudioContext();
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
@@ -1621,34 +1621,37 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await isHeard('idle');
       expect(sounds).toHaveLength(0);
 
+      // Two steps in the same silence are one wait.
+      const stoppedAt = Date.now();
       await personSays('request');
       begins('first');
-      expect(sounds).toHaveLength(0);
       await usesTool('first');
-      await vi.waitFor(() => expect(sounds).toHaveLength(1));
       begins('second');
       await usesTool('second');
-      await vi.waitFor(() => expect(sounds).toHaveLength(2));
+      await vi.waitFor(() => expect(sounds).toHaveLength(1), { timeout: 5_000 });
+      expect(Date.now() - stoppedAt).toBeGreaterThanOrEqual(1_400);
       begins('told');
-      await speaks('told');
       await usesTool('told');
+      begins('said');
+      expect(sounds).toHaveLength(1);
+      await speaks('said');
+      expect(sounds[0]!.stopped).toBe(true);
+      // It has said something: the work after it stays quiet.
+      await usesTool('said');
       await isHeard('thinking');
+      expect(getVoiceSessionSnapshot().silentSince).toBeUndefined();
       begins('done');
       await speaks('done');
       ends('done');
       await isHeard('idle');
-      expect(sounds).toHaveLength(2);
 
       await personSays('another');
       begins('third');
       await usesTool('third');
-      await vi.waitFor(() => expect(sounds).toHaveLength(3));
-      expect(sounds[2]!.stopped).toBe(false);
+      await vi.waitFor(() => expect(sounds).toHaveLength(2), { timeout: 8_000 });
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'interruption', event_id: 'interruption_start' });
-      await vi.waitFor(() => expect(sounds[2]!.stopped).toBe(true));
-      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'interruption', event_id: 'interruption_end' });
-      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('listening'));
-      expect(sounds).toHaveLength(3);
+      await vi.waitFor(() => expect(sounds[1]!.stopped).toBe(true));
+      expect(getVoiceSessionSnapshot().silentSince).toBeUndefined();
     } finally {
       await screen.unmount();
       await lifecycle?.dispose();

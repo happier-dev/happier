@@ -207,7 +207,7 @@ export function deriveLocalVoiceSessionSnapshot(
         ...(snapshot.hostedLeaseWarningMinutes !== undefined && projection.sessionStatus === 'connected'
             ? { hostedLeaseWarningMinutes: snapshot.hostedLeaseWarningMinutes } : {}),
         ...(snapshot.preparedInstructionsFor && projection.sessionStatus === 'connected' ? { preparedInstructionsFor: snapshot.preparedInstructionsFor } : {}),
-        ...(snapshot.silentWorkId ? { silentWorkId: snapshot.silentWorkId } : {}),
+        ...(snapshot.silentSince !== undefined ? { silentSince: snapshot.silentSince } : {}),
         ...(snapshot.agentRuntime ? { agentRuntime: snapshot.agentRuntime } : {}),
         ...(hostedQuotaRecovery ? { hostedQuotaRecovery } : {}),
         ...(snapshot.error

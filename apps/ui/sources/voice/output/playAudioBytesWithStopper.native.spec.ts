@@ -98,7 +98,7 @@ describe('playAudioBytesWithStopper (native iOS)', () => {
       try {
         const session = getSharedVoiceAudioSessionCoordinator()!.getSnapshot();
         const controller = createVoicePlaybackController();
-        const cue = controller.setWaitingCue('work', playWaitingCue);
+        const cue = controller.setWaitingCue(Date.now() - 60_000, playWaitingCue);
         await Promise.race([nativeStarting.promise, cue]);
         expect(native.start).toHaveBeenCalledOnce();
         await controller.setWaitingCue(null, playWaitingCue);

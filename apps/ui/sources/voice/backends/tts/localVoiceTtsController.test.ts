@@ -140,26 +140,30 @@ describe('localVoiceTtsController', () => {
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'thinking' });
             expect(encodedAudio.start).not.toHaveBeenCalled();
             const firstCue = speechBoundary.holdNextPlayback('encoded');
-            machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'first' });
+            machine.transitionToListening({ controlSessionId: 'cue' });
+            machine.transitionToTranscribing({ controlSessionId: 'cue' });
+            machine.transitionToThinking({ controlSessionId: 'cue' });
             // A person who never chose it hears none.
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise(resolve => setTimeout(resolve, 1_800));
             expect(encodedAudio.start).not.toHaveBeenCalled();
             switchSound(true);
             await vi.waitFor(() => expect(encodedAudio.start).toHaveBeenCalledTimes(1));
             await firstCue.started;
-            for (let i = 0; i < 20; i++) machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'first' });
+            // Another step of the same work is no new sound.
+            for (let i = 0; i < 20; i++) machine.transitionToThinking({ controlSessionId: 'cue' });
             expect(encodedAudio.start).toHaveBeenCalledTimes(1);
             machine.transitionToSpeaking({ controlSessionId: 'cue' });
             await vi.waitFor(() => expect(encodedAudio.stop).toHaveBeenCalledTimes(1));
+            // Voice said something; it is quiet from there until the person's next words.
+            machine.transitionToThinking({ controlSessionId: 'cue' });
+            expect(lifecycle.getSnapshot().silentSince).toBeUndefined();
             const secondCue = speechBoundary.holdNextPlayback('encoded');
-            machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'second' });
-            await vi.waitFor(() => expect(encodedAudio.start).toHaveBeenCalledTimes(2));
+            machine.transitionToTranscribing({ controlSessionId: 'cue' });
+            machine.transitionToThinking({ controlSessionId: 'cue' });
+            await vi.waitFor(() => expect(encodedAudio.start).toHaveBeenCalledTimes(2), { timeout: 8_000 });
             await secondCue.started;
             switchSound(false);
             await vi.waitFor(() => expect(encodedAudio.stop).toHaveBeenCalledTimes(2));
-            machine.transitionToListening({ controlSessionId: 'cue' });
-            machine.transitionToThinking({ controlSessionId: 'cue', silentWorkId: 'third' });
-            expect(encodedAudio.start).toHaveBeenCalledTimes(2);
         } finally {
             machine.reset();
             await lifecycle.dispose();

@@ -22379,7 +22379,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       duringConversationDescription: "你说话时语音会做什么。",
       canApproveRequestsTitle: "语音代理可以批准请求",
       waitingSoundTitle: "等待提示音",
-      waitingSoundDescription: "语音还没说话就开始处理你的请求时，播放轻柔的提示音。",
+      waitingSoundDescription: "语音处理你的请求但还没说话时，不时播放轻柔的提示音。",
       canApproveRequestsDescription: "它会朗读每个请求，并按你说的方式回复。关闭后，每个请求都由你点按决定。",
       itMaySafe: '安全更改',
       itMaySafeDescription: '它会自行进行安全的工作区更改，其余会先询问。',

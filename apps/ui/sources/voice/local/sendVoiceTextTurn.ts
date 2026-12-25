@@ -574,11 +574,6 @@ async function dispatchVoiceTextTurn(
             clearReplyTtsGuard();
           }
         },
-        onToolsStart: turnIndex => {
-          // Words of this turn that still play are the sign that Voice works.
-          if (voiceConversationRuntimeMachine.getSnapshot().state !== 'thinking') return;
-          voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId, silentWorkId: `${params.durableDispatch!.localId}:${turnIndex}` });
-        },
         onToolResults: async ({ toolResults }) => {
           appendSyntheticToolResultNotes(toolResults);
         },
@@ -622,8 +617,7 @@ async function dispatchVoiceTextTurn(
   const releaseReplyConsumer = autoSpeak ? registerSessionRealtimeTranscriptConsumer(sessionId) : null;
   let assistantEntry: Awaited<ReturnType<typeof waitForNextAssistantTextMessageEntry>>;
   if (params.playbackController.isEpochCurrent(playbackEpoch)) {
-    // The Session's Agent does the work; nothing is said before its answer.
-    voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId, silentWorkId: 'session' });
+    voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
   }
   try {
     throwIfAborted();

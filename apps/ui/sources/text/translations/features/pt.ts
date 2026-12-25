@@ -22488,7 +22488,7 @@ const pt: VoiceSettingsPagesCopy = {
       duringConversationDescription: "O que a Voz faz enquanto você fala.",
       canApproveRequestsTitle: "O agente de Voz pode aprovar solicitações",
       waitingSoundTitle: "Som de espera",
-      waitingSoundDescription: "Reproduz um som suave quando a Voz começa a trabalhar no seu pedido antes de dizer algo.",
+      waitingSoundDescription: "Reproduz um som suave de vez em quando enquanto a Voz trabalha no seu pedido sem dizer nada.",
       canApproveRequestsDescription: "Ele lê cada solicitação em voz alta e responde do jeito que você disser. Desativado: você decide cada uma com um toque.",
       itMaySafe: 'Mudanças seguras',
       itMaySafeDescription: 'Faz sozinho as mudanças seguras no espaço de trabalho e pergunta pelo resto.',

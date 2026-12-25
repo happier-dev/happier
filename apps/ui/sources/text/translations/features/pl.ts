@@ -22531,7 +22531,7 @@ const pl: VoiceSettingsPagesCopy = {
       duringConversationDescription: "Co robi Głos, gdy mówisz.",
       canApproveRequestsTitle: "Agent głosowy może zatwierdzać prośby",
       waitingSoundTitle: "Dźwięk oczekiwania",
-      waitingSoundDescription: "Odtwarza cichy dźwięk, gdy Głos zaczyna pracować nad Twoją prośbą, zanim coś powie.",
+      waitingSoundDescription: "Co jakiś czas odtwarza cichy dźwięk, gdy Głos pracuje nad Twoją prośbą i nic nie mówi.",
       canApproveRequestsDescription: "Odczytuje każdą prośbę na głos i odpowiada na nią tak, jak powiesz. Po wyłączeniu decydujesz o każdej dotknięciem.",
       itMaySafe: 'Bezpieczne zmiany',
       itMaySafeDescription: 'Sam wprowadza bezpieczne zmiany w obszarze roboczym, o resztę pyta.',

@@ -3,6 +3,7 @@ import {
     loadLocalVoiceEngineWithCompatState,
     localVoiceAgentRpc,
     localVoiceHomeId,
+    localVoicePendingEnqueue,
     localVoiceSpeechOutputBoundary,
     localVoiceSpeechTranscription,
     machineRpcWithServerScope,
@@ -1429,6 +1430,14 @@ describe('createVoiceSessionLifecycleController', () => {
             const controller = createVoiceSessionLifecycleController();
             controller.setConfiguredProviderId('local_direct');
             localVoiceSpeechTranscription.mockImplementationOnce(async () => 'Run the tests');
+            // The Home takes its time with the message, long enough for the waiting sound.
+            const acknowledgeEnqueue = createDeferred<void>();
+            const enqueue = localVoicePendingEnqueue.getMockImplementation();
+            if (!enqueue) throw new Error('Missing pending-message HTTP boundary');
+            localVoicePendingEnqueue.mockImplementationOnce(async (...args) => {
+                await acknowledgeEnqueue.promise;
+                return await enqueue(...args);
+            });
             localVoiceSpeechOutputBoundary.encodedAudio.start.mockRejectedValueOnce(error);
             let committing: Promise<void> | undefined;
             log.clear();
@@ -1441,7 +1450,7 @@ describe('createVoiceSessionLifecycleController', () => {
                     outcome: 'provider_error', kind: 'tts_failed', reason: 'audio_playback_failed', failureCause: expected,
                 });
                 expect(records.join('\n')).not.toContain('private playback');
-            } finally { await controller.dispose(); await committing?.catch(() => undefined); }
+            } finally { acknowledgeEnqueue.resolve(); await controller.dispose(); await committing?.catch(() => undefined); }
         });
 
         it.each([429, 503])('retains the cause when the previous provider Stop refuses with status %s', async status => {

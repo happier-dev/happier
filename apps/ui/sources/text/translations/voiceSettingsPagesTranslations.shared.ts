@@ -607,7 +607,7 @@ export const en: VoiceSettingsPagesCopy = {
       duringConversationDescription: "What Voice does while you talk.",
       canApproveRequestsTitle: "Voice agent can approve requests",
       waitingSoundTitle: "Waiting sound",
-      waitingSoundDescription: "Plays a soft sound when Voice starts working on your request before it says anything.",
+      waitingSoundDescription: "Plays a soft sound now and then while Voice works on your request without saying anything.",
       canApproveRequestsDescription: "It reads each request out and answers it the way you say. Off: you decide each one with a tap.",
       itMaySafe: 'Safe edits',
       itMaySafeDescription: 'Can edit files and run safe checks; asks before destructive or external actions.',
