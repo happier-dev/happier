@@ -155,6 +155,22 @@ it("gives an E2EE guest's Session and its Run the skills that came with their st
     const { skillId, name, digest } = items.find(item => item.skillId === 'library')!;
     expect(await read({ kind: 'selected_skill_body', request: { skillId: 'library' }, item: { skillId, name, digest } })).toMatchObject({
       ok: true, result: { facts: { outcome: { ok: true, result: { skillId: 'library', skillMd: expect.stringContaining('Private steps') } } } } });
+    // A Restricted guest's start brings no sign-in, but the same Skills came with it.
+    const requester = fixture.requester!;
+    const scoped = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
+    fixture.tracked.scopedSessionRequester = scoped;
+    delete fixture.tracked.requesterSessionRuntimeContext;
+    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' }))
+      .toMatchObject({ ok: true, result: { facts: { kind: 'selected_skills', plan: brought, incomplete: true } } });
+    expect.soft(await read({ kind: 'selected_skill_body', request: { skillId: 'library' }, item: { skillId, name, digest } })).toMatchObject({
+      ok: true, result: { facts: { outcome: { ok: true, result: { skillId: 'library', skillMd: expect.stringContaining('Private steps') } } } } });
+    // None came: nothing is missing. Some were named and a daemon restart lost their files: it is told so.
+    delete fixture.tracked.startSkills;
+    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' })).toMatchObject({ ok: true, result: { facts: {
+      plan: { plan: 'none', items: [] }, indexItems: [] } } });
+    fixture.tracked.scopedSessionRequester = { ...scoped, startValues: { skills: [{ skillId: 'library', name: 'release-notes', digest: 'version' }] } };
+    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' }))
+      .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   } finally { await fixture.cleanup(); }
 });
 

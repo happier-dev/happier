@@ -14390,15 +14390,54 @@ export async function startDaemonSessionControlRuntime(
                     && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent() }) : null;
               return facts ? { ok: true as const, result: { kind: 'admitted_facts' as const, facts } } : unavailable;
             }
+            const prepareSkills = async (input: Omit<Parameters<typeof import('../agentRuntime/prepareAdmittedSessionSkills').prepareAdmittedSessionSkills>[0],
+              'sessionId' | 'machineId' | 'contributes' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
+              const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
+              const registry = input.runId === undefined ? await acquireDaemonPluginRuntimeRegistryLease() : undefined;
+              try {
+                const contributes = registry?.registry.contributes;
+                const facts = await prepareAdmittedSessionSkills({
+                  ...input,
+                  sessionId,
+                  machineId: params.machineId,
+                  contributes,
+                  agentHasActionChannel: input.runId !== undefined || (contributes?.catalogEntriesById[input.agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
+                  ...(params.skillStore ? { skillStore: params.skillStore } : {}),
+                  startSkills: trackedSession?.startSkills,
+                  startValues: trackedSession?.scopedSessionRequester?.startValues,
+                });
+                if (!facts) return unavailable;
+                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
+              } catch (error) {
+                input.signal.throwIfAborted();
+                const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
+                if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
+                return { ok: false as const, error: { code: error.code, message: error.message,
+                  retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
+                  failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
+              } finally {
+                await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
+              }
+            };
             const requester = trackedSession?.requesterSessionRuntimeContext;
             // A scoped Session runs for a person with no runtime on this Machine: of the person's facts its runner reads
-            // only the custom Agent launch this daemon admitted from their signed start, and the prompts that start brought.
+            // only the custom Agent launch this daemon admitted from their signed start, and the prompts and Skills that start brought.
             if (!requester && trackedSession?.scopedSessionRequester && operation.kind === 'admitted_facts.read'
-              && (operation.demand.kind === 'configured_acp_launch' || operation.demand.kind === 'session_prompt_sources')) {
+              && (operation.demand.kind === 'configured_acp_launch' || operation.demand.kind === 'session_prompt_sources'
+                || operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body')) {
               if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
               const isCurrent = async () => !context.signal?.aborted
                 && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent();
               if (operation.demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+              if (operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body') {
+                const signal = context.signal;
+                if (!signal || !await isCurrent()) return unavailable;
+                if (operation.demand.kind === 'selected_skills') return await prepareSkills({ signal, isCurrent,
+                  directory: context.invocationContext.cwd, agentId: context.retainedAgent.agentId, lifecycle: operation.demand.lifecycle });
+                const { readAdmittedSessionSkillBody } = await import('../agentRuntime/prepareAdmittedSessionSkills');
+                const outcome = await readAdmittedSessionSkillBody({ sessionId, signal, demand: operation.demand, startSkills: trackedSession.startSkills });
+                return { ok: true, result: { kind: 'admitted_facts', facts: { kind: operation.demand.kind, outcome } } };
+              }
               const { readBroughtPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
               const sources = readBroughtPromptSources(trackedSession.scopedSessionRequester.startValues?.prompts);
               return await isCurrent() ? { ok: true, result: { kind: 'admitted_facts', facts: {
@@ -14672,44 +14711,13 @@ export async function startDaemonSessionControlRuntime(
                 }
               };
 
-              const prepareSelectedSkills = async () => {
-                const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');
-                const registry = attached ? undefined : await acquireDaemonPluginRuntimeRegistryLease();
-                try {
-                  const contributes = registry?.registry.contributes;
-                  const facts = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionSkills({
-                    sessionId,
-                    bootstrap,
-                    signal,
-                    isCurrent,
-                    runId: attached?.runId,
-                    admittedSource,
-                    machineId: params.machineId,
-                    directory,
-                    agentId,
-                    lifecycle: demand.kind === 'selected_skills' ? demand.lifecycle : undefined,
-                    accountChangesCursor: demand.kind === 'selected_skills' ? demand.accountChangesCursor : undefined,
-                    contributes,
-                    agentHasActionChannel: attached !== undefined || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
-                    ...(params.skillStore ? { skillStore: params.skillStore } : {}),
-                    startSkills: trackedSession.startSkills,
-                    startValues: trackedSession.scopedSessionRequester?.startValues,
-                    ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
-                    ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
-                  }));
-                  if (!facts) return unavailable;
-                  return { ok: true as const, result: { kind: 'admitted_facts' as const, facts } };
-                } catch (error) {
-                  signal.throwIfAborted();
-                  const { PromptStackPreparationError } = await import('@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1');
-                  if (!isPluginError(error) && !(error instanceof PromptStackPreparationError)) throw error;
-                  return { ok: false as const, error: { code: error.code, message: error.message,
-                    retryable: isPluginError(error) ? error.retryable : error.code === 'preparation_pending',
-                    failureCause: projectActionFailureCauseV1(error, 'skills.prepare') } };
-                } finally {
-                  await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
-                }
-              };
+              const prepareSelectedSkills = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareSkills({
+                bootstrap, signal, isCurrent, runId: attached?.runId, admittedSource, directory, agentId,
+                lifecycle: demand.kind === 'selected_skills' ? demand.lifecycle : undefined,
+                accountChangesCursor: demand.kind === 'selected_skills' ? demand.accountChangesCursor : undefined,
+                ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
+                ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
+              }));
 
               if (demand.kind === 'selected_mcp') return await prepareSelectedMcp();
               if (demand.kind === 'selected_skills') return await prepareSelectedSkills();

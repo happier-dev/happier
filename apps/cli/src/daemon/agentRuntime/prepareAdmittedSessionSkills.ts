@@ -39,7 +39,9 @@ function admitSkillsFacts(skills: RunnerSkillsResult, { runId, capabilitySelecti
  * daemon-held custody. The client receives only the prepared delivery/index
  * projection, never the captured Account operation or its credentials.
  */
-export async function prepareAdmittedSessionSkills(input: Parameters<typeof readAdmittedSessionCapabilitySource>[0] & Readonly<{
+export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof readAdmittedSessionCapabilitySource>[0], 'bootstrap'> & Readonly<{
+  /** Absent for a start without a sign-in: its person's Account is closed here too. */
+  bootstrap?: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
   runId?: string;
   lifecycle?: 'start' | 'reapply' | 'observe';
   accountChangesCursor?: number;
@@ -60,7 +62,8 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   /** What that start said about them. Unlike their files, a daemon restart keeps it. */
   startValues?: Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete'>;
 }>): Promise<SelectedSkillsFacts | null> {
-  if (input.bootstrap.settingsWithheld) {
+  const { bootstrap } = input;
+  if (!bootstrap || bootstrap.settingsWithheld) {
     // A start that brought no skills means there are none. When skills it named are gone, or its person's rules couldn't be
     // read, the Session says so. A Run in it starts without them, unless it was asked for with a skill or Project of its own.
     const { startSkills, startValues, runId } = input;
@@ -74,12 +77,12 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
     }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
     return admitSkillsFacts(skills, input);
   }
-  const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
-  if (!source || (!input.admittedSource && !await input.bootstrap.ensureAccountSettingsCurrent(input.signal))) return null;
+  const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource({ ...input, bootstrap });
+  if (!source || (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal))) return null;
   if (input.accountChangesCursor !== undefined) {
-    await input.bootstrap.syncLaunchCatalogChanges?.(input.accountChangesCursor, input.signal);
+    await bootstrap.syncLaunchCatalogChanges?.(input.accountChangesCursor, input.signal);
   }
-  const accountSnapshot = input.bootstrap.savedSecretOperationContext.readSnapshot();
+  const accountSnapshot = bootstrap.savedSecretOperationContext.readSnapshot();
   if (!accountSnapshot || !await input.isCurrent()) return null;
   const skills = await resolveRunnerSkills({
     ownerKey: input.runId === undefined ? input.sessionId : `${input.sessionId}/runs/${input.runId}`,
@@ -90,14 +93,14 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
     directory: input.directory,
     sessionMetadata: source.metadata,
     ...(input.runId === undefined ? {
-      credentials: input.bootstrap.credentials,
+      credentials: bootstrap.credentials,
       accountSnapshot,
-      operationContext: input.bootstrap.savedSecretOperationContext,
-    } : { run: { kind: 'requester' as const, operationContext: input.bootstrap.savedSecretOperationContext } }),
+      operationContext: bootstrap.savedSecretOperationContext,
+    } : { run: { kind: 'requester' as const, operationContext: bootstrap.savedSecretOperationContext } }),
     agentHasActionChannel: input.agentHasActionChannel,
     ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
     ...(input.projectContext ? { projectContext: input.projectContext } : {}),
-    isCurrent: async () => await input.isCurrent() && await input.bootstrap.isCurrent(input.signal),
+    isCurrent: async () => await input.isCurrent() && await bootstrap.isCurrent(input.signal),
   }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
   return admitSkillsFacts(skills, input);
 }
@@ -105,7 +108,7 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
 /** Opens only the selected entry using the captured requester’s Account. */
 export async function readAdmittedSessionSkillBody(input: Readonly<{
   sessionId: string;
-  bootstrap: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
+  bootstrap?: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
   demand: Extract<RunnerAdmittedFactsDemand, { kind: 'selected_skill_body' }>;
   signal: AbortSignal;
   startSkills?: StartSkills;
@@ -120,6 +123,7 @@ export async function readAdmittedSessionSkillBody(input: Readonly<{
     } } });
     return 'skillId' in read ? { ok: true, result: read } : read;
   }
+  if (!bootstrap) return { ok: false, errorCode: 'not_found', error: 'not_found' };
   const { credentials, serverHttpBaseUrl, savedSecretOperationContext } = bootstrap;
   const { skillsRead } = createCliActionDeps({
     token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,

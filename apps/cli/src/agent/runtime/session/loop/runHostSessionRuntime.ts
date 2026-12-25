@@ -2033,6 +2033,8 @@ async function runHostedSessionRuntime(
   // A protected launch never holds its requester's Account snapshot; its daemon answers these reads.
   const readProtectedAdmittedFacts = () => protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
     ? daemonTurnContributionsBridge?.readAdmittedFacts : undefined;
+  // A start without a sign-in may have brought Skills too, and the daemon holds them.
+  const readAdmittedSkillFacts = () => isSessionAccountWithheld() ? daemonTurnContributionsBridge?.readAdmittedFacts : readProtectedAdmittedFacts();
   const presentationHost = createCurrentSessionPresentationHost({
     session: currentLifecycleSession,
     signal: startupRegistrationLifetime.signal,
@@ -3166,7 +3168,7 @@ async function runHostedSessionRuntime(
   const readProtectedSkills = async (
     lifecycle: 'start' | 'reapply' | 'observe', signal: AbortSignal, accountChangesCursor?: number,
   ): Promise<RunnerSkillsResult> => {
-    const facts = await readProtectedAdmittedFacts()?.({ kind: 'selected_skills', lifecycle,
+    const facts = await readAdmittedSkillFacts()?.({ kind: 'selected_skills', lifecycle,
       ...(accountChangesCursor !== undefined ? { accountChangesCursor } : {}),
     }, signal);
     if (facts?.kind !== 'selected_skills') throw new PluginError({
@@ -3175,7 +3177,7 @@ async function runHostedSessionRuntime(
     return facts;
   };
   const skillsPreparation = traceCapabilityPreparation('skills_preparation', async () => {
-    if (protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
+    if (isSessionAccountWithheld() || protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId) {
       if (agentToolsDelivery === 'unsupported' && resolveAgentSkillsCapability(policyAgentId, sessionAgentCatalog).delivery === 'none') return null;
       try {
         return await readProtectedSkills('start', startupRegistrationLifetime.signal);
@@ -3217,7 +3219,7 @@ async function runHostedSessionRuntime(
       ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
     const skillSessionId = currentLifecycleSession.sessionId;
-    const readAdmittedFacts = readProtectedAdmittedFacts();
+    const readAdmittedFacts = readAdmittedSkillFacts();
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
       ...(scheduledWakeAccountId ? { sessionWakeControl } : {}),
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
@@ -3227,7 +3229,7 @@ async function runHostedSessionRuntime(
       ...(readAdmittedFacts ? { readAdmittedSkill: createAdmittedSkillReader({
         sessionId: skillSessionId,
         signal: startupRegistrationLifetime.signal,
-        isCurrent: () => currentLifecycleSession.sessionId === skillSessionId && readProtectedAdmittedFacts() === readAdmittedFacts,
+        isCurrent: () => currentLifecycleSession.sessionId === skillSessionId && readAdmittedSkillFacts() === readAdmittedFacts,
         readItems: () => readRunnerDeliveredSkillItems(runnerSkills),
         readAdmittedFacts,
       }) } : {}),

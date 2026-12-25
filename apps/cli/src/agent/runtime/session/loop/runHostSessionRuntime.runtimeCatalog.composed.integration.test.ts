@@ -3096,11 +3096,14 @@ describe('runHostSessionRuntime', () => {
     { requester: 'machine-owner', availability: 'withheld' },
     { requester: 'guest', availability: 'admitted' },
     { requester: 'guest', availability: 'withheld' },
+    { requester: 'guest without a sign-in', availability: 'admitted' },
+    { requester: 'guest without a sign-in', availability: 'withheld' },
   ] as const)('starts without an installed Account snapshot when $requester Skills are $availability', async ({ requester, availability }) => {
     const { PluginError } = await import('@happier-dev/plugin-sdk');
     const { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol');
     const { AgentSessionSkillDeliveryV1Schema } = await import('@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1');
     const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { WITHHELD_SESSION_ACCOUNT, WITHHELD_SESSION_CREDENTIALS } = await import('@/agent/runtime/lifecycle/withheldSessionAccount');
     const { readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
     const custodianAccountId = 'machine-owner';
     const harness = createHarness('protected-skills', { accountId: custodianAccountId });
@@ -3120,6 +3123,11 @@ describe('runHostSessionRuntime', () => {
       }, machineAdmission: { custodianAccountId, role: requester === 'machine-owner' ? 'manage' : 'use' } },
     });
     harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    const signedOut = requester === 'guest without a sign-in';
+    if (signedOut) {
+      vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', WITHHELD_SESSION_ACCOUNT);
+      Object.assign(harness.opts, { credentials: WITHHELD_SESSION_CREDENTIALS, accountSettingsContext: null });
+    }
     resetActiveAccountSettingsSnapshotForTests();
     const agentId = 'acme-protected-skills-reader';
     const fixture = createExternalContributionFixtures(agentId);
@@ -3165,9 +3173,10 @@ describe('runHostSessionRuntime', () => {
     const start = vi.fn(async (params: Parameters<typeof createRuntime>[0]) => createRuntime(params));
     setSessionRuntimeFactory(harness.config, start);
     await runInHostedSessionScope({}, async () => {
-      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      if (!signedOut) readHostedSessionScope()!.protectedRequesterLaunch = { projection };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     });
+    if (signedOut) vi.unstubAllEnvs();
     const committed = vi.mocked<ApiSessionClient['enqueueSessionEventCommitted']>(harness.session.enqueueSessionEventCommitted);
     const skillNotices = committed.mock.calls
       .flatMap(([event]) => readSessionCapabilityNoticeV1(event)?.items ?? [])
@@ -17567,7 +17576,7 @@ describe('runHostSessionRuntime', () => {
         const ctx = fixtures.createPluginContextFixture(fixtures.createTerminalHostFixture().service,
           fixtures.createEventsFixture().service, { exec: exec.service });
         // SDK host services are the OS/resource boundary; Claude codecs and both lifecycle owners are real.
-        const context = { signal: new AbortController().signal, services: { exec: exec.service }, session: { services: {
+        const context = { signal: new AbortController().signal, services: { exec: exec.service, logger: ctx.logger }, session: { services: {
           activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
         } } } as unknown as import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntimeContext;
         const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
