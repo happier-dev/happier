@@ -233,7 +233,10 @@ export function useInputFieldOptions(params: Readonly<{
             };
             if (!needsOptionsRead(request.field, params.declaredInputTypes)) continue;
             const producer = producerRoutes[index];
-            const accountSource = accountInputTypeOptionsSourceId(request.field.inputType);
+            // A host type in a form that names neither Action nor consumer (a Workflow's own input) is the Home's to list.
+            const accountSource = accountInputTypeOptionsSourceId(request.field.inputType)
+                ?? (request.field.inputType && 'hostType' in request.field.inputType && !request.field.optionsSourceId
+                    && !request.actionId && !request.consumer ? inputTypeOptionsSourceId(request.field.inputType) : undefined);
             const hostedTarget = params.hostedDeploymentTarget && request.field.inputType && 'pluginId' in request.field.inputType
                 ? params.hostedDeploymentTarget : undefined;
             const requestMachineId = accountSource || hostedTarget ? undefined : params.machineId ?? producer?.machineId;

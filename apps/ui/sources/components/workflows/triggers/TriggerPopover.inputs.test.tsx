@@ -1242,7 +1242,7 @@ describe('Run a workflow trigger inputs', () => {
         await act(async () => { definitionSource.set(definition); });
         expect(screen.findByTestId('roles-workflow-trigger-roles')).not.toBeNull();
     });
-    it('fills a trigger set\'s structured input from its own choices, and offers the next step where there is none', async () => {
+    it.each(['card', 'sentence'] as const)('fills a trigger set\'s structured input from its own choices in the %s, and offers the next step where there is none', async (presentation) => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { WorkflowInputDefinitionSchema } = await import('@happier-dev/protocol/workflows/workflowV1');
@@ -1258,7 +1258,7 @@ describe('Run a workflow trigger inputs', () => {
                 presentation: { title: 'Release', description: 'Compared without one.' } }),
         ];
         const change = vi.fn();
-        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-workflow" set={null}
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-workflow" set={null} presentation={presentation === 'sentence' ? 'sentence' : undefined}
             draft={{ adds: [{ clientId: 'daily', trigger: DAILY_TRIGGER }], updates: {}, removes: [] }} onChangeDraft={change}
             status="ready" onRetry={vi.fn()} stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={inputs} />);
         // No Environment sends telemetry yet: the field offers where one is made, never a box for stored values.

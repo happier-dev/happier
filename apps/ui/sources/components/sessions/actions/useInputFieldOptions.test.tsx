@@ -33,6 +33,8 @@ import { useActionFieldOptionsForMachine } from './useSessionActionFieldOptions'
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InputFieldHintSchema } from '@happier-dev/protocol/inputs/inputFields';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 // Hoist the physical transport before cross-package imports can capture Socket.IO.
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -262,6 +264,29 @@ describe('qualified input field options scope', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('event-setup.home')?.props.accessibilityLabel).not.toBe('loading'));
             expect(screen.getTextContent()).toContain('Event setup Home');
             expect(choices).toEqual([{ value: profileId, label: 'Event setup Home' }]);
+        } finally { await screen.unmount(); }
+    });
+
+    it("lists the Home's folders for a form on a Machine that names no Action", async () => {
+        const serverId = 'srv_machine_form_folders';
+        const profileId = await harness.addHome({ name: 'Folder Home', serverUrl: 'https://machine-form-folders.example',
+            serverIdentityId: serverId, accountId: 'viewer', currentAccount: true });
+        harness.answer(profileId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [
+            { id: 'folder-1', serverId, projectKey: 'lumen-lamps', machineId: 'controller-a', rootPath: '/work/lumen-lamps', createdAtMs: 1 },
+        ] }) });
+        // A Workflow's own input: no Action and no consumer declares it.
+        const field = { path: 'folder', inputType: { hostType: 'workspace' as const } };
+        let state: InputFieldOptionsState | undefined;
+        function FolderOptions() {
+            const options = useInputFieldOptions({ machineId: 'controller-a', serverId, sessionId: null, enabled: true,
+                requests: [{ field, draftInput: {} }] });
+            state = options.state(field);
+            return null;
+        }
+        const screen = await renderScreen(<FolderOptions />);
+        try {
+            await waitForHomeGovernance(() => expect(state?.status).not.toBe('loading'));
+            expect(state).toMatchObject({ status: 'ready', options: [{ label: 'lumen-lamps' }] });
         } finally { await screen.unmount(); }
     });
 

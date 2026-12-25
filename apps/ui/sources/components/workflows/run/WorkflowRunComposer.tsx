@@ -170,6 +170,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
   },
   fields: { gap: theme.space.s12, padding: theme.space.s12 },
+  /** The surface around the fields owns their left and right edge. */
+  flushFields: { paddingHorizontal: 0 },
   inputFields: { gap: theme.space.s12 },
   hiddenFields: { display: 'none' },
   /** A segmented choice is as wide as its words, starting at the field edge. */
@@ -1451,6 +1453,8 @@ export function WorkflowRunInputs(
     machineId: string | null;
     serverId: string | null;
     prefix: string;
+    /** The fields stand on their surface's own text edge. */
+    flush?: boolean;
     optionsConsumer?: WorkflowRunComposerProps['optionsConsumer'];
     pickAgentParticipant?: WorkflowRunComposerProps['pickAgentParticipant'];
     /** Catalog-facing copy; input names and option values remain the authored contract. */
@@ -1505,7 +1509,7 @@ export function WorkflowRunInputs(
       ])}
     >
       <CoreCollectionScope>
-        <View style={styles.fields}>
+        <View style={[styles.fields, props.flush ? styles.flushFields : undefined]}>
           {participantPicker.body}
           {/* The input port owns this pending request. Retain its field while Browse is visible. */}
           <View style={[styles.inputFields, participantPicker.body ? styles.hiddenFields : undefined]}

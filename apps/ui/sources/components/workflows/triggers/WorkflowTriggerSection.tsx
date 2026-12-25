@@ -105,6 +105,7 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 const EMPTY_INPUTS: Readonly<Record<string, JsonValue>> = {};
 
 const styles = StyleSheet.create((theme) => ({
+    setInputs: { paddingBottom: theme.space.s12 },
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
     rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     empty: { ...Typography.variant('label'), color: theme.colors.text.secondary, paddingVertical: theme.space.s12 },
@@ -711,6 +712,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
+                {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} /> : null}
                 {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
                         : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
@@ -905,9 +907,9 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
             context: { inputs: value === undefined ? rest : { ...rest, [name]: value } } }));
     };
     return (
-        <View>
+        <View style={styles.setInputs}>
             <React.Suspense fallback={null}>
-                <LazyWorkflowRunInputs fields={fields} values={values} rawTextValues={rawTextValues} pending={false}
+                <LazyWorkflowRunInputs flush fields={fields} values={values} rawTextValues={rawTextValues} pending={false}
                     machineId={props.machineId} serverId={props.accountLifetime?.scope.serverId ?? null}
                     prefix={`${props.testIDPrefix}-trigger-input`}
                     onChangeText={(name, text) => {
