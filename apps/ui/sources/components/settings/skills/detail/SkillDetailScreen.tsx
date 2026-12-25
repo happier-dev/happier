@@ -386,7 +386,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   if (detail.locked) {
     return (
       <ItemList>
-        <PageHeader testID="skill.detail.header" title={t('promptLibrary.skillSection')} />
+        <PageHeader testID="skill.detail.header" title={t('capabilities.store.kindWord.skill')} />
         <SurfaceStateCard
           testID="skill.detail.locked"
           kind="warning"

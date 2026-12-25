@@ -130,6 +130,8 @@ describe('SkillDetailScreen when the library cannot be read', () => {
       await flushHookEffects();
       expect(screen.findByTestId('skill.detail.locked')).toBeTruthy();
     }, { timeout: 20_000 });
+    expect(screen.findByTestId('skill.detail.header')).toBeTruthy();
+    expect(screen.getTextContent()).not.toMatch(/\b(promptLibrary|capabilities)\./);
     expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title'));
     expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.body'));
     expect(screen.findByTestId('skill.detail.banner')).toBeNull();
