@@ -24,7 +24,7 @@ function readFetchResponseJson(response: Awaited<ReturnType<HttpService['request
   return JSON.parse(readFetchResponseText(response)) as unknown;
 }
 
-/** Adapt the existing buffered HTTP service to the shared redirect owner, retaining its body without another copy. */
+/** Adapt the existing buffered HTTP service to the shared redirect owner. */
 async function requestCredentialedRefresh(
   runtime: Pick<HttpService, 'request'>,
   request: Parameters<HttpService['request']>[0],
@@ -32,7 +32,8 @@ async function requestCredentialedRefresh(
 ): ReturnType<HttpService['request']> {
   let response!: Awaited<ReturnType<HttpService['request']>>;
   await fetchWithCredentialRedirectRefusal(request.url, {
-    method: request.method, headers: request.headers, body: request.body, signal: options?.signal,
+    method: request.method, headers: request.headers,
+    body: request.body && new Uint8Array(request.body), signal: options?.signal,
   }, async (url, init) => {
     // This owner submits only a buffered byte body; the shared policy can retain or drop it.
     response = await runtime.request({ url: String(url), method: init?.method as HttpMethod,

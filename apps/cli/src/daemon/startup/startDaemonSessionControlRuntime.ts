@@ -14586,7 +14586,7 @@ export async function startDaemonSessionControlRuntime(
                   import('../agentRuntime/prepareAdmittedSessionMcp'), import('@/session/transport/rpc/localSessionRpcChannel')]);
                 return { ok: true, result: { kind: 'admitted_facts', facts: await refuseStartToolServers(
                   trackedSession.scopedSessionRequester.startValues?.mcp?.servers, notice => publishLocalSessionCapabilityNotice({
-                    sessionId, notice, expectedHostPid: trackedSession.pid, signal: context.signal })) } };
+                    sessionId, notice, expectedHostPid: trackedSession.pid, signal: context.signal ?? new AbortController().signal })) } };
               }
               if (operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body') {
                 const signal = context.signal;
