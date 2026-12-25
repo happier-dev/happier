@@ -65,7 +65,7 @@ describe('resolveConcurrentTargets', () => {
         expect(result).toEqual([]);
     });
 
-    it('honors explicit active server target and ignores concurrent selection sets', () => {
+    it('loads the one chosen Home while a page of another Home is in use', () => {
         const result = resolveConcurrentTargets({
             activeServerId: 'server-a',
             profiles,
@@ -73,9 +73,10 @@ describe('resolveConcurrentTargets', () => {
                 serverSelectionGroups: [],
                 serverSelectionActiveTargetKind: 'server',
                 serverSelectionActiveTargetId: 'server-b',
-            } as any,
+            },
         });
-        expect(result).toEqual([]);
+        // The Session list shows the chosen Home; unread, it said forever that Homes are unavailable.
+        expect(result.map(target => target.id)).toEqual(['server-b']);
     });
 
     it('honors explicit group target when resolving concurrent targets', () => {

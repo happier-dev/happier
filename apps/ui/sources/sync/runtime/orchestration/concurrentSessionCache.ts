@@ -389,7 +389,8 @@ export function resolveConcurrentTargets(params: Readonly<{
         || resolveServerProfileScopeId(profile) === params.activeServerId
         || profile.legacyServerIds?.includes(params.activeServerId));
     const activeScopeIds = new Set([params.activeServerId, ...(activeProfile ? [resolveServerProfileScopeId(activeProfile)] : [])]);
-    const selected = new Set(selection.enabled ? selection.serverIds : []);
+    // A single chosen Home counts too: a link can open another Home's page while the list keeps showing the chosen one.
+    const selected = new Set(selection.serverIds);
     const demanded = new Set((params.observedServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
     for (const activeScopeId of activeScopeIds) {
         selected.delete(activeScopeId);
