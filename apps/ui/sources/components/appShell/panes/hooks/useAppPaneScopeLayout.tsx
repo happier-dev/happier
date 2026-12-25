@@ -12,6 +12,9 @@ export type AppPaneScopeLayoutState = Readonly<{
     containerWidthPx: number;
     containerHeightPx: number;
     mainRegionWidthPx: number;
+    /** The side and Details columns' own widths: a page standing in one is laid out by it, not by the window. */
+    sideRegionWidthPx?: number;
+    detailsRegionWidthPx?: number;
     /** Height that remains for main after an open docked bottom pane reserves space. */
     mainRegionHeightPx: number;
     multiPaneEnabled: boolean;

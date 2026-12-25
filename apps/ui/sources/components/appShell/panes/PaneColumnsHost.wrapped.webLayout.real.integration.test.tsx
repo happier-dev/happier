@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -54,5 +54,39 @@ describe('pane columns inside a page of their own, as a browser lays them out', 
         // Editor first mirrors the row: the rail stands at the window's start, else at its end.
         if (arrangement === 'editor') expect([rail.left, main.right]).toEqual([0, 1100]);
         else expect([main.left, rail.right]).toEqual([0, 1100]);
+    });
+
+    it('stacks a side pane section by the pane\'s own width, not the window\'s', async () => {
+        const { PaneColumnsHost } = await import('./PaneColumnsHost');
+        const { ItemList } = await import('@/components/ui/lists/ItemList');
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const viewport = { width: 1440, height: 900 };
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        installWebLayoutBridge();
+        root = createRoot(host);
+        try {
+            await act(async () => {
+                root!.render(
+                    <View style={viewport}>
+                        <PaneColumnsHost testID="columns" main={<View style={{ flex: 1 }} />}
+                            detailsPane={<View style={{ flex: 1 }} />}
+                            rightPane={<ItemList>
+                                <ItemGroup title="Automations" description="What starts by itself in this session."
+                                    actionLayout="adaptive" action={<View testID="add" style={{ width: 220, height: 28 }} />}>
+                                    <View style={{ height: 40 }} />
+                                </ItemGroup>
+                            </ItemList>} />
+                    </View>,
+                );
+            });
+            const layout = await measureWebLayout(host, { viewport, texts: ['Automations'] });
+            const title = layout.textRects('Automations')[0]!;
+            expect(layout.rect('add').top).toBeGreaterThanOrEqual(title.bottom);
+            expect(title.bottom - title.top).toBeLessThan(40);
+        } finally {
+            dimensions.mockRestore();
+        }
     });
 });

@@ -38,6 +38,7 @@ export const PageFrame = React.memo(function PageFrame(props: PageFrameProps) {
     const containerWidth = modalViewport?.width
         ?? (paneRegion === 'main' ? paneLayout?.mainRegionWidthPx : undefined)
         ?? detailWidth
+        ?? (paneRegion === 'side' ? paneLayout?.sideRegionWidthPx : paneRegion === 'details' ? paneLayout?.detailsRegionWidthPx : undefined)
         ?? shell?.containerWidthPx
         ?? Dimensions.get('window').width;
     const frameMaxWidth = maxWidth + 2 * side;
