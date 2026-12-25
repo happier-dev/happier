@@ -298,7 +298,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     });
     const actor = savedBy(caller);
     return { definitionId: input.definitionId, revision: result.revision, definition,
-      destinations: deriveWorkflowDestinationsV1({ definition }), metadata: input.metadata, access: existing.access,
+      destinations: deriveWorkflowDestinationsV1({ definition }), metadata, access: existing.access,
       ...(actor ? { savedBy: actor } : {}) };
   };
   return {

@@ -62,8 +62,9 @@ it('preserves Store copy lineage and inert Automation recipes across ordinary Wo
   });
   const publishedAs = { indexUrl: 'https://community.happier.dev', listingId: 'release-review' };
   const created = await actions.create({ definitionId, definition, metadata: { title: 'Review', storeCopy, publishedAs } }, undefined, { surface: 'ui' });
-  await actions.update({ definitionId, definition, expectedRevision: created.revision,
-    metadata: { title: 'My review' } }, undefined, { surface: 'ui' });
+  // The answer names what was stored, the Store fields the caller left out included.
+  await expect(actions.update({ definitionId, definition, expectedRevision: created.revision,
+    metadata: { title: 'My review' } }, undefined, { surface: 'ui' })).resolves.toMatchObject({ metadata: { title: 'My review', storeCopy, publishedAs } });
   await expect(actions.get({ definitionId })).resolves.toMatchObject({ metadata: { title: 'My review', storeCopy, publishedAs } });
   const upgradedCopy = { ...storeCopy, lineage: { ...storeCopy.lineage, source: { ...storeCopy.lineage.source, version: '3' } } };
   await actions.update({ definitionId, definition, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
