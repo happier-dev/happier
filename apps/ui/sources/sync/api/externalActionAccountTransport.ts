@@ -49,7 +49,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1268,8 +1268,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const discussion = await account.openArtifactForCarriedAsk(reviewDiscussionId, params.signal);
                         // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
                         if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, reviewDiscussionId)) return failure('review_record_unavailable');
-                        reviewRunKey = { discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
-                            dataEncryptionKey: discussion.dataEncryptionKey };
+                        // Only the copy this Account sealed for itself goes along.
+                        const key = ReviewRunKeyV1Schema.safeParse({ discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
+                            dataEncryptionKey: discussion.dataEncryptionKey });
+                        if (!key.success) return failure('review_record_unavailable');
+                        reviewRunKey = key.data;
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');

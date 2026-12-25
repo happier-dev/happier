@@ -641,6 +641,12 @@ describe('default Action executor mode and catalog contracts', () => {
       // The person's sign-in never leaves for that computer.
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.goal.set'))).toEqual([]);
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.rollback'))).toEqual([]);
+      // This device starts a Review itself. It asks that computer for its Agents and the Session for its changes.
+      asked.length = 0;
+      const review = await executor.execute('review.start', { sessionId, instructions: 'Check it', permissionMode: 'read_only',
+        reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }], source: { kind: 'workingTree' } }, context());
+      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.engines.list')), JSON.stringify({ review, asked })).not.toEqual([]);
+      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.start'))).toEqual([]);
       // A fork is work on that computer itself.
       asked.length = 0;
       expect.soft(await executor.execute('session.fork', { sessionId }, context())).toMatchObject({ ok: false });

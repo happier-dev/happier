@@ -6854,11 +6854,11 @@ function deferActionPort<T>(create: () => T): () => T {
         return started.ok ? settleActionOutput(actionId, started) : started;
       }, deps.buildApprovalPreview);
 
-  /** That Machine may run the Session without the person's sign-in. What the Session itself serves is then asked of the Session. */
+  /** That Machine may run the Session without the person's sign-in. What the Session itself serves is then asked of the Session, and a Review is started from here. */
   const executeAtMachineOrSession = async (actionId: ActionId, input: unknown, machineContext: ActionExecutorContext,
     context: ActionExecutorContext, confirmInFlow = false) => {
     const result = await executeMachineAction(actionId, input, machineContext, confirmInFlow);
-    return isActionRefusedWithoutRequesterSignInV1(result) && isSessionChannelActionV1(actionId)
+    return isActionRefusedWithoutRequesterSignInV1(result) && (isSessionChannelActionV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1)
       ? await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, context) : context) : result;
   };
 

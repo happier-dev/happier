@@ -2060,7 +2060,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(questions && input.artifactId ? { dataKey: deriveQuestionDataKey(questions.key, input.artifactId) } : {}),
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
         sealAsOwner: input.sealAsOwner !== false
-          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
+          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || input.header.kind === REVIEW_ARTIFACT_KIND_V1
           || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
         readAccountRecipient: readCreateOwnerSealRecipient });
     let artifactId: string;

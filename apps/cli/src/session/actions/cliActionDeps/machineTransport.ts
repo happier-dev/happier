@@ -3,7 +3,6 @@ import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOut
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
-import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { CliActionDepsParams } from './types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -255,8 +254,6 @@ export function createCliMachineActionTransport(
     if (caller.kind !== 'host' && caller.kind !== 'plugin') return null;
     const reviewRun = projectReviewNewRoundRunInvocationV1(input.actionId, input.input, context);
     if (reviewRun) input = { ...input, ...reviewRun };
-    const { input: request, reviewDiscussionId } = takeNamedReviewV1(input.actionId, input.input);
-    input = { ...input, input: request };
     const target = input.sessionTarget ?? { kind: 'machine' as const, machineId: input.machineId };
     const accountId = readAccountIdFromToken(params.credentials.token);
     const serverId = context.serverId ?? params.serverId;
@@ -278,7 +275,6 @@ export function createCliMachineActionTransport(
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),
-      ...(reviewDiscussionId ? { reviewDiscussionId } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };
   const callMachineAction: CliMachineActionCall = async (input) => {

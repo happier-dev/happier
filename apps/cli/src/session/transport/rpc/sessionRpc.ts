@@ -130,7 +130,7 @@ export async function callSessionRpc(call: CallSessionRpcParams): Promise<unknow
     // Actions keep the server's verification.
     const unavailable = () => Object.assign(new Error('Admitted Run context requires its local Session host'),
       { code: 'execution_run_target_unavailable' });
-    const local = params.externalAction ? null : resolveLocalSessionRpcRoute({ sessionId: params.sessionId, method,
+    const local = params.externalAction ? null : resolveLocalSessionRpcRoute({ sessionId: params.sessionId, method, request: params.request,
       token: params.token, ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
       ...(params.localActionContext ? { localActionContext: params.localActionContext } : {}) });
     if (params.localActionContext && !local) throw unavailable();

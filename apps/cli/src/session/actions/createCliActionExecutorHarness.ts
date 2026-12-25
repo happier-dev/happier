@@ -545,10 +545,12 @@ export function createCliActionExecutorHarness(
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
       ? originationSettingsProvider.getAccountSettings?.() : null;
+    // An encrypted guest's settings aren't on this computer. Their choice about costs is then unknown, and the Review asks.
+    const requester = actionId && isReviewAgentRunActionIdV1(actionId)
+      ? readRequesterAccountActionContext(context?.externalActionExecutionAuthorization) : undefined;
     const paidAutomaticWorkV1 = actionId && isReviewAgentRunActionIdV1(actionId)
       ? context?.externalActionExecutionAuthorization
-        ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
-          ?.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1
+        ? requester?.accountSettingsContext ? requester.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1 : undefined
         : !context?.runtimeAccountId || context.runtimeAccountId === runtimeAccountId
           ? accountSettings?.paidAutomaticWorkV1 : undefined
       : undefined;

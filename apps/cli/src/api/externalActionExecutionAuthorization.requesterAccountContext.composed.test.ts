@@ -491,6 +491,13 @@ it.each([
     servedHeader: { kind: 'document.v1', title: 'Private notes' }, refused: 'review_record_unavailable' },
   { name: 'another Review the Home serves under this one’s id stops here', actionId: 'review.new_round', input: guestNewRound, reviewDiscussionId: 'discussion-1',
     servedHeader: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
+  { name: 'a Review whose key copy isn’t this Account’s own stops here', actionId: 'execution.run.start', input: guestReviewStart,
+    sealedByOther: true, refused: 'review_record_unavailable' },
+  { name: 'a sign-in without the Account key starts no reviewer', actionId: 'execution.run.start', input: guestReviewStart, withoutAccountKey: true,
+    refused: 'encryption_material_unavailable' },
+  { name: 'a sign-in without the Account key starts no Review', actionId: REVIEW_START_ACTION_ID_V1, withoutAccountKey: true,
+    input: { sessionId: 'shared-session', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review the work without edits.', permissionMode: 'read_only' },
+    refused: 'encryption_material_unavailable' },
   { name: 'Home signs a start without the installation it goes to', actionId: 'execution.run.start', input: guestReviewStart, unsealed: true, refused: 'admission_unavailable' },
   { name: 'a computer that is Restricted for this person gets no sign-in', actionId: 'execution.run.start', input: guestReviewStart,
     accessClass: 'restricted' as const, refused: 'requester_account_material_unavailable' },
@@ -498,17 +505,23 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, unsealed, accessClass, authority, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
   const resource = await createResourceDataKey({ suite: 'self', purpose: keyPurpose ?? 'review', credentials, mode: 'e2ee' });
   if (!resource.dataKey || !resource.dataEncryptionKey) throw new Error('Expected an encrypted Discussion');
+  const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+  const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+  const storedKey = sealedByOther ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review', dataKey: resource.dataKey,
+    recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)))).publicKey,
+    kem: await loadXWingDraft11(), randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }), 'base64') : resource.dataEncryptionKey;
   const artifacts = fastify();
   const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey!), 'base64');
   registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: 'e2ee' }).seed('discussion-1',
     encode(servedHeader ?? { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'discussion-1', title: 'Shared Review' }),
-    encode({ body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [] })) }), resource.dataEncryptionKey);
+    encode({ body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [] })) }), storedKey);
   await artifacts.ready();
   const receiver = await createSignedFixtureInstallation();
   const events: string[] = [];
@@ -522,9 +535,10 @@ it.each([
     publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
     ...(unsealed ? {} : { backgroundRunInstallation: receiver.installation }) });
   try {
-    const result = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
-      target: { kind: 'machine', machineId: 'alice-machine' }, credentials, serverHttpBaseUrl: target.url,
-      serverIdentityId: homeIdentityId, authority: authority ?? 'present_user', ...(reviewDiscussionId ? { reviewDiscussionId } : {}) });
+    // The computer never sees which Review the person named: `target` compares the request with `input`.
+    const result = await dispatchOriginalAccountAction({ actionId, input: reviewDiscussionId ? { ...input, continuedReviewId: reviewDiscussionId } : input, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials: withoutAccountKey ? { ...credentials, encryption: null } : credentials,
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: authority ?? 'present_user' });
     if (!sent) {
       expect(result).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
       expect(target.readReceived()).toBeUndefined();

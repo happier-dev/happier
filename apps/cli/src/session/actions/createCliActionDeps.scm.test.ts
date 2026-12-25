@@ -762,6 +762,32 @@ describe('exact-machine SCM Action targeting', () => {
       .resolves.toMatchObject({ ok: false, errorCode });
   });
 
+  it.each([
+    { operation: 'this very request', sameRequest: true, running: true },
+    { operation: 'another request', sameRequest: false, running: true },
+    { operation: 'no request', sameRequest: false, running: false },
+  ])("compares a guest's Session in the folder that came with $operation", async ({ sameRequest, running }) => {
+    const invoked: string[] = [];
+    const executor = createActionExecutor(createCliActionDeps({
+      token: 'already-admitted-daemon-token', sessionId: '', mode: 'plain', ctx: null, credentials: { token: 'daemon-token', encryption: null },
+      machineActionDirectTargetTransport: { machineId: 'selected-machine', invoke: async method => { invoked.push(method); return { success: true }; } },
+    }));
+    const authorization = { kind: 'session.write' as const, sessionId: 'shared-session' };
+    const context = {
+      surface: 'rpc' as const, authority: 'present_user' as const, rpcSessionAuthorization: authorization, defaultSessionId: 'shared-session',
+      machineAdmission: { v: 1 as const, actorAccountId: 'collaborator', custodianAccountId: 'owner', machineId: 'selected-machine',
+        installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
+    };
+    const capture = () => executor.execute('scm.diffSummary.capture', { cwd: '/chosen/worktree', source: { kind: 'workingTree' } }, context);
+    const result = await (running ? scmRpcOperationContextStorage.run({
+      context: { signal: new AbortController().signal, authorization: sameRequest ? authorization : { ...authorization } },
+      workingDirectory: '/chosen/worktree', accessPolicy: { kind: 'restrictedRoots', roots: ['/chosen/worktree'] } }, capture) : capture());
+
+    // This computer has no sign-in of the guest to ask the Home for the Session, and a comparison needs the installed runtime.
+    expect({ result, invoked }).toMatchObject({ invoked: [],
+      result: { ok: false, errorCode: sameRequest ? 'plugin_daemon_runtime_unavailable' : 'requester_session_custody_unavailable' } });
+  });
+
   it('does not reuse an admitted transport for a different machine or infer a directory', async () => {
     let invoked = false;
     const executor = createActionExecutor(createCliActionDeps({

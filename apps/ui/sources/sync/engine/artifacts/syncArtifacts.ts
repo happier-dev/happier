@@ -1992,7 +1992,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
         const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
         let ownerEnvelope: string | undefined;
-        if (accountRecipient?.kind === 'other' && rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
+        if (accountRecipient?.kind === 'other' && (rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || rawHeader.kind === REVIEW_ARTIFACT_KIND_V1)
             && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(

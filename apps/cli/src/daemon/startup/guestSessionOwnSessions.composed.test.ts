@@ -69,15 +69,29 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { execFileSync } from 'node:child_process';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
+import { readReviewRunKeyForSession } from '../sessionEncryption/reviewRunKeyHandover';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import * as processCustody from '@/subprocess/supervision/processCustody';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { publishMachineOperationProtocolCapabilitiesOnSocket } from '@/api/machine/publishMachineOperationProtocolCapabilities';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -955,6 +969,78 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
   expect(onDefault, JSON.stringify(onDefault)).toMatchObject({ ok: true, result: { runId: 'run-2' } });
   expect(started[1]).toMatchObject({ instructions: 'Check it', modelSelection: null, connectedServices: null });
   expect(started[1]).not.toHaveProperty('childSelection');
+}, 180_000);
+
+it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {
+  // The Session's own process notes what it is asked to start; the Agent itself isn't started here.
+  const started: Record<string, unknown>[] = [];
+  let sessionCalls: RpcHandlerManager | undefined;
+  const { fixture, guest, sessionId, createExecutor, bootstrap } = await openGuestJourney('e2ee', undefined, 'admin', { key: randomBytes(32), serve: calls => {
+    sessionCalls = calls;
+    const receives = (method: string, answer: (runId: string) => object) => calls.registerHandler(method, async (request: object, context) => {
+      const env = createEnvKeyScope([REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV]);
+      env.patch({ [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution: { serverId: fixture.serverId } }),
+        [REQUESTER_SESSION_ID_ENV]: sessionId });
+      const held = await readReviewRunKeyForSession(context?.localActionContext?.actionRequestId).finally(() => env.restore());
+      started.push({ ...request, key: held?.reviewRunKey, asks: held && readAccountIdFromToken(held.credentials.token) });
+      return answer(`review-run-${started.length}`);
+    });
+    receives(SESSION_RPC_METHODS.EXECUTION_RUN_START, runId => ({ runId, callId: 'review-call', sidechainId: 'review-side' }));
+    receives(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, runId => ({ ok: true, result: { v: 1, kind: 'native', runId, callId: 'review-call', sidechainId: 'review-side',
+      reviewRound: { reviewId: 'the-review', roundOrdinal: 2 } } }));
+  } });
+  const { home, serverId, features } = fixture;
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+  fixture.cleanups.push(() => runtime.dispose());
+  await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
+    const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: keepsNobodyApart, resolveHomeServerIdentityId: async () => home.serverId,
+      resolveHostIdentity: async () => ({ machineId: home.machineId, installationId: home.installationId, custodianAccountId: home.accountId }),
+      // The daemon reads whose Session it is, and that it runs in no managed target, with what it keeps for that Session.
+      readRetainedSessionWorkspace: async (id, signal, candidatePath) => await readOwnSessionMachineWorkspace({ sessionId: id, signal, candidatePath,
+        credentials: bootstrap!.credentials, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, currentMachineHost: '', currentMachineHomeDir: '' }) });
+    registerScmHandlers(rpc, home.baseDir, { machineId: home.machineId, registry: createTestGitScmBackendRegistry(),
+      selectWorkspaceSource: filesystem.selectWorkspaceSource, admitWorkspaceSource: filesystem.rpc, resolveRequester: filesystem.resolveRpcRequester });
+    return [RPC_METHODS.SCM_STATUS_SNAPSHOT, RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, RPC_METHODS.SCM_BACKEND_DESCRIBE];
+  });
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12_371), pid: 12_371, processStartTimeMs: 1, happySessionId: sessionId,
+    respawn: { version: 1, directory: home.baseDir }, requesterWorkAttributionV1: { serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId } });
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: home.baseDir });
+  git('init', '-q');
+  await writeFile(join(home.baseDir, 'changed.txt'), 'one\n');
+  git('add', 'changed.txt');
+  git('commit', '-qm', 'first');
+  await writeFile(join(home.baseDir, 'changed.txt'), 'two\n');
+  await device.saveActions({});
+  const engineId = 'agent:happier.agent.claude/claude';
+  const act = async (actionId: 'review.start' | 'review.new_round', input: object) => await runWithServerHttpBaseUrl(home.baseUrl, () =>
+    createCliActionExecutorFromCredentials({ credentials: device.credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl,
+      serverIdentityId: home.serverId, readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features })
+      .execute(actionId, { sessionId, ...input }, { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID() }));
+  const review = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
+    source: { kind: 'workingTree' } });
+  const facts = JSON.stringify({ review, started, signatures: fixture.signatures });
+  expect(review.ok, facts).toBe(true);
+  const record = await db.artifact.findFirstOrThrow({ where: { accountId: guest.accountId, reviewMetadata: { isNot: null } }, select: { id: true, dataEncryptionKey: true } });
+  expect(review, facts).toMatchObject({ ok: true, result: { intent: 'review', reviewRound: { reviewId: record.id, roundOrdinal: 1 },
+    results: [{ ok: true, result: { runId: 'review-run-1' } }] } });
+  // The engine came from the owner's computer, and that computer got the one Review's key with this person's request.
+  expect(started, facts).toEqual([expect.objectContaining({ intent: 'review', asks: guest.accountId, permissionMode: 'read_only',
+    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    key: { discussionId: record.id, reviewDataKey: expect.any(String), dataEncryptionKey: Buffer.from(record.dataEncryptionKey).toString('base64') } })]);
+  // Nothing else was signed for that computer, the Review itself included.
+  expect(fixture.signatures.map(path => path.split('/').at(-2)), facts).toEqual(['review.engines.list', 'execution.run.start']);
+
+  // A new round goes to the same process, with the same Review's key. The computer keeps which Review the finished Run belongs to.
+  const startedBy = { serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId };
+  await retainExecutionRunState({ runId: 'review-run-1', callId: 'review-call', sidechainId: 'review-side', sessionId, depth: 0, intent: 'review',
+    backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Check it', permissionMode: 'read_only',
+    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+    intentInput: { reviewRound: { reviewId: record.id, roundOrdinal: 1 } }, requesterWorkAttributionV1: startedBy }, undefined, startedBy);
+  const next = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
+  expect(next, JSON.stringify({ next, started })).toMatchObject({ ok: true, result: { runId: 'review-run-2' } });
+  expect(started[1]).toMatchObject({ runId: 'review-run-1', actionId: 'review.new_round', asks: guest.accountId, key: { discussionId: record.id } });
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {

@@ -23,6 +23,7 @@ import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -359,6 +360,19 @@ it('opens a saved personal deployment target link automatically after sealing wi
     .toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
   await expect(f.run(() => f.store.read(ref.contentArtifactId, { prepareRecipients: false,
     expectedOwner: { kind: 'account', accountId: 'another-account' } }))).resolves.toBeNull();
+});
+
+it('seals a new Review as its Account, and leaves Docs and Designs without that mark', async () => {
+  const f = await fixture('e2ee');
+  const reviewId = 'review-1';
+  const sealed: Record<string, unknown> = {};
+  for (const header of [{ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' },
+    { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Doc' }, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }]) {
+    await f.run(() => f.store.create({ artifactId: reviewId, header, body: '{}' }));
+    sealed[header.kind] = readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '');
+  }
+  expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
+    [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_OTHER_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
 });
 
 it('keeps an older encrypted archive readable but requires authorship for execution', async () => {

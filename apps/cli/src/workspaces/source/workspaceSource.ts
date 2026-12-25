@@ -200,12 +200,12 @@ export function workspaceTargetUnavailable(): PluginError {
 export async function selectWorkspaceSource(
   placement: WorkspaceSourcePlacement,
   resolveTarget?: WorkspaceTargetSourceResolver,
-  readRetainedSessionWorkspace?: (sessionId: string) => Promise<RetainedSessionWorkspace | null>,
+  readRetainedSessionWorkspace?: (sessionId: string, rootPath?: string) => Promise<RetainedSessionWorkspace | null>,
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>) => Promise<WorkspaceSource | null>,
 ): Promise<WorkspaceSource> {
   let retainedWorkspace: RetainedSessionWorkspace | null | undefined;
   if (placement.requireControllerAgent) {
-    retainedWorkspace = placement.sessionId ? await readRetainedSessionWorkspace?.(placement.sessionId) : null;
+    retainedWorkspace = placement.sessionId ? await readRetainedSessionWorkspace?.(placement.sessionId, placement.rootPath) : null;
     if (retainedWorkspace?.agent !== 'controller' || !placement.workspace
       || !isDeepStrictEqual(placement.workspace, retainedWorkspace.workspace)) throw workspaceTargetUnavailable();
   }
@@ -213,7 +213,7 @@ export async function selectWorkspaceSource(
   if (target?.kind === 'target') return target;
   let workspace = placement.workspace;
   if (placement.sessionId && (readRetainedSessionWorkspace || workspace)) {
-    const retained = retainedWorkspace ?? await readRetainedSessionWorkspace?.(placement.sessionId);
+    const retained = retainedWorkspace ?? await readRetainedSessionWorkspace?.(placement.sessionId, placement.rootPath);
     if (!retained || (workspace && !isDeepStrictEqual(workspace, retained.workspace))) throw workspaceTargetUnavailable();
     workspace = retained.workspace;
     if (retained.requiresManagedTarget && !workspace) throw workspaceTargetUnavailable();

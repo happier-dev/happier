@@ -23,7 +23,7 @@ import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/pr
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
@@ -168,9 +168,10 @@ import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happi
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
+import { ACCOUNT_KEY_NOT_HERE, hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -1046,8 +1047,6 @@ type OriginalAccountActionInput = Readonly<{
   authority?: ActionExecutorContext['authority'];
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
-  /** The Discussion of the Run a new round continues; its request names only the Run. */
-  reviewDiscussionId?: string;
   /** Somebody other than the person starts this Session, so their sign-in stays here even on a Full Machine. */
   startsWithoutSignIn?: true;
   /** Re-enter the Account executor before mint when original CLI ingress owns the invocation. */
@@ -1455,6 +1454,9 @@ async function prepareOriginalAccountAction(
   });
   const phase = <T>(name: string, read: () => T | Promise<T>) => runTracedExternalActionInnerStage(`dispatch.${name}`, read);
   input.signal?.throwIfAborted();
+  // The Discussion a new round continues picks its key here; the request sent on names only the Run.
+  const { input: sentInput, reviewDiscussionId: continuedDiscussionId } = takeNamedReviewV1(input.actionId, input.input);
+  input = { ...input, input: sentInput };
   if (input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && input.target.kind === 'machine' && input.target.project) {
     const project = resolveWorkflowProjectTargetMachineV1(input.target.project);
     input = { ...input, target: { ...input.target, machineId: project.machineId, project } };
@@ -1844,11 +1846,13 @@ async function prepareOriginalAccountAction(
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
-  const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : input.reviewDiscussionId;
+  const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : continuedDiscussionId;
   // Nor can it open this person's accounts, so the one a Run inside their Session uses goes along.
   const bringsAccount = foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
   if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount) return null;
+  // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
+  if ((encryptedForeignReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
     error: 'Say which Review this round continues (continuedReviewId), so its key can go to the other computer.' };
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
@@ -2217,7 +2221,7 @@ async function prepareOriginalAccountAction(
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
     const caller = workflow?.context.actionCaller ?? input.invocation?.caller;
     const surface = workflow?.context.surface ?? input.invocation?.surface ?? 'cli';
-    if (startsWithoutKey && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
+    if (startsWithoutKey && (!controllerMaterial || encryptedForeignReview) && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
       && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
         accessClass: installedPublication.accessClass, credential: kind,
@@ -2313,8 +2317,11 @@ async function prepareOriginalAccountAction(
           createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(reviewDiscussionId, { signal: input.signal })));
         // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
         if (!discussion?.dataKey || !isReviewArtifactHeaderV1(discussion.header, reviewDiscussionId)) return fail('review_record_unavailable');
-        reviewRunKey = { discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
-          dataEncryptionKey: discussion.dataEncryptionKey };
+        // Only the copy this Account sealed for itself goes along.
+        const key = ReviewRunKeyV1Schema.safeParse({ discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
+          dataEncryptionKey: discussion.dataEncryptionKey });
+        if (!key.success) return fail('review_record_unavailable');
+        reviewRunKey = key.data;
       } catch (error) {
         input.signal?.throwIfAborted();
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');

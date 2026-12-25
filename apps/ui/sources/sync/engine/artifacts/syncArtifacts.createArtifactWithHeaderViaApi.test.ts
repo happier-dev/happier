@@ -16,7 +16,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { Artifact, ArtifactCreateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactBodyV1Schema, type ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -328,6 +328,27 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(added[0]?.title).toBe('Flow');
     expect(added[0]?.rawHeader).toMatchObject({ metadata: { title: 'Flow' } });
   });
+  it('seals a new Review as its Account, and leaves Docs and Designs without that mark', async () => {
+    const keyholder = await createArtifactOwnerFixture('personal-review');
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const sealed: Record<string, unknown> = {};
+    const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    for (const header of [{ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Review' },
+      { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Doc' }, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }]) {
+      await createArtifactWithHeaderViaApi({ ...keyholder, artifactId, accountMode: 'e2ee', header, body: '{}', artifactDataKeys: new Map(), addArtifact: () => {},
+        request: async (path: string, init?: RequestInit) => {
+          if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+          if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(keyholder.currentness);
+          const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
+          sealed[header.kind] = readEncryptedDataKeyEnvelopeV1Base64Tag(input.dataEncryptionKey);
+          return Response.json({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
+        } });
+    }
+    expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
+      [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_OTHER_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+  });
+
   it.each(['plain', 'e2ee'] as const)('refuses a reference-only create in %s before any request can persist missing file bytes', async (mode) => {
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();

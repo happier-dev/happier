@@ -897,8 +897,9 @@ export class ApiMachineClient {
         // decides that Account: a guest Session resolves its requester context (a
         // withdrawn guest is refused by it); only a Session it attributes to no other
         // Account is read with the installed Account. The installed credential is never
-        // a fallback for a guest's Session.
-        readRetainedSessionWorkspace: async (sessionId, signal) => {
+        // a fallback for a guest's Session. An encrypted guest's Session keeps its folder closed here, so the
+        // request names it.
+        readRetainedSessionWorkspace: async (sessionId, signal, candidatePath) => {
             const custody = this.lifecycleDependencies.withSessionAccountContext;
             if (!custody) return null;
             const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
@@ -907,7 +908,7 @@ export class ApiMachineClient {
                     : await this.resolveInstalledAccountRuntime(signal ?? new AbortController().signal);
                 if (!runtime) return null;
                 return await readOwnSessionMachineWorkspace({
-                    sessionId, signal, credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    sessionId, signal, candidatePath, credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
                     machineId: this.machine.id, currentMachineHost: this.machine.metadata?.host ?? '',
                     currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
                 }).catch(() => null);

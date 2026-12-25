@@ -224,6 +224,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       started.push({ input, admitted: context?.localActionContext });
       return { runId: 'run-1' };
     });
+    created.manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, async (input, context) => {
+      started.push({ input, admitted: context?.localActionContext });
+      return { ok: true };
+    });
     const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: guest, rpcCalls: false, admittedStarts: true,
       handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
       cancelRequest: requestId => created.manager.cancelTransportRequest(requestId), readTrustedCaller: async () => trusted.birth });
@@ -232,6 +236,13 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         call(SESSION_RPC_METHODS.EXECUTION_RUN_START, { instructions: 'Check it' }, extra);
       await expect(start({ token: guest, localActionContext: admitted })).resolves.toEqual({ runId: 'run-1' });
       expect(started).toEqual([{ input: { instructions: 'Check it' }, admitted }]);
+      // A new round starts the reviewer of a Review again; no other Action of a Run starts anything.
+      const act = (actionId: string, extra: Partial<Parameters<typeof callSessionRpc>[0]>) =>
+        call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, { runId: 'run-1', actionId }, extra);
+      await expect(act('review.new_round', { token: guest, localActionContext: admitted })).resolves.toEqual({ ok: true });
+      expect(started.splice(1)).toEqual([{ input: { runId: 'run-1', actionId: 'review.new_round' }, admitted }]);
+      await expect(act('review.triage', { token: guest, localActionContext: admitted })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      await expect(act('review.new_round', { token: OWNER, localActionContext: admitted })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
       // Neither the computer's owner nor anybody else, and no other Session.
       for (const stranger of [OWNER, token('acct-other', 'account')]) {
         await expect(start({ token: stranger, localActionContext: admitted })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
@@ -242,7 +253,8 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       // Everything else this person asks keeps the Home's admission, a start nobody admitted here too.
       await start({ token: guest });
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: guest });
-      expect(relay.calls).toBe(2);
+      await act('review.new_round', { token: guest });
+      expect(relay.calls).toBe(3);
       // The Session's process holds to the same, whatever its daemon sends.
       const [file] = await findDescriptors(`${testHome}/servers`);
       const descriptor = JSON.parse(await readFile(file!, 'utf8'));
@@ -250,7 +262,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       await writeFile(file!, JSON.stringify(descriptor));
       const seen = created.seen.length;
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: guest });
-      expect(relay.calls).toBe(3);
+      expect(relay.calls).toBe(4);
       expect(created.seen).toHaveLength(seen + 1);
     } finally { await retire(); }
   });

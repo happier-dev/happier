@@ -333,7 +333,7 @@ it("saves an encrypted guest's Review from somebody else's computer where the gu
   const shared = await shareComputer('review-json', workspaceDir);
   const { owner, guest, machine, connectedServices } = shared;
 
-  await guest.withPersonActionClient(async execute => {
+  const reviewId = await guest.withPersonActionClient(async execute => {
     const { act, start } = guestCalls(execute, shared);
     const finish = async (sessionId: string, runId: string) => {
       await act('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 });
@@ -353,19 +353,20 @@ it("saves an encrypted guest's Review from somebody else's computer where the gu
     await finish(sessionId, runId);
     const [first, ...others] = await comments(reviewId);
     expect(others).toEqual([]);
-    expect(first).toMatchObject({ author: { kind: 'executionRun', runId } });
+    expect(first).toMatchObject({ author: { kind: 'agent', sessionId }, runId });
 
     const next = ReviewNativeNewRoundResultV1Schema.parse(await act('review.new_round', { runId, sessionId, continuedReviewId: reviewId }));
     expect(next.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
     await finish(sessionId, next.runId);
     expect((await comments(reviewId)).flatMap(comment => comment.appearances ?? []))
       .toEqual(expect.arrayContaining([expect.objectContaining({ roundOrdinal: 2, runId: next.runId })]));
-
-    // The computer's owner sees none of it, and nothing that opens the Review stays there after the round.
-    expect(await owner.executeAsPerson('reviews.comments.list', { reviewId })).toMatchObject({ ok: false });
-    expect((await readdir(machine.homeDir, { recursive: true })).filter(name => name.includes('review-keys') && name.endsWith('.json'))).toEqual([]);
-    const secrets = [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
-      .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
-    expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
+    return reviewId;
   });
+
+  // The computer's owner sees none of it, and nothing that opens the Review stays there after the round.
+  expect(await owner.executeAsPerson('reviews.comments.list', { reviewId })).toMatchObject({ ok: false });
+  expect((await readdir(machine.homeDir, { recursive: true })).filter(name => name.includes('review-keys') && name.endsWith('.json'))).toEqual([]);
+  const secrets = [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
+    .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
+  expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
 }, 900_000);

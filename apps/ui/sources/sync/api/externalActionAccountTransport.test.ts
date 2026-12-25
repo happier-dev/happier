@@ -2026,10 +2026,12 @@ describe('captured Account Action response decoding', () => {
         { name: 'a Review start sealed to another installation', request: 'start', installation: 'another-installation', refused: 'admission_unavailable' },
         { name: 'a Review start whose Discussion this device cannot open', request: 'start', discussion: null, refused: 'review_record_unavailable' },
         { name: 'a Review start for which the Home serves a Document', request: 'start', header: { kind: 'document.v1', title: 'Private notes' }, refused: 'review_record_unavailable' },
+        { name: 'a Review start whose key copy isn’t this Account’s own', request: 'start', sealedByOther: true, refused: 'review_record_unavailable' },
         { name: 'a new round for which the Home serves another Review', request: 'round', header: { kind: 'review.v1', v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
     ] as const)('sends another person’s Machine one Discussion key, only sealed to it ($name)', async scenario => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
-        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const secret = new Uint8Array(32).fill(72);
         const captured = await captureEncryptedActionHome(secret, 1);
         if (!captured) throw new Error('Expected captured encrypted Account');
@@ -2042,8 +2044,10 @@ describe('captured Account Action response decoding', () => {
         const discussionId = 'the-guests-discussion';
         const discussionKey = new Uint8Array(32).fill(75);
         const contentRoot = deriveAccountContentRootV2(secret);
-        const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'keyPurpose' in scenario ? scenario.keyPurpose : 'review', contentRoot,
-            dataKey: discussionKey, randomBytes: getRandomBytes }));
+        const dataEncryptionKey = encodeBase64('sealedByOther' in scenario
+            ? sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review', dataKey: discussionKey, kem, randomBytes: getRandomBytes,
+                recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey })
+            : sealOwnResourceDataKeyEnvelopeV1({ purpose: 'keyPurpose' in scenario ? scenario.keyPurpose : 'review', contentRoot, dataKey: discussionKey, randomBytes: getRandomBytes }));
         const opened = 'discussion' in scenario ? scenario.discussion : { dataKey: discussionKey, dataEncryptionKey,
             artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };
         const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);

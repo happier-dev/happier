@@ -570,7 +570,7 @@ function carriesTypedStartRefusal(result: ExecutionRunServiceFailure): boolean {
 }
 
 async function callExecutionRunControlRpc(
-    params: ExecutionRunRpcContext & Readonly<{
+    params: (ExecutionRunRpcContext | ExecutionRunStartRpcContext) & Readonly<{
         methodSuffix: string;
         request: unknown;
         executionRunStart?: boolean;
@@ -585,7 +585,7 @@ async function callExecutionRunControlRpc(
         if (carriesTypedStartRefusal(result)) return result;
         const code = classifyExecutionRunServiceFallback(result);
         return code ? toExecutionRunFallbackExhaustedError(result.message, code)
-            : await fallbackForUnavailableExecutionRunControl(params);
+            : params.mode === 'deferred' ? executionRunControlUnavailable() : await fallbackForUnavailableExecutionRunControl(params);
     } catch (error) {
         if (!isFallbackSafeExecutionRunRpcError(error)) {
             throw error;
@@ -843,7 +843,7 @@ export async function stopExecutionRun(
 }
 
 export async function executeExecutionRunAction(
-    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunStartRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,

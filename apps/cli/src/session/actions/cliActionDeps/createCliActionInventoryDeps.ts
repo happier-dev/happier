@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -11,7 +12,8 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_ENGINES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { isAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -58,6 +60,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createMachineInventoryProbe } from './probeMachineInventory';
+import type { CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
@@ -368,6 +371,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
     exactMachine?: true;
     timeoutMs?: number | null;
   }>) => Promise<unknown>;
+  dispatchOriginalAccountMachineAction?: CliOriginalAccountMachineActionDispatch;
 }> & SessionMetadataCryptoContext) {
   const metadataReaders = new Map<string, (signal?: AbortSignal) => Promise<Record<string, unknown> | null>>();
   if (params.readCurrentSessionMetadata) metadataReaders.set(params.sessionId, params.readCurrentSessionMetadata);
@@ -652,8 +656,22 @@ export function createCliActionInventoryDeps(params: Readonly<{
         throw error;
       }
     },
-    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, includeNarrationCapabilities,
-      scope, profileSelections, includeExecutionRunProfiles, requireNativeStartReadiness }, context = {}) => {
+    reviewEnginesList: async (query, context = {}) => {
+      const { sessionId, machineId, includeDisabled, engineIds, includeNarrationCapabilities,
+        scope, profileSelections, includeExecutionRunProfiles, requireNativeStartReadiness } = query;
+      // A person's own device asks the computer that runs the Session: only that one knows its engines.
+      const sessionMachineId = sessionId && !context.externalActionExecutionAuthorization
+        ? normalizeStringValue((await readSessionMetadataForId(sessionId, context.signal))?.machineId) : '';
+      if (sessionMachineId && sessionMachineId !== params.localMachineId) {
+        const answer = await params.dispatchOriginalAccountMachineAction?.({ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1,
+          machineId: sessionMachineId, context: { ...context, actionRequestId: randomUUID() },
+          input: { ...query, sessionId: null, machineId: sessionMachineId },
+          ...(context.signal ? { signal: context.signal } : {}) });
+        if (answer) {
+          if (!answer.ok) throw Object.assign(new Error(answer.error), answer);
+          return ReviewEngineInventorySchema.parse(answer.result);
+        }
+      }
       const captured = await readAcpCatalogSnapshot(context.signal);
       const selectedMachineId = machineId ?? params.localMachineId;
       const authorization = context.externalActionExecutionAuthorization;

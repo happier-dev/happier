@@ -819,7 +819,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const loadReviewCommentAction = reviewCredentials ? () => reviewCommentAction ??= import('@/agent/reviews/comments/executor')
     .then(({ createCliReviewCommentActionExecutorFromCredentials }) => createCliReviewCommentActionExecutorFromCredentials({ credentials: reviewCredentials })) : null;
   const { callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent } = createCliMachineActionTransport(params);
-  const inventoryDeps = createCliActionInventoryDeps({ ...params, callMachineAction,
+  const inventoryDeps = createCliActionInventoryDeps({ ...params, callMachineAction, dispatchOriginalAccountMachineAction,
     localMachineId,
     readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction,
     getReviewReadinessDeps: catalog => ({

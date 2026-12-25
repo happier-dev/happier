@@ -268,6 +268,18 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       'Only the computer this Session runs on can continue this Run for the person who asked.') : { ok: true as const, localActionContext: undefined };
   };
 
+  /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
+  const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
+    const admitted = code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts) ? projectExecutionRunContext(opts) : undefined;
+    if (!admitted || !resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
+      ...executionRunAuthorityCeiling(opts), localActionContext: admitted })) return null;
+    const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');
+    return { token: params.token, sessionId, mode: 'deferred' as const,
+      resolveEncryption: async () => { throw new SessionRpcTransportUnavailableError(code); },
+      ...executionRunAuthorityCeiling(opts), localActionContext: { ...admitted, bypassApprovals: true },
+      ...(opts?.signal ? { signal: opts.signal } : {}) };
+  };
+
   /** A guest's Review key goes to their Session process beside this one call, never in it. */
   const withRequesterReviewRunKey = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined, run: () => Promise<T>): Promise<T> => {
     const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
@@ -655,21 +667,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return unavailable('session_transport_resolution_failed');
       }
       if (!transport.ok) {
-        // An encrypted guest's Session opens only in its own process here, so the admitted start goes straight to it.
-        const ownContext = transport.code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts)
-          ? projectExecutionRunContext(opts) : undefined;
-        if (ownContext && resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
-          token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext: ownContext })) {
+        const ownProcess = await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
+        if (ownProcess) {
           const { startExecutionRun } = await import("@/session/services/executionRuns");
-          const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');
-          return await withRequesterReviewRunKey(sessionId, opts, () => startExecutionRun({
-            token: params.token, sessionId, mode: 'deferred',
-            resolveEncryption: async () => { throw new SessionRpcTransportUnavailableError(transport.code); },
-            ...executionRunAuthorityCeiling(opts),
-            localActionContext: { ...ownContext, bypassApprovals: true },
-            request: withoutInheritedProfile(withAccountsBroughtAlong(sessionId, request, opts), opts),
-            ...(opts?.signal ? { signal: opts.signal } : {}),
-          }));
+          return await withRequesterReviewRunKey(sessionId, opts, () => startExecutionRun({ ...ownProcess,
+            request: withoutInheritedProfile(withAccountsBroughtAlong(sessionId, request, opts), opts) }));
         }
         return {
           ok: false,
@@ -992,6 +994,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {
+        const ownProcess = await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts);
+        if (ownProcess) {
+          const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
+          return await withRequesterReviewRunKey(sessionId, opts, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
+        }
         return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
       const signed = await sendRunWithItsContent('execution.run.action', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);

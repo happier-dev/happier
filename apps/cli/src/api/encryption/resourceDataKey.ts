@@ -79,6 +79,10 @@ export function hasResourceContentRoot(encryption: StoredCredentials['encryption
   return encryption != null && (encryption.type === 'legacy' || encryption.contentRoot !== undefined);
 }
 
+/** The answer when an Action needs the Account key and this computer's sign-in doesn't hold it. */
+export const ACCOUNT_KEY_NOT_HERE = { ok: false as const, errorCode: 'encryption_material_unavailable', effectAttempted: false as const,
+  error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
+
 export function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
   if (encryption.type !== 'legacy') {
     if (!encryption.contentRoot) throw new PairingContentRelinkRequiredError();

@@ -154,8 +154,13 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   memory with the Run's requester custody and never writes them to the Run's
   record, so after a daemon restart the Run can't continue and the guest starts
   a new one. It can't read the guest's Settings: a Preset's Agent, model and
-  accounts count, its environment values and instructions don't. A Review there
-  still needs its own start (`review.start`).
+  accounts count, its environment values and instructions don't.
+  The guest's own App or CLI runs `review.start`: it asks that Machine for its
+  Agents and the Session for its changes, creates the Review record and sends
+  the reviewer as such a Run, together with that one record's key
+  (`ReviewRunKeyV1Schema`). The record's own copy of the key must be sealed with
+  the Account's root and the key purpose `review`, as App and CLI do for a new
+  personal Review; a record without such a copy doesn't lend its key.
 - **An encrypted guest's Workflow on another person's Machine.** The guest's
   device confirms the start, makes the Run key and seals it to the
   installation's X-Wing key together with the guest's sign-in, start limits and

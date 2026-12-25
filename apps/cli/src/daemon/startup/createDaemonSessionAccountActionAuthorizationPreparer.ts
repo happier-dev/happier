@@ -1,3 +1,4 @@
+import { ACCOUNT_KEY_NOT_HERE } from '@/api/encryption/resourceDataKey';
 import { isDeepStrictEqual } from 'node:util';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentialsForServerId, sameStartedSignIn } from '@/persistence';
@@ -89,9 +90,6 @@ export async function readDaemonSessionAccountCatalogOperation(
   const operation = await captureOrdinaryAccountOperationContext(custody, signal);
   return { operation, serverIdentityId: origin.serverIdentityId, accountEncryptionMode, release: operation.withdrawCatalog };
 }
-
-const ACCOUNT_KEY_NOT_HERE = { ok: false as const, errorCode: 'encryption_material_unavailable', effectAttempted: false as const,
-  error: "This needs your encryption key, which isn't on this computer. Do it in your App." };
 
 /** Original Session issuer preparation; Home remains the admission and purpose owner. */
 export function createDaemonSessionAccountActionAuthorizationPreparer(

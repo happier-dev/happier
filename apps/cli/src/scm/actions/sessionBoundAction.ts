@@ -52,7 +52,7 @@ import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/check
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
 import { readScmRequesterCredentials, runWithScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolveReceivedSessionRequester, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
@@ -230,7 +230,11 @@ export function createSessionBoundScmAction(
     const requesterBootstrap = machineContext.requesterSessionBootstrap;
     // The local Machine ingress has already authenticated this root and selected its requester.
     const localRoot = context.authenticatedLocalRootCustody;
-    const receivingContext = scmRpcOperationContextStorage.getStore()?.context;
+    const operation = scmRpcOperationContextStorage.getStore();
+    const receivingContext = operation?.context;
+    // The folder this very request selected for comparing its Session's files.
+    const captureScope = actionId === 'scm.diffSummary.capture' && context.rpcSessionAuthorization
+      && receivingContext?.authorization === context.rpcSessionAuthorization ? operation : undefined;
     const localRootReviewAccess = !admission && !requesterBootstrap && localRoot
       && receivingContext?.localActionContext?.authenticatedLocalRootCustody === localRoot
       && receivingContext.directWorkspaceRequester?.kind === 'owner_person'
@@ -307,9 +311,6 @@ export function createSessionBoundScmAction(
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
       // Live work for another Account needs the receiving identity owner.
-      const operation = scmRpcOperationContextStorage.getStore();
-      const captureScope = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && context.rpcSessionAuthorization
-        && operation?.context.authorization === context.rpcSessionAuthorization ? operation : undefined;
       if (operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
         && (captureScope || !signedAuthorization || signedAuthorization.binding.accountId === signedAuthorization.binding.custodianAccountId))) {
         const currentMachine = await readCurrentMachineControlIdentity();
@@ -473,6 +474,11 @@ export function createSessionBoundScmAction(
       && !target.project && inputRecord.cwd === undefined && actionId !== 'scm.repository.clone';
     if (target?.kind === 'machine' && !inSessionFolder) {
       return await executeMachineScmAction(normalizeStringValue(target.machineId), inputRecord);
+    }
+    // The Home let this person into their Session with this request, and the folder came along. Asking the Home for
+    // the Session again would need their sign-in, which such a request doesn't bring.
+    if (captureScope && admission && resolveReceivedSessionRequester(context) === 'unavailable') {
+      return await executeMachineScmAction(admission.machineId, inputRecord);
     }
     if (!params.credentials) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

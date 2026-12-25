@@ -137,7 +137,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
   /** Session placement owner: the target source of a Session running in an execution target. */
   resolveWorkspaceTarget?: WorkspaceTargetSourceResolver;
   /** Existing Home-backed Session workspace proof, spent only when its live placement is absent. */
-  readRetainedSessionWorkspace?: (sessionId: string, signal?: AbortSignal) => Promise<RetainedSessionWorkspace | null>;
+  readRetainedSessionWorkspace?: (sessionId: string, signal?: AbortSignal, rootPath?: string) => Promise<RetainedSessionWorkspace | null>;
   /** Restore a committed Project target on the first demand following a controller restart. */
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>,
     context: FilesystemEffectSessionContext | undefined) => Promise<WorkspaceSource | null>;
@@ -241,7 +241,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
       ...readFilesystemEffectPlacement(context, input), ...(requireControllerAgent ? { requireControllerAgent } : {}),
     },
       params.resolveWorkspaceTarget, params.readRetainedSessionWorkspace
-        ? sessionId => params.readRetainedSessionWorkspace!(sessionId, context?.signal) : undefined,
+        ? (sessionId, rootPath) => params.readRetainedSessionWorkspace!(sessionId, context?.signal, rootPath) : undefined,
       params.restoreManagedWorkspaceTarget ? workspace => params.restoreManagedWorkspaceTarget!(workspace, context) : undefined),
     action: (actionContext, alreadySelectedIdentity, source) => admit({ actionContext }, alreadySelectedIdentity, source),
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
