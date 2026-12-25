@@ -45,7 +45,8 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
  * The Home's HTTP and the start of an Agent process are replaced; the daemon's exit road, its check for waiting
  * starts and its decision about each of them are real, wired as the daemon wires them.
  */
-async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult) {
+async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult,
+    endedIsGuests = false) {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -88,6 +89,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const credentials = { token, encryption: null } satisfies StoredCredentials;
     const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: 'home', machineId });
     const starts: SpawnSessionOptions[] = [];
+    const guestReads: string[] = [];
     // The daemon's machine connection; only its socket to the Home is replaced.
     const machine = await bootstrapMachineSyncRuntime({
         cliVersion: 'test', machineId, credentials, preferredHost: 'host', happyHomeDir: home, happyLibDir: home,
@@ -115,20 +117,23 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         },
         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => tracked.size > 0,
         resolveCurrentMachineExecutionOriginContext,
-        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: [] }),
+        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: [...endedIsGuests ? [sessionId] : [], 'guest-session-1', 'guest-session-2'].map(id => ({
+            happyHomeDir: home, sessionId: id, attribution: { serverId: 'home', accountId: 'guest-account', machineId, installationId } })) }),
+        requesterServerId: 'home', releaseRequesterSessionRuntimeContext: async () => {},
+        resolveRequesterSessionRuntimeContext: async id => { guestReads.push(String(id)); return null; },
         loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
         directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
         connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
     const plannedRestarts = new Set<string>();
     let shuttingDown = false;
-    const checks = vi.fn(() => machine.recoverWaitingSessionStarts());
+    const checks = vi.fn((id: string) => machine.recoverWaitingSessionStart(id));
     const custody = createDaemonSessionMutationCustody({ credentials });
     let connected = false;
     const runtime = await startDaemonSessionControlRuntime({
         machineId, serverId: configuration.activeServerId, serverBaseUrl: configuration.apiServerUrl, externalActionAccountId: accountId,
         credentials, daemonSessionMutationCustody: custody, connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
-        api: {} as never, resolveCurrentMachineExecutionOriginContext, recoverWaitingSessionStarts: checks,
+        api: {} as never, resolveCurrentMachineExecutionOriginContext, recoverWaitingSessionStart: checks,
         getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
         trackedSessionsByKey: tracked, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
         spawnWebhookTimeoutByKey: new Map(),
@@ -143,7 +148,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     });
     connected = true;
     return {
-        runtime, tracked, oldHost, starts, checks, refusals,
+        runtime, tracked, oldHost, starts, checks, refusals, guestReads,
         messageTaken: () => { status = null; },
         messageSent: (next: typeof waiting) => { request = next; status = 'waiting'; },
         planRestart: (runner: TrackedSession) => { plannedRestarts.add(runner.trackingKey); },
@@ -176,12 +181,25 @@ it('starts a new host for the message that waited while the old host finished it
         await vi.waitFor(() => expect(daemon.starts).toMatchObject([{ existingSessionId: sessionId,
             executionAuthorization: { provenance: 'user_request', ...waiting } }]), { timeout: 10_000 });
         expect([...daemon.tracked.values()]).toEqual([next]);
+        // The guests' Sessions on this computer didn't end: nothing is read for them.
+        expect(daemon.guestReads).toEqual([]);
         // It takes the message; its own end later starts nothing more.
         daemon.messageTaken();
         await daemon.end(next!);
         await vi.waitFor(() => expect(daemon.checks).toHaveBeenCalledTimes(2));
         await settle();
         expect(daemon.starts).toHaveLength(1);
+    } finally { await daemon.close(); }
+});
+
+it('checks a guest\'s ended Session only with their own sign-in', async () => {
+    const daemon = await daemonWithWorkingHost(() => { throw new Error('Nothing may start as the computer\'s owner'); }, true);
+    try {
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.guestReads).toEqual([sessionId]), { timeout: 10_000 });
+        await settle();
+        expect(daemon.guestReads).toEqual([sessionId]);
+        expect(daemon.starts).toEqual([]);
     } finally { await daemon.close(); }
 });
 

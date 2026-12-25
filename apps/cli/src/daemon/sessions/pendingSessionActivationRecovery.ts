@@ -138,10 +138,19 @@ function isOwnedSessionForPendingActivation(
   return readSessionAccessProjectionRoleV1(session) === 'owner';
 }
 
+type PendingActivationRow = Pick<RawCompactSessionListRow,
+  'id' | 'effectiveAccess' | 'share' | 'pendingActivationAuthorization' | 'pendingVersion'>
+  & Partial<Pick<RawCompactSessionListRow, 'metadataLayoutVersion'>>;
+
+/** The start an owned Session's message still waits for. */
+export function readOwnedWaitingActivation(session: PendingActivationRow): PendingSessionActivationInput | null {
+  const authorization = session.pendingActivationAuthorization;
+  if (authorization?.status !== 'waiting' || !isOwnedSessionForPendingActivation(session)) return null;
+  return { sessionId: session.id, requestId: authorization.requestId, pendingVersion: session.pendingVersion ?? 0, source: 'scan' };
+}
+
 type ReadPendingActivationPage = (input: Parameters<typeof fetchSessionListPage>[0]) => Promise<Readonly<{
-  sessions: readonly (Pick<RawCompactSessionListRow,
-    'id' | 'effectiveAccess' | 'share' | 'pendingActivationAuthorization' | 'pendingVersion'>
-    & Partial<Pick<RawCompactSessionListRow, 'metadataLayoutVersion'>>)[];
+  sessions: readonly PendingActivationRow[];
   nextCursor: string | null;
   hasNext: boolean;
 }>>;
@@ -169,14 +178,8 @@ export async function recoverPendingSessionActivations(params: Readonly<{
       });
       for (const session of page.sessions) {
         params.signal?.throwIfAborted();
-        const authorization = session.pendingActivationAuthorization;
-        if (authorization?.status !== 'waiting' || !isOwnedSessionForPendingActivation(session)) continue;
-        const input: PendingSessionActivationInput = {
-          sessionId: session.id,
-          requestId: authorization.requestId,
-          pendingVersion: session.pendingVersion ?? 0,
-          source: 'scan',
-        };
+        const input = readOwnedWaitingActivation(session);
+        if (!input) continue;
         // One Session's startup does not hold discovery of another Session.
         recoveries.push(params.activate(input).catch(error => {
           params.warn('Pending session activation reconnect item failed; waiting custody retained', input, error);

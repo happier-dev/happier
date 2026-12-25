@@ -1310,8 +1310,8 @@ export async function startDaemonSessionControlRuntime(
       'stageTranscriptEvent' | 'stageTranscriptMessage'
     > &
       Partial<Pick<DaemonSessionMutationCustody, 'stage'>>;
-    /** The check for messages that wait for a start of their Session, as after a reconnect. */
-    recoverWaitingSessionStarts?: () => Promise<void>;
+    /** Starts this Session if a message waits for it. */
+    recoverWaitingSessionStart?: (sessionId: string) => Promise<void>;
     /** The Account key arrived while the previous daemon ran: every runner it left behind started without the key. */
     accountKeyReceived?: boolean;
     cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?: (
@@ -8824,7 +8824,7 @@ export async function startDaemonSessionControlRuntime(
             const ownRequest = spawnOptions?.executionAuthorization;
             void (async () => {
               if (ownRequest && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
-              await params.recoverWaitingSessionStarts?.();
+              await params.recoverWaitingSessionStart?.(ended);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));

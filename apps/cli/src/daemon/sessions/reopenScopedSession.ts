@@ -56,9 +56,10 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
   return true;
 }
 
-/** After this Machine was away, reads which of its stopped scoped Sessions still have a request waiting at the Home. */
-export async function reopenWaitingScopedSessions(host: ScopedReopenHost): Promise<void> {
+/** After this Machine was away, reads which of its stopped scoped Sessions, or whether this one, still have a request waiting at the Home. */
+export async function reopenWaitingScopedSessions(host: ScopedReopenHost, onlySessionId?: string): Promise<void> {
   for (const stopped of await listStoppedScopedSessions()) {
+    if (onlySessionId !== undefined && stopped.sessionId !== onlySessionId) continue;
     if (stopped.scopedSessionRequester.attribution.machineId !== host.machineId) continue;
     await reopenOnce(host, stopped, detailProof => readWaitingRequest(host, stopped, detailProof));
   }

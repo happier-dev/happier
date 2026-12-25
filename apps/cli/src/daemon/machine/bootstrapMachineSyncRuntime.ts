@@ -1,5 +1,6 @@
 import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -77,7 +78,7 @@ import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId }
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import {
-  createPendingSessionActivationRecovery,
+  createPendingSessionActivationRecovery, readOwnedWaitingActivation,
   activateRequesterPendingSession,
   type PendingSessionActivationInput,
 } from '@/daemon/sessions/pendingSessionActivationRecovery';
@@ -526,8 +527,8 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
   }>): Promise<unknown>;
-  /** The check for messages that wait for a start of their Session, as after a reconnect. */
-  recoverWaitingSessionStarts(): Promise<void>;
+  /** Whether a message waits for a start of this Session. Reads only this one; a reconnect checks all. */
+  recoverWaitingSessionStart(sessionId: string): Promise<void>;
   /**
    * Retires this attempt's inactive usage-limit recovery scheduler. Its armed timers outlive the
    * attempt otherwise and would keep waking probes that stage durable session work long after a
@@ -780,7 +781,7 @@ export async function bootstrapMachineSyncRuntime(
       resumeMachineConnectionPublications: async () => {},
       daemonSessionMutationCustody: null,
       cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async () => null,
-      recoverWaitingSessionStarts: async () => {},
+      recoverWaitingSessionStart: async () => {},
       disposeInactiveSessionUsageLimitRecovery: () => {},
       providerOperationsProducer: null,
     };
@@ -1097,6 +1098,7 @@ export async function bootstrapMachineSyncRuntime(
   disposeInactiveSessionUsageLimitRecovery = disposeUsageLimitRecovery;
   inactiveUsageLimitRecoveryScheduler.hydratePassive();
 
+  let recoverWaitingSessionStart = async (_sessionId: string): Promise<void> => {};
   let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
   if (connectedApiMachine) {
     if (storedCredentials) {
@@ -2246,6 +2248,9 @@ export async function bootstrapMachineSyncRuntime(
       const refuseWaitingGuestStarts = async (): Promise<void> => {
         for (const start of await connectedApiMachine.listWaitingGuestStarts()) await refuseGuestStart(start);
       };
+      const pendingBootstrapOf = (descriptor: SessionPendingRequesterBootstrapV1): RequesterPendingSessionBootstrapRecovery => ({ descriptor,
+        consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: descriptor.target.sessionId,
+          requestId: descriptor.requestId }) });
       const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
         const target = hint.target;
         let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
@@ -2265,9 +2270,7 @@ export async function bootstrapMachineSyncRuntime(
             await activateRequesterSession({ sessionId: target.sessionId, attribution: {
               serverId: params.requesterServerId, accountId: target.accountId,
               machineId: target.machineId, installationId: target.installationId,
-            } }, hint, retryAfterEndpointPublication, descriptor ? { descriptor,
-              consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId,
-                requestId: descriptor.requestId }) } : undefined);
+            } }, hint, retryAfterEndpointPublication, descriptor && pendingBootstrapOf(descriptor));
             if (hint.requestedAt !== undefined && target.accountId !== followAccountId) await refuseGuestStart({
               sessionId: target.sessionId, requestId: hint.requestId, requestedAt: hint.requestedAt });
           }
@@ -2393,6 +2396,29 @@ export async function bootstrapMachineSyncRuntime(
       };
       recoverPendingSessionActivationsAfterConnect =
         pendingSessionActivationRecovery.recoverAfterConnect;
+      recoverWaitingSessionStart = async sessionId => {
+        if (await readKeptScopedSession(sessionId)) return await reopenWaitingScopedSessions(scopedReopenHost(), sessionId);
+        const [discovery, descriptors] = await Promise.all([
+          params.readRequesterSessionCredentialBindings?.(), readPendingRequesterBootstraps(sessionId),
+        ]);
+        const custody = discovery && findRequesterSessionCredentialBinding(discovery, sessionId);
+        // Without knowing whose Session it is, nothing starts as this computer's owner; the next reconnect looks again.
+        if (custody?.status === 'unavailable') return;
+        const descriptor = descriptors.find(candidate => candidate.requesterBootstrap.kind !== 'own_content_root_v1');
+        const attribution = custody?.status === 'bound' ? custody.binding.attribution
+          : descriptor && params.requesterServerId ? { serverId: params.requesterServerId, accountId: descriptor.target.accountId,
+            machineId: descriptor.target.machineId, installationId: descriptor.target.installationId } : null;
+        if (attribution) await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
+        // Another person's Session never starts as this computer's owner.
+        if (attribution && (attribution.serverId !== followHome.serverId || attribution.accountId !== followAccountId)) return;
+        const session = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionById({
+          reason: 'session-control', token: credentials.token, sessionId, serverUrl: followHome.serverUrl }));
+        const own = session && readOwnedWaitingActivation(session);
+        if (own) return await activatePendingSession(own);
+        if (attribution) return;
+        const guest = (await connectedApiMachine.listWaitingGuestStarts()).find(start => start.sessionId === sessionId);
+        if (guest) await refuseGuestStart(guest);
+      };
     }
 
     connectedApiMachine.onAutomationWorkInvalidated(async change => {
@@ -2902,7 +2928,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionId,
         scheduler: inactiveUsageLimitRecoveryScheduler,
       }),
-    recoverWaitingSessionStarts: () => recoverPendingSessionActivationsAfterConnect(),
+    recoverWaitingSessionStart: sessionId => recoverWaitingSessionStart(sessionId),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,
   };

@@ -1590,7 +1590,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             stopProviderAccountSettings: expect.any(Function),
             refreshPeerMediationEndpointPublication: expect.any(Function),
             cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: expect.any(Function),
-            recoverWaitingSessionStarts: expect.any(Function),
+            recoverWaitingSessionStart: expect.any(Function),
             disposeInactiveSessionUsageLimitRecovery: expect.any(Function),
             providerOperationsProducer: null,
             machineConnectionStateCleanup: null,
