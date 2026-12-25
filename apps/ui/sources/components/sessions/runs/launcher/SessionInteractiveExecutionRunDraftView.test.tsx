@@ -2599,12 +2599,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         { wake: 'the start may wake it, also with a Role', wakeState: 'asleep' as const, roleId: 'scout' },
         { wake: 'messages may not wake it', wakeState: null, roleId: undefined },
         { wake: 'the start may wake it, also in an App that has not read it awake', wakeState: 'asleep' as const, roleId: undefined, unread: true },
-    ])('starts on a computer that sleeps behind the open launcher only when $wake', async ({ wakeState, roleId, unread }) => {
+        // The Home calls a Session running for a while after its computer fell asleep.
+        { wake: 'the start may wake it, also while the Session still counts as running', wakeState: 'asleep' as const, roleId: 'scout', unread: true, stillActive: true },
+        { wake: 'the start may wake it, also without a Role while the Session still counts as running', wakeState: 'asleep' as const, roleId: undefined, stillActive: true },
+    ])('starts on a computer that sleeps behind the open launcher only when $wake', async ({ wakeState, roleId, unread, stillActive }) => {
         const scope = { serverId, accountId: 'account_1' };
         const activeAt = Date.now();
         const report = (active: boolean, at: number) => getStorage().getState().applyMachineActivityUpdates(
             [{ id: 'machine_1', active, activeAt: at }], { sourceServerId: serverId, sourceAccountId: scope.accountId });
-        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
+        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: stillActive === true,
             metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
         const opened = vi.fn();
         const fallAsleep = async () => {
@@ -3044,6 +3047,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: inputId }, { title: 'Inspect this' }));
         expect(draft()?.document.composer.text.value).toBe('Inspect this');
+    });
+    it('keeps the quote with the question for the retry when the Run exists but its first message was refused', async () => {
+        admissionFailure = true;
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened, initialText: 'Selected discussion messages',
+            launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1', messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
+        await send('Why did this fail?');
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: expect.any(String) }, expect.anything()));
+        expect(emittedStarts).toHaveLength(1);
+        expect(draft()?.document.composer.text.value).toBe('Selected discussion messages\n\nWhy did this fail?');
     });
     it('does not start from an ambient same-id Session in another Home', async () => {
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, serverId: 'wrong_home' } } }));

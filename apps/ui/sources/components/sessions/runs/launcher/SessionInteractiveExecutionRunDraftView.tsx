@@ -48,6 +48,7 @@ import {
     SessionParticipantComposer,
     type ParticipantComposerPreparedSubmission,
 } from '@/components/sessions/participants/composer/SessionParticipantComposer';
+import { reconcileStructuredInputMentionsWithText, type ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
@@ -202,6 +203,12 @@ function StartForm(props: Readonly<{ sheetHosted: boolean; dock: React.ReactNode
                 keyboardShouldPersistTaps="handled">{props.children}</ScrollView>
             <KeyboardStickyFooter testID="execution-run-start-dock" style={styles.dock}>{props.dock}</KeyboardStickyFooter>
         </View>;
+}
+
+/** A quote and the question under it, as the Agent reads them. */
+function withSelectionContext(quote: string | null, question: Readonly<{ text: string; mentions: readonly ComposerStructuredInputMention[] }>) {
+    const text = quote ? `${quote}\n\n${question.text}` : question.text;
+    return { text, mentions: reconcileStructuredInputMentionsWithText({ previousText: question.text, nextText: text, mentions: question.mentions }) };
 }
 
 /** A review's scope fields: What to review (ReviewStartSubject) asks these, Advanced asks the rest. */
@@ -803,13 +810,15 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 return;
             }
 
+            // Until the message is accepted, the Run's own draft holds all of it, the quote included.
+            const unsent = withSelectionContext(selectionContext, submission.draft);
             writeExistingSessionDraft({
                 scope: accountLifetime.scope,
                 sessionId: props.sessionId,
                 runId,
                 patch: {
-                    text: submission.draft.text,
-                    mentions: [...submission.draft.mentions],
+                    text: unsent.text,
+                    mentions: unsent.mentions,
                     attachments: [...submission.draft.attachments],
                 },
             });
@@ -860,10 +869,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             if (runIdRef.current) {
                 if (!handedOff && runDraftPromotion) {
                     const current = submission.readCurrentDraft();
+                    const unsent = withSelectionContext(selectionContext, current);
                     promoteAcceptedComposerDocument({
                         residual: {
-                            text: current.text,
-                            structuredInputMentions: current.mentions,
+                            text: unsent.text,
+                            structuredInputMentions: unsent.mentions,
                             composerAttachments: current.attachments,
                         },
                         destination: runDraftPromotion.owner,
