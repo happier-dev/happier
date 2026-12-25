@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { readDatabaseTransactionConfigFromEnv } from "@/config/databaseTransactions";
 import { db, initDbPostgres } from "@/storage/db";
-import { afterTx, inTx, TransactionDeadlineExceededError, type Tx } from "@/storage/inTx";
+import { afterTx, forgetPostgresOperatorStatementTimeoutForTests, inTx, TransactionDeadlineExceededError, type Tx } from "@/storage/inTx";
 import { createDbMaintenanceClient, getDbProviderFromEnv, type PrismaClientType } from "@/storage/prisma";
 import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContention.testkit";
 
@@ -31,6 +31,12 @@ async function measureTransactionOperations<T>(run: () => Promise<T>) {
     } });
     try { return { result: await run(), ...counts }; }
     finally { db.$transaction = original; }
+}
+
+/** The server reads the operator's limit once and keeps it until a restart. */
+async function setOperatorStatementTimeout(value: string): Promise<void> {
+    await db.$executeRaw`SELECT set_config('statement_timeout', ${value}, false)`;
+    forgetPostgresOperatorStatementTimeoutForTests();
 }
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("PostgreSQL transaction connection lifetime", () => {
@@ -70,12 +76,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
     it.each([
         { queries: 1, configuredMs: 0 }, { queries: 16, configuredMs: 0 },
         { queries: 1, configuredMs: 1_000 }, { queries: 16, configuredMs: 1_000 },
-    ])("sets at most one SQL budget for Q=$queries reads (existing timeout: $configuredMs ms)", async ({ queries, configuredMs }) => {
+    ])("sends the SQL budget with BEGIN for Q=$queries reads (existing timeout: $configuredMs ms)", async ({ queries, configuredMs }) => {
         const [{ setting: original }] = await db.$queryRaw<Array<{ setting: string }>>`SELECT current_setting('statement_timeout') AS setting`;
         try {
             // This suite owns one disposable backend. An existing SQL limit
             // protects each query without reapplying the identical LOCAL value.
-            await db.$executeRaw`SELECT set_config('statement_timeout', ${`${configuredMs}ms`}, false)`;
+            await setOperatorStatementTimeout(`${configuredMs}ms`);
+            // The first transaction of a process reads the operator's limit.
+            await inTx(tx => tx.$queryRaw`SELECT 1::int AS value`);
             const measured = await measureTransactionOperations(() => inTx(async tx => {
                 for (let index = 0; index < queries; index++) {
                     const [row] = await tx.$queryRaw<Array<{ value: number; readOnly: string; milliseconds: number }>>`
@@ -89,11 +97,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 }
             }, { readOnly: true, timeoutMs: 10_000, transactionClass: "test-unchanged-sql-budget-cost" }));
             console.info("TRANSACTION_BUDGET_COST", { queries, configuredMs, ...measured });
-            const expectedRefreshes = configuredMs === 0 ? 1 : 0;
-            expect(measured.refreshes).toBe(expectedRefreshes);
-            expect(measured.operations).toBe(queries + 2 + expectedRefreshes);
+            expect(measured).toMatchObject({ refreshes: 0, operations: queries });
         } finally {
-            await db.$executeRaw`SELECT set_config('statement_timeout', ${original}, false)`;
+            await setOperatorStatementTimeout(original);
         }
     });
 
@@ -213,14 +219,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 await holderReady;
                 // The pool has one connection, so this stricter database
                 // setting reaches the transaction: SQL ends before Prisma's timer.
-                await db.$executeRaw`SELECT set_config('statement_timeout', '500ms', false)`;
+                await setOperatorStatementTimeout('500ms');
                 const startedAtMs = Date.now();
                 await expect(inTx(async tx => {
                     await tx.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
                 }, { transactionClass: "test-statement-budget-cancel" })).rejects.toBeInstanceOf(TransactionDeadlineExceededError);
                 expect(Date.now() - startedAtMs).toBeLessThan(1_500);
             } finally {
-                await db.$executeRaw`SELECT set_config('statement_timeout', ${original}, false)`;
+                await setOperatorStatementTimeout(original);
                 release();
                 await holderOutcome;
                 await db.account.delete({ where: { id: account.id } });
@@ -295,7 +301,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         const [{ setting: original }] = await db.$queryRaw<Array<{ setting: string }>>`SELECT current_setting('statement_timeout') AS setting`;
         const expectedMs = Math.min(configuredMs, readDatabaseTransactionConfigFromEnv(process.env, "postgres").timeoutMs);
         try {
-            await db.$executeRaw`SELECT set_config('statement_timeout', ${`${configuredMs}ms`}, false)`;
+            await setOperatorStatementTimeout(`${configuredMs}ms`);
             const rows = await inTx(tx => tx.$queryRaw<Array<{ milliseconds: number }>>`
                 SELECT (EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000)::int AS milliseconds
             `);
@@ -305,7 +311,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 SELECT (EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000)::int AS milliseconds
             `).toEqual([{ milliseconds: configuredMs }]);
         } finally {
-            await db.$executeRaw`SELECT set_config('statement_timeout', ${original}, false)`;
+            await setOperatorStatementTimeout(original);
         }
     });
 });

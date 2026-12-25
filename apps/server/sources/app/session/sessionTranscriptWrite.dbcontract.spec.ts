@@ -273,36 +273,27 @@ describe("historical transcript writer database contract", () => {
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
         let transitioned = false;
         try {
-            // Interleave at the real transport immediately before the batch's
-            // existing Account fence. Keep both transactions and the writer real.
+            // Interleave right before the statement that reads the Session's audience and
+            // locks it. Keep both transactions and the writer real.
             db.$transaction = new Proxy(originalTransaction, {
                 apply(target, thisArg, args) {
                     const operation: unknown = args[0];
                     if (typeof operation !== 'function') return Reflect.apply(target, thisArg, args);
-                    return Reflect.apply(target, thisArg, [async (tx: Tx) => {
-                        const edges = new Proxy(tx.sessionFollowEdge, {
-                            get(owner, property, receiver) {
-                                const method: unknown = Reflect.get(owner, property, receiver);
-                                if (property !== 'findMany' || typeof method !== 'function') return method;
-                                return async (...values: unknown[]) => {
-                                    const rows: unknown = await Reflect.apply(method, owner, values);
-                                    if (!transitioned) {
-                                        transitioned = true;
-                                        await inTx(async client => {
-                                            await acquireAccountSessionOwnerMetadataFenceInTx(client, account.id, 'exclusive');
-                                            await client.session.update({ where: { id: session.id }, data: { encryptionMode: 'e2ee' } });
-                                        });
-                                    }
-                                    return rows;
-                                };
-                            },
-                        });
-                        return Reflect.apply(operation, undefined, [new Proxy(tx, {
-                            get(owner, property, receiver) {
-                                return property === 'sessionFollowEdge' ? edges : Reflect.get(owner, property, receiver);
-                            },
-                        })]);
-                    }, { ...(typeof args[1] === 'object' && args[1] !== null ? args[1] : {}), isolationLevel: 'ReadCommitted' }]);
+                    return Reflect.apply(target, thisArg, [async (tx: Tx) => Reflect.apply(operation, undefined, [new Proxy(tx, {
+                        get(owner, property, receiver) {
+                            if (property !== '$queryRawUnsafe') return Reflect.get(owner, property, receiver);
+                            return async (query: string, ...values: unknown[]) => {
+                                if (!transitioned && query.includes('FROM "Session"') && query.includes('FOR NO KEY UPDATE')) {
+                                    transitioned = true;
+                                    await inTx(async client => {
+                                        await acquireAccountSessionOwnerMetadataFenceInTx(client, account.id, 'exclusive');
+                                        await client.session.update({ where: { id: session.id }, data: { encryptionMode: 'e2ee' } });
+                                    });
+                                }
+                                return owner.$queryRawUnsafe(query, ...values);
+                            };
+                        },
+                    })]), ...args.slice(1)]);
                 },
             });
             expect(await writeHistoricalSessionMessageBatch({ sessionId: session.id, storagePolicy: 'optional',
@@ -659,7 +650,7 @@ describe("historical transcript writer database contract", () => {
     });
 
     it.each(["machine_only", "server_partial", "snapshot_complete"] as const)(
-        "rejects ordinary and Pending transcript writes while %s owns transcript storage",
+        "writes no ordinary or Pending transcript row while %s owns transcript storage",
         async (currentStorageState) => {
             const account = await db.account.create({
                 data: { publicKey: `c1-db-storage-authority-${currentStorageState}-${randomUUID()}` },
@@ -696,11 +687,10 @@ describe("historical transcript writer database contract", () => {
                 localId: `pending:${currentStorageState}`,
                 messageRole: "agent",
                 content: { t: "plain", v: { text: "pending" } },
-            }))).resolves.toEqual({
-                ok: false,
-                error: "storage-mode-conflict",
-                code: "session_storage_authority_mismatch",
-            });
+            }))).resolves.toEqual(currentStorageState === "machine_only"
+                // The conversation stays with the Agent: the delivery goes on and no row is written.
+                ? { ok: true, didWrite: false, didUpdate: false }
+                : { ok: false, error: "storage-mode-conflict", code: "session_storage_authority_mismatch" });
             await expect(db.session.findUniqueOrThrow({
                 where: { id: session.id },
                 select: { seq: true },

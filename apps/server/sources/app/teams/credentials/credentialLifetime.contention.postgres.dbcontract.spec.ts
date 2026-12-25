@@ -131,7 +131,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         }
     }
 
-    it("admits the next serialized native writer after an abandoned submission on the same managed resource", async () => {
+    it("refuses a second native writer on the same managed resource until the first one has settled", async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const sibling = await db.session.create({ data: { accountId: f.creator.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" } });
         const requests = [];
@@ -151,10 +151,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         const result = await afterUncommittedMutation(async tx => {
             expect(await submitSessionTeamCredentialNativeDeliveryInTx(tx, first)).toEqual({ ok: true, submitted: true });
         }, tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, second));
-        expect(result).toEqual({ ok: true, submitted: true });
+        expect(result).toEqual({ ok: false, code: "resource_changed" });
         expect(await inTx(tx => completeSessionTeamCredentialNativeDeliveryInTx(tx, { ...first, outcome: "refused" })))
             .toEqual({ ok: true });
-        expect(await inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, second))).toEqual({ ok: true, submitted: false });
+        expect(await inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, second))).toEqual({ ok: true, submitted: true });
     });
 
     it("settles omitted native peers from the applied cohort even when their resource is restored during IO", async () => {
@@ -360,8 +360,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
                     } });
             expect(withdrawal).toMatchObject({ ok: true });
         }, tx => upsertTeamCredentialRecipientMaterialInTx(tx, input.upload));
-        expect(result).toMatchObject({ ok: false, reason: kind === "membership" || kind === "leave" ? "access_removed"
-            : kind === "resource" ? "disabled" : "resource_changed" });
+        // Ending a membership advances the credential's revision too, so the captured revision is refused first.
+        expect(result).toMatchObject({ ok: false, reason: kind === "resource" ? "disabled" : "resource_changed" });
         expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: input.resource.id } })).toBe(0);
     });
 
@@ -375,9 +375,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         }), { isolationLevel: "ReadCommitted" })).toMatchObject({ ok: true });
         const { actorAccountId: _actor, resourceId: _resource, ...item } = input.upload;
         if (item.stored.t !== "plain") throw new Error("The fixture supplies plain material");
-        const payload = item.stored.v;
+        // The removal advanced the revision; the publishing computer reads it again before it sends.
+        const { revision } = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: input.resource.id } });
+        expect(revision).toBeGreaterThan(input.resource.revision);
+        const payload = { ...item.stored.v, resourceRevision: revision };
         const items = [input.recipient.id, retained.id, outsider.id].map(recipientAccountId => ({
-            ...item, recipientAccountId,
+            ...item, recipientAccountId, expectedResourceRevision: revision,
             stored: createTeamCredentialDirectMaterialStoredV1({ recipientMode: "plain", payload: { ...payload, recipientAccountId } }),
         }));
         const response = await app.inject({

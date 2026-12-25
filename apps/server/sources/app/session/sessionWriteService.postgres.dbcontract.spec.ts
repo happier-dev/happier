@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
@@ -13,10 +13,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error('Run against the lane-owned disposable PostgreSQL database');
         }
+        // The Session under test is plain, which a Home allows by choice.
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         initDbPostgres();
         await db.$connect();
     });
-    afterAll(async () => { await db.$disconnect(); });
+    afterAll(async () => { vi.unstubAllEnvs(); await db.$disconnect(); });
 
     it('keeps the not-found refusal if the admitted Session disappears before the publisher fence', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -24,24 +26,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             active: true, encryptionMode: 'plain', metadata: '{}' } });
         const transaction = db.$transaction;
         let deleted = false;
-        // Schedule the peer delete after the real admission SELECT, before the writer locks the Session.
+        // The peer deletes after the real admission read, right before the statement that locks the Session.
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
             return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, {
                 get(inner, property, innerReceiver) {
-                    if (property !== 'session') return Reflect.get(inner, property, innerReceiver);
-                    return new Proxy(inner.session, { get(model, method, modelReceiver) {
-                        if (method !== 'findUnique') return Reflect.get(model, method, modelReceiver);
-                        return async (...queryArgs: Parameters<typeof model.findUnique>) => {
-                            const row = await model.findUnique(...queryArgs);
-                            if (!deleted && row && queryArgs[0].where.id === session.id) {
-                                deleted = true;
-                                await db.session.delete({ where: { id: session.id } });
-                            }
-                            return row;
-                        };
-                    } });
+                    if (property !== '$queryRawUnsafe') return Reflect.get(inner, property, innerReceiver);
+                    return async (query: string, ...values: unknown[]) => {
+                        if (!deleted && query.includes('FROM "Session"') && query.includes('FOR NO KEY UPDATE')) {
+                            deleted = true;
+                            await db.session.delete({ where: { id: session.id } });
+                        }
+                        return inner.$queryRawUnsafe(query, ...values);
+                    };
                 },
             })), ...args.slice(1)]);
         } });

@@ -2,7 +2,7 @@ import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/aut
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -164,7 +164,11 @@ describe("native password public-owner provider contract", () => {
             createdTeamIds.clear();
         }
         if (createdAccountIds.size > 0) {
-            await db.account.deleteMany({ where: { id: { in: [...createdAccountIds] } } });
+            // The Inbox notice of a new sign-in is written after the answer, so it can still arrive in between.
+            await vi.waitFor(async () => {
+                await db.artifact.deleteMany({ where: { accountId: { in: [...createdAccountIds] } } });
+                await db.account.deleteMany({ where: { id: { in: [...createdAccountIds] } } });
+            });
             createdAccountIds.clear();
         }
         if (issuedProofKeys.size > 0) {
@@ -496,6 +500,7 @@ describe("native password public-owner provider contract", () => {
         } : { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) };
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
+        const { seq: signedInSeq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
         const changedEmail = `${randomUUID()}@changed-contention.example.test`;
         const verification = change === "email" ? await inTx(tx => issueNativeAuthOneTimeOperationInTx(tx, {
             v: 1, purpose: "verify_native_email", normalizedEmail: changedEmail,
@@ -558,12 +563,13 @@ describe("native password public-owner provider contract", () => {
             }
             const currentAccount = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
             if (change === "directory-login") {
-                expect(currentAccount.seq).toBe(1);
+                // The peer's change, and the new sign-in in the Account's list.
+                expect(currentAccount.seq).toBe(signedInSeq + 2);
                 expect(await auth.verifyToken(response.json<{ token: string }>().token))
                     .toMatchObject({ userId: account.id, authTokenKind: "account_directory" });
                 expect(await db.accountHomeDirectoryEntry.count({ where: { accountId: account.id } })).toBe(1);
             } else if (change === "unlock") {
-                expect(currentAccount.seq).toBe(1);
+                expect(currentAccount.seq).toBe(signedInSeq + 1);
                 const body = response.json<{ expectedAccountId: string; envelope: unknown; challenge: { challengeId: string } }>();
                 issuedChallengeId = body.challenge.challengeId;
                 expect(body.expectedAccountId).toBe(account.id);
@@ -573,13 +579,13 @@ describe("native password public-owner provider contract", () => {
                 expect(decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId))
                     .toEqual({ nativeIdentityId: identity.id, credentialRevision: 1 });
             } else if (change === "first-key-step-up") {
-                expect(currentAccount.seq).toBe(1);
+                expect(currentAccount.seq).toBe(signedInSeq + 1);
                 const proof = response.json<{ externalAuthProof: { pending: string } }>().externalAuthProof;
                 issuedProofKeys.add(proof.pending);
                 const pending = await db.repeatKey.findUniqueOrThrow({ where: { key: proof.pending } });
                 expect(JSON.parse(pending.value)).toMatchObject({ userId: account.id,
                     nativeIdentityId: identity.id, credentialRevision: 1, purpose: "account_encryption_first_key" });
-            } else expect(currentAccount.seq).toBeGreaterThan(1);
+            } else expect(currentAccount.seq).toBeGreaterThan(signedInSeq + 1);
         } finally {
             release();
             await writing;

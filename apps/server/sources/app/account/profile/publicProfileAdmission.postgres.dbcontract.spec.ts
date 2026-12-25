@@ -20,9 +20,13 @@ const publicationEnv = { HAPPIER_PUBLIC_SERVER_URL: 'https://profiles.example', 
 const body = () => PublicProfilePublishBodyV1Schema.parse({ policy: structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1),
     metadata: {}, projectSelections: [], query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
     snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
-        coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {}, facts: { tokens: 987654321 } },
+        coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {}, facts: { tokens: 123456789 } },
     layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 });
-const refreshBody = () => { const captured = body(); return { query: captured.query, snapshot: captured.snapshot }; };
+/** New facts: a refresh that changes nothing writes nothing. */
+const refreshBody = () => {
+    const { query, snapshot } = body();
+    return { query, snapshot: { ...snapshot, facts: { ...snapshot.facts, tokens: 987654321 } } };
+};
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
 describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Public Profile current admission (real provider)', () => {
