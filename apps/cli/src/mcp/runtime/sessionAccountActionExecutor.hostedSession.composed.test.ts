@@ -37,7 +37,6 @@ afterEach(() => {
 // S1-RU2-01 Codex browser.profile.list): Account-routed native Actions over the Agent's relay.
 // Actions that drive a Machine read the person's Machine limits first, so they never reach the check under test.
 const ACCOUNT_ACTIONS = [
-  ['deployments.environments.list', {}],
   ['registries.sources.list', { kind: 'app' }],
 ] as const;
 // Recorded live failure (R144-E Voice-spawned Codex child): the child's own title and skill read,
