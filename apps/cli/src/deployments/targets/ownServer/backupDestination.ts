@@ -402,7 +402,7 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
         const binding = input.preparation.bindings.find(binding => binding.purpose === 'variable'
             && binding.phase === 'runtime' && binding.name === databaseKey);
         // A database that isn't deployed has no value yet. The run names it as not running and still saves the others.
-        return { data, ...(binding?.purpose === 'variable' ? { binding } : {}) };
+        return { data, binding: binding?.purpose === 'variable' ? binding : undefined };
     });
     const { opened, preparation, backupVaultCredentials } = await captureBackupDestination(input);
     const databaseBindings = [...new Map(selected.flatMap(row => row.binding ? [[row.binding.name, row.binding] as const] : [])).values()];

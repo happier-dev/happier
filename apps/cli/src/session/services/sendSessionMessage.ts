@@ -872,7 +872,7 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
         && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput))) {
         return { kind: 'failed', message: 'The answer belongs to another input' };
     }
-    const decoded = content && decodeTranscriptBody(content);
+    const decoded = content ? decodeTranscriptBody(content) : null;
     return decoded?.semanticRole === 'assistant' && decoded.text
         ? { kind: 'completed', finalAssistantText: decoded.text, finalAssistantMessageId: messageId }
         : { kind: 'missing' };

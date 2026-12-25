@@ -2679,10 +2679,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
+        const { sessionPlacement, ...claimDirectory } = claimWorkspace;
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: claimWorkspace.sessionPlacement?.kind === 'pool'
-            ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, claimWorkspace.sessionPlacement)
-            : { machineId: params.machineId, ...claimWorkspace },
+          projectTarget: sessionPlacement?.kind === 'pool'
+            ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, sessionPlacement)
+            : { machineId: params.machineId, ...claimDirectory, ...(sessionPlacement ? { sessionPlacement } : {}) },
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,
