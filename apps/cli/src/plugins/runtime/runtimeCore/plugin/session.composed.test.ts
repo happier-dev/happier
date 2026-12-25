@@ -13,7 +13,9 @@ import type { Credentials, StoredCredentials } from '@/persistence';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { logger } from '@/ui/logger';
+import type { Metadata } from '@/api/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
@@ -159,8 +161,8 @@ function createRuntimeTurnOperations(): RuntimeTurnOperations & Readonly<{
   };
 }
 
-function createHostFactoryParams() {
-  const session = createMutableApiSessionClientFixture({ overrides: { sessionId: 'host-session-1' } });
+function createHostFactoryParams(metadata: Metadata | null = null) {
+  const session = createMutableApiSessionClientFixture({ metadata, overrides: { sessionId: 'host-session-1' } });
   return {
     directory: '/tmp/plugin-backend',
     metadata: {} as never,
@@ -532,7 +534,8 @@ describe('plugin session runtime adapters', () => {
 
   it.each([true, false])('retains native mode publication through the replaceable runtime into composer options (producer bound: %s)', async (bound) => {
     const { computeSessionModePickerControl } = await import('../../../../../../ui/sources/sync/domains/sessionControl/sessionModeControl');
-    const host = createHostFactoryParams();
+    // The real writer always hands its updater the Session's loaded metadata.
+    const host = createHostFactoryParams(createTestMetadata());
     const agentId = 'acme.sample.provider';
     const sources: Array<{ publish(snapshot: AgentSessionModesSnapshot): void; stalePublish(snapshot: AgentSessionModesSnapshot): void }> = [];
     let generation = 0;
