@@ -1,5 +1,4 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
 import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -2506,6 +2505,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let expectedHeadSha: string | undefined;
       let admissionRevision = claim.expectedRevision;
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
+        // The daemon starts without loading any plugin's code; only an event-started Run needs these.
+        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } =
+          await import('@happier-dev/plugins-scm-github');
         const payload = matchedOccurrence?.payload;
         const prPayload = isWorkflowJsonObject(payload) ? payload.pullRequest : undefined;
         const id = cause.evidence.eventRef.localId;
