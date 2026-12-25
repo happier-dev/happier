@@ -388,7 +388,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
     });
     let savedApprovals = [{ triggerId, operation: approvedOperation }];
     const admittedApproval = params.savedTrigger
-      ? readTriggerApprovedOperationForRun({ actionApprovals: savedApprovals }, triggerId, accountId, mat.snapshot) : approvedOperation;
+      ? readTriggerApprovedOperationForRun({ actionApprovals: savedApprovals }, triggerId, accountId) : approvedOperation;
     const acceptedSnapshot = { ...mat.snapshot, approvedOperation: admittedApproval };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain',
@@ -525,7 +525,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       readApprovedOpPhases,
       readerStorageOps,
       resolveEncryptionCalls,
-      nextClaimApproval: readTriggerApprovedOperationForRun({ actionApprovals: savedApprovals }, triggerId, accountId, mat.snapshot),
+      nextClaimApproval: readTriggerApprovedOperationForRun({ actionApprovals: savedApprovals }, triggerId, accountId),
       coordinatorStorageCalls,
       firstDispatchContext,
       approvedOpReader,

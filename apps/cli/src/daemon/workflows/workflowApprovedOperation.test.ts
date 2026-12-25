@@ -45,6 +45,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createAutomationPluginEventTriggerDefinitionV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, PluginJsonValueV2Schema } from '@happier-dev/protocol';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPromptDocInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -285,7 +286,7 @@ describe('Workflow approved operation private custody', () => {
         effects: materializer.effects,
         admission: { kind: 'trigger', workDepth: 0, admitLeaf: unavailable, ...(eventOccurrence ? { eventOccurrence } : {}) } });
       if (!materialized.ok) throw new Error(materialized.error.code);
-      const approvedOperation = readTriggerApprovedOperationForRun(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v), cause.triggerId, accountId, materialized.snapshot);
+      const approvedOperation = readTriggerApprovedOperationForRun(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v), cause.triggerId, accountId);
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...snapshot(), ...materialized.snapshot, approvedOperation });
       const storage = createWorkflowRunStorageTestkit({ runId: id, accountId, machineId: 'host', state: 'running',
         origin: { kind: 'automation', automationId: row.id, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
@@ -1088,7 +1089,7 @@ describe('Workflow approved operation private custody', () => {
     ['started without a person', false, { person: false }],
     ['trigger, own version', true, { trigger: true }],
     ['trigger set to Ask, own version', false, { trigger: true, ask: true }],
-    ['trigger, version their Agent saved', false, { trigger: true, author: { kind: 'agent', accountId } }],
+    ['trigger, version their Agent saved', true, { trigger: true, author: { kind: 'agent', accountId } }],
     ["trigger, a colleague's version", false, { trigger: true, author: { kind: 'person', accountId: 'colleague' } }],
     ['trigger that asks before it changes something, own version', false, { trigger: true, asksFirst: true }],
   ];
@@ -1111,11 +1112,10 @@ describe('Workflow approved operation private custody', () => {
             : { kind: 'saved', definitionId, revision, savedBy },
       origin: { kind: 'direct', ...(start.person === false ? {}
         : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }),
+        ...(start.ask ? { triggerAsks: true } : {}),
       },
     });
-    const approvedOperation = start.trigger ? readTriggerApprovedOperationForRun(
-      start.ask ? { actionAsks: [AutomationTriggerIdSchema.parse(triggerId)] } : {}, triggerId, accountId, written) : undefined;
-    const h = await fixture(false, false, { ...written, ...(approvedOperation ? { approvedOperation } : {}) });
+    const h = await fixture(false, false, written);
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
       occurredAt: 1, evidence: { scheduledFor: 1 } });
@@ -1208,6 +1208,89 @@ describe('Workflow approved operation private custody', () => {
       const held = await run(start);
       expect(held.reviews, JSON.stringify({ start, outcome: held.outcome })).toEqual([]);
     }
+  });
+
+  const reviewRows = reviewedStepRows.filter(row => row.actionId !== 'session.delete').flatMap(row => ([
+    { where: 'a trigger, own version', reviewed: true },
+    { where: 'a trigger, version their Agent saved', reviewed: true, savedByAgent: true },
+    { where: 'a trigger set to Ask', reviewed: false, ask: true },
+    { where: 'a trigger with a review saved for an earlier version', reviewed: true, staleReview: true },
+    { where: 'a trigger, value from an earlier step', reviewed: true, earlier: true },
+    { where: 'a Workflow inside the own trigger\'s Workflow', reviewed: true, inside: accountId },
+    { where: 'a Workflow inside that a colleague saved', reviewed: false, inside: 'colleague' },
+    { where: 'a pressed Start, a Workflow inside', reviewed: true, inside: accountId, pressed: true },
+    { where: 'a repository file', reviewed: false, pressed: true, repo: true },
+  ] as readonly Readonly<{ where: string; reviewed: boolean; savedByAgent?: true; ask?: true; staleReview?: true; earlier?: true; inside?: string; pressed?: true; repo?: true }>[])
+    .map(start => ({ ...row, ...start })));
+  it.each(reviewRows)('asks about $step exactly when its host gets no review: $where', async row => {
+    const { actionId, input } = row;
+    const plugin = parseQualifiedPluginActionId(actionId);
+    const [definitionId, childRef, triggerId] = ['bd7ee83d-32c2-4eb1-9d35-efcf5212ef98', 'builtin:child', 'every-night'];
+    const field = Object.keys(input).find(key => typeof (input as Record<string, unknown>)[key] === 'string')!;
+    const value = (input as Record<string, string>)[field]!;
+    const find = { kind: 'action', id: 'find', actionId: 'acme.ops/actions/find', input: {} };
+    const step = { kind: 'action', id: 'apply', actionId, input: { ...Object.fromEntries(Object.entries(input).map(([key, item]) => [key, { kind: 'literal', value: item }])),
+      ...(row.earlier ? { [field]: { kind: 'result', producer: { blockId: 'find', scope: { kind: 'current' } }, path: ['value'] } } : {}) } };
+    const own = { version: 1, inputs: [], defaults: {}, blocks: row.earlier ? [find, step] : [step] };
+    const authored = row.inside ? { ...own, blocks: [{ kind: 'workflow', id: 'nested', workflowRef: childRef, input: {} }] } : own;
+    const base = snapshot();
+    const leaf = { ...base.materializedLeaves[0]!, actionId, actionInput: row.earlier ? { ...input, [field]: step.input[field] } : input,
+      actionContract: { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const savedBy = { kind: row.savedByAgent ? 'agent' : 'person', accountId };
+    const written = WorkflowAcceptedSnapshotV1Schema.parse({ ...base, definition: authored, authoredDefinition: authored,
+      ...(row.inside ? { frozenChildren: { [childRef]: own }, frozenChildrenSavedBy: { [childRef]: { kind: 'person', accountId: row.inside } } } : {}),
+      materializedLeaves: row.inside ? [{ ...leaf, sourceKey: childRef }, { sourceKey: '$root', blockId: 'nested', kind: 'workflow',
+        authoredWorkspace: leaf.authoredWorkspace, selection: leaf.selection, executionTarget: leaf.executionTarget, childRef }]
+        : row.earlier ? [{ ...leaf, blockId: 'find', actionId: find.actionId, actionInput: {} }, leaf] : [leaf],
+      source: row.repo ? { kind: 'repo', workflow: 'repo:.happier/workflows/release.yaml', digest: 'a'.repeat(64) }
+        : row.pressed ? { kind: 'saved', definitionId, revision, savedBy }
+          : { kind: 'automation', automationId: 'nightly', definitionId, revision, savedBy },
+      origin: { kind: 'direct', ...(row.pressed ? { actionPolicy: { surface: 'ui', authority: 'present_user' } } : {}), ...(row.ask ? { triggerAsks: true } : {}),
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } },
+      ...(row.staleReview ? { approvedOperation: { approvedBy: { accountId }, steps: [{ actionId: 'machines.command.run', input: { command: 'earlier version' } }],
+        parent: { actionId: 'workflow.trigger.update', input: { automationId: 'nightly', triggerId } } } } : {}) });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+      occurredAt: 1, evidence: { scheduledFor: 1 } });
+    const h = await fixture(false, false, written);
+    let storage = h.storage;
+    if (row.earlier) {
+      storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId: 'host', state: 'running', origin: { kind: 'direct' },
+        keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: written })) });
+      const seal = (id: string, sequence: string, parentRecordId: string | null, memberOrdinal: string, blockId: string, blockKind: 'root' | 'action',
+        extra: Partial<Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['progress']> = {}) => serializeWorkflowStoredContentEnvelopeV1(
+        sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id,
+          sequence, parentRecordId, memberOrdinal, attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1', blockKind,
+          invocationPath: { blockId, scope: [] }, attempt: '0', logicalInvocationRecordId: id, ...extra } }));
+      await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+        rootInvocation: { id: 'root', contentEnvelope: seal('root', '0', null, '0', '$root', 'root') } });
+      await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, parentAttempt: 0, checkpointEnvelope: '{}', invocations: [
+        { id: 'producer', sequence: '1', parentRecordId: 'root', memberOrdinal: '0', lifecycle: 'completed',
+          contentEnvelope: seal('producer', '1', 'root', '0', 'find', 'action', { result: { value } }) },
+        { id: invocationId, sequence: '2', parentRecordId: 'root', memberOrdinal: '1', contentEnvelope: seal(invocationId, '2', 'root', '1', 'apply', 'action') }] });
+      await storage.execute({ operation: 'invocations.fact', runId, invocationId, invocationAttempt: '0', expectedContentRevision: '0',
+        expectedLifecycle: 'pending', lifecycle: 'admitting', contentEnvelope: seal(invocationId, '2', 'root', '1', 'apply', 'action', {
+          execution: { kind: 'action', actionId, actionRequestId, localInputId: 'local', input } }) });
+    } else await h.admit(input);
+    const reader = createWorkflowApprovedOperationReader({ nativeAccountId: accountId, storage: { execute: async (request, options) => {
+      const result = await storage.execute(request, options);
+      return !row.pressed && request.operation === 'get' && result && typeof result === 'object' && 'run' in result ? { ...result,
+        run: { ...WorkflowRunSummaryV1Schema.parse(result.run), origin: { kind: 'automation', automationId: 'nightly', cause } } } : result;
+    } }, resolveEncryption: async () => h.encryption });
+    const context: ActionExecutorContext = { ...buildWorkflowActionContext({ runId, source: written.source, sourceKey: row.inside ? childRef : '$root',
+      ...(written.frozenChildrenSavedBy ? { frozenChildrenSavedBy: written.frozenChildrenSavedBy } : {}),
+      ...(row.pressed ? {} : { automationId: 'nightly', automationCause: cause }),
+      authorization: written.authorization, ...(written.origin ? { origin: written.origin } : {}) }),
+      actionRequestId, runtimeAccountId: accountId, serverId: 'home' };
+    const reviewed = await reader({ runId, actionId, input, semanticInput: input, context, phase: 'dispatch' });
+    // The question reads the caller, the host reads the review: both say the same about one step.
+    expect({ ownStep: isOwnWorkflowStepV1(context.actionCaller), reviewed: reviewed !== null }).toEqual({ ownStep: row.reviewed, reviewed: row.reviewed });
+    if (!reviewed) return;
+    expect(await reader({ runId, actionId, input: { ...input, [field]: 'changed' }, semanticInput: { ...input, [field]: 'changed' }, context, phase: 'dispatch' })).toBeNull();
+    expect(plugin === null || reviewed.approvedBy.accountId === accountId).toBe(true);
   });
 
   it('does not spend copied trigger Save proof without its live selected private trigger', async () => {

@@ -12,7 +12,7 @@ import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { isWorkflowVersionOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
+import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 
@@ -67,14 +67,11 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && (execution.approvalProfileId !== (execution.origin?.actionPolicy?.approvalProfileId ?? null)
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
-  // Others can change a repository file, so its steps ask. A Workflow inside this one gets its values from the
-  // Workflows around it, so its steps ask too as soon as one of them isn't the owner's.
   const startApprovedBy = starter === undefined ? execution.origin?.startApprovedBy?.accountId : undefined;
   const ownerAccountId = starter?.requester.accountId ?? startApprovedBy;
-  const stepSavedByOwner = ownerAccountId !== undefined && execution.source !== undefined && execution.source.kind !== 'repo'
-    && isWorkflowVersionOfOwner(execution.source, ownerAccountId)
-    && (execution.sourceKey === '$root' || execution.frozenChildrenSavedBy !== undefined
-      && Object.values(execution.frozenChildrenSavedBy).every(savedBy => savedBy?.accountId === ownerAccountId));
+  const { source, frozenChildrenSavedBy, origin } = execution;
+  const stepSavedByOwner = ownerAccountId !== undefined && source !== undefined
+    && isWorkflowStepOfOwner({ source, frozenChildrenSavedBy, origin }, execution.sourceKey, ownerAccountId);
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);

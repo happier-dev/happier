@@ -12292,15 +12292,19 @@ entire concrete semantic input before normal Action preparation. A missing resul
 different Run or changed operand supplies no approval; the stored reference alone
 never authorizes a variable input.
 
-A Run without a review covers its steps exactly as they are written in two cases.
-When a trigger starts a version the Account owner saved, the trigger's admission
-stores those steps as `approvedOperation`, unless the person set the trigger to
-Ask (`actionAsks` in its private context). When the owner presses Start,
-`readWorkflowRunConsent` derives them from the accepted snapshot; that press also
-covers a version the owner's own Agent saved, but not one another person saved.
-Workflows inside the Workflow are not covered, and an Agent-started Run derives
-nothing. After an outside event only steps whose operands are all fixed are
-covered. Neither case answers an explicit Ask setting.
+A Run also covers its owner's own steps exactly as they are written: when the owner
+pressed Start, approved the start their Agent asked for, or when their trigger started
+it. `readWorkflowRunConsents` returns the review stored with the Run, if there is one,
+and those steps, derived from the accepted snapshot. `isWorkflowStepOfOwner` decides
+which steps are the owner's, for this review and for the question alike: the owner or
+their Agent saved the version and, for a step in a Workflow inside it, every Workflow in
+the Run. A repository file's steps are nobody's own, and neither are the steps of a Run
+whose trigger the person set to Ask. The trigger keeps that choice as `actionAsks` in its
+private context, and admission copies it into the Run as `origin.triggerAsks`. A step that
+takes a value from an earlier result or from the event keeps that reference and is compared
+with the value the same Run produced. A step inside another Workflow whose value comes in
+through that Workflow's inputs gets no review yet. A Run that an Agent started itself derives
+nothing, and none of this answers an Ask set for the Action.
 
 Host-reviewed children in unreleased 0.3 use one in-process issuer at the Action
 executor. Host-local declarations may be static or select demanded children from

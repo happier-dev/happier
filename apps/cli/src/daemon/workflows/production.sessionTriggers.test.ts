@@ -553,6 +553,26 @@ describe('scoped workflow claim admission', () => {
     ] });
   });
 
+  it('keeps in the Run that the person set its trigger to Ask', async () => {
+    const evidence = { actionId: 'scm.commit.create', requestId: 'original-action-request', phase: 'before' as const };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId: 'action-trigger',
+      triggerRevision: 1, occurredAt: 42, evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+        triggerId: 'action-trigger', evidence: { v: 1, kind: 'action', occurredAt: 42, subjects: [], ...evidence },
+      }) });
+    const asks = async (actionAsks: readonly string[], automationCause = cause) => {
+      const harness = admissionHarness();
+      const plain = claim(definition);
+      const stored = JSON.parse(plain.definitionEnvelope!);
+      await expect(harness.coordinate({ ...plain, automationCause,
+        definitionEnvelope: JSON.stringify({ ...stored, v: { ...stored.v, actionAsks } }) })).rejects.toBe(captured);
+      return (harness.snapshots[0] as WorkflowAcceptedSnapshotV1).origin?.triggerAsks;
+    };
+    expect(await asks(['action-trigger'])).toBe(true);
+    // Another trigger's Ask and the person's own Run Now don't count.
+    expect(await asks(['another-trigger'])).toBeUndefined();
+    expect(await asks(['action-trigger'], { kind: 'manual', invokedAt: 1 })).toBeUndefined();
+  });
+
   it.each([
     ['full', true], ['full', false], ['occurrence', true], ['occurrence', false],
   ] as const)('seals %s payload leaves only for the matching admitted plugin Event (%s)', async (shape, matching) => {

@@ -1114,10 +1114,9 @@ it.each([
             } },
         }]);
         const definition = status.target.definition;
-        const written = { source: { kind: 'inline' as const }, authoredDefinition: definition, frozenChildren: {}, materializedLeaves: [] };
-        const storedOperation = readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'preview-reviewer', written);
+        const storedOperation = readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'preview-reviewer');
         expect(storedOperation).toEqual(approval.operation);
-        expect(readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'other-account', written))
+        expect(readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'other-account'))
             .toBeUndefined();
         const authoring = f.calls.find(call => call.actionId === 'workflow.trigger.add'
             && readRecord(readRecord(call.input).trigger).sourceInstanceId === 'preview-receipts');

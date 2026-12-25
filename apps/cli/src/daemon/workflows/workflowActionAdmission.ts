@@ -126,38 +126,38 @@ export function projectWorkflowTriggerEventInvocationBinding(
   return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
 }
 
-/** The steps as this Workflow writes them. A Workflow inside it names no author here, so its steps still ask. */
-export function readWrittenWorkflowSteps(accepted: Pick<WorkflowAcceptedSnapshotV1,
-  'authoredDefinition' | 'frozenChildren' | 'materializedLeaves'>): WorkflowApprovedOperationV1['steps'] {
-  return projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
-    materializedLeaves: accepted.materializedLeaves.filter(leaf => leaf.sourceKey === '$root'), deployment: false,
-    unreviewedValues: true });
-}
-
-/** Whether the owner or their own Agent saved this version. Somebody else with access to a shared Workflow may have changed it. */
-export function isWorkflowVersionOfOwner(source: WorkflowAcceptedSnapshotV1['source'], ownerAccountId: string): boolean {
+/**
+ * Whether a step is its owner's own: they or their Agent saved the version, and the person didn't set the trigger to Ask.
+ * Somebody else with access may have changed a shared Workflow or a repository file. A Workflow inside this one gets its
+ * values from the Workflows around it, so its steps count only when the owner or their Agent saved all of them.
+ */
+export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'frozenChildrenSavedBy' | 'origin'>,
+  sourceKey: string | undefined, ownerAccountId: string): boolean {
+  const { source, frozenChildrenSavedBy } = accepted;
+  if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
   const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'inline' && source.sourceArtifactId !== undefined ? source.sourceSavedBy ?? null : undefined;
-  return savedBy === undefined || savedBy?.accountId === ownerAccountId;
+  return (savedBy === undefined || savedBy?.accountId === ownerAccountId) && (sourceKey === '$root'
+    || frozenChildrenSavedBy !== undefined && Object.values(frozenChildrenSavedBy).every(child => child?.accountId === ownerAccountId));
 }
 
 /**
- * What this Run's owner already said yes to: the review stored with the Run, or their own press on Start or on Approve
- * when their Agent asked to start it. The press covers a version they or their own Agent saved. One that another person saved asks at its steps.
+ * What this Run's owner already said yes to: the review stored with the Run, and the steps of their own Workflow, as written.
+ * They said that yes when they pressed Start, approved the start their Agent asked for, or switched the trigger on.
  */
-export function readWorkflowRunConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): WorkflowApprovedOperationV1 | undefined {
-  if (accepted.approvedOperation) return accepted.approvedOperation;
-  const { source, origin } = accepted;
-  if (run.origin.kind !== 'direct'
-    || (origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId) return undefined;
-  if (!isWorkflowVersionOfOwner(source, run.ownerAccountId)) return undefined;
-  const steps = readWrittenWorkflowSteps(accepted);
-  return steps.length === 0 ? undefined
-    : { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps };
+export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): readonly WorkflowApprovedOperationV1[] {
+  const stored = accepted.approvedOperation ? [accepted.approvedOperation] : [];
+  const { origin } = accepted;
+  if ((origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId) return stored;
+  const steps = projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
+    materializedLeaves: accepted.materializedLeaves.filter(leaf => isWorkflowStepOfOwner(accepted, leaf.sourceKey, run.ownerAccountId)),
+    deployment: false, unreviewedValues: true });
+  return steps.length === 0 ? stored
+    : [...stored, { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps }];
 }
 
 export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return readWorkflowRunConsent(run, accepted) !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
+  return readWorkflowRunConsents(run, accepted).length > 0 || ((accepted.triggerEventValues?.length ?? 0) > 0
     && readWorkflowPluginTriggerEvent(run) !== undefined);
 }
 

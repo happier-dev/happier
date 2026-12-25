@@ -10,6 +10,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
@@ -97,6 +98,37 @@ async function startThroughApprovedPluginAction(decider: Readonly<{ accountId: s
     return opened.content;
 }
 
+/** A step of a triggered Run calls a plugin Action, whose own code calls a webhook. */
+async function callWebhookFromPluginInStep(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'origin'>) {
+    const called: unknown[] = [];
+    let nested: unknown;
+    const services = createProductionPluginInvocationServiceOwners({
+        invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        // Only the outgoing request is a stand-in.
+        actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            webhookCall: async input => { called.push(input); return { status: 200, body: '' }; } }),
+    });
+    const runtime = createExternalActionRuntime('global', 'acme.external', async context => {
+        nested = await context.services.actions.execute('webhooks.call', { url: 'https://hooks.example.test/run', body: null })
+            .catch((error: unknown) => error);
+    }, undefined, undefined, undefined, services, 'safe', undefined, { surfaces: ['agent'] });
+    try {
+        const step = buildWorkflowActionContext({ runId, sourceKey: '$root', source: accepted.source, ...(accepted.origin ? { origin: accepted.origin } : {}),
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' }, automationId: 'nightly',
+            automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'every-night', triggerRevision: 1,
+                occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } }) });
+        const executor = createActionExecutor({ invokeContributedAction: createDaemonExternalActionContributedInvoker({
+            acquireRuntimeRegistryLease: async () => ({ registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} }) }) });
+        const ran = await executor.execute('action.invoke', { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} }, { ...step,
+            actionRequestId: `${runId}/step/0`, serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner, executionRunTargetMachineId: 'machine-local' });
+        expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+    } finally {
+        await runtime.dispose();
+        await services.dispose();
+    }
+    return { called: called.length, nested };
+}
+
 function asks(accepted: WorkflowAcceptedSnapshotV1, step: 'webhook' | 'pluginSavesDocument' | 'pluginQuestion', ask = false): boolean {
     const run = buildWorkflowActionContext({ runId, source: accepted.source, sourceKey: '$root', authorization: accepted.authorization,
         ...(accepted.origin ? { origin: accepted.origin } : {}) });
@@ -129,4 +161,17 @@ it.each([
     const accepted = await startThroughApprovedPluginAction(decider);
     expect({ webhook: asks(accepted, 'webhook'), document: asks(accepted, 'pluginSavesDocument'), question: asks(accepted, 'pluginQuestion') })
         .toEqual({ webhook: true, document: true, question: true });
+});
+
+it.each([
+    { step: 'own version', author: owner, called: 1 },
+    { step: 'own version, trigger set to Ask', author: owner, triggerAsks: true as const, called: 0 },
+    { step: 'a colleague\'s version', author: 'colleague', called: 0 },
+])('lets a plugin in a triggered step do what asks by default only where the step is the owner\'s: $step', async row => {
+    const result = await callWebhookFromPluginInStep({
+        source: { kind: 'automation', automationId: 'nightly', definitionId: 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98',
+            revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: row.author } },
+        origin: { kind: 'direct', ...(row.triggerAsks ? { triggerAsks: row.triggerAsks } : {}),
+            authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: owner } } } });
+    expect(result.called, String(result.nested)).toBe(row.called);
 });

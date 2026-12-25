@@ -137,7 +137,7 @@ import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationU
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext, describeWorkflowCallerLimits } from './workflowActionContext';
-import { createWorkflowStepAdmissionWitness, readWorkflowRunConsent, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowStepAdmissionWitness, readWorkflowRunConsents, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -2839,6 +2839,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
+              ...(approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.some(id => id === approvalCause.triggerId)
+                ? { triggerAsks: true as const } : {}),
               ...(approvalSelection.profileId === undefined ? {} : { actionPolicy: {
                 authority: 'account_automation', approvalProfileId: approvalSelection.profileId,
                 ...(approvalSelection.from === 'none' ? {} : { approvalProfileSource: approvalSelection.from }),
@@ -3133,7 +3135,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
-        ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId, created.snapshot)
+        ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId)
         : undefined;
       if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
       const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
@@ -3618,7 +3620,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(settlementSignal ? { signal: settlementSignal } : {}) }),
       ...(settlementSignal ? { signal: settlementSignal } : {}),
     });
-    const hasRunConsent = readWorkflowRunConsent(currentRun, accepted) !== undefined;
+    const hasRunConsent = readWorkflowRunConsents(currentRun, accepted).length > 0;
     const takeStartCapacity = claim.acquireMachineStartCapacity
       && workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves, accepted, claim.automationCause)
       ? async (signal?: AbortSignal) => {
