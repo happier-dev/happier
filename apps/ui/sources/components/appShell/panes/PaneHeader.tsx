@@ -199,7 +199,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         );
     };
     // The band's facts: each fact is its own flex item, where web collapses a leading space; a no-break space keeps the gap.
-    const bandSeparator = (index: number): string => index === 0 || !line ? ''
+    // The first fact brings the separator after leading words, so the two drop together.
+    const bandSeparator = (index: number): string => index === 0 || !line ? (leadingSeparated ? `·${NO_BREAK_SPACE}` : '')
         : isToneSegment(line.segments[index]!) && isToneSegment(line.segments[index - 1]!) ? NO_BREAK_SPACE : `${NO_BREAK_SPACE}·${NO_BREAK_SPACE}`;
     if (large && line && (line.segments.length > 0 || line.leading || attentionFact)) {
         // Every wrapped row starts at the title's text edge. Separators sit in the gap before their
@@ -252,9 +253,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : styles.leadingGlyph]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
                     {line.leading}
-                    {leadingSeparated ? <Text style={subtitleStyle}>·</Text> : null}
                 </View>
             ) : null}
             {line && line.segments.length > 0 ? (
@@ -266,7 +266,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     accessible={!hasLink}
                     accessibilityLabel={hasLink ? undefined : readSpokenLine(line.segments)}
                     // A line with a fact that gives way stays one row: that fact ellipsizes instead of the rest wrapping out.
-                    style={[styles.facts, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
+                    style={[styles.facts, leadingSeparated ? styles.factsAfterWords : null, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
                 >
                     {line.segments.map((segment, index) => renderFact(segment, index, bandSeparator(index)))}
                     {factsLine.probe}
@@ -684,6 +684,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         overflow: 'hidden',
         marginTop: HEADER_BAND_SUBTITLE_TEXT.marginTop,
+    },
+    // Words that lead the band (a branch, a folder) shorten rather than run under the actions, but only once the
+    // facts after them have given up their room.
+    leadingWords: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    factsAfterWords: {
+        flexShrink: 1000,
     },
     factsOneRow: {
         flexWrap: 'nowrap',

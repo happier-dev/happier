@@ -284,7 +284,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         minHeight: 30,
     },
+    // A long branch name shortens inside its chip instead of widening the panel.
     originChip: {
+        flexShrink: 1,
+        minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s4,
@@ -295,6 +298,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.base,
     },
     originText: {
+        flexShrink: 1,
+        minWidth: 0,
         ...Typography.variant('meta', 'semiBold'),
     },
     originRule: {

@@ -344,6 +344,8 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                             ? <ActivitySpinner size={iconMatchedSpinnerSize(COMPOSER_GLYPH_SIZE_PX)} color={props.theme.colors.text.secondary} />
                             : undefined}
                         onPress={() => onCommit(trimmedMessage)}
+                        // In a narrow pane the branch in the label shortens; the button stays whole.
+                        style={{ flexShrink: 1, minWidth: 0 }}
                     />
                 </View>
             </View>

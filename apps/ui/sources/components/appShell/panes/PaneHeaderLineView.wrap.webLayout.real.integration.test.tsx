@@ -161,6 +161,27 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     const column = layout.rect('column');
     for (const id of ['previous', 'next']) expect(layout.rect(id).right).toBeLessThanOrEqual(column.right + 0.5);
   });
+  it('shortens a long branch name that leads a narrow band instead of running under the actions', async () => {
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { Text } = await import('@/components/ui/text/Text');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 125 }}>
+          <PaneHeaderLineView testID="header" line={{ leadingSeparated: true, segments: ['No changes'],
+            leading: <View testID="branch"><Text numberOfLines={1}>feature/selected-proposals-for-review</Text></View> }} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 400, height: 300 }, texts: ['·', 'No changes'] });
+    const column = layout.rect('column');
+    expect(layout.rect('branch').right).toBeLessThanOrEqual(column.right + 0.5);
+    // The name keeps the room: the facts give way first, and take their separator with them.
+    expect(layout.rect('branch').width).toBeGreaterThan(column.width * 0.9);
+    expect(layout.rect('header.subtitle').width).toBeLessThanOrEqual(0.5);
+  });
   it('keeps a glyph that leads the facts apart from the first fact', async () => {
     // A phone pane's live line led by a machine glyph ("Previews from MacBook Pro"): the glyph and its
     // first fact read as one item, but never touch.
