@@ -1070,6 +1070,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (activeCompletion !== completion) return;
         activeCompletion = null;
         turnInFlight = pendingSubmission !== null;
+        settleUnfollowedSourceHistory();
         if (selfStartedTurn?.completion !== completion) return;
         selfStartedTurn = null;
         if (waitingTurn) currentTurnId = waitingTurn.hostTurnId;
@@ -1393,6 +1394,16 @@ export function createClaudeAgentSdkTurnOperations(
         });
     }
 
+    /**
+     * Between turns, history that can't be followed says nothing about work that still runs: the
+     * ledger keeps every task it knows. Without this the Session would never count as idle again,
+     * and its computer never sleep. The next prompt tries to follow it once more.
+     */
+    function settleUnfollowedSourceHistory(): void {
+        if (turnInFlight || !orderedSourceBinding || orderedSourceBinding.acquisition) return;
+        providerActivityLedger.noteSourceBaselineComplete(orderedSourceBinding);
+    }
+
     async function bindOrderedSourceHistory(
         nativeSessionId: string,
         payload: Readonly<Record<string, unknown>>,
@@ -1435,7 +1446,8 @@ export function createClaudeAgentSdkTurnOperations(
             currentBinding.handle = handle;
             const noteSourceLost = (): void => {
                 if (runtimeDisposed || orderedSourceBinding !== currentBinding || currentBinding.handle !== handle) return;
-                providerActivityLedger.noteObservationLost();
+                providerActivityLedger.noteSourceBaselinePending(currentBinding);
+                settleUnfollowedSourceHistory();
                 reconcileProviderTaskRuntimeActivityForCurrentQuery('source-follow-lost');
             };
             void handle.failure?.then(noteSourceLost, noteSourceLost);
@@ -1447,14 +1459,19 @@ export function createClaudeAgentSdkTurnOperations(
             reconcileProviderTaskRuntimeActivityForCurrentQuery('source-baseline-acquired');
         }).catch((error) => {
             params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
-            reconcileProviderTaskRuntimeActivityForCurrentQuery('source-baseline-failed');
             // History observation does not decide the live SDK turn's outcome.
-            // Keep its baseline pending; an authenticated SessionStart can retry
-            // without turning accepted prompt proof into a JSONL read failure.
+            // Keep its baseline pending while the turn runs; an authenticated SessionStart can
+            // retry without turning accepted prompt proof into a JSONL read failure.
         });
         currentBinding.acquisition = acquisition;
         try { await acquisition; }
-        finally { currentBinding.acquisition = null; }
+        finally {
+            currentBinding.acquisition = null;
+            if (!currentBinding.handle && orderedSourceBinding === currentBinding && !runtimeDisposed) {
+                settleUnfollowedSourceHistory();
+                reconcileProviderTaskRuntimeActivityForCurrentQuery('source-baseline-failed');
+            }
+        }
     }
 
     const localTerminalTurn = createClaudeLocalTerminalTurn({
@@ -2281,6 +2298,7 @@ export function createClaudeAgentSdkTurnOperations(
             releaseActiveTurn(completion);
             publishTerminal(ClaudeProviderEventSchema.parse({ kind: 'turn-complete', sessionId: readRuntimeEventSessionId(),
                 emittedAtMs: Date.now(), turnId: turnId ?? 'claude-agent-sdk-turn' }));
+            reconcileProviderTaskRuntimeActivityForCurrentQuery('open-turn-complete');
             completion.resolve();
         };
         /** Claude reached the message of a person: a turn it had started itself ends here. */

@@ -2502,7 +2502,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (!sourceCustody) {
                     throw new Error('Plugin External Sessions require Agent source custody');
                 }
-                const readsConnectedProfiles = !isSessionAccountWithheld() && hasConnectedServiceProfileSourceInstances(params.agent);
+                // Only an Account has settings, connected profiles and an index of identities.
+                const hasAccount = !isSessionAccountWithheld() && hostRuntimeParams.accountSettingsAuthority !== 'session';
+                const readsConnectedProfiles = hasAccount && hasConnectedServiceProfileSourceInstances(params.agent);
                 let lifecyclePromise: ReturnType<typeof createLiveConfiguredPluginExternalSessionsAdapter> | null = null;
                 let externalSessionsDisposed = false;
                 const createExternalSessionsForHome = (activeServerId: string, serverIdentityId: string | null) => openPhases.measureHostService('external_sessions', () => createLiveConfiguredPluginExternalSessionsAdapter({
@@ -2519,11 +2521,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ? await fetchAccountProfile({ token: params.sessionInput.credentials.token, signal })
                             : { connectedServicesV2: [] }
                     ),
-                    readAccountRevision: () => hostRuntimeParams.accountSettingsAuthority === 'session'
-                        ? ''
+                    // Without an Account nothing in the settings can change the Agent's own sources.
+                    readAccountRevision: () => !hasAccount
+                        ? 'no-account'
                         : resolveActiveAccountConfiguredExternalSessionSourceRevision(getActiveAccountSettingsSnapshot(),
                             params.agent.richDefinition?.definition.surfaces?.externalSession.sources, activeServerId, false, serverIdentityId),
-                    subscribeAccountRevision: hostRuntimeParams.accountSettingsAuthority === 'session'
+                    subscribeAccountRevision: !hasAccount
                         ? () => () => {}
                         : (listener) => subscribeActiveAccountConfiguredExternalSessionSourceRevision(
                             listener,
@@ -2619,7 +2622,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 let identityRecordedFor: string | null = null;
                 const recordIdentity = (nativeSessionId: string) => {
                     // The identity index belongs to an Account; a Session without one has nowhere to record it.
-                    if (isSessionAccountWithheld() || boundExternalSessionSource || identityRecordedFor === nativeSessionId) return;
+                    if (!hasAccount || boundExternalSessionSource || identityRecordedFor === nativeSessionId) return;
                     identityRecordedFor = nativeSessionId;
                     void recordHostedExternalSessionIdentity({
                         credentials: params.sessionInput.credentials,

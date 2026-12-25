@@ -4135,7 +4135,10 @@ authenticated accepted-prompt transcript proof; its pending observation scope
 keeps Activity unknown. Successful source admission retires only that pending
 scope, preserving real observation loss and outstanding native tasks. Refused
 acquisition leaves the baseline pending rather than marking the native stream
-lost, so later admission of the same binding can settle it. SDK history acquisition
+lost, so later admission of the same binding can settle it. When the turn ends,
+a source that couldn't be followed, or that stopped, no longer keeps Activity
+unknown: known native tasks still count, and otherwise the Session is idle, so
+its Machine can sleep. The next prompt tries the source again. SDK history acquisition
 failure settles at that observation owner: it does not invalidate accepted-prompt
 resume proof or change a successful live SDK result into a failed turn. A later
 authenticated SessionStart can retry the pending binding. Physical terminal

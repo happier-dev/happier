@@ -3414,8 +3414,8 @@ without guessing from text equality. Claude's development source declares this
 contract: its terminal projection emits native observations for live prompts,
 while historical display rows retain `source_fact`. The host still refuses
 missing declarations or observers. Failed ordered-history admission keeps
-Claude Runtime Activity unknown; turn completion does not turn lost observation
-into idle.
+Claude Runtime Activity unknown until the turn ends; turn completion does not turn
+a lost native stream into idle.
 
 The closed `source_observation` envelope carries an item identity, timestamp,
 and strict JSON native row. It is not a visual transcript record or user

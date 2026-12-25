@@ -562,11 +562,13 @@ describe('SDK workflow hook resumption', () => {
       });
       await exec.emit({ type: 'assistant', session_id: providerSessionId,
         message: { role: 'assistant', content: [{ type: 'text', text: 'OK.' }] } });
+      expect(events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1)).toMatchObject({ state: 'unknown' });
       await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'OK.',
         session_id: providerSessionId, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
       await expect(operations.waitForProviderTurnCompletion()).resolves.toBeUndefined();
+      // The computer may sleep now: history that can't be followed says nothing about work that still runs.
       expect(events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
-        .toMatchObject({ state: 'unknown', activeCount: 0 });
+        .toMatchObject({ state: 'idle', activeCount: 0 });
       expect(followSource).toHaveBeenCalledOnce();
       expect(events.some(event => event.kind === 'runtime-ended')).toBe(false);
       const exportInput = {
@@ -667,11 +669,19 @@ describe('SDK workflow hook resumption', () => {
         num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
       await runtime.waitForProviderTurnCompletion();
       expect(activityEvents.filter(event => event.kind === 'runtime-activity-snapshot').at(-1)).toMatchObject({ kind: 'runtime-activity-snapshot',
-        state: recover && !nativeLoss ? 'idle' : 'unknown', activeCount: 0 });
+        state: nativeLoss ? 'unknown' : 'idle', activeCount: 0 });
       if (sourceLoss) {
+        runtime.beginProviderTurn('sdk-after-loss');
+        await runtime.sendProviderTurnPrompt('go on');
         failSource(new Error('source channel lost after admission'));
         await vi.waitFor(() => expect(activityEvents.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
           .toMatchObject({ state: 'unknown', activeCount: 0 }));
+        await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'done',
+          session_id: 'claude-provider-session-1', queued_turn_count: 0,
+          num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
+        await runtime.waitForProviderTurnCompletion();
+        expect(activityEvents.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
+          .toMatchObject({ state: 'idle', activeCount: 0 });
         expect(activityEvents.some(event => event.kind === 'runtime-ended')).toBe(false);
       }
     } finally { subscription.dispose(); await session.dispose(); }

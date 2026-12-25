@@ -516,7 +516,8 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
     await projection.reofferCurrentSnapshot();
     expect(sourceAdmissions).toBe(order === 'baseline_unavailable' ? 0 : 1);
     expect(latestState).toEqual({ kind: 'set', value: {
-      state: order === 'baseline_unavailable' || order === 'baseline_recovers_after_native_loss' ? 'unknown' : 'idle', activeCount: 0,
+      // A history that can't be followed leaves no doubt behind once the turn is over: the computer may sleep.
+      state: order === 'baseline_recovers_after_native_loss' ? 'unknown' : 'idle', activeCount: 0,
     } });
   } finally {
     releaseGrant.resolve();

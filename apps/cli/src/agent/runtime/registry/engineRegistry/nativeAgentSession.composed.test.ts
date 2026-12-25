@@ -4065,6 +4065,64 @@ describe('native Agent session host adapter', () => {
         }
     });
 
+    // Someone else's Session on a shared computer, and every Session of a Restricted one, runs without the settings
+    // of an Account. Without the follow its work stayed unknown, and the computer never slept.
+    it.each(['account', 'session'] as const)('follows the Agent\'s own transcript when the settings come from the %s', async accountSettingsAuthority => {
+        const agentId = 'acme-declared-source';
+        const base = createExternalContributionFixtures(agentId);
+        const contexts: AgentSessionRuntimeContext[] = [];
+        const agent: ResolvedAgentContribution = { ...base.agent, richDefinition: { ...base.agent.richDefinition, definition: {
+            ...base.agent.richDefinition.definition, surfaces: { externalSession: { sources: [{
+                sourceKind: 'terminal',
+                terminalFollow: { userRowClassification: 'explicitV1' },
+                schema: { fields: [{ name: 'kind', kind: 'literal', value: 'terminal' }, { name: 'projectId', kind: 'string' }] },
+                key: { segments: [{ kind: 'literal', value: 'terminal' }, { kind: 'field', field: 'projectId' }] },
+                instances: [{ kind: 'default', constants: { projectId: 'project-1' } }],
+            }] } },
+        } } };
+        // The Agent's files are the boundary; the host's choice of the source and the follow stay real.
+        const executeFollow = vi.fn<ExternalSessionHostOperationPort['executeFollow']>(async () => ({
+            status: 'following', startingCursor: 'before', subscription: { dispose: async () => undefined },
+        }));
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime: { sessions: { async open(_request, context) {
+                contexts.push(context);
+                return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose: () => undefined }), dispose: async () => undefined };
+            } } },
+            lease: createLease(agentId), backend: base.backend, agent,
+            executionSurfaces: { ...createEmptyBackendExecutionSurfaces(), externalSession: {
+                validateSource: async ({ source }) => ({ ok: true, source }),
+                listCandidates: async () => ({ candidates: [], nextCursor: null }),
+                resolveLinkIdentity: async ({ source, remoteSessionId }) => ({ source, remoteSessionId }),
+                pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
+                readAfterTranscript: async () => ({ outcome: 'already_current' }),
+            } },
+            externalSessionHostOperations: { bindSession: () => ({
+                executeFollow,
+                executeProviderSessionFollow: async () => ({ status: 'unavailable' as const, code: 'not-configured' }),
+                retire: async () => undefined,
+            }) },
+            sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/tmp/acme-declared-source' }),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected runtime factory');
+        const created = await plan.config.createSessionRuntime({
+            directory: '/tmp/acme-declared-source', metadata: {}, machineId: 'machine-1', accountSettingsAuthority,
+            session: createNativeSessionClientTestPort('declared-source-session', {
+                fetchCommittedTranscriptLocalIdBaseline: async () => ({ localIds: new Set<string>(), complete: true }),
+            }),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        try {
+            const binding = await contexts[0]!.session.services.transcripts.followSource!({ providerSessionId: 'native-declared', replay: 'fresh' });
+            expect(executeFollow).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'terminal', projectId: 'project-1' } }));
+            await binding.dispose();
+        } finally {
+            await created.operations.resetOrDisposeRuntime('runtime_recovery').catch(() => undefined);
+        }
+    });
+
     // A native fork copies the parent's conversation into a file of its own: every row gets a new id, the older rows
     // keep their time and the last one gets the time of the copy. The App shows the parent's rows above the child's.
     it.each([

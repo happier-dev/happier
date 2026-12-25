@@ -195,7 +195,8 @@ SDK and Unified startup bind the existing ordered source baseline before drainin
 captured native Start receipts. Current ordered imports inherit display-history
 budgets; complete historical correlation beyond these budgets and through oversized
 rows is not yet validated. If required SDK or Unified ordered history cannot be
-imported, Activity becomes unknown before the original admission error is reported.
+imported, Activity becomes unknown before the original admission error is reported;
+for the SDK it settles when the turn ends.
 Unified uses its existing observation-loss owner and publishes the updated inventory
 for hook attachment, known-session resume, and status-line binding failures. Under the existing wall-clock convention, older
 receipts cannot reopen newer saved terminals; equal or unavailable ordering keeps
