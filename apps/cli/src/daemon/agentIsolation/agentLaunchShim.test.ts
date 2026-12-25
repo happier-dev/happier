@@ -435,7 +435,7 @@ describe('Agent launch runtime home', () => {
     await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.skipIf(process.platform !== 'linux')('resolveAgentLaunchCwd skips deleted unrelated historical roots while still failing closed on missing target, EACCES, or zero resolved roots', async () => {
+  it.skipIf(process.platform !== 'linux')('resolveAgentLaunchCwd skips deleted unrelated historical roots while still failing closed on missing target or EACCES', async () => {
     const agentHome = await home();
     const activeRoot = join(agentHome, 'active-workspace');
     const activeCwd = join(activeRoot, 'pkg');
@@ -477,7 +477,7 @@ describe('Agent launch runtime home', () => {
     });
     expect(eaccesResult).toEqual({ status: 'unavailable', reason: 'root_unavailable', rootIndex: 0 });
 
-    // 3. When all roots are deleted (resolvedRootCount === 0), fails closed.
+    // 3. Deleted roots protect nothing, also when no other root is left: the admission owner decides.
     const allMissing = await resolveAgentLaunchCwd({
       v: 1,
       action: 'resolve_cwd',
@@ -485,7 +485,7 @@ describe('Agent launch runtime home', () => {
       cwd: activeCwd,
       workspaceRoots: [deletedHistoricalRoot],
     }, signal);
-    expect(allMissing).toEqual({ status: 'unavailable', reason: 'root_unavailable', rootIndex: 0 });
+    expect(allMissing).toEqual({ status: 'resolved', cwd: await realpath(activeCwd), workspaceRoots: [null] });
 
     // 4. Lexical target root missing (symlink escape or vanished parent) fails closed.
     const lexicalMissing = await resolveAgentLaunchCwd({

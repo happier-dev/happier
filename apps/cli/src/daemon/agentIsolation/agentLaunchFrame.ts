@@ -429,20 +429,15 @@ export function parseAgentLaunchCwdResolutionResult(stdout: string | Buffer, roo
       throw new AgentLaunchFrameError();
     }
     const workspaceRoots: Array<string | null> = [];
-    let resolvedAnyRoot = false;
     for (let i = 0; i < rawRoots.length; i += 1) {
       const entry = rawRoots[i];
       if (entry === null) {
         workspaceRoots.push(null);
       } else if (isAbsolutePath(entry)) {
         workspaceRoots.push(entry);
-        resolvedAnyRoot = true;
       } else {
         throw new AgentLaunchFrameError();
       }
-    }
-    if (rootCount > 0 && !resolvedAnyRoot) {
-      throw new AgentLaunchFrameError();
     }
     return { status: 'resolved', cwd: decoded.cwd, workspaceRoots };
   }

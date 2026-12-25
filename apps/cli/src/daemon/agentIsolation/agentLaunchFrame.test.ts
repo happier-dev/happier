@@ -9,7 +9,6 @@ import {
   AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED,
   encodeAgentLaunchFrame,
   encodeAgentLaunchTerminalFrame,
-  parseAgentLaunchCwdResolutionResult,
   parseAgentLaunchPayload,
   readAgentLaunchFrame,
   type AgentLaunchPayload,
@@ -215,7 +214,7 @@ describe('Agent launch frame hardening', () => {
     expect(cursor.leaf).toBe(42);
   });
 
-  it('rejects getters, extra non-index array keys, sparse arrays, and all-null resolved workspaceRoots', () => {
+  it('rejects getters, extra non-index array keys, and sparse arrays', () => {
     const withObjectGetter: Record<string, unknown> = {};
     Object.defineProperty(withObjectGetter, 'trap', { enumerable: true, get: () => 'x' });
     expect(() => parseAgentLaunchPayload({
@@ -251,10 +250,5 @@ describe('Agent launch frame hardening', () => {
     sparseRoots[0] = '/srv/root';
     expect(() => encodeAgentLaunchFrame({ ...resolution, workspaceRoots: sparseRoots } as unknown as AgentLaunchPayload))
       .toThrow('agent_launch_frame_invalid');
-
-    expect(() => parseAgentLaunchCwdResolutionResult(
-      JSON.stringify({ status: 'resolved', cwd: '/srv/project', workspaceRoots: [null, null] }),
-      2,
-    )).toThrow('agent_launch_frame_invalid');
   });
 });

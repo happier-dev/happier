@@ -337,28 +337,18 @@ export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, sig
     } catch (error) {
       const lexicalMatch = isLexicallyInsideRoot(root, input.cwd) || isLexicallyInsideRoot(root, cwd);
       if (!lexicalMatch && isMissingRootErrno(error)) {
-        return { ok: true as const, resolved: null as string | null, missingIndex: rootIndex };
+        return { ok: true as const, resolved: null };
       }
       return { ok: false as const, rootIndex };
     }
   }));
   signal.throwIfAborted();
   const workspaceRoots: Array<string | null> = [];
-  let resolvedRootCount = 0;
-  let firstMissingRootIndex: number | undefined;
   for (const outcome of rootOutcomes) {
     if (!outcome.ok) {
       return { status: 'unavailable', reason: 'root_unavailable', rootIndex: outcome.rootIndex };
     }
     workspaceRoots.push(outcome.resolved);
-    if (outcome.resolved !== null) {
-      resolvedRootCount += 1;
-    } else {
-      firstMissingRootIndex ??= outcome.missingIndex;
-    }
-  }
-  if (input.workspaceRoots.length > 0 && resolvedRootCount === 0) {
-    return { status: 'unavailable', reason: 'root_unavailable', rootIndex: firstMissingRootIndex ?? 0 };
   }
   return { status: 'resolved', cwd, workspaceRoots };
 }

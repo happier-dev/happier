@@ -6,12 +6,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { authorizePluginExecLaunchForHost, authorizeResolvedProjectExecLaunchForHost,
     createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
-import { admitAgentIsolationLaunchForHost, type HostAgentIsolationLaunchSnapshot,
+import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, type HostAgentIsolationLaunchSnapshot,
     type HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
 import { createAgentIsolationSessionContext } from './agentIsolationSessionContext';
 import { logger } from '@/ui/logger';
 import { deriveAgentIsolationMemberIdentity } from './provisioning';
-import { readAgentLaunchFrame } from './agentLaunchFrame';
+import { readAgentLaunchFrame, type AgentLaunchCwdResolution } from './agentLaunchFrame';
+import { resolveAgentLaunchCwd } from './agentLaunchShim';
 import { createIsolatedWorkerWorkspaceAccessReconciler } from './reconcileIsolatedWorkerWorkspaceAccess';
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -277,15 +278,32 @@ it.skipIf(process.platform !== 'linux')('skips deleted unrelated historical work
             branch: 'root_escape', root: activeRoot,
         }));
 
-        // (b.4) When cwd is outside every surviving root and a historical root is missing, still fail closed with root_unavailable.
-        diagnostic.mockClear();
-        await expect(admitAgentIsolationLaunchForHost({
-            cwd: outsideDir, requesterIdentity: requester, agentLaunchKind: 'exec',
-            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot, activeRoot] }) },
-        })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
-        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
-            branch: 'root_unavailable', root: deletedHistoricalRoot,
-        }));
+        // (c) A deleted unrelated root changes nothing for a cwd outside every registered root.
+        for (const workspaceRoots of [[activeRoot], [deletedHistoricalRoot, activeRoot]]) {
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: outsideDir, requesterIdentity: requester, agentLaunchKind: 'exec',
+                context: { read: () => ({ ...base, workspaceRoots }) },
+            })).resolves.toMatchObject({ cwd: outsideDir });
+        }
+
+        // (d) A registered root that exists but cannot be read may be somebody's Workspace, so it still refuses.
+        const lockedParent = join(root, 'locked');
+        const unreadableRoot = join(lockedParent, 'copy');
+        await filesystem.mkdir(unreadableRoot, { recursive: true });
+        await filesystem.chmod(lockedParent, 0o000);
+        try {
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: outsideDir, requesterIdentity: requester, agentLaunchKind: 'exec',
+                context: { read: () => ({ ...base, workspaceRoots: [unreadableRoot, activeRoot] }) },
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+        } finally { await filesystem.chmod(lockedParent, 0o755); }
+
+        // (e) Host work outside every root is no Workspace start, whether the roots are deleted or none is registered.
+        for (const workspaceRoots of [[], [deletedHistoricalRoot]]) {
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: outsideDir, context: { read: () => ({ ...base, workspaceRoots }) },
+            })).resolves.toBeUndefined();
+        }
     });
 });
 
@@ -323,6 +341,15 @@ it.skipIf(process.platform !== 'linux')('skips resolve_cwd RunAs spawn for a dae
             });
             expect(admitted?.cwd).toBe(await filesystem.realpath(inside));
             // External daemon-traversable cwd requires zero resolve_cwd agent-launch spawns.
+            expect(execSpy).not.toHaveBeenCalled();
+
+            // The member's own copy was deleted; another member-visible Workspace still admits.
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: inside, requesterIdentity: requester, agentLaunchKind: 'workspaceExec',
+                context: { requesterIdentity: requester, read: () => ({ ...snapshot(root), memberIdentity,
+                    workspaceRoots: [join(memberIdentity.workspaceRoot, 'deleted-copy'), root],
+                    launch: { ...snapshot(root).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op3') } }) },
+            })).resolves.toMatchObject({ cwd: await filesystem.realpath(inside) });
             expect(execSpy).not.toHaveBeenCalled();
 
             await expect(admitAgentIsolationLaunchForHost({
@@ -588,5 +615,28 @@ it.skipIf(process.platform !== 'linux')('skips resolve_cwd for reconciled 0o700+
         } finally {
             reconciler.dispose();
         }
+    });
+});
+
+it.skipIf(process.platform !== 'linux')('admits a member whose own copies are all deleted while another Workspace remains', async () => {
+    await withTempDir('member-deleted-copies-', async root => {
+        const { realpath, stat } = await vi.importActual<typeof filesystem>('node:fs/promises');
+        const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
+            agentUid: 2401, agentGid: 2401 };
+        const deletedCopy = join(memberIdentity.workspaceRoot, 'deleted-copy');
+        // Only the other OS user's file system is constructed; its answer and the daemon's reading of it stay real.
+        vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async (_command, _args, options) => {
+            const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(options!.inputBytes!)], { objectMode: false }), undefined, true) as unknown as AgentLaunchCwdResolution;
+            return { stderr: '', stdout: JSON.stringify(await resolveAgentLaunchCwd(frame, new AbortController().signal, {
+                realpath: (async (path: string) => path === memberIdentity.home ? path : await realpath(path)) as typeof realpath,
+                stat: (async () => await stat(root)) as unknown as typeof stat, access: async () => undefined })) };
+        });
+        const context = { requesterIdentity: requester, read: () => ({ ...snapshot(root), memberIdentity,
+            workspaceRoots: [deletedCopy, root],
+            launch: { ...snapshot(root).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-deleted') } }) };
+        await expect(admitAgentIsolationLaunchForHost({ cwd: memberIdentity.home, requesterIdentity: requester,
+            agentLaunchKind: 'exec', context })).resolves.toMatchObject({ cwd: memberIdentity.home });
+        const access = await createMemberProjectAccess({ context, requesterIdentity: requester, agentLaunchKind: 'exec' })!(new AbortController().signal);
+        await expect(access.resolvePaths(memberIdentity.home, deletedCopy)).resolves.toBeNull();
     });
 });

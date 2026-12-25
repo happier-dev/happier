@@ -769,10 +769,8 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
                         }
                     }));
                     const fallbackNeeded = directResults.some(entry => !entry.ok);
-                    const directRoots = fallbackNeeded ? [] : directResults.map(entry => (entry.ok ? entry.path : null));
-                    const resolvedCount = directRoots.filter(path => path !== null).length;
-                    if (!fallbackNeeded && (workspaceRoots.length === 0 || resolvedCount > 0)) {
-                        resolvedDirect = { cwd: directCwd, workspaceRoots: directRoots };
+                    if (!fallbackNeeded) {
+                        resolvedDirect = { cwd: directCwd, workspaceRoots: directResults.map(entry => (entry.ok ? entry.path : null)) };
                     }
                 }
             } catch { /* Member-private traversal or missing path falls back to RunAs below. */ }
@@ -835,11 +833,13 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
         if (lexicalMatch && !canonicalMatch) return workspaceNotReady('root_escape', root);
         workspaceExec ||= canonicalMatch;
     }
-    if (resolvedRootCount === 0) return workspaceNotReady('root_unavailable', firstMissingRoot);
-    if (!workspaceExec && input.hostNativeLaunch === 'managedProvider') return workspaceNotReady('root_escape');
-    if (requesterLaunch && !workspaceExec && firstMissingRoot !== undefined) {
-        return workspaceNotReady('root_unavailable', firstMissingRoot);
+    // Deleted roots protect nothing: with none left, this is the same as no registered root.
+    if (resolvedRootCount === 0) {
+        return requesterLaunch || input.hostNativeLaunch === 'managedProvider'
+            ? workspaceNotReady('root_unavailable', firstMissingRoot)
+            : undefined;
     }
+    if (!workspaceExec && input.hostNativeLaunch === 'managedProvider') return workspaceNotReady('root_escape');
     // An explicit kind is issued by a trusted native/Project owner. Its admitted
     // Workspace can belong to a different requester from the daemon's held
     // Account projection; absence there must never downgrade it to host code.
