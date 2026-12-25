@@ -52,7 +52,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import nacl from 'tweetnacl';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
-import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { reloadConfiguration } from '@/configuration';
@@ -211,14 +211,16 @@ describe('Session-target authority for managed provider channel roles', () => {
             onTestFinished(() => { shutdown.abort(); allowIdentityRead.resolve(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
             const fixtureManifest = createMachineProvisionerSpecializedPreparationAuthorFixture().manifest;
+            const fixtureProvisioners = fixtureManifest.contributes.machineProvisioners;
+            if (!fixtureProvisioners) throw new Error('Expected machine provisioners in the authoring fixture');
             const manifest = normalizePluginManifestV2(cloud ? { ...fixtureManifest, contributes: {
-                ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(provisioner => ({
+                ...fixtureManifest.contributes, machineProvisioners: fixtureProvisioners.map(provisioner => ({
                     ...provisioner, preparation: { ...provisioner.preparation!, cliPayloadDelivery: 'guest-download' },
                 })),
             } } : nativeFixtureAcquires ? { ...fixtureManifest,
                 id: lima ? 'happier.machine.lima' : lume ? 'happier.machine.lume' : fixtureManifest.id,
                 contributes: {
-                ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(entry => ({
+                ...fixtureManifest.contributes, machineProvisioners: fixtureProvisioners.map(entry => ({
                     ...entry, id: lima ? 'lima' : lume ? 'lume' : entry.id, sessionPlacement: { kind: 'controller-local' },
                     ...(background && { preparation: { ...entry.preparation!, defaultOnFirstUse: 'background' } }),
                 })),
@@ -325,7 +327,9 @@ describe('Session-target authority for managed provider channel roles', () => {
             const progress: unknown[] = [];
             if (scenario === 'latest-already-rebuilt') {
                 retainedArtifact = artifact('new-image');
-                presetContent = { ...content, v: { ...content.v, prepared: { ...content.v.prepared,
+                const prepared = content.v.prepared;
+                if (!prepared) throw new Error('Expected the prepared artifact fixture');
+                presetContent = { ...content, v: { ...content.v, prepared: { ...prepared,
                     artifact: retainedArtifact, binding: createManagedMachinePresetPreparationBindingV1({ content: { launch },
                         credentialConfigurations: [], machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } } };
             }
@@ -339,8 +343,11 @@ describe('Session-target authority for managed provider channel roles', () => {
                     content: presetContent, recipients: [] } } }; }
                 if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
                 if (path.endsWith('/execution-authorization')) {
-                    const request = body as { envelope: { v: 1; requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown } };
-                    const { expectedRevision } = request.envelope.input as { expectedRevision: number };
+                    if (typeof body !== 'object' || body === null || !('envelope' in body)) {
+                        throw new Error('Expected the Action authorization request envelope');
+                    }
+                    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+                    const { expectedRevision } = envelope.input as { expectedRevision: number };
                     prepareAdmissions.push(expectedRevision);
                     if (scenario === 'lima-revision-drift') presetRevision++;
                     if (scenario === 'member' || scenario === 'lima-no-manage' || expectedRevision !== presetRevision) {
@@ -348,9 +355,9 @@ describe('Session-target authority for managed provider channel roles', () => {
                     }
                     return { status: 200, data: { v: 1, token: 'fresh-prepare-root', binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: homeId,
-                        ...machine.controller, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId,
-                        target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
-                        presetPreparationAdmission: request.envelope.input } } };
+                        ...machine.controller, actionId: 'machines.presets.prepare', requestId: envelope.requestId,
+                        target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                        presetPreparationAdmission: envelope.input } } };
                 }
                 if (path === '/v1/actions/machines.presets.prepare') {
                     prepareCalls++;
@@ -469,6 +476,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             onTestFinished(() => { request.mockRestore(); post.mockRestore(); get.mockRestore(); });
             const channel = await createRequesterCurrentnessSocketHarness();
             onTestFinished(() => channel.close());
+            if (!machine.controller) throw new Error('Expected the fixture controller');
             const acquisition = { selection: { kind: 'preset' as const, homeId, id: row.preset.id, revision: 1 }, controller: machine.controller };
             const originalActionEnvelope = { v: 1 as const, requestId: 'first-use',
                 target: { kind: 'machine' as const, machineId: machine.controller!.machineId }, input: acquisition };
@@ -851,7 +859,7 @@ describe('Session placement on a managed target (driver)', () => {
             result: { ok: true, result: { exitCode: 7, stdout: 'guest output', stderr: 'guest error', stdoutTruncated: true, stderrTruncated: false } } },
         { name: 'keeps a stopped transport uncertain', termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
             result: { ok: false, errorCode: 'action_outcome_unknown' } },
-    ])('$name through the finite managed command Action executor without starting a guest daemon', async ({ termination, result: expected }) => {
+    ] as const)('$name through the finite managed command Action executor without starting a guest daemon', async ({ termination, result: expected }) => {
         const h = harness({ targetExec: async () => ({
             termination,
             stdoutBase64: Buffer.from('guest output').toString('base64'),
@@ -1079,9 +1087,11 @@ describe('Session placement on a managed target (driver)', () => {
             },
         });
         const pathIsDirectory = vi.fn(async () => true);
+        const workspace = workspaceAddressFromRefV2(syncWorkspace);
+        if (workspace.kind !== 'managed') throw new Error('Expected the managed workspace fixture');
         const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
             projectTarget: { machineId: syncWorkspace.controller.machineId, directory: syncWorkspace.rootPath,
-                sessionPlacement: { kind: 'in_place', workspace: workspaceAddressFromRefV2(syncWorkspace) } },
+                sessionPlacement: { kind: 'in_place', workspace } },
             definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
             currentServerId: homeId, accountId: 'someone-else',
             resolveWorkspaceRef: () => syncWorkspace,
@@ -1588,7 +1598,11 @@ describe('Session placement on a managed target (driver)', () => {
         onTestFinished(() => post.mockRestore());
         const driver = createManagedMachineAcquisitionDriver({ ...h.input,
             runtimeRegistry: { ...h.input.runtimeRegistry, contributes: { ...h.input.runtimeRegistry.contributes,
-                machineRecipes: [{ pluginId: 'guest.tools', definition: recipe }] } }, externalActionMachineRequestPrivateKey: keys.secretKey,
+                machineRecipes: [{
+                    provenance: 'external', source: { kind: 'path' }, pluginId: 'guest.tools',
+                    identity: { pluginId: 'guest.tools', localId: recipe.id },
+                    manifestPath: join(guestHome, 'plugin.json'), definition: recipe,
+                }] } }, externalActionMachineRequestPrivateKey: keys.secretKey,
             readTargetCurrent: async () => ({ machine: retained, admitted: true }) });
         const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'owner', generateOperationId: () => 'startup-operation' });
         const outcome = await operations.observeExecution({ actionId: 'session.spawn_new', input: {}, execute: async operation => {
@@ -2100,21 +2114,21 @@ describe('Session placement on a managed target (driver)', () => {
         const old = await place(machine.id, 'old-session');
         const admission = createFilesystemEffectAdmission({ resolveWorkspaceTarget: resolveSessionTargetWorkspace });
         const selectByDirectory = () => admission.selectWorkspaceSource(undefined, { cwd: root });
-        const oldSource = selectByDirectory();
+        const oldSource = await selectByDirectory();
         expect(oldSource.id).toBe('managed:managed-target:old-session');
 
         rows.set(machine.id, { ...machine, desired: 'delete', intentRevision: machine.intentRevision + 1 });
         await Promise.all([...listeners].map(async listener => await listener({ kind: 'managed', managedIds: [machine.id] })));
         expect(old.session.signal.aborted).toBe(false);
         await expect(old.target.exec('true', old.session.signal)).rejects.toMatchObject({ code: 'intent_changed' });
-        expect(selectByDirectory()).toBe(oldSource); // A revoked-only root must still refuse through the target.
+        expect(await selectByDirectory()).toBe(oldSource); // A revoked-only root must still refuse through the target.
         const live = await place(replacement.id, 'live-session');
         await expect(live.target.exec('true', live.session.signal)).resolves.toMatchObject({ status: 0 });
         const liveScope = { authorization: { kind: 'session.write', sessionId: 'live-session' } };
-        const liveSource = admission.selectWorkspaceSource(liveScope, { cwd: root });
+        const liveSource = await admission.selectWorkspaceSource(liveScope, { cwd: root });
         expect(liveSource.id).toBe('managed:replacement-target:live-session');
-        expect(selectByDirectory()).toBe(liveSource);
-        expect(admission.selectWorkspaceSource({ authorization: { kind: 'session.write', sessionId: 'old-session' } }, { cwd: root })).toBe(oldSource);
+        expect(await selectByDirectory()).toBe(liveSource);
+        expect(await admission.selectWorkspaceSource({ authorization: { kind: 'session.write', sessionId: 'old-session' } }, { cwd: root })).toBe(oldSource);
     });
 
     it.each([false, true, 'baked', 'deferred', 'project'] as const)('opens an admitted opaque target and preserves required Session Setup (%s)', async requiredSetup => {
