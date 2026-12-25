@@ -17,7 +17,7 @@ async function readTauriOverlayHost() {
 }
 
 /** Transport for the Tauri surface host. The owner window supplies content and lifecycle. */
-export const invokeDesktopNativeOverlay: DesktopOverlayInvoke = async (command, input) => {
+export const invokeDesktopNativeOverlay: DesktopOverlayInvoke = async (...[command, input]) => {
     const { invokeDesktopHost } = await readTauriOverlayHost();
     await invokeDesktopHost<void>(command, input);
 };

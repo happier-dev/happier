@@ -504,7 +504,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         params.renderedVersion, availabilityNotLoaded, localStatus]);
     const semanticMachineSelection = usePluginExecutionOriginMachineSnapshots({ enabled, pluginId: params.pluginId,
         materializations, sources, accountLifetime: addressed,
-        readinessServerIdentityId: params.contextualTarget?.serverIdentityId ?? (addressed ? homeServerIdentityId : undefined), selection: descriptiveInputs,
+        readinessServerIdentityId: params.contextualTarget?.serverIdentityId ?? (addressed ? homeServerIdentityId ?? undefined : undefined), selection: descriptiveInputs,
         observeOriginsOnly: params.observeOriginsOnly });
     const machineFactsKey = semanticMachineSelection.key;
     const selectedMachineContentPending = semanticMachineSelection.selection?.selectedMachineContentPending === true;

@@ -87,7 +87,7 @@ function startHostActivelyViewedWatch(): void {
     const doc = (globalThis as { document?: DocumentLike }).document;
     doc?.addEventListener?.('visibilitychange', publishHostActivelyViewed);
 
-    const view = globalThis as Partial<Window>;
+    const view = globalThis as { addEventListener?: Window['addEventListener'] };
     // The browser sends hidden visibility after terminal pagehide. There is no
     // next frame to present, so keep the last published visibility for this document.
     view.addEventListener?.('pagehide', (event) => {

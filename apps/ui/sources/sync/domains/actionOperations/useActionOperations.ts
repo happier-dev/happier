@@ -179,7 +179,7 @@ export function useMachineRebootActionOperations(scope: Readonly<{ serverId: str
 export function useDeploymentServiceInterruptions(scope: ServerAccountScope | null, environmentId: string,
     targetLinkId: string | undefined, deploymentId: string | undefined) {
     const enabled = Boolean(scope && targetLinkId && deploymentId);
-    const select = useShallow(() => scope && targetLinkId && deploymentId
+    const select = useShallow<void, NonNullable<ReturnType<typeof readDeploymentServiceInterruption>>[]>(() => scope && targetLinkId && deploymentId
         ? actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()).flatMap(operation => {
             const interruption = readDeploymentServiceInterruption(operation, scope, environmentId, targetLinkId, deploymentId);
             return interruption ? [interruption] : [];

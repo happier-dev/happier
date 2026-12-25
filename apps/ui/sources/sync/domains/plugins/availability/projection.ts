@@ -402,7 +402,7 @@ export function useActivePluginAccountUiProjectionInputs(): PluginAccountUiProje
 /** Installation membership for index presentation, independent of Machine and cursor observations. */
 export function usePluginAccountInstallationCensus(scope: ServerAccountScope | null, enabled: boolean) {
     usePluginAccountAvailabilityDemand(scope, enabled);
-    const read = useShallow(React.useCallback((): readonly [boolean, ...string[]] | null => {
+    const read = useShallow<void, readonly [boolean, ...string[]] | null>(React.useCallback((): readonly [boolean, ...string[]] | null => {
         if (!scope) return null;
         const installed = readPluginAccountAvailability(scope).readInstalledPlugins();
         return installed.kind === 'available'
@@ -419,6 +419,11 @@ export function usePluginAccountInstallationCensus(scope: ServerAccountScope | n
     }, [census]);
 }
 
+type PluginSettingsAvailabilityRead = readonly [
+    Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
+    ...(boolean | null)[],
+];
+
 /** Settings reads Account inventory and exact Machine-Home intent from one Availability observation. */
 export function usePluginSettingsAvailability(
     machineScope: ServerAccountScope | null,
@@ -427,10 +432,7 @@ export function usePluginSettingsAvailability(
 ) {
     const activeScope = useActiveServerAccountScope();
     usePluginAccountAvailabilityDemand(activeScope, enabled);
-    const read = useShallow(React.useCallback((): readonly [
-        Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
-        ...(boolean | null)[],
-    ] => {
+    const read = useShallow<void, PluginSettingsAvailabilityRead>(React.useCallback((): PluginSettingsAvailabilityRead => {
         const installed = activeScope ? readPluginAccountAvailability(activeScope).readInstalledPlugins() : null;
         const machine = machineScope ? readPluginAccountAvailability(machineScope) : null;
         return [installed?.kind === 'available' ? installed.plugins : null,
@@ -484,7 +486,7 @@ export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | n
 /** Catalogs share one Account Availability demand and observe only a change in the requested enablement facts. */
 export function useDisabledAccountPluginIds(scope: ServerAccountScope | null, pluginIds: readonly string[], active: boolean): readonly string[] {
     usePluginAccountAvailabilityPresentation(scope, { enabled: active, pluginIds });
-    const read = useShallow(React.useCallback(() => scope ? readDisabledAccountPluginIds(scope, pluginIds) : [], [pluginIds, scope]));
+    const read = useShallow<void, readonly string[]>(React.useCallback(() => scope ? readDisabledAccountPluginIds(scope, pluginIds) : [], [pluginIds, scope]));
     const subscribe = React.useCallback((listener: () => void) => active && scope
         ? readPluginAccountAvailability(scope).subscribe(() => queueMicrotask(listener))
         : noAvailabilitySubscription(), [active, scope]);

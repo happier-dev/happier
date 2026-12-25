@@ -189,7 +189,7 @@ for (const section of Object.keys(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION) as A
 
 function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
     return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
-        || scopedPresentationSectionsByField.get(field)?.some(section => PRESENTED_PLUGIN_SLICE_SECTIONS.some(mounted => mounted === section)));
+        || scopedPresentationSectionsByField.get(field)?.some(section => PRESENTED_PLUGIN_SLICE_SECTIONS.some(mounted => mounted === section)) === true);
 }
 
 function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
@@ -1549,7 +1549,8 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
 /** Runtime identity and health are not portable declaration content. */
 function declarationContent(record: UnknownRecord): UnknownRecord {
     const { occurrenceId, executionOrigin, sourceCustody, immutableGenerationId, generation,
-        enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...content } = record;
+        enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...rest } = record;
+    const content: Record<string, unknown> = rest;
     if (content.contributionKind === 'surfacePlacement' || content.contributionKind === 'settingsPage') {
         // Availability derives document demand from the installed manifest. The live
         // row carries its supplier's capability independently of that demand annotation.
