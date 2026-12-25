@@ -63,6 +63,8 @@ vi.mock('@/ui/logger', () => ({
     logger: {
         debug: () => undefined,
         info: () => undefined,
+        infoFile: () => undefined,
+        warnLocalFile: () => undefined,
         warn: () => undefined,
         debugLargeJson: () => undefined,
     },

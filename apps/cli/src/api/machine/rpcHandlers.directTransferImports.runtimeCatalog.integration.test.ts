@@ -2,9 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
+import { createOwnerFilesystemEffectAdmission, createOwnerRpcHandlerContext } from '@/rpc/handlers/encryptedRpc.testkit';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { registerMachineRpcHandlers } from './rpcHandlers';
 
-type Handler = (data: unknown) => Promise<unknown>;
+type Handler = (data: unknown, context?: RpcHandlerContext) => Promise<unknown>;
+
+const owner = createOwnerRpcHandlerContext('machine');
+const transferScope = { kind: 'owner-transfer-scope' } as never;
+const deps = {
+  filesystemEffectAdmission: createOwnerFilesystemEffectAdmission(),
+  createFilesystemTransferScope: () => transferScope,
+};
 
 function createRpcHandlerManager(): {
   handlers: Map<string, Handler>;
@@ -41,6 +50,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
 
     registerMachineRpcHandlers({
       rpcHandlerManager: mgr as never,
+      deps,
       handlers: {
         spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'not implemented' }) as never,
         stopSession: async () => true,
@@ -62,7 +72,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
       sizeBytes: 4,
       overwrite: true,
     };
-    await expect(handler?.(request)).resolves.toEqual({
+    await expect(handler?.(request, owner)).resolves.toEqual({
       success: true,
       uploadId: 'upload-1',
       destDisplayPath: 'payload.bin',
@@ -78,11 +88,11 @@ describe('rpcHandlers (direct transfer imports)', () => {
         },
       ],
     });
-    expect(prepareImportSession).toHaveBeenCalledWith(request);
+    expect(prepareImportSession).toHaveBeenCalledWith(request, transferScope);
 
     const abortHandler = mgr.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT);
     expect(abortHandler).toEqual(expect.any(Function));
-    await expect(abortHandler?.({ uploadId: 'upload-1' })).resolves.toEqual({ success: true });
+    await expect(abortHandler?.({ uploadId: 'upload-1' }, owner)).resolves.toEqual({ success: true });
     expect(abortImportSession).toHaveBeenCalledWith({ uploadId: 'upload-1' });
   });
 
@@ -91,6 +101,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
     const abortImportSession = vi.fn(async () => {});
     registerMachineRpcHandlers({
       rpcHandlerManager: mgr as never,
+      deps,
       handlers: {
         spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'not implemented' }) as never,
         stopSession: async () => true,
@@ -105,15 +116,15 @@ describe('rpcHandlers (direct transfer imports)', () => {
     });
     const abortHandler = mgr.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT);
 
-    await expect(abortHandler?.({})).resolves.toEqual({
+    await expect(abortHandler?.({}, owner)).resolves.toEqual({
       success: false,
       error: 'Invalid direct transfer import abort request',
     });
-    await expect(abortHandler?.({ uploadId: '   ' })).resolves.toEqual({
+    await expect(abortHandler?.({ uploadId: '   ' }, owner)).resolves.toEqual({
       success: false,
       error: 'Invalid direct transfer import abort request',
     });
-    await expect(abortHandler?.({ uploadId: 'x'.repeat(257) })).resolves.toEqual({
+    await expect(abortHandler?.({ uploadId: 'x'.repeat(257) }, owner)).resolves.toEqual({
       success: false,
       error: 'Invalid direct transfer import abort request',
     });
@@ -127,6 +138,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
     });
     registerMachineRpcHandlers({
       rpcHandlerManager: mgr as never,
+      deps,
       handlers: {
         spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'not implemented' }) as never,
         stopSession: async () => true,
@@ -146,7 +158,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
       sizeBytes: 4,
       overwrite: true,
       unexpected: true,
-    })).resolves.toEqual({
+    }, owner)).resolves.toEqual({
       success: false,
       error: 'Invalid direct transfer import request',
     });
@@ -156,7 +168,7 @@ describe('rpcHandlers (direct transfer imports)', () => {
       path: 'payload.bin',
       sizeBytes: 4,
       overwrite: true,
-    })).resolves.toEqual({
+    }, owner)).resolves.toEqual({
       success: false,
       error: 'Invalid direct transfer import request',
     });

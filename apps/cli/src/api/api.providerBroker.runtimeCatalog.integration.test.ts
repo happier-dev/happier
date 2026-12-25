@@ -12,9 +12,10 @@ import { TEAM_CREDENTIAL_ACTION_PATHS_V1, TeamCredentialResourceSummaryV1Schema 
 
 import { ApiClient } from './api';
 
-vi.mock('@/configuration', () => ({
-  configuration: { apiServerUrl: 'https://home.example' },
-}));
+vi.mock('@/configuration', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/configuration')>();
+  return { ...actual, configuration: { ...actual.configuration, apiServerUrl: 'https://home.example' } };
+});
 
 describe('ApiClient Team credential Provider broker methods', () => {
   let api: ApiClient;
