@@ -416,7 +416,7 @@ jobs:
       - name: Build the process-custody helper
         run: >-
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval
-          "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1]);"
+          "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1], undefined, { sessionTargets: false });"
           "$GITHUB_WORKSPACE/apps/cli"
 
       # Longer than one test may take on this machine, so it is not part of the first one.
