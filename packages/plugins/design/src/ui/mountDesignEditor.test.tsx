@@ -316,7 +316,8 @@ describe('hosted Design editor mounted observation', () => {
         }); });
         await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')!.click());
         expect(presentFailure).toHaveBeenLastCalledWith(refusal, lifetime.signal);
-        expect(onStatus).toHaveBeenLastCalledWith('Ask the Work owner for export access.');
+        // The sheet says it where the person pressed; a toast would repeat the same sentence.
+        expect(onStatus).not.toHaveBeenCalledWith('Ask the Work owner for export access.');
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
         await act(async () => host.querySelector<HTMLButtonElement>('[role="menuitemradio"][data-format="tokens-json"]')!.click());

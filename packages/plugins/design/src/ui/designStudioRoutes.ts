@@ -138,7 +138,7 @@ export const DesignStudioProjectSchema = z.object({
 });
 export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
 
-/** The post Social's Design visual came from: its text and its saved draft. Send to Social hands both back with the images. */
+/** The post Social's Design visual came from: its text and its saved draft, neither for a post not begun yet. Send to Social hands both back with the images. */
 const DesignSocialDraftSchema = z.object({ text: z.string().min(1).optional(), draftId: z.string().min(1).optional() });
 export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 
@@ -179,7 +179,7 @@ export function readDesignSocialDraft(
   launchInput: unknown,
 ): DesignSocialDraft | undefined {
   const parsed = DesignSocialDraftSchema.safeParse(launchField(launchInput, 'socialDraft'));
-  return parsed.success && (parsed.data.text?.trim() || parsed.data.draftId) ? parsed.data : undefined;
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function readDesignRepoEvidence(

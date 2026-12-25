@@ -1090,6 +1090,7 @@ export function DesignHomePage({
     <DesignCreateWorkSheet
       hostApi={hostApi}
       folder={openFolder === null ? undefined : tree.byId.get(openFolder)}
+      {...(socialDraft ? { initialPresetId: 'social-landscape-post' as const } : {})}
       onClose={() => setCreateWorkOpen(false)}
       onCreate={(options) => {
         setCreateWorkOpen(false);

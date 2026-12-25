@@ -867,6 +867,17 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
   });
 
+  it.each([{ text: 'Lumen 1.43 ships today.' }, {}])('starts a visual for a post in a post’s size, not as a screen (%j)', async socialDraft => {
+    const view = await mount(renderHome, catalog, {}, { socialDraft });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    expect(view.text()).toContain('X and LinkedIn');
+    await view.press('Create design');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
+      input: { work: { viewports: [{ id: 'social-landscape-post', width: 1600, height: 900 }] } },
+    }]);
+  });
+
   it('New design opens the anchored starter menu and creates an Untitled Work once Blank is chosen', async () => {
     const view = await mount(renderHome, catalog);
     await view.press('New design');

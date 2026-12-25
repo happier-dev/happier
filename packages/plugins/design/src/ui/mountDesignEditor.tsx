@@ -2136,7 +2136,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  const presentExportFailure = (error: unknown) => presentActionFailure(error, say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'));
+  // The export sheet says it itself.
+  const presentExportFailure = (error: unknown) => failureText(error, say('plugins.design.ui.theExportCouldNotBe', 'The export could not be generated.'), input.presentFailure, input.signal);
   const readCode: Parameters<typeof DesignCanvasEditor>[0]['readCode'] = async (frameId, format, modeId, viewportId, nodeId) => {
     const frameFormat = DESIGN_CODE_EXPORT_FORMATS.some(candidate => candidate === format);
     const result = await input.executeAction(

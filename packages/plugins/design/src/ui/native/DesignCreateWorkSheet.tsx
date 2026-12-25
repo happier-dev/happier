@@ -18,14 +18,16 @@ const formats = () => [
   })),
 ];
 
-export function DesignCreateWorkSheet({ hostApi, folder: openFolder, onClose, onCreate }: Readonly<{
+export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPresetId, onClose, onCreate }: Readonly<{
   hostApi: DesignArtifactFolderHost;
   /** The folder the person is looking at: a new design is filed there unless they choose another. */
   folder?: Readonly<{ id: string; name: string }>;
+  /** The format chosen at first; a design for a post starts in a post's size. */
+  initialPresetId?: DesignFramePresetId;
   onClose(): void;
   onCreate(options: DesignCreateWorkOptions): void;
 }>) {
-  const [presetId, setPresetId] = useState<DesignFramePresetId>();
+  const [presetId, setPresetId] = useState<DesignFramePresetId | undefined>(initialPresetId);
   const [folder, setFolder] = useState<Readonly<{ id: string; name?: string }> | null>(openFolder ?? null);
   const [errorTextValue, setErrorText] = useState<string>();
   const [owner, setOwner] = useState<DesignTeamOwner>();
