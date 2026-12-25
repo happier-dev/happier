@@ -291,6 +291,17 @@ export function installPersonFirstUseAnswerBoundary(): () => void {
     return () => ask.mockRestore();
 }
 
+/** What the open App does beside any page: it saves a trigger again whose copy on another person's computer holds an older AI account. */
+export async function observeUiAccountsKeptElsewhere(): Promise<() => void> {
+    const [{ captureActiveServerAccountScopeLifetime }, { observeAccountsKeptElsewhere }] = await Promise.all([
+        import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/sync/domains/workflows/renewTriggersAfterKeyChange'),
+    ]);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('The App has no signed-in person');
+    return observeAccountsKeptElsewhere(lifetime);
+}
+
 export const pressUiEnvironmentDatabaseAction: typeof import('./actionClientIntegrationTestkit.d.mts').pressUiEnvironmentDatabaseAction =
     async ({ target, action, input, execute }) => {
         const [{ createPluginSurfaceActionControls }, { projectNativeJsonValueForTransport }, { PluginUiActionControlExecutionV1Schema }] = await Promise.all([

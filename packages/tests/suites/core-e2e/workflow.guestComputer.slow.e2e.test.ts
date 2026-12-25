@@ -6,12 +6,12 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
+import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -20,7 +20,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
@@ -60,13 +60,13 @@ async function accept(person: Person, actionId: ActionId, input: unknown) {
   return settled.result;
 }
 
-/** The person connects an AI account of their own, sealed the way their Account keeps its content. */
-async function connectAccount(person: Person) {
+/** The person connects an AI account of their own, sealed the way their Account keeps its content, or gives a connected one a new key. */
+async function connectAccount(person: Person, replaces?: Readonly<{ ref: Readonly<{ service: typeof SERVICE; accountId: string }>; credentialRevision: string }>) {
   const headers = { Authorization: `Bearer ${person.credentials.token}` };
   const { mode: accountMode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
     new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, fixture.server.baseUrl).href, { headers })).data);
   const key = `sk-ant-synthetic-${randomUUID()}`;
-  const ref = { service: SERVICE, accountId: randomUUID() };
+  const ref = replaces?.ref ?? { service: SERVICE, accountId: randomUUID() };
   const metadata = { displayName: 'Own Anthropic key', providerIdentity: { accountId: ref.accountId } };
   const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
     payload: { v: 1, values: { token: key } }, metadata, now: Date.now() });
@@ -76,9 +76,11 @@ async function connectAccount(person: Person) {
     : { kind: 'credential', accountMode, material: material!, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload, randomBytes });
   const saved = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
-      ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
+      ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: replaces?.credentialRevision ?? null,
+      ...(replaces ? { expectedConfigurationRevision: null } : {}) })) });
   expect(saved.status, JSON.stringify(saved.data)).toBe(200);
-  return { key, choice: onAccount({ selection: 'profile', profileId: ref.accountId }) };
+  const { credentialRevision } = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(saved.data);
+  return { key, ref, credentialRevision, choice: onAccount({ selection: 'profile', profileId: ref.accountId }) };
 }
 
 /** Whose Session the Home keeps, and which kind of key copy its owner holds. */
@@ -327,7 +329,11 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
 
 it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
   const { owner, guest } = people.encrypted;
-  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent-schedule'),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
+  // The sign-ins of whoever runs this test must not reach the fake Agent.
+  const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
@@ -339,7 +345,24 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
     if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
     return settled.result;
   };
+  // The guest names one account in a step and has another as their default. The computer's owner has a default at the same AI service.
+  const [namedAccount, defaultAccount, ownerAccount] = [await connectAccount(guest), await connectAccount(guest), await connectAccount(owner)];
+  for (const [person, { ref }] of [[guest, defaultAccount], [owner, ownerAccount]] as const) {
+    await accept(person, 'connectedServices.accounts.default.set', { account: ref, agentId: 'claude', makeDefault: true, machineId });
+  }
   const words = `guest-scheduled-${randomUUID()}`;
+  const tasks = { named: `guest-named-${randomUUID()}`, byDefault: `guest-default-${randomUUID()}` };
+  const step = (id: string, text: string, connectedServices?: unknown) => ({ kind: 'step', id, document: document(text), input: [],
+    execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' } });
+  /** What the Agent was asked for this step at each start, in order, and the key it was signed in with. */
+  const askedFor = async (text: string) => {
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    return events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(text)).map(event => ({ prompt: String(event.userText),
+      environment: events.find(launch => launch.type === 'invocation' && launch.invocationId === event.invocationId)?.environmentAttestation }));
+  };
+  const keysOf = async (text: string) => (await askedFor(text)).map(({ environment }) => environment);
+  const signedInWith = (...accounts: readonly Readonly<{ key: string }>[]) => accounts.map(({ key }) =>
+    expect.objectContaining({ ANTHROPIC_API_KEY: expect.objectContaining({ sha256: sha256(key) }) }));
   // Once a year, so only the test makes it due.
   const schedule = async (execute: Execute, blocks: readonly unknown[]) => {
     const saved = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.add', {
@@ -368,7 +391,8 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
     const runIds = async (execute: Execute, automationId: string) => WorkflowRunListResultV1Schema.parse(
       await act(execute, 'workflow.run.list', { automationId })).runs.map(run => run.id);
 
-    const saved = await guest.withPersonActionClient(async execute => await schedule(execute, [pause]));
+    const saved = await guest.withPersonActionClient(async execute => await schedule(execute,
+      [step('named', tasks.named, namedAccount.choice), step('default', tasks.byDefault), pause]));
     /** The guest's App was closed when it started; they open it, go on and read the result. */
     const dueRun = async (earlier: readonly string[]) => {
       const ownerSchedule = await makeDue(saved.triggerId);
@@ -389,6 +413,11 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
         expect(paused.observed, JSON.stringify(paused)).toMatchObject({ observation: 'needs_attention' });
         const gate = paused.rows.find(row => row.progress.invocationPath.blockId === 'pause');
         if (!gate) throw new Error(`The Workflow never reached its pause: ${JSON.stringify(paused)}`);
+        for (const text of Object.values(tasks)) {
+          const asked = await askedFor(text);
+          expect(asked).toHaveLength(earlier.length + 1);
+          expect(JSON.stringify(paused.rows)).toContain(fakeClaudeEchoResponseText(asked.at(-1)!.prompt));
+        }
         await act(execute, 'workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
           expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
         const finished = await settle(['terminal', 'attention']);
@@ -401,18 +430,50 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
     };
 
     const first = await dueRun([]);
+    expect(await keysOf(tasks.named)).toEqual(signedInWith(namedAccount));
+    expect(await keysOf(tasks.byDefault)).toEqual(signedInWith(defaultAccount));
     await machine.restart();
     const second = await dueRun([first.runId]);
+    expect(await keysOf(tasks.named)).toEqual(signedInWith(namedAccount, namedAccount));
+
+    // The named account gets a new key while the guest's App is open. The App saves the schedule again by itself, and the next start uses that key.
+    const savedSet = async (execute: Execute) => {
+      const { sets } = WorkflowTriggerListResultV1Schema.parse(await act(execute, 'workflow.trigger.list', { scope: 'account_all' }));
+      const set = sets.find(({ automationId }) => automationId === saved.automationId);
+      if (!set) throw new Error('The schedule is gone');
+      return set;
+    };
+    const renewedAccount = await guest.withPersonActionClient(async execute => {
+      const stop = await observeUiAccountsKeptElsewhere();
+      try {
+        const replaced = await connectAccount(guest, namedAccount);
+        let kept: unknown;
+        await waitFor(async () => {
+          const accounts = (await savedSet(execute)).context?.armedWorkflow?.accounts;
+          kept = accounts;
+          return accounts?.some(({ account, credentialRevision }) => account.accountId === replaced.ref.accountId
+            && credentialRevision === replaced.credentialRevision) === true;
+        }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the App saves the schedule again' })
+          .catch(cause => { throw new Error(`The schedule keeps: ${JSON.stringify(kept)}`, { cause }); });
+        return replaced;
+      } finally { stop(); }
+    });
+    const third = await dueRun([first.runId, second.runId]);
+    expect(await keysOf(tasks.named)).toEqual(signedInWith(namedAccount, namedAccount, renewedAccount));
+    expect(await keysOf(tasks.byDefault)).toEqual(signedInWith(defaultAccount, defaultAccount, defaultAccount));
 
     await guest.withPersonActionClient(async execute => {
       await act(execute, 'workflow.trigger.update', { automationId: saved.automationId, triggerId: saved.triggerId,
-        expectedRevision: saved.revision, patch: { enabled: false } });
+        expectedRevision: (await savedSet(execute)).revision, patch: { enabled: false } });
     });
     // The same pass of the Home starts the owner's schedule, which is due a moment later, and leaves the guest's alone.
-    await makeDue(saved.triggerId, second.ownerSchedule.triggerId);
-    await waitFor(() => !stillDue(second.ownerSchedule.triggerId), { timeoutMs: 60_000, intervalMs: 1_000, context: "the owner's schedule started" });
+    await makeDue(saved.triggerId, third.ownerSchedule.triggerId);
+    await waitFor(() => !stillDue(third.ownerSchedule.triggerId), { timeoutMs: 60_000, intervalMs: 1_000, context: "the owner's schedule started" });
     await guest.withPersonActionClient(async execute => {
-      expect((await runIds(execute, saved.automationId)).sort()).toEqual([first.runId, second.runId].sort());
+      expect((await runIds(execute, saved.automationId)).sort()).toEqual([first.runId, second.runId, third.runId].sort());
     });
+    // No log on the computer holds a key of either person.
+    expect((await filesContaining(machine.homeDir, [namedAccount, defaultAccount, ownerAccount, renewedAccount].map(({ key }) => key)))
+      .filter(path => path.endsWith('.log'))).toEqual([]);
   } finally { database.close(); }
 });

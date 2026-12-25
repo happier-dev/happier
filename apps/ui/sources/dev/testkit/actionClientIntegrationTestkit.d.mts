@@ -28,6 +28,7 @@ export function installBundledPluginUiArtifactsForTests(artifacts: BundledPlugin
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
 export function installPersonFirstUseAnswerBoundary(): () => void;
+export function observeUiAccountsKeptElsewhere(): Promise<() => void>;
 export function installUiNativeAlertAcknowledgementForTest(): Promise<() => void>;
 
 export function continueUiRequesterMachineFirstFullUse<T>(
