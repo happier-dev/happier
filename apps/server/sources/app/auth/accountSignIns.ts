@@ -1,5 +1,6 @@
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn, type LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import type { AccountStatusV1 } from "@happier-dev/protocol/home/governance";
 import type { MachineAccessClassV1 } from "@happier-dev/protocol/machines/machineAccessV1";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
@@ -202,7 +203,7 @@ type SignedAccountSignInRawRow = Readonly<{
     tokenEpoch: number | bigint;
     encryptionMode: string;
     settingsVersion: number | bigint;
-    status: string;
+    status: AccountStatusV1;
 }>;
 
 const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =

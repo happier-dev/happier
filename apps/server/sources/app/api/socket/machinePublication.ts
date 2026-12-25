@@ -1,5 +1,5 @@
 import { auth } from "@/app/auth/auth";
-import { isSignedCredentialRecordCurrent } from "@/app/auth/signedCredentialCurrentness";
+import { isSignedCredentialRecordCurrent, type SignedCredentialAccountRecord } from "@/app/auth/signedCredentialCurrentness";
 import type { Socket } from 'socket.io';
 import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -165,11 +165,9 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         id: string; accountId: string; revokedAt: Date | null; replacedByMachineId: string | null; installationId: string | null;
     }>();
     const signInsById = new Map<string, {
-        id: string; accountId: string; account: { tokenEpoch: number; status: string; legacySignInsRevoked: boolean };
+        id: string; accountId: string; account: SignedCredentialAccountRecord;
     }>();
-    const accountsById = new Map<string, {
-        id: string; tokenEpoch: number; status: string; legacySignInsRevoked: boolean;
-    }>();
+    const accountsById = new Map<string, SignedCredentialAccountRecord>();
 
     try {
         for (const chunk of chunkStrings(machineIds, RECONFIRM_BATCH_CHUNK_SIZE)) {

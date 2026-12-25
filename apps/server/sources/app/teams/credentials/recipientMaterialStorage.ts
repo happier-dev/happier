@@ -17,6 +17,15 @@ type RecipientMaterialKey = Readonly<{
     sourceMemberKey: string;
 }>;
 
+type PlainMaterial = Extract<TeamCredentialDirectMaterialStoredV1, Readonly<{ t: "plain" }>>;
+
+/** Only the readable form is written sealed or without a container; the others are stored as they are. */
+function parsePlainMaterial(raw: unknown): PlainMaterial {
+    const stored = parseTeamCredentialDirectMaterialStoredV1(raw);
+    if (stored.t !== "plain") throw new Error("Expected plain Team credential material");
+    return stored;
+}
+
 function recipientMaterialKeyPath(key: RecipientMaterialKey): string[] {
     return ["storage", "team_credential_recipient_material", key.resourceId, key.recipientAccountId, key.sourceMemberKey, "v1"];
 }
@@ -39,7 +48,7 @@ export function encodeTeamCredentialRecipientMaterial(
 
 export function readLegacyPlainTeamCredentialRecipientMaterial(raw: unknown) {
     return raw && typeof raw === "object" && "t" in raw && raw.t === "plain"
-        ? parseTeamCredentialDirectMaterialStoredV1(raw)
+        ? parsePlainMaterial(raw)
         : null;
 }
 
@@ -54,7 +63,7 @@ export function decodeTeamCredentialRecipientMaterial(
         return readLegacyPlainTeamCredentialRecipientMaterial(raw) ?? decodeSensitiveContentFromAtRestStorage({
             keyPath: recipientMaterialKeyPath(key),
             value: json,
-            contentSchema: { parse: parseTeamCredentialDirectMaterialStoredV1 },
+            contentSchema: { parse: parsePlainMaterial },
         });
     } catch {
         return null;

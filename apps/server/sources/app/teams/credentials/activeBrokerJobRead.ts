@@ -1,9 +1,10 @@
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { Tx } from '@/storage/inTx';
+import type { AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 
 type ActiveBrokerJobRow = Readonly<{
     tokenEpoch: number | bigint;
-    status: string;
+    status: AccountStatusV1;
     enabled: number | bigint;
     quotaVisible: number | bigint;
     brokerMachineId: string | null;

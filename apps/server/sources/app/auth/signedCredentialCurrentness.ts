@@ -1,9 +1,9 @@
-import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 
 /** The Account a signed bearer is checked against: joined through its sign-in row, or read directly without `sid`. */
 export type SignedCredentialAccountRecord = Readonly<{
   tokenEpoch: number;
-  status: string;
+  status: AccountStatusV1;
   legacySignInsRevoked?: boolean;
   encryptionMode?: string;
 }>;
@@ -16,7 +16,7 @@ export type SignedCredentialRecordIdentity = Readonly<{
 }>;
 
 export function isSignedCredentialAccountCurrent(
-  account: Readonly<{ tokenEpoch: number; status: string }> | null,
+  account: Readonly<{ tokenEpoch: number; status: AccountStatusV1 }> | null,
   tokenEpoch: number | undefined,
 ): boolean {
   return (

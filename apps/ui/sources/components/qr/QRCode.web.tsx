@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { createQRMatrix, QR_PAPER_COLOR } from './qrMatrix';
 import { qrSvgShapes } from './qrSvgShapes';
 
-interface QRCodeProps {
+export interface QRCodeProps {
     data: string;
     size?: number;
     errorCorrectionLevel?: 'low' | 'medium' | 'quartile' | 'high';

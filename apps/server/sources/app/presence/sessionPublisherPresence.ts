@@ -1039,12 +1039,9 @@ export function createSessionPublisherPresence(options: Readonly<{
             publisherGenerationLastActiveAt: committedFence,
         });
         if (!updated) throw new RegistrationContentionError();
-        if (retainedPlacement && runtimeMachineTarget && !("kind" in runtimeMachineTarget)
-            && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
-            await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
-        }
         if (retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
             && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
+            await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
             await deleteLeftMachineSessionSecretGrantsInTx(tx, runtimeMachineTarget);
         }
         afterTx(tx, () => {

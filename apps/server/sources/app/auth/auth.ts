@@ -3,7 +3,7 @@ import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentI
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
-import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
+import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent, type SignedCredentialAccountRecord } from "./signedCredentialCurrentness";
 import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
@@ -2908,7 +2908,7 @@ class AuthModule {
 
     /** Consumes the same Account projection when a caller joins its job read. */
     isSignedCredentialAccountCurrent(
-        account: Readonly<{ tokenEpoch: number; status: string }> | null,
+        account: Pick<SignedCredentialAccountRecord, 'tokenEpoch' | 'status'> | null,
         tokenEpoch: number | undefined,
     ): boolean {
         return isSignedCredentialAccountCurrent(account, tokenEpoch);

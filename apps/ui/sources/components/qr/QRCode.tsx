@@ -19,7 +19,7 @@ function getRectPath(x: number, y: number, w: number, h: number,
     return `M ${x} ${y + tlr} A ${tlr} ${tlr} 0 0 1 ${x + tlr} ${y} L ${x + w - trr} ${y} A ${trr} ${trr} 0 0 1 ${x + w} ${y + trr} L ${x + w} ${y + h - brr} A ${brr} ${brr} 0 0 1 ${x + w - brr} ${y + h} L ${x + blr} ${y + h} A ${blr} ${blr} 0 0 1 ${x} ${y + h - blr} Z`;
 }
 
-interface QRCodeProps {
+export interface QRCodeProps {
     data: string;
     size?: number;
     errorCorrectionLevel?: 'low' | 'medium' | 'quartile' | 'high';

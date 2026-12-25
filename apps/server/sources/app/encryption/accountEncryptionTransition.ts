@@ -8,6 +8,7 @@ import {
     resolveEffectiveAccountEncryptionModeFromAccountRow,
 } from "@/app/encryption/accountEncryptionMode";
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import type { AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import {
@@ -48,7 +49,7 @@ export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransition
 type AccountEncryptionTransitionFenceWithSettingsVersionResult = AccountEncryptionTransitionFenceFailure
     | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settingsVersion: number }> }>);
 export type AccountEncryptionTransitionFenceWithSettingsResult = AccountEncryptionTransitionFenceFailure
-    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number; tokenEpoch: number; status: string; remoteAlertPolicy: unknown }> }>);
+    | (ReadyAccountEncryptionTransitionFence & Readonly<{ account: Readonly<{ settings: string | null; settingsVersion: number; tokenEpoch: number; status: AccountStatusV1; remoteAlertPolicy: unknown }> }>);
 
 export function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
