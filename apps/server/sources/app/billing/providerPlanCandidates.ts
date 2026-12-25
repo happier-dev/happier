@@ -329,7 +329,7 @@ export async function* readDueAccountBillingIds(
     }
 }
 
-function billingPeriodsOf(candidates: ReadonlyArray<Pick<DerivedPlanFacts, "planId" | "source" | "interval" | "nextInterval">>): string {
+function billingPeriodsOf(candidates: ReadonlyArray<Pick<DerivedPlanFacts, "planId" | "interval" | "nextInterval"> & Readonly<{ source: string }>>): string {
     return JSON.stringify(candidates.map(({ planId, source, interval, nextInterval }) => [planId, source, interval ?? null, nextInterval ?? null]));
 }
 

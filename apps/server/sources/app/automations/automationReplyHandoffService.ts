@@ -491,8 +491,8 @@ async function recordBlockedHandoffTx(
     });
 }
 
-function readBlockedCode(payload: Prisma.JsonValue | undefined): unknown {
-    return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload.errorCode : undefined;
+function readBlockedCode(payload: unknown): unknown {
+    return payload !== null && typeof payload === "object" && "errorCode" in payload ? payload.errorCode : undefined;
 }
 
 async function blockInvalidCandidateTx(
