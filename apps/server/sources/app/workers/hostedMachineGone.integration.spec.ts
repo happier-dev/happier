@@ -528,6 +528,34 @@ it('does not call a computer deleted that a key of another team cannot see, afte
     } finally { vi.useRealTimers(); await used.worker.stop(); }
 }, 120_000);
 
+it.each([['Delete', 500], ['Delete', 'unreachable'], ['Stop', 500]] as const)('deletes a computer whose owner pressed %s and then Delete while its provider answered %s', async (first, failure) => {
+    const used = await createUsedComputer(true);
+    const pressDelete = async () => {
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.worker.settled();
+    };
+    try {
+        used.e2b.state.failure = failure;
+        if (first === 'Stop') await used.setPower('suspend');
+        else await pressDelete();
+        await pressDelete();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete' });
+        expect(used.e2b.sandboxes.size).toBe(1);
+        used.e2b.state.failure = undefined;
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60_000 });
+        for (let look = 0; look < 3; look++) {
+            await used.look();
+            vi.setSystemTime(Date.now() + 60_000);
+        }
+        expect(used.e2b.sandboxes.size).toBe(0);
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+        const before = used.e2b.calls.length;
+        await used.look();
+        expect(used.e2b.calls.length).toBe(before);
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
+}, 120_000);
+
 it('asks soon again about a computer that was used since its provider last refused to stop it', async () => {
     const used = await createUsedComputer(true);
     const start = Date.now();

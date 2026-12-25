@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
+import { buildSubmittedManagedIntentCorrelation, executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -212,9 +212,10 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
     })).machine;
     const correlation = { ...target, requestId, expectedIntentRevision: machine.intentRevision };
     const submitted = await submitManagedIntent(correlation);
-    if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
+    const outstanding = submitted.machine.submittedNativeEffect;
+    if (outstanding?.intent !== 'delete') return false;
     const reported = await reportManagedIntent({
-        ...correlation,
+        ...buildSubmittedManagedIntentCorrelation(machine, outstanding),
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
         observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
@@ -340,7 +341,8 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             throw new ManagedMachineNativeRefusal(reason);
         }
         const submitted = await submitManagedIntent(correlation);
-        if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
+        const outstanding = submitted.machine.submittedNativeEffect;
+        if (outstanding?.intent !== 'delete') return false;
         const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
             return StrictJsonValueSchema.parse(await native.invoke(role === 'destroy' ? native.provisioner.actions.destroy : inspect, value));
         } });
@@ -354,7 +356,9 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
                 opened: { ...opened, launch }, accountId: row.custodianAccountId, randomBytes,
                 nativeControlResult: { kind: 'delete', result }, observation: deletion.observation })?.content;
         if (!presetContent) throw new ManagedMachineError('resource_mismatch');
-        reported = await reportManagedIntent({ ...correlation, presetContent,
+        reported = await reportManagedIntent({
+            // An earlier Delete may still be open there, when its owner pressed again after an outage: it ends under its own request.
+            ...buildSubmittedManagedIntentCorrelation(machine, outstanding), presetContent,
             result: projectManagedOpaquePresetIntentResultV1(result),
             ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
         }, undefined, endedAt());

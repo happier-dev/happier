@@ -136,6 +136,30 @@ it.each(['took the provider away', 'has a key there that is refused'] as const)(
     expect(web.sandboxes.size).toBe(1);
 }, 60_000);
 
+it('ends the hold on credits once when Delete was pressed twice while the provider was down', async () => {
+    const { web, press, lease, signedIn, control, clock, look, row } = await openHome([entry('first')]);
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    web.state.failure = 500;
+    for (let time = 0; time < 2; time++) {
+        expect(await control(id, 'delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
+        await look(id);
+    }
+    expect(await lease(id)).toMatchObject({ status: 'running' });
+    web.state.failure = undefined;
+    clock.ahead = 60 * 60_000;
+    await look(id);
+    expect(web.sandboxes.size).toBe(0);
+    expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+    const ended = await lease(id);
+    expect(ended).toMatchObject({ status: 'settled' });
+    const booked = await db.sandboxCreditEntry.count();
+    clock.ahead += 60 * 60_000;
+    await look(id);
+    expect(await lease(id)).toEqual(ended);
+    expect(await db.sandboxCreditEntry.count()).toBe(booked);
+}, 60_000);
+
 it('keeps them as long at a provider that deletes a stopped computer earlier, at no cost to the person', async () => {
     const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
     const { web, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith([entry('first', { provider: boat })],
