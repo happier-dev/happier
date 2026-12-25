@@ -1,4 +1,4 @@
-import { mkdir, rename, rmdir } from 'node:fs/promises';
+import { mkdir, readFile, rename, rmdir } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -18,6 +18,8 @@ import { configuration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 
@@ -631,6 +633,47 @@ it.each(['before', 'while'] as const)('answers a message sent %s the computer ha
     });
 });
 
+it.each(['fails', 'is cancelled'] as const)('ends a kept Run when it is stopped in the moment its turn %s', { timeout: 90_000 }, async end => {
+    await withHandedOffTask({ kept: true }, async task => {
+        const { occurrenceId, current } = task.readRun()!.inputTurns!;
+        const { controllers } = task.fixture.bridge as unknown as { controllers: Map<string, ExecutionRunBackendController> };
+        const controller = controllers.get(task.runId)!;
+        expect(await controller.pendingInputAcceptance).toBe('accepted');
+        // Stop arrives with the turn's end, while that end is still being written.
+        const stopped = new Promise<Awaited<ReturnType<ExecutionRunHostBridge['stop']>>>((resolve, reject) => {
+            controller.backend.subscribeRuntimeEvents!(event => {
+                if (event.kind === 'turn-failed' || event.kind === 'turn-cancelled') task.fixture.bridge!.stop(task.runId).then(resolve, reject);
+            });
+        });
+        if (end === 'fails') task.native.fail({ code: 'fixture_provider_failed', severity: 'error', message: 'The Provider broke off.' });
+        else await task.fixture.bridge!.cancelCurrentTurn(task.runId, { occurrenceId: occurrenceId!, turnId: current!.turnId });
+        await expect(stopped).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+        expect(task.readRun()).toMatchObject({ status: 'cancelled' });
+        const marker = end === 'fails' ? '"turn_failed"' : '"turn_cancelled"';
+        await vi.waitFor(() => expect(task.sent(marker)).not.toEqual([]), { timeout: 10_000 });
+    });
+});
+
+it('lets a kept Run end with its answer when the Home refused this computer before it confirmed the message', { timeout: 90_000 }, async () => {
+    let take = () => {};
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Check the links.', intentInput: {} },
+        scheduleAcceptance: (_input, accept) => { take = accept; } }, async task => {
+        const refused = new Promise<void>(resolve => {
+            task.fixture.session.subscribeToSessionConnectionState(state => { if (state.phase === 'auth_failed') resolve(); });
+        });
+        task.fixture.refuseSignIn();
+        await refused;
+        // The Agent takes the message now; no Home will ever confirm that.
+        take();
+        task.native.complete('Links checked.');
+        await vi.waitFor(() => expect(isExecutionRunActive(task.published.at(-1)!)).toBe(false), { timeout: 15_000 });
+        expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'completed' });
+        expect(task.readRun()).toMatchObject({ status: 'running' });
+        // The answer waits on this computer for the next sign-in.
+        expect(await readFile(resolveSessionClientDurableMutationOutboxPath(task.fixture.session.sessionId), 'utf8')).toContain('Links checked.');
+    });
+});
+
 it.each([{ kept: false }, { kept: true }])('lets a working Run (kept: $kept) end with its answer after the Home refused this computer\'s sign-in for good', { timeout: 90_000 }, async ({ kept }) => {
     await withHandedOffTask(kept ? { kept, first: { intent: 'agent', instructions: 'Check the links.', intentInput: { input: {},
         resultSchema: { type: 'object', properties: { checked: { type: 'boolean' } }, required: ['checked'], additionalProperties: false } } } } : {}, async task => {
@@ -707,6 +750,21 @@ it('keeps the finished answer when this computer cannot store the last message\'
         }
         expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.',
             error: { code: 'execution_run_transcript_custody_unavailable' } });
+    });
+});
+
+it('ends a kept Run at Stop although this computer could not store its last answer', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true }, async task => {
+        const path = resolveSessionClientDurableMutationOutboxPath(task.fixture.session.sessionId);
+        await rename(path, `${path}.saved`).catch(() => undefined);
+        await mkdir(path);
+        try {
+            task.native.complete('Links checked.');
+            await vi.waitFor(() => expect(isExecutionRunActive(task.published.at(-1)!)).toBe(false), { timeout: 10_000 });
+        } finally {
+            await rmdir(path);
+        }
+        await expect(task.fixture.bridge!.stop(task.runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
     });
 });
 

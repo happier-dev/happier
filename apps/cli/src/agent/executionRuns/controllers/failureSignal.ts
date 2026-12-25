@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import type { ExecutionRunHeldChildJobs, HeldChildJobTerminal } from './heldChildJobs';
 
 export type ExecutionRunControllerFailureSignal = Readonly<{
@@ -45,6 +46,8 @@ export function appendExecutionRunControllerHostBarrier(
     controller.hostWorkPending = false;
     onSettled?.();
   });
+  // Nobody may be waiting for this turn. Its failure stays with the chain, and never ends the whole Session host.
+  void next.catch(() => logger.warn('[EXECUTION RUN] The end of a turn could not be written', { code: 'execution_run_host_work_failed' }));
   return next;
 }
 

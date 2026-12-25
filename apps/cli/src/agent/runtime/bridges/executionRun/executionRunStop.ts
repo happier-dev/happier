@@ -68,9 +68,9 @@ export async function stopExecutionRun(args: Readonly<{
     }
   }
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
-    && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed';
+    && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn !== undefined;
   if (waitingForHost) {
-    // Completed input publication still owns the transcript until its host barrier drains.
+    // Publication of an ended turn, its answer or the reason it failed, still owns the transcript until its host barrier drains.
     await joinFinishedTurnPublication(ctrl).catch(() => undefined);
   }
   // Finalization can start while the completed input's host work drains.
@@ -156,7 +156,8 @@ export async function stopExecutionRun(args: Readonly<{
       // Output behind a message Home has not confirmed waits on this same barrier.
       await releaseExecutionRunSessionInput(ctrl);
       const pendingWorkflowFacts = readExecutionRunControllerHostBarrier(ctrl);
-      if (pendingWorkflowFacts) await pendingWorkflowFacts;
+      // What an ended turn could not store is told where it failed. The Run ends all the same.
+      if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);
     }
     await args.finishRun(args.runId, { status: 'cancelled', summary: 'Cancelled', finishedAtMs }, { output });
   } finally {

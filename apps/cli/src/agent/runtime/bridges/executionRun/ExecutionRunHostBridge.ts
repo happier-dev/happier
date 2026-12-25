@@ -636,7 +636,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly unsubscribeRetainedRunExpiry: () => void;
   private readonly unsubscribeHomeConnection: (() => void) | undefined;
   /** The Home refused this process's sign-in for good, so a finished answer has no receipt to wait for. */
-  private homeRefused = false;
+  private readonly homeRefused = new AbortController();
   private retainedRunRecovery: Promise<void> | null = null;
   private readonly controllers = new Map<string, ExecutionRunController>();
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
@@ -1386,6 +1386,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       recipient: { kind: 'execution_run', runId },
       sidechainId,
       bindPendingInput: (binding) => bindPendingInput.call(host.session, binding),
+      homeRefused: this.homeRefused.signal,
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({
@@ -1477,7 +1478,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
     if (transcriptSettled && controller !== transcriptSettled) return;
     // A Run that a still working turn starts after the refusal.
-    if (this.homeRefused && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
+    if (this.homeRefused.signal.aborted && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
     const alreadyRetained = options && 'alreadyRetained' in options;
     const state = transcriptSettled || alreadyRetained ? null : this.captureCheckpoint(runId);
     const waiting = this.waitingCheckpoints.get(runId);
@@ -1831,7 +1832,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     this.unsubscribeHomeConnection = this.sessionInteractionHost?.session.subscribeToSessionConnectionState?.(state => {
       if (state.phase !== 'auth_failed') return;
-      this.homeRefused = true;
+      this.homeRefused.abort();
       for (const controller of this.controllers.values()) {
         if (controller.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
       }
@@ -4648,6 +4649,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId }, sidechainId,
       bindPendingInput: binding => session.bindExecutionRunPendingInput!(binding),
+      homeRefused: this.homeRefused.signal,
       isCurrent,
       getMetadataSnapshot: () => session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),

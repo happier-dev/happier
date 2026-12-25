@@ -76,6 +76,8 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     /** A message was refused for good; its queue row shows the diagnostic's code. */
     onInputRefused?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => void;
     delivery: ExecutionRunPendingInputDelivery;
+    /** Aborted once the Home refused this computer for good: it won't confirm a message any more. */
+    homeRefused?: AbortSignal;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
 }>;
@@ -127,6 +129,7 @@ export function createExecutionRunPendingInputConsumer(
     const admitted = new Map<string, AdmittedEntry>();
     const pendingAdmissions = new Map<string, PendingInputAdmission>();
     const claimed: AdmittedEntry[] = [];
+    const takenByAgent = new Set<string>();
     const abortController = new AbortController();
     let disposed = false;
     const wakeWaiters = new Set<() => void>();
@@ -172,6 +175,12 @@ export function createExecutionRunPendingInputConsumer(
         wake,
     }));
 
+    /** Without a Home to confirm it, the Agent's own word that it took the message is the proof; the outbox keeps it. */
+    const acceptWithoutHome = (): void => {
+        for (const localId of takenByAgent) pendingAdmissions.get(localId)?.resolve('accepted');
+    };
+    options.homeRefused?.addEventListener('abort', acceptWithoutHome, { once: true });
+
     const settleAcceptance = async (
         localId: string,
         outcome: SessionProviderInputOutcome | null,
@@ -192,6 +201,7 @@ export function createExecutionRunPendingInputConsumer(
                 pendingAdmission.resolve(acceptance);
                 admitted.delete(localId);
                 pendingAdmissions.delete(localId);
+                takenByAgent.delete(localId);
                 for (const wake of wakeWaiters) wake();
             }
         } finally {
@@ -206,6 +216,8 @@ export function createExecutionRunPendingInputConsumer(
 
     const unsubscribeOutcomes = options.delivery.subscribeProviderInputOutcomes?.((outcome) => {
         if (disposed || !options.isCurrent() || !admitted.has(outcome.localId)) return;
+        if (outcome.kind === 'accepted') takenByAgent.add(outcome.localId);
+        if (options.homeRefused?.aborted) acceptWithoutHome();
         void settleAcceptance(outcome.localId, outcome).catch((error) => {
             logger.debug('[executionRunPendingInput] settlement remains unresolved', error);
         });
@@ -360,6 +372,7 @@ export function createExecutionRunPendingInputConsumer(
             if (disposed) return;
             disposed = true;
             unsubscribeOutcomes?.();
+            options.homeRefused?.removeEventListener('abort', acceptWithoutHome);
             abortController.abort();
             // A superseded or stopped occurrence never resolves an anchor as accepted.
             for (const admission of pendingAdmissions.values()) admission.resolve('unknown');
