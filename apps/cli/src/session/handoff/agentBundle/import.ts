@@ -11,6 +11,7 @@ import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridg
 import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { hasSessionHandoffGuestHome } from './guestHome';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -148,13 +149,13 @@ export async function readSessionHandoffGuestRefusal(
   if (!isSessionHandoffGuest(context)) return null;
   const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
   const admission = context?.machineAdmission;
-  // Whoever works as the user everybody's Agents run as reaches everybody's files there: that is Full access.
+  // Whoever works as the user everybody's Agents run as reaches everybody's files there: that is Manage access.
   if (placement === 'sharedAgent' && admission?.role !== 'manage'
-    || placement === 'daemon' && operation === 'importBundle' && admission && requiresRequesterWorkspaceCapture(admission)
-    || placement === 'member' && operation === 'importBundle' && !admission) {
-    return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
-      error: 'Everybody\'s Sessions on that computer run as the same user. Moving one needs Full access to it. You can start a new one instead.' };
+    || placement === 'daemon' && operation === 'importBundle' && admission && requiresRequesterWorkspaceCapture(admission)) {
+    return { ok: false, errorCode: MACHINE_MANAGE_REQUIRED,
+      error: 'Everybody\'s Sessions on that computer run as the same user. Moving one needs Manage access to it. You can start a new one instead.' };
   }
+  if (placement === 'member' && operation === 'importBundle' && !admission) return SESSION_HANDOFF_GUEST_HOME_MISSING;
   if (!agentId) return null;
   if (placement === 'daemon' && !await hasSessionHandoffGuestHome(agentId, true)) return SESSION_HANDOFF_GUEST_HOME_MISSING;
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);

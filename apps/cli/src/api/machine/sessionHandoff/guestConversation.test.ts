@@ -25,7 +25,7 @@ import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget'
 const SESSION = 'guest-session';
 const CONVERSATION = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
 const REFUSAL = { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/OpenCode.*own computer/u) };
-const SAME_USER_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/same user.*Full access/u) };
+const SAME_USER_REFUSAL = { ok: false, errorCode: 'machine_manage_required', error: expect.stringMatching(/same user.*Manage access/u) };
 const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ capabilities: {}, features: {
   sessions: { enabled: true, handoff: { enabled: true } },
   machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
