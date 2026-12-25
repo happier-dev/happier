@@ -97,7 +97,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState, type StoredCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createExternalActionSourceMachineRpcExecution, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -203,6 +203,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   }>, worker = false, sameMachineWorker = false,
   cliPolicy?: Readonly<{ authentication: 'account' | 'terminal'; askWithUiWaiver?: boolean; hostOnlyAsk?: 'waived' | 'unavailable';
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
+    machineUnshared?: true;
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
     /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
@@ -237,7 +238,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       token: params.token, clientType: params.clientType, ...(params.clientType === 'machine-scoped' ? { machineId: params.machineId } : {}) } });
     return { socket, transport: createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs }) };
   });
-  const currentnessChannel = worker || cliPolicy?.machineCustodianAccountId ? await createRequesterCurrentnessSocketHarness() : undefined;
+  const currentnessChannel = worker || cliPolicy?.machineCustodianAccountId
+    ? await createRequesterCurrentnessSocketHarness({ preserveScopedRpcOrigin: !worker }) : undefined;
   if (currentnessChannel) onTestFinished(() => currentnessChannel.close());
   const directory = await mkdtemp(join(tmpdir(), 'happier-action-composition-'));
   const rootPath = join(directory, 'accepted');
@@ -533,6 +535,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       installationId: 'source-installation', revokedAt: null, replacedByMachineId: null,
       installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64'),
       ...publishedMachineContent('source') } } };
+    if (cliPolicy?.machineUnshared && path === '/v1/machines/machine') return { status: 404, data: { error: 'machine_not_found' } };
     if (path === '/v1/machines/machine') return { status: 200, data: { machine: { id: 'machine', kind: 'persistent', active: true,
       ...(options?.headers?.Accept === 'application/json;happier-machine-projection=host-facts' ? {}
         : { metadata: protectedMoveCredentials ? null : encodePlainMachineStoredContent({ host: target.machineId,
@@ -662,6 +665,15 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       rpcOutcomes.push({ phase: 'original.hostChild', actionId: requestedActionId,
         machineId: request.machineId, target: request.envelope.target });
       if (!authorization || !('authentication' in authorization.binding)) throw new Error('Missing inspection Account admission');
+      if (cliPolicy?.machineCustodianAccountId && requestedActionId === actionId) {
+        const { accountId, custodianAccountId, admittedMachineRole } = authorization.binding;
+        const recipient = { authorization, machineId: target.machineId, installationId: installation.installationId,
+          serverIdentityId: homeId, installationPrivateKey: privateKey };
+        rpcOutcomes.push({ phase: 'original.guestAdmission', actionId: requestedActionId,
+          accountId, custodianAccountId, admittedMachineRole,
+          opensControllerCodec: openManagedControllerActionCodecV1(recipient) !== null,
+          opensRequesterCredentials: openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } }) !== null });
+      }
       if (originalMoveIngress && request.machineId === ref.machineId
         && (requestedActionId === 'projects.service.relocate' || requestedActionId === 'approval.request.decide')) {
         const result = await originalMoveIngress(request);
@@ -1716,9 +1728,12 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       } finally { await app.close(); }
     },
     async runPublicCli(input: unknown, requestedActionId: ActionId,
-      options?: Readonly<{ yes: true; beforeApproval?: () => void; machineId?: string; requestId?: string }>) {
+      options?: Readonly<{ yes: true; beforeApproval?: () => void; machineId?: string; requestId?: string; fromAnotherComputer?: true;
+        readHomeSettings?: true }>) {
+      if (options?.readHomeSettings) resetInMemoryAccountSettingsContextForTests();
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
-        httpPort: runtime.controlPort, controlToken: runtime.controlToken, machineId: target.machineId, accountId: 'account' });
+        httpPort: runtime.controlPort, controlToken: runtime.controlToken,
+        machineId: options?.fromAnotherComputer ? 'callers-own-computer' : target.machineId, accountId: 'account' });
       const output = captureConsoleJsonOutput();
       const previousExitCode = process.exitCode;
       try {
@@ -1731,7 +1746,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           createExecutorFn: executorParams => {
             const onApprovalRequested = executorParams.onApprovalRequested;
             return createCliActionExecutorFromCredentials({ ...executorParams,
-              actionsSettingsProvider: originalCliSettings,
+              ...(options?.readHomeSettings ? {} : { actionsSettingsProvider: originalCliSettings }),
               ...(options?.beforeApproval && onApprovalRequested ? { onApprovalRequested: (...args) => {
                 options.beforeApproval?.();
                 return onApprovalRequested(...args);

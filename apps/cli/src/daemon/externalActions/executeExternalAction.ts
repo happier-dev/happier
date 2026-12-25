@@ -10,7 +10,7 @@ import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
 import { retainPlainStartingRole, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
-import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionWorkflowSessionLeafContextV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1500,6 +1500,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const scopedStart = admittedAuthorization !== undefined && (restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
     || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
+  const requesterPolicy = savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || requesterContext?.recipientTransport
+    ? invocation?.requesterPolicy
+    : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
+      ? controllerInvocation.requesterPolicy : undefined;
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
@@ -1585,8 +1589,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
-      : (savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || requesterContext?.recipientTransport) && invocation?.requesterPolicy
-        ? { externalRequesterPolicy: invocation.requesterPolicy } : {}),
+      : requesterPolicy ? { externalRequesterPolicy: requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
     ...(registryThemeContent ? { registryThemeContent } : {}),

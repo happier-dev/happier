@@ -35,6 +35,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.writeFile', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true, uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    // Done on the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     workspaceWrite: true,
     title: 'Write file',
     description: 'Write a bounded file under the explicitly admitted workspace root.',
@@ -55,6 +57,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.createDirectory', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true, uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    // Done on the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Create directory',
     description: 'Create a directory under the explicitly admitted workspace root.',
     safety: 'danger',
@@ -73,6 +77,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.rename', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true, uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    // Done on the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Rename path',
     description: 'Rename a path under the explicitly admitted workspace root.',
     safety: 'danger',
@@ -93,6 +99,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.delete', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'optional',flow: 'deferred'},
+    // Done on the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
     title: 'Delete path',
     description: 'Delete a path under the explicitly admitted workspace root.',
@@ -113,6 +121,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'daemon.filesystem.copy', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Done on the computer's own disk, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Copy path',
     description: 'Copy within an admitted root, or copy admitted entries between qualified filesystem targets.',
     approvalResultCustody: 'live_only',

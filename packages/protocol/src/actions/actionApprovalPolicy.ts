@@ -782,6 +782,10 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         && hasSessionYesToBrowserStepsV1(policyActionId, args.input, args.context))
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
   const readSettingsApproval = (currentSettings: ActionsSettingsV1 | null | undefined) => {
+    // When the signed requester supplied the decision for an Action that runs without their sign-in,
+    // the receiving computer has no Account settings to supply to this fallback.
+    if (currentSettings == null && args.defaultConfirmation !== true && args.spec.originalExecution?.requesterCredentials === 'none'
+      && args.externalRequesterPolicy) return args.externalRequesterPolicy.approvalRequired;
     if (args.tokenCreateMachineAccess === 'full') {
       return currentSettings != null
         && readExplicitActionApprovalPreferenceV1(policyActionId, currentSettings, args.context, args.approvalScope) === true;

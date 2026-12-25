@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -57,7 +57,7 @@ import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { machineFilesystemListDirectory } from './machineFileBrowser';
 import { machineWorkspaceFileList } from './machineWorkspaceFileList';
 import { workspaceGetDirectoryTree, workspaceListDirectory } from './workspaceFileSystem/directoryBrowsing';
-import { workspaceReadFile } from './workspaceFileSystem/fileReadWrite';
+import { workspaceReadFile, workspaceWriteFile } from './workspaceFileSystem/fileReadWrite';
 import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -257,13 +257,14 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const actionId = 'daemon.filesystem.readFile';
         const scope = await captureLazyActionAccountContext(profile.id);
         onTestFinished(() => scope.dispose());
-        const choose = (choice: 'off' | 'ask' | 'allow') => scope.mutateRawSettings(raw => ({
+        const choose = (choice: 'off' | 'ask' | 'allow',
+            policyActionId: typeof actionId | 'daemon.filesystem.writeFile' = actionId) => scope.mutateRawSettings(raw => ({
             ...raw,
             actionsSettingsV1: normalizeActionsSettingsV1({
                 v: 1,
-                actions: { [actionId]: choice === 'off' ? { disabledSurfaces: ['ui'] }
+                actions: { [policyActionId]: choice === 'off' ? { disabledSurfaces: ['ui'] }
                     : choice === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} },
-                ...(choice === 'allow' ? { approvalWaivedSurfaces: { [actionId]: ['ui'] } } : {}),
+                ...(choice === 'allow' ? { approvalWaivedSurfaces: { [policyActionId]: ['ui'] } } : {}),
             }),
         }));
         const read = () => workspaceReadFile(folder, 'src/notes.md');
@@ -300,5 +301,45 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             method: RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, params: { path: root }, content: { mode: 'plain' }, timeoutMs: 10_000,
         })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
         expect(daemonReceipts).toBe(7);
+
+        if (accessClass === 'restricted') {
+            const writeActionId = 'daemon.filesystem.writeFile';
+            const relativePath = 'src/guest.md';
+            const absolutePath = join(root, relativePath);
+            const write = (content: string, expectedHash: string | null) =>
+                workspaceWriteFile(folder, relativePath, content, expectedHash, { accountId: requester.id });
+            prompt.mockClear();
+
+            await choose('off', writeActionId);
+            expect(await write('Refused', null)).toMatchObject({ success: false, errorCode: 'action_disabled' });
+            await expect(readFile(absolutePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(daemonReceipts).toBe(7);
+            expect(prompt).not.toHaveBeenCalled();
+
+            await choose('ask', writeActionId);
+            const writeConfirmation = createDeferred<boolean>();
+            prompt.mockReturnValueOnce(writeConfirmation.promise);
+            const writing = write('Approved by the guest', null);
+            try {
+                await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+                expect(daemonReceipts).toBe(7);
+                await expect(readFile(absolutePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            } finally {
+                writeConfirmation.resolve(true);
+            }
+            const written = await writing;
+            expect(written, JSON.stringify(written)).toMatchObject({ success: true, hash: expect.any(String) });
+            expect(await readFile(absolutePath, 'utf8')).toBe('Approved by the guest');
+            expect(daemonReceipts).toBe(8);
+            if (!written.success) throw new Error('The approved write failed');
+
+            await choose('allow', writeActionId);
+            const allowed = await write('Updated by the guest', written.hash);
+            expect(allowed, JSON.stringify(allowed)).toMatchObject({ success: true });
+            expect(await readFile(absolutePath, 'utf8')).toBe('Updated by the guest');
+            expect(daemonReceipts).toBe(9);
+            expect(prompt).toHaveBeenCalledTimes(1);
+            expect(await db.accountSignIn.count({ where: { accountId: requester.id } })).toBe(1);
+        }
     });
 });

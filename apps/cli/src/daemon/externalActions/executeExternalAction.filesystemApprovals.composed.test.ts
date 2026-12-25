@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { watch } from 'node:fs';
+import { existsSync, watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
@@ -161,6 +161,101 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
 
       expect(await readFile(join(h.rootPath, 'original'))).toEqual(bytes);
       expect(await readFile(join(h.directory, 'outside'), 'utf8')).toBe('outside unchanged');
+    } finally { await h.close(); }
+  });
+  it.each(['delete', 'copy'] as const)('uses the guest’s saved choice to %s on a shared computer', async operation => {
+    const actionId = operation === 'delete' ? 'daemon.filesystem.delete' : 'daemon.filesystem.copy';
+    const h = await createHarness(actionId, operation === 'delete' ? 'default' : 'ask', false, 'srv_n2', undefined, false, false, {
+      authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'use',
+      ...(operation === 'delete' ? { allowedActionIds: [actionId] } : {}),
+    });
+    try {
+      await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
+        credentials: { token: h.humanToken, encryption: null }, mode: 'blocking', refresh: 'force',
+      }));
+      const input = operation === 'delete' ? { rootPath: h.rootPath, path: 'original', recursive: false }
+        : { rootPath: h.rootPath, from: 'original', to: 'copy', overwrite: false, recursive: false };
+      if (operation === 'delete') {
+        const result = await h.runOriginalCli(input, actionId, { serverId: 'srv_n2', authority: 'present_user', fromAnotherComputer: true });
+        expect(result, JSON.stringify({ result, paths: h.networkPaths })).toMatchObject({ ok: true, result: { success: true } });
+        expect(h.hasApproval()).toBe(false);
+        expect(await readdir(h.rootPath)).toEqual([]);
+      } else {
+        let questions = 0;
+        const result = await h.runPublicCli(input, actionId, { yes: true, machineId: h.ref.machineId, fromAnotherComputer: true,
+          beforeApproval: () => { questions++; expect(existsSync(join(h.rootPath, 'copy'))).toBe(false); } });
+        expect(result, JSON.stringify({ result, paths: h.networkPaths })).toMatchObject({ ok: true });
+        expect(questions).toBe(1);
+        expect(await readFile(join(h.rootPath, 'copy'))).toEqual(bytes);
+        expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
+        await rm(join(h.rootPath, 'copy'));
+        expect(await h.decideFromCli()).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(existsSync(join(h.rootPath, 'copy'))).toBe(false);
+      }
+      expect(h.networkPaths.filter(path => path === `POST /v1/actions/${actionId}`)).toHaveLength(1);
+    } finally { await h.close(); }
+  });
+  it.each(['denied', 'ask'] as const)('loads the guest’s saved Home choice from a cold terminal (%s)', async choice => {
+    const actionId = 'daemon.filesystem.readFile';
+    const h = await createHarness(actionId, choice, false, 'srv_n2', undefined, false, false, {
+      authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'use',
+    });
+    try {
+      const delivery = `POST /v1/actions/${actionId}`;
+      const admission = `${delivery}/execution-authorization`;
+      let questions = 0;
+      const result = await h.runPublicCli({ rootPath: h.rootPath, path: 'original' }, actionId, {
+        yes: true, machineId: h.ref.machineId, fromAnotherComputer: true, readHomeSettings: true,
+        beforeApproval: () => {
+          questions++;
+          expect(h.networkPaths).not.toContain(delivery);
+        },
+      });
+      if (choice === 'denied') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'action_disabled' } });
+        expect(questions).toBe(0);
+        expect(h.hasApproval()).toBe(false);
+        expect(h.networkPaths).not.toContain(admission);
+        expect(h.networkPaths).not.toContain(delivery);
+      } else {
+        expect(result).toMatchObject({ ok: true });
+        expect(questions).toBe(1);
+        expect((await h.approval()).execution).toMatchObject({
+          ok: true, result: { success: true, content: bytes.toString('base64') },
+        });
+      }
+    } finally { await h.close(); }
+  });
+  it('uses the guest’s saved Allow for a script browsing a shared computer', async () => {
+    const actionId = 'daemon.filesystem.listDirectory';
+    const h = await createHarness(actionId, 'allowed', false, 'srv_n2', undefined, false, false, {
+      authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'use',
+    });
+    try {
+      const result = await h.runOriginalCli({ rootPath: h.rootPath, path: '.' }, actionId,
+        { serverId: 'srv_n2', authority: 'account_automation', fromAnotherComputer: true });
+      expect(result, JSON.stringify({ result, paths: h.networkPaths })).toMatchObject({
+        ok: true, result: { success: true, entries: [{ name: 'original', type: 'file' }] },
+      });
+      expect(h.networkPaths).toContain(`POST /v1/actions/${actionId}`);
+      expect(h.hasApproval()).toBe(false);
+    } finally { await h.close(); }
+  });
+  it.each(['off', 'unshared'] as const)('keeps guest Delete from running on a shared computer when %s', async refusal => {
+    const actionId = 'daemon.filesystem.delete';
+    const h = await createHarness(actionId, refusal === 'off' ? 'denied' : 'allowed', false, 'srv_n2', undefined, false, false, {
+      authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'use',
+      ...(refusal === 'unshared' ? { machineUnshared: true } : {}),
+    });
+    try {
+      const result = await h.runOriginalCli({ rootPath: h.rootPath, path: 'original', recursive: false }, actionId,
+        { serverId: 'srv_n2', authority: 'present_user', fromAnotherComputer: true });
+      expect(result, JSON.stringify({ result, paths: h.networkPaths })).toMatchObject({
+        ok: false, errorCode: refusal === 'off' ? 'action_disabled' : 'access_denied',
+      });
+      expect(h.networkPaths).not.toContain(`POST /v1/actions/${actionId}`);
+      expect(await readFile(join(h.rootPath, 'original'))).toEqual(bytes);
+      expect(h.hasApproval()).toBe(false);
     } finally { await h.close(); }
   });
   it('retains present-user owner custody through unsigned CLI mkdir approval replay', async () => {
@@ -389,23 +484,27 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
     } finally { await h.close(); }
   });
   it('allows a Manage grantee filesystem effect after approval without isolation', async () => {
-    const actionId = 'daemon.filesystem.createDirectory';
+    const actionId = 'daemon.filesystem.copy';
     const h = await createHarness(actionId, 'ask', false, 'srv_n2', undefined, false, false,
-      { authentication: 'terminal', machineCustodianAccountId: 'another-account' });
-    const path = join(h.rootPath, 'grantee-folder');
+      { authentication: 'account', machineCustodianAccountId: 'another-account', machineRole: 'manage' });
+    const path = join(h.rootPath, 'grantee-copy.bin');
     try {
-      expect(await h.run({ rootPath: h.rootPath, path: 'grantee-folder' }, 'cli', false, 'present_user', actionId))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-      expect((await h.approval()).executionOriginV1.externalActionExecutionAuthorization?.binding)
-        .toMatchObject({ accountId: 'account', custodianAccountId: 'another-account' });
-      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(await h.decideFromCli()).toMatchObject({ ok: false, errorCode: 'present_user_required',
-        details: { reason: 'approval_reviewer_required' } });
-      expect(await h.approval()).toMatchObject({ status: 'open' });
-      const decided = await h.decide('approve');
-      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true,
-        result: { status: 'executed', execution: { ok: true, result: { success: true } } } });
-      expect((await stat(path)).isDirectory()).toBe(true);
+      let questions = 0;
+      const result = await h.runPublicCli({ rootPath: h.rootPath, from: 'original', to: 'grantee-copy.bin',
+        overwrite: false, recursive: false }, actionId, {
+        yes: true, machineId: h.ref.machineId, fromAnotherComputer: true,
+        beforeApproval: () => {
+          questions++;
+          expect(existsSync(path)).toBe(false);
+          expect(h.networkPaths).not.toContain(`POST /v1/actions/${actionId}`);
+        },
+      });
+      expect(result, JSON.stringify({ result, paths: h.networkPaths })).toMatchObject({ ok: true });
+      expect(questions).toBe(1);
+      expect(h.rpcOutcomes).toContainEqual({ phase: 'original.guestAdmission', actionId,
+        accountId: 'account', custodianAccountId: 'another-account', admittedMachineRole: 'manage',
+        opensControllerCodec: true, opensRequesterCredentials: false });
+      expect(await readFile(path)).toEqual(bytes);
     } finally { await h.close(); }
   });
   it('does not transfer unsigned owner mkdir custody to a foreign approving Account', async () => {

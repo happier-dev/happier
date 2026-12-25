@@ -1978,6 +1978,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId: ActionId;
     input: unknown;
     context: ActionExecutorContext;
+    /** The original terminal already admitted this credential-free Machine effect. */
+    admittedTerminalMachineEffect?: true;
   }>) => Promise<ActionExecuteResult | null>;
   /** The addressed controller discloses the exact saved alert destination without sending. */
   prepareNotificationTestApproval?: (args: Readonly<{

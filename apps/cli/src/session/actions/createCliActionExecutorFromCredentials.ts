@@ -217,6 +217,7 @@ import { isCliTerminalAccountLifecycleActionId, isOriginalCliActionContext } fro
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import { executeAgentShellAction } from './agentShellAction';
 import { ExternalActionExecutionAuthorizationV1Schema, isExternalActionDeploymentWorkflowActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurrentness';
@@ -1421,9 +1422,40 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
       });
     const routeHostChildAction = (credentials: StoredCredentials): NonNullable<ActionExecutorDeps['routeHostChildAction']> =>
-      async ({ actionId, input, context }) => {
+      async ({ actionId, input, context, admittedTerminalMachineEffect }) => {
         const root = context.externalActionExecutionAuthorization?.binding;
         const target = context.externalActionTarget;
+        if (admittedTerminalMachineEffect) {
+          if (!isOriginalCliActionContext(context) || target?.kind !== 'machine' || !context.actionRequestId
+            || context.authenticatedLocalRootCustody || context.machineAdmission
+            || params.machineActionDirectTargetTransport?.machineId === target.machineId) return null;
+          const signedRootId = await parseSignedRootActionId(actionId);
+          if (!signedRootId) return null;
+          const replay = context.approvedActionReplay;
+          const approval = context.presentUserApproval;
+          const approvedAsk = replay?.artifactId && approval?.artifactId === replay.artifactId && approval.actionId === actionId
+            && replay.origin?.surface === 'cli' && replay.origin.caller.kind === 'host'
+            && hasPresentUserActionConsentV1(actionId, input, context)
+            ? { artifactId: approval.artifactId, actionId } : undefined;
+          if (replay?.artifactId && !approvedAsk) return null;
+          const accountId = readAccountIdFromToken(credentials.token);
+          const serverId = context.serverIdentityId ?? context.serverId;
+          const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true });
+          const authentication = provenance?.provenance.kind;
+          const invocation = accountId && serverId && (authentication === 'account' || authentication === 'terminal')
+            ? projectExternalActionRequesterInvocationV1({ actionId, context, account: { accountId, serverId },
+              target, authentication: { kind: authentication } })
+            : null;
+          if (!invocation) return actionFailure('admission_unavailable');
+          return dispatchOriginalAccountAction({ actionId: signedRootId, input, target, requestId: context.actionRequestId,
+            credentials, serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
+            authority: invocation.authority, signal: context.signal, foreignTargetOnly: true,
+            invocation: { ...invocation, requesterPolicy: {
+              actionId, requestId: context.actionRequestId, approvalRequired: false,
+              ...(approvedAsk ? { approvedAsk } : {}),
+            } },
+          });
+        }
         const tokenUsage = root && !('authentication' in root) && hasApiTokenUsageAppCallsScopeV1(root.grant);
         if (root && isUsageAppCallsReadParentActionIdV1(root.actionId)
           && (tokenUsage || 'authentication' in root && root.authentication.kind === 'account')
@@ -2327,9 +2359,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             const machineProofRequired = requiresOriginalAccountMachineActionProof(parsedActionId.data, admittedInput, context, executionPlacement, target);
             if (!ownLocal || machineProofRequired) {
               try {
-                // That computer gets nothing of this person's Account, so their Off and Ask are settled here, before it is asked.
                 const settlesChoicesHere = spec.originalExecution?.requesterCredentials === 'none';
-                if (machineProofRequired || settlesChoicesHere) {
+                if (machineProofRequired && !settlesChoicesHere) {
                   if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                   const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
                     scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
@@ -2343,21 +2374,21 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     return actionFailure('approval_context_unavailable');
                   }
                 }
-                if (settlesChoicesHere && (await readCliAsk(spec, admittedInput)).required) {
-                  return await (await resolveExecutor(credentials, undefined, context)).execute(parsedActionId.data, admittedInput,
-                    { ...context, externalActionTarget: target, ...(signal ? { signal } : {}) });
-                }
                 const requestId = context.actionRequestId ?? randomUUID();
                 const requesterTarget = target;
                 const requesterContext = { ...originalContext, actionRequestId: requestId,
                   sessionCreationDefaults: context.sessionCreationDefaults, actionCaller: { kind: 'host' as const },
                   surface: 'cli' as const, authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
                   externalActionTarget: requesterTarget, ...(signal ? { signal } : {}) };
+                if (settlesChoicesHere) {
+                  if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
+                  return await (await resolveExecutor(credentials, undefined, context)).execute(parsedActionId.data, admittedInput, requesterContext);
+                }
                 const projectRequesterInvocation = (requester: ActionExecutorContext) => accountId ? projectExternalActionRequesterInvocationV1({
                   actionId: parsedActionId.data,
-                  context: requester,
                   account: { accountId, serverId: approvalServerId,
                     ...(context.serverIdentityId ? { serverIdentityId: context.serverIdentityId } : {}) },
+                  context: requester,
                   target: requesterTarget, authentication: { kind: provenance?.provenance.kind === 'terminal' ? 'terminal' : 'account' },
                 }) : null;
                 const requesterPresenter = params.onApprovalRequested;
