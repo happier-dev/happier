@@ -11391,14 +11391,6 @@ export type ActionDtoShape_2e0c9e5ffbb48897 = [
         column?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_2e1ffc24fb825a8e = [
-    {
-        v: 1;
-        teamId: string;
-    } & {
-        clientId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_2e2d2cf8c422452c = [
     {
         totalBytes: number;
