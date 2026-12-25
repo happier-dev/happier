@@ -58,6 +58,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('micro'),
         color: theme.colors.text.tertiary,
     },
+    // Room for a short label ("QA"). An Agent that writes a sentence there gets it cut here, never over the title.
+    label: {
+        maxWidth: 72,
+    },
     // The caret hangs in the row's leading padding, tight against the identity (lab `.cm-car`): the box ends
     // where the identity begins, so a lead with reports keeps its face on the same edge as every other row,
     // and its hit area takes the free space before it (`DISCLOSURE_HIT_REACH`).
@@ -162,7 +166,7 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
                         />
                     )}
                     </IconsBesideLabel>
-                    {progress.label ? <Text numberOfLines={1} style={styles.total}>{progress.label}</Text> : null}
+                    {progress.label ? <Text numberOfLines={1} style={[styles.total, styles.label]}>{progress.label}</Text> : null}
                     <Text numberOfLines={1} style={styles.total}>
                         {`${progress.done}/${progress.total}`}
                     </Text>
