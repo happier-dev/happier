@@ -79,7 +79,7 @@ it('keeps an external managed Provider bootstrap after unrelated scoped publicat
                 implementationIdentity: fixture.identity,
                 managedRuntime: resolveProviderManagedRuntimeFromContributionV1({
                     implementationIdentity: fixture.identity,
-                    definition: provider.definition,
+                    definition: { ...provider.definition, managedRuntime: provider.definition.managedRuntime },
                 }),
                 purposeBindings: { v: 1, bindings: [] },
             },

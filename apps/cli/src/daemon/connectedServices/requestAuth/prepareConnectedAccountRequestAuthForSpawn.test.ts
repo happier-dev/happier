@@ -1,3 +1,4 @@
+import { PluginSystemToolContributionV1Schema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -786,7 +787,8 @@ describe('optional machine CLI purposes in shared probe and launch snapshots', (
                 richDefinition: { definition: { connectedAccounts: [{ purpose: 'primary', service: 'account', materializationKinds: ['environment'] }] } },
                 catalogEntry: { connectedAccountEnvironmentUses: [{ purpose: 'primary', environmentKey: 'AGENT_API_KEY' }] },
             }]]),
-            systemTools: PLUGIN_MANIFEST.contributes.systemTools!.map(definition => ({ pluginId: PLUGIN_MANIFEST.id, definition })),
+            systemTools: PLUGIN_MANIFEST.contributes.systemTools!.map(definition => ({ pluginId: PLUGIN_MANIFEST.id,
+                definition: PluginSystemToolContributionV1Schema.parse(definition) })),
         };
         const input = { agentId: 'runtime', contributions, bindings: { v: 2 as const,
             bindingsByServiceId: { 'acme.agent/account': { source: 'connected' as const, selection: 'profile' as const, profileId: 'agent-work' } } } };

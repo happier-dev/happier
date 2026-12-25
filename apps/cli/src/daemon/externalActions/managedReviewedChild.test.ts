@@ -270,7 +270,7 @@ it('leaves a confirmed saved Workflow Start addressed to itself with the ordinar
     serverIdentityId: 'home', actionRequestId: 'reviewed-start', surface: 'ui' };
   const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
   const reviewedInput = z.record(z.string(), StrictJsonValueSchema).parse(actionInput);
-  const request = { parent: { actionId, input: reviewedInput }, actionId, actionInput: reviewedInput, context, requesterOwnedReview: true, execute };
+  const request = { parent: { actionId, input: reviewedInput }, actionId, actionInput: reviewedInput, context, requesterOwnedReview: true, execute } satisfies Parameters<typeof invokeAdmittedReviewedChild>[0];
 
   await expect(invokeAdmittedReviewedChild(request)).resolves.toBeNull();
   await expect(invokeAdmittedReviewedChild({ ...request, actionInput: { ...reviewedInput,

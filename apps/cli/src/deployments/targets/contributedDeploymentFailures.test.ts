@@ -113,6 +113,12 @@ it('falls back to result.details when classifying non-PluginError observation fa
     expect('executeAdmittedAction' in prepared, JSON.stringify(prepared)).toBe(true);
     if (!('executeAdmittedAction' in prepared)) throw new Error('Expected prepared observation');
 
+    // The Action owner hands a child to its host only once its input is known.
+    const withInput = (children: typeof prepared.children) => children.map(child => {
+        if (child.input === undefined) throw new Error('Expected the prepared child input');
+        return { ...child, input: child.input };
+    });
+
     const offlineFailure = {
         ok: false as const,
         errorCode: 'target_unavailable',
@@ -122,7 +128,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
     const outcome = await prepared.executeAdmittedAction!({
         context: {
             hostReviewedChild: {
-                preparedChildren: prepared.children,
+                preparedChildren: withInput(prepared.children),
                 invoke: async () => offlineFailure,
             },
         },
@@ -137,7 +143,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
     for (const observation of [prepared, live]) for (const result of [{ odd: true },
         { v: 1, state: 'running', providerDeploymentId: 'dpl_another', observedAtMs: 1001 }]) {
         await expect(observation.executeAdmittedAction!({ context: { hostReviewedChild: {
-            preparedChildren: observation.children, invoke: async () => ({ ok: true, result }) } } }))
+            preparedChildren: withInput(observation.children), invoke: async () => ({ ok: true, result }) } } }))
             .resolves.toMatchObject({ ok: false, errorCode: 'provider_response_invalid' });
     }
     expect(writeTransition).not.toHaveBeenCalled();

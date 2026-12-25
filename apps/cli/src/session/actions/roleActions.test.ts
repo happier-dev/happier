@@ -126,8 +126,8 @@ describe('role Action effects', () => {
   it.each([false, true])('reads only demanded Role bodies across scaled public edits (inherited snapshots: %s)', async inherited => {
     const currentRoleId = 'current-role';
     const requestedRoleId = 'requested-role';
-    const allow = { ...BUILT_IN_ROLES_V1.builder, instructions: 'Current guidance', workspaceWrites: 'allow' as const };
-    const deny = { ...BUILT_IN_ROLES_V1.builder, instructions: 'Requested guidance', workspaceWrites: 'deny' as const };
+    const allow = { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('Current guidance'), workspaceWrites: 'allow' as const };
+    const deny = { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('Requested guidance'), workspaceWrites: 'deny' as const };
     const roles: Readonly<Record<string, typeof allow | typeof deny>> = { [currentRoleId]: allow, [requestedRoleId]: deny };
     const roleIds = [currentRoleId, requestedRoleId, ...Array.from({ length: 1_000 }, (_, index) => `unrelated-${index}`)];
     const costs = { pages: 0, bodies: 0 };

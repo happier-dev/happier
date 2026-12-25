@@ -1,3 +1,4 @@
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -91,8 +92,8 @@ describe('Connected Services Team credential broker source', () => {
       identity, pluginId: identity.pluginId, definition: { ...definition, id: identity.localId },
       provenance: 'external', source: { kind: 'path' },
     })) });
-    const descriptor = VERCEL_MACHINE.contributes.connectedAccountDescriptors!.find(entry => entry.id === account.service.localId);
-    if (!descriptor) throw new Error('Missing Vercel Account descriptor');
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+      VERCEL_MACHINE.contributes.connectedAccountDescriptors!.find(entry => entry.id === account.service.localId));
     const purposeBindings = bindingOwner(account, undefined, {
       authentication: descriptor.authentication,
       profiles: [{ ref: account, kind: 'oauth', status: 'connected', authenticationModeId: 'oauth',

@@ -1,7 +1,7 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import {  type WorkflowStepExecutor } from './coordinator';
+import type { WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { materializeWorkflowStepInput, WorkflowInputResolutionError } from './input';
@@ -14,7 +14,7 @@ const outcome = { kind: 'result' as const, producer: { blockId: 'rounds', scope:
 const run = (definition: WorkflowDefinitionV1) => ({ runId: 'loop-run', definition, inputs: {},
   executionTarget: { kind: 'session' as const }, authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } });
 const workflow = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: { agentTarget }, blocks });
-const deps = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>, executeStep: WorkflowStepExecutor) => ({
+const deps = (store: WorkflowCoordinatorStore, executeStep: WorkflowStepExecutor) => ({
   store, executeStep, resolveWorkspace: async () => ({ ok: true as const, workspace }),
 });
 const closingOutcome = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) =>
@@ -307,7 +307,7 @@ describe('workflow loop outcomes', () => {
     let maxInFlight = 0;
     let historySequentialRounds = 0;
     const baseReadCurrent = restarted.readCurrent.bind(restarted);
-    const measured: typeof restarted = { ...restarted, readCurrent: async (query) => {
+    const measured: WorkflowCoordinatorStore = { ...restarted, readCurrent: async (query) => {
       if (!historyWindowOpen) return await baseReadCurrent(query);
       if (inFlight === 0) historySequentialRounds += 1;
       inFlight += 1;
@@ -334,7 +334,7 @@ describe('workflow loop outcomes', () => {
     };
 
     const origReadCurrent = measured.readCurrent;
-    const observed: typeof restarted = { ...measured, readCurrent: async (query) => {
+    const observed: WorkflowCoordinatorStore = { ...measured, readCurrent: async (query) => {
       // History reconstruction reads loop body frames (`blockId: 'rounds'` with `parentKey`) and evaluator (`blockId: 'judge'`)
       // for prior indices 0..3 right before iteration 4's body frame executes.
       if (query.blockId === 'rounds' && query.parentKey !== undefined && query.memberOrdinal === '0') historyWindowOpen = true;

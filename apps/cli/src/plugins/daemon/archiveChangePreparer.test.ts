@@ -914,10 +914,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: async () => { throw new Error('A missing generation cannot activate'); } },
-      }),
+      })),
     });
     const review = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
     if (review.kind !== 'reviewRequired') throw new Error('Expected archive installation review');

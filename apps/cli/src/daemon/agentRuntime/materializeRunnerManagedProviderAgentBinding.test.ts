@@ -118,8 +118,9 @@ describe('runner managed Provider Agent binding materialization', () => {
             ...base,
             capturedAgentBinding: { pluginId: 'happier.agent.claude', adapter: CLAUDE_PROVIDER_BINDING_ADAPTER_V1,
                 support, isCurrent: () => true },
-            runtimeBindingBasis: { ...base.runtimeBindingBasis, runtimeCredentialTransport: claudeTransport,
-                endpoint: { ...base.runtimeBindingBasis.endpoint, protocol: 'anthropic' }, roleModels: {} },
+            runtimeBindingBasis: ProviderRuntimeBindingBasisV1Schema.parse({ ...base.runtimeBindingBasis,
+                runtimeCredentialTransport: claudeTransport,
+                endpoint: { ...base.runtimeBindingBasis.endpoint, protocol: 'anthropic' }, roleModels: {} }),
             credential: { ...base.credential, transport: claudeTransport },
             isCapturedAgentRegistrationCurrent: () => true, isManagedProviderCurrent: () => true, cleanup() {},
         }).catch((error: unknown) => error);

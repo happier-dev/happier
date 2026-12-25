@@ -118,10 +118,10 @@ describe('requester pending reconnect through protected custody and the Home net
       encryptionMode: 'plain', metadata: JSON.stringify({ machineId: attribution.machineId, path: '/workspace',
         flavor: 'codex', codexSessionId: 'native-bob-session', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }),
       dataEncryptionKey: null, share: null, pendingCount: 1, pendingVersion: 9,
-      pendingActivationAuthorization: pendingAuthorizationStatus === null ? null
-        : pendingAuthorizationStatus === 'waiting'
-          ? { status: 'waiting', requestId: 'input-1', requestedAt: 12, admittedTarget: receiptTarget }
-          : { status: 'failed', requestId: 'input-1', requestedAt: 12, admittedTarget: receiptTarget, failureCode: 'runtime_start_failed' },
+      // The Home leaves the field out when nothing waits for this Session.
+      ...(pendingAuthorizationStatus === null ? {} : { pendingActivationAuthorization: pendingAuthorizationStatus === 'waiting'
+        ? { status: 'waiting', requestId: 'input-1', requestedAt: 12, admittedTarget: receiptTarget }
+        : { status: 'failed', requestId: 'input-1', requestedAt: 12, admittedTarget: receiptTarget, failureCode: 'runtime_start_failed' } }),
     }) }); });
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin });

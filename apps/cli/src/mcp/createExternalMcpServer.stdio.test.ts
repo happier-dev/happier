@@ -185,7 +185,11 @@ describe('standalone MCP stdio startup', () => {
     const executor = createActionExecutor({ listContributedActionDefinitions: list,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
       invokeContributedAction: createDaemonExternalActionContributedInvoker({
-        acquireRuntimeRegistryLease: async () => await pluginReloadController.acquireExecutableRuntimeRegistry(),
+        acquireRuntimeRegistryLease: async () => {
+          const lease = await pluginReloadController.acquireExecutableRuntimeRegistry();
+          if (!lease) throw new Error('Expected the installed plugin registry to be served');
+          return lease;
+        },
       }),
     });
     const daemon = createDaemonControlApp({

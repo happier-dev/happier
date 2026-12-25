@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
@@ -278,7 +280,7 @@ describe('Machine RPC replacement Home custody', () => {
       externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: keys.secretKey });
     const child = SESSION_AGENT_READINESS_CHILDREN_V1.inventory;
     const childInput = getActionSpec(child.action).inputSchema.parse({ machineId: 'current', serverId: 'srv_readiness_home', agentId: 'codex', refresh: true });
-    const invoke = () => invokeHostReviewedChildV1({ parent: { actionId: 'session.spawn_new', input },
+    const invoke = () => invokeHostReviewedChildV1({ parent: { actionId: 'session.spawn_new', input: z.record(z.string(), StrictJsonValueSchema).parse(input) },
       context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'session-account',
         externalActionExecutionAuthorization: authorization, externalActionTarget: envelope.target, originalActionEnvelope: envelope },
       reviewAdmitted: true, child: { action: child.action, role: child.role, input: childInput },

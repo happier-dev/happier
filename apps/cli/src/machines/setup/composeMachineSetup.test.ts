@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -92,7 +93,7 @@ async function retainedSetup(state: 'failed' | 'cancelled' | 'succeeded' | 'runn
     await store.commitFact({ key, lifecycle: pendingNative ? 'running' : lifecycle, reason: errorCode,
       ...(state === 'interrupted' && native.success ? { execution: {
         kind: 'action' as const, actionId: 'machines.setup.apply', actionRequestId: 'native-request',
-        localInputId: 'native-invocation', input,
+        localInputId: 'native-invocation', input: z.record(z.string(), StrictJsonValueSchema).parse(input),
         awaitedOperations: [{ key: 'setup', serverId: input.homeId, machineId, operationId: native.data.operationId }],
       } } : {}),
       ...(failureCause ? { failureCause } : {}),
