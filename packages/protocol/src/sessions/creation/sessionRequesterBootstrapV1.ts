@@ -9,6 +9,7 @@ import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { listRequesterRoleIdsV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -618,7 +619,9 @@ z.refine(({ authorization, restrictedSessionBirth }) =>
 z.refine(({ authorization, restrictedSessionBirth }) => !restrictedSessionBirth
   || (authorization.binding.sealsRequesterSignIn === true) === (restrictedSessionBirth.credentials !== undefined)),
 z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined
-  && (startValues.roles === undefined || restrictedSessionBirth.credentials !== undefined)),
+  && (startValues.roles === undefined || restrictedSessionBirth.credentials !== undefined
+    // Without that person's sign-in, at most the one Role the Session starts with.
+    || listRequesterRoleIdsV1(startValues.roles).length <= 1)),
 z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
   || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),
 z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined

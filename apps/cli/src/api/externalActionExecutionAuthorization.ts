@@ -2373,9 +2373,11 @@ async function prepareOriginalAccountAction(
           // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
           ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterCredentials(input.credentials, {
             machineId: root.machineId, ownMachine: false, serverHttpBaseUrl: homeUrl, signal: input.signal }) } : {}) };
-        // That Machine can't open this Account, so its Agent can use only the Roles this start brings.
-        if (root.sealsRequesterSignIn && restrictedStart) restrictedStart = { ...restrictedStart,
-          startValues: { ...restrictedStart.startValues, roles: await restrictedStart.readRequesterRoles() } };
+        // That Machine can't open this Account, so its Agent can use only the Roles this start brings:
+        // all of them beside the sign-in, else the one this Session starts with.
+        const { roleId } = sessionInput.data;
+        if (restrictedStart && (root.sealsRequesterSignIn || roleId)) restrictedStart = { ...restrictedStart,
+          startValues: { ...restrictedStart.startValues, roles: await restrictedStart.readRequesterRoles(root.sealsRequesterSignIn ? undefined : roleId) } };
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }

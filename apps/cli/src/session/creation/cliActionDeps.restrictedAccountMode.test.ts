@@ -2,18 +2,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 
 // HTTP is the system boundary. The admission predicate keeps its real behaviour; the
 // wrapper only records the Account mode the start decided for it.
 const { httpGet, httpPost, admissionModes } = vi.hoisted(() => ({
   httpGet: vi.fn(), httpPost: vi.fn(), admissionModes: [] as string[],
 }));
-vi.mock('axios', () => ({ default: { defaults: {}, get: httpGet, post: httpPost,
+vi.mock('axios', () => ({ default: { defaults: {}, getUri: (config: { url: string }) => config.url, get: httpGet, post: httpPost,
   interceptors: { request: { use: vi.fn() } },
 } }));
 vi.mock('@/session/services/sessionInputAdmissionIdentity', async (importOriginal) => {
@@ -135,9 +145,10 @@ describe("another person's Restricted start on this Machine", () => {
   });
 
   it.each([
-    { label: 'starts with the Role they brought', brings: true },
-    { label: 'refuses a Role that stayed with them, by its name', brings: false },
-  ])("$label on another person's computer, never with a Role of its owner", async ({ brings }) => {
+    { label: 'starts with the Role they brought', brings: true, startsAs: 'guest-role' },
+    { label: 'refuses a Role that stayed with them, by its name', brings: false, startsAs: 'guest-role' },
+    { label: 'refuses another Role than the one it brings', brings: true, startsAs: 'reviewer' },
+  ])("$label on another person's computer, never with a Role of its owner", async ({ brings, startsAs }) => {
     httpGet.mockImplementation(async () => ({ status: 404 }));
     httpPost.mockImplementation(async () => ({ status: 404 }));
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`;
@@ -157,17 +168,107 @@ describe("another person's Restricted start on this Machine", () => {
       accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId: homeId, machineId, installationId,
       requestId: 'guest-role-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
-    }, requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } });
+    } });
     const role = { name: 'Shop helper', runsAs: { kind: 'session' as const }, workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true,
       instructions: [brings ? { kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'Help in the shop.' }
         : { kind: 'reference' as const, id: 'intro', scope: 'user_prompt' as const, enabled: true, ref: { kind: 'doc' as const, artifactId: 'guest-document' } }] };
-    retainRestrictedSessionBirthCarrier(authorization, {
-      birth: { sessionId: 'guest-session', ownerMetadata: { t: 'encrypted', c: 'sealed' }, dataEncryptionKey: 'wrapped', sessionDataKey: 'key' },
-      startValues: { roles: projectRequesterRolesV1({ overrides: { status: 'ready', overrides: {} }, inventory: { status: 'ready', diagnostics: [],
-        entries: [{ roleId: 'guest-role', role, shared: false, viewOnly: false, migratedFromV0_2: false }] } }) },
+    // The guest's device seals the start for this computer without a sign-in; this computer opens it with its own keys.
+    const entry = { shared: false, viewOnly: false, migratedFromV0_2: false };
+    const roles = projectRequesterRolesV1({ roleIds: 'guest-role', overrides: { status: 'ready', overrides: {} }, inventory: { status: 'ready', diagnostics: [],
+      entries: [{ ...entry, roleId: 'guest-role', role }, { ...entry, roleId: 'other-role', role: { ...role, name: 'Stays with the guest' } }] } });
+    const installation = nacl.sign.keyPair();
+    const recipient = await createXWingDraft11Recipient(nacl.randomBytes(32));
+    const kem = await loadXWingDraft11();
+    const [dataKey, contentRoot] = [nacl.randomBytes(32), nacl.randomBytes(32)];
+    const sealed = sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+      installationPublicKey: installation.publicKey, installationXWing: { publicKey: recipient.publicKey, kem }, randomBytes: nacl.randomBytes, startValues: { roles },
+      restrictedSessionBirth: { sessionId: 'guest-session', sessionDataKey: encodeBase64(dataKey),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, sessionId: 'guest-session' } }),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: nacl.randomBytes })) } });
+    const opened = openManagedControllerActionCodecV1({ authorization: sealed, machineId, installationId, serverIdentityId: homeId,
+      installationPrivateKey: installation.secretKey, includeInvocation: true, installationXWing: { recipient, kem } });
+    if (!opened?.restrictedSessionBirth) throw new Error('Expected the opened start');
+    expect(JSON.stringify(opened)).not.toContain('Stays with the guest');
+    retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues });
+    const creationKey = `guest-role-${brings}-${startsAs}`;
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} } });
+
+    const settled = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: sealed,
+        externalActionTarget: { kind: 'machine', machineId } },
+    }).catch((error: unknown) => error);
+
+    if (startsAs === 'reviewer') {
+      expect(spawn).not.toHaveBeenCalled();
+      expect(settled).toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+    } else if (brings) {
+      expect(spawn, JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: 'guest-role',
+        sessionRoles: { 'guest-role': { name: 'Shop helper' } } } });
+    } else {
+      expect(spawn).not.toHaveBeenCalled();
+      expect(settled).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+        details: { roleLeftOut: { roleId: 'guest-role', name: 'Shop helper', reason: 'library_document' } } });
+    }
+  });
+
+  // A plain Account's Restricted start brings no Roles; on a Full computer the start acts with that person's own sign-in.
+  it.each([
+    { label: 'Restricted access refuses their own Role', restricted: true, startsAs: 'own-role', started: false },
+    { label: 'Restricted access starts a built-in Role', restricted: true, startsAs: 'reviewer', started: true },
+    { label: 'Full access starts their own Role', restricted: false, startsAs: 'own-role', started: true },
+  ])("a plain Account on another person's computer: $label, never with a Role of its owner", async ({ restricted, startsAs, started }) => {
+    const signIn = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+    const token = signIn(restricted ? 'machine-owner' : 'guest');
+    const listReads: unknown[] = [];
+    // Home lists the Roles of whoever asks. Both people have a Role with this id.
+    const roleOf = (config?: { headers?: Record<string, string> }) => {
+      const authorization = config?.headers?.Authorization;
+      listReads.push(authorization);
+      const guest = authorization === `Bearer ${signIn('guest')}`;
+      const role = { ...BUILT_IN_ROLES_V1.builder, name: guest ? 'Of the guest' : 'Of the owner' };
+      return { id: 'own-role', ownerAccountId: guest ? 'guest' : 'machine-owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ kind: 'role.v1' }), body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    };
+    httpGet.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (!new URL(url).pathname.startsWith('/v1/artifacts')) return { status: 404 };
+      return { status: 200, headers: {}, data: artifactListResponse(url, [roleOf(config)]) };
     });
-    const creationKey = `guest-role-${brings}`;
-    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: 'guest-role',
+    httpPost.mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) =>
+      url.endsWith('/v1/artifacts/read') ? artifactReadResponse(body, () => roleOf(config))
+        : url.endsWith('/v2/sessions/lookup-by-tags') ? { status: 200, data: { sessions: [] } } : { status: 404 });
+    const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
+      serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      // The changes of whoever is signed in here: the owner changed the built-in Role too.
+      actionsSettingsProvider: { ...createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+        getAccountRoleOverrides: () => ({ status: 'ready' as const, overrides: restricted ? { reviewer: { roleId: 'reviewer',
+          instructionsOverride: [{ kind: 'inline' as const, id: 'owner', scope: 'session' as const, text: 'Of the owner' }] } } : {} }) },
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId: homeId, machineId, installationId,
+      requestId: 'plain-role-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      ...(restricted ? { restrictedTarget: true } : {}),
+    } });
+    const creationKey = `plain-role-${restricted}-${startsAs}`;
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: startsAs,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
 
@@ -179,14 +280,15 @@ describe("another person's Restricted start on this Machine", () => {
         externalActionTarget: { kind: 'machine', machineId } },
     }).catch((error: unknown) => error);
 
-    if (brings) {
-      expect(spawn, JSON.stringify(settled)).toHaveBeenCalledTimes(1);
-      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: 'guest-role',
-        sessionRoles: { 'guest-role': { name: 'Shop helper' } } } });
-    } else {
+    expect(JSON.stringify(spawn.mock.calls)).not.toContain('Of the owner');
+    expect([...new Set(listReads)], settled instanceof Error ? settled.stack : JSON.stringify(settled)).toEqual(restricted ? [] : [`Bearer ${signIn('guest')}`]);
+    if (!started) {
       expect(spawn).not.toHaveBeenCalled();
-      expect(settled).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
-        details: { roleLeftOut: { roleId: 'guest-role', name: 'Shop helper', reason: 'library_document' } } });
+      expect(settled).toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+    } else {
+      expect(spawn, settled instanceof Error ? settled.stack : JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: startsAs,
+        sessionRoles: { [startsAs]: { name: restricted ? BUILT_IN_ROLES_V1.reviewer.name : 'Of the guest' } } } });
     }
   });
 });

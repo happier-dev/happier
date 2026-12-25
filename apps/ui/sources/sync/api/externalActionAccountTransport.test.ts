@@ -1017,7 +1017,7 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamModel = caller === 'Team model' ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
@@ -1025,7 +1025,8 @@ describe('captured Account Action response decoding', () => {
         const otherMoved = caller === 'another Session than the moved one';
         const moves = caller === 'moved Session' || otherMoved;
         const ownRefused = caller === 'own connected account that needs a new sign-in';
-        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || ownRefused;
+        const startRole = caller === 'changed Role, Restricted access' ? 'reviewer' : caller === 'unchanged Role, Restricted access' ? 'planner' : undefined;
+        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || startRole !== undefined || ownRefused;
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -1266,6 +1267,7 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    ...(startRole ? { roleId: startRole } : {}),
                     ...(teamModel ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...modelRef } } }
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),
                     ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
@@ -1303,9 +1305,9 @@ describe('captured Account Action response decoding', () => {
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
-            // The Roles come with that sign-in and with nothing less. What couldn't be read is named, and doesn't stop the start.
-            expect(rolesInBox).toEqual(teamPick || caller === 'own connected account' ? { own: { status: 'ready', entries: [] }, leftOut: [],
-                changes: ownAccount ? { status: 'ready', overrides: { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
+            // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
+            expect(rolesInBox).toEqual(teamPick || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
+                changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
             expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' || caller === 'Team model' ? ['pick', 'open', 'set']
                 : caller === 'brokered Team model' ? ['pick', 'set']

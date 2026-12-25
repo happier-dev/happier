@@ -466,7 +466,9 @@ describe('commitDaemonLaunchSession', () => {
         const sourceId = 'source-session';
         const sourceKey = new Uint8Array(randomBytes(32));
         const startValues = copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
-          sessionKeyDigest: fixture === 'copy of a conversation its start doesn\u2019t belong to' ? 'c'.repeat(64) : digestScopedSessionKey(sourceId, sourceKey) } } } : startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
+          sessionKeyDigest: fixture === 'copy of a conversation its start doesn\u2019t belong to' ? 'c'.repeat(64) : digestScopedSessionKey(sourceId, sourceKey) } } } : startSecret ? { roles: { changes: { status: 'ready' as const, overrides: {} }, leftOut: [], own: { status: 'ready' as const, entries: [{ roleId: 'helper',
+          role: { name: 'Helper', instructions: [{ kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'private-role-text' }], runsAs: { kind: 'session' as const },
+            workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } }] } }, secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
         // The person's own Project in the folder: the start says that it comes, a grant of its own carries it.
         const sealProject = (project: StartProjectV1) => sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
@@ -795,6 +797,7 @@ describe('commitDaemonLaunchSession', () => {
               expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
               expect(JSON.stringify(requester)).not.toContain(startSkill.files[0]!.contentBase64);
               expect(JSON.stringify([requester, result.session])).not.toContain('project-value');
+              expect(JSON.stringify(requester)).not.toContain('private-role-text');
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
                 respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });

@@ -57,14 +57,17 @@ function readLeftOutReason(roleId: string, instructions: z.infer<typeof RoleInst
 
 /**
  * `roleIds` limits a Workflow to the person's own Roles it names; a Session's Agent may pick any. Changes to built-in
- * Roles always go along: a built-in Workflow names such Roles only on the other computer.
+ * Roles always go along: a built-in Workflow names such Roles only on the other computer. One id is the Role of a Session
+ * that starts without its person's sign-in: that Role alone, with its change.
  */
 export function projectRequesterRolesV1(input: Readonly<{
   overrides?: AccountRoleOverridesReadV1;
   inventory?: RoleSourceInventoryV1;
-  roleIds?: ReadonlySet<string>;
+  roleIds?: ReadonlySet<string> | string;
 }>): RequesterRolesV1 {
-  const wanted = (roleId: string) => !input.roleIds || input.roleIds.has(roleId) || Object.hasOwn(BUILT_IN_ROLES_V1, roleId);
+  const { roleIds } = input;
+  const wanted = (roleId: string) => typeof roleIds === 'string' ? roleId === roleIds
+    : !roleIds || roleIds.has(roleId) || Object.hasOwn(BUILT_IN_ROLES_V1, roleId);
   const own = input.inventory?.status === 'ready'
     ? input.inventory.entries.filter(entry => wanted(entry.roleId) && !Object.hasOwn(BUILT_IN_ROLES_V1, entry.roleId)) : undefined;
   const names = new Map<string, string>([...Object.entries(BUILT_IN_ROLES_V1), ...(own ?? []).map(entry => [entry.roleId, entry.role] as const)]
@@ -85,6 +88,12 @@ export function projectRequesterRolesV1(input: Readonly<{
       : { status: 'unavailable' },
     leftOut: [...leftOut.values()],
   });
+}
+
+/** Every Role these say something about: what the person has, or why it stayed behind. */
+export function listRequesterRoleIdsV1({ changes, own, leftOut }: RequesterRolesV1): readonly string[] {
+  return [...new Set([...(changes.status === 'ready' ? Object.keys(changes.overrides) : []),
+    ...(own.status === 'ready' ? own.entries : []).map(entry => entry.roleId), ...leftOut.map(entry => entry.roleId)])];
 }
 
 export function readRequesterRoleOverridesV1(roles: RequesterRolesV1 | undefined): AccountRoleOverridesReadV1 {

@@ -1366,9 +1366,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,
                             { machineId: root.machineId, ownMachine: false }, params.signal) } : {}),
                     };
-                    // That Machine can't open this Account, so its Agent can use only the Roles this start brings.
-                    if (root.sealsRequesterSignIn) restrictedStartValues = { ...restrictedStartValues,
-                        roles: await readUiRequesterRoles(account, params.signal) };
+                    // That Machine can't open this Account, so its Agent can use only the Roles this start brings:
+                    // all of them beside the sign-in, else the one this Session starts with.
+                    if (root.sealsRequesterSignIn || spawnInput.roleId) restrictedStartValues = { ...restrictedStartValues,
+                        roles: await readUiRequesterRoles(account, params.signal, root.sealsRequesterSignIn ? undefined : spawnInput.roleId) };
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');

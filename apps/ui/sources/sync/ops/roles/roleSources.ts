@@ -44,10 +44,10 @@ export async function readUiAccountRoleOverrides(account: LazyActionAccountConte
     ? { status: 'ready', overrides: read.record.value.overrides } : { status: 'unavailable', reason: 'source-unavailable' };
 }
 
-/** The Roles one start takes to another person's computer. A part that can't be read says so and doesn't stop the start. */
-export async function readUiRequesterRoles(account: LazyActionAccountContext, signal?: AbortSignal, roleIds?: ReadonlySet<string>): Promise<RequesterRolesV1> {
+/** The Roles one start takes to another person's computer; `roleIds` as in the projection. A part that can't be read says so and doesn't stop the start. */
+export async function readUiRequesterRoles(account: LazyActionAccountContext, signal?: AbortSignal, roleIds?: ReadonlySet<string> | string): Promise<RequesterRolesV1> {
   const [overrides, inventory] = await Promise.allSettled([
-    readUiAccountRoleOverrides(account, signal), createUiAccountRoleSourceReader(account)(signal, roleIds ? { roleIds: [...roleIds] } : undefined)]);
+    readUiAccountRoleOverrides(account, signal), createUiAccountRoleSourceReader(account)(signal, roleIds ? { roleIds: typeof roleIds === 'string' ? [roleIds] : [...roleIds] } : undefined)]);
   signal?.throwIfAborted();
   account.assertCurrent();
   return projectRequesterRolesV1({ ...(roleIds ? { roleIds } : {}), ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),

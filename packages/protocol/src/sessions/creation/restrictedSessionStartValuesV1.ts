@@ -86,7 +86,7 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   /** The tool servers this start would use, by name only: the Session says that they weren't started there. */
   mcp: z.optional(z.strictObject({ servers: z.array(z.strictObject({
     id: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)) })).check(z.minLength(1)) })),
-  /** Only a start that also brings its person's sign-in carries their Roles. */
+  /** Without its person's sign-in a start carries at most the one Role it starts with. */
   roles: z.optional(RequesterRolesV1Schema),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),

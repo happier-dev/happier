@@ -66,10 +66,12 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   if (options.scopedSessionReopen) return options.scopedSessionReopen.requester;
   const { v, token, binding } = authorization;
   const { serverIdentityId, accountId, machineId, installationId } = binding;
-  const startValues = readRestrictedSessionBirthCarrier(authorization)?.startValues;
+  const opened = readRestrictedSessionBirthCarrier(authorization);
+  // Without that person's sign-in only the start itself reads their Role; its text isn't kept on this Machine.
+  const startValues = opened?.startValues && (opened.birth.credentials ? opened.startValues : { ...opened.startValues, roles: undefined });
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
-  // A Role that may not write stays that way; its text isn't kept on this Machine.
+  // A Role that may not write stays that way.
   const workspaceWrites = readSessionWorkspaceWritesV1({ workspaceWrites: options.workspaceWrites,
     ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: options.initialSessionRolesV1 } } : {}) });
   return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId,

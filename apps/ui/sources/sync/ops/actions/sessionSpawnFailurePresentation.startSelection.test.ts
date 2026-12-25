@@ -22,6 +22,14 @@ it.each([
   for (const placement of ['inline', 'details'] as const) expect(resolveSessionSpawnNewActionFailureMessage(failure, placement)).toBe(t(key));
 });
 
+it('says why the chosen Role could not come along to that computer', () => {
+  const failure = { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', effectAttempted: false,
+    details: { roleLeftOut: { roleId: 'mine', name: 'Shop helper', reason: 'library_document' } } } as const;
+  for (const placement of ['inline', 'details'] as const) {
+    expect(resolveSessionSpawnNewActionFailureMessage(failure, placement)).toBe(t('workflows.problem.roleLeftOut.library_document', { role: 'Shop helper' }));
+  }
+});
+
 it.each([
   { reason: 'linked_to_vault', key: 'newSession.startSecretLinkedToVault' },
   { reason: 'not_shareable', key: 'newSession.startSecretNotShareable' },

@@ -44,8 +44,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
   const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
-  /** The Roles this start takes along. A part that can't be read says so and doesn't stop the start. */
-  const readRequesterRoles = async (): Promise<RequesterRolesV1> => {
+  /** The Roles this start takes along; with an id only that one. A part that can't be read says so and doesn't stop the start. */
+  const readRequesterRoles = async (roleId?: string): Promise<RequesterRolesV1> => {
     const [overrides, inventory] = await Promise.allSettled([
       (async () => {
         const [operationContext, { prepareActiveAccountRoleOverrides }] = await Promise.all([
@@ -62,11 +62,11 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
             if (!settings) throw new Error('account_settings_content_unavailable');
             return settings;
           },
-        })(signal));
+        })(signal, roleId ? { roleIds: [roleId] } : undefined));
       })(),
     ]);
     signal?.throwIfAborted();
-    return projectRequesterRolesV1({ ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
+    return projectRequesterRolesV1({ ...(roleId ? { roleIds: roleId } : {}), ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
       ...(inventory.status === 'fulfilled' ? { inventory: inventory.value } : {}) });
   };
   const readSecrets = async (refs: readonly string[]) => {

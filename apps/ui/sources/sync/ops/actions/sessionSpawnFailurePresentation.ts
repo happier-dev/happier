@@ -6,6 +6,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
@@ -256,6 +257,8 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
     if (result.errorCode === 'role_target_unavailable') {
+        const leftOut = readRoleLeftOutV1(result.details);
+        if (leftOut) return t(`workflows.problem.roleLeftOut.${leftOut.reason}`, { role: leftOut.name });
         // With a crew the Role is its lead's: that is changed in the crew, not in Start as.
         return t(isRecord(result.details) && typeof result.details.crewId === 'string' ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
     }

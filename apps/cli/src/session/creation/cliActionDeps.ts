@@ -66,7 +66,7 @@ import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
-import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
@@ -1224,7 +1224,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // the native spawn owner before the launch contract drops Action roleId.
       if (roleId && initialSessionRolesV1 === undefined) {
         // A start that brings its person's Roles uses only those: this computer can't open their Account.
-        const brought = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization)?.startValues?.roles;
+        const carrier = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization);
+        // Another person's start without Roles never takes this computer's Account's in their place.
+        const brought: RequesterRolesV1 | undefined = carrier?.startValues?.roles
+          ?? (restrictedSpawnAuthorization && restrictedSpawnAuthorization.binding.accountId !== restrictedSpawnAuthorization.binding.custodianAccountId
+            ? { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } : undefined);
+        // Without that person's sign-in it brings only the Role it starts with.
+        if (brought && !carrier?.birth.credentials && listRequesterRoleIdsV1(brought).some(id => id !== roleId)) {
+          return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
+        }
         const leftOut = brought?.leftOut.find(entry => entry.roleId === roleId);
         if (leftOut) return createRoleLeftOutFailureV1(leftOut);
         if (!brought) await prepareAccountRoleOverrides(signal);

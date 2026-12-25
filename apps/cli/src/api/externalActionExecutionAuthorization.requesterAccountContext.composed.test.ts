@@ -1827,6 +1827,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
     requesterFingerprint: string;
     observeBirth: (birth: RestrictedSessionBirthV1) => void;
+    /** The Session starts with this Role. */
+    roleId?: string;
     observeEnvelope: (machineEnvelope: string) => Promise<void>;
     installationXWing: InstallationXWingOpenerV1;
   }>;
@@ -2371,8 +2373,10 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const { credentials, ...birth } = opened.restrictedSessionBirth;
       expect(credentials?.token).toBe(options.teamPick ? tokenOnAliceMachine : undefined);
       expect(JSON.stringify({ ...opened, restrictedSessionBirth: birth })).not.toContain(tokenOnAliceMachine);
-      // Their Roles come with that sign-in and with nothing less. This Home has none to read, and the start says exactly that.
-      expect(opened.startValues?.roles).toEqual(options.teamPick ? { changes: { status: 'unavailable' }, own: { status: 'unavailable' }, leftOut: [] } : undefined);
+      // Their Roles come with that sign-in, else only the one the Session starts with. This Home has none to read, and the start says exactly that.
+      expect(opened.startValues?.roles).toEqual(options.teamPick || options.encryptedBirth.roleId ? { changes: { status: 'unavailable' }, leftOut: [],
+        // A built-in Role is none of their own.
+        own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined);
       expect(JSON.stringify(opened)).not.toContain(token());
       options.encryptedBirth.observeBirth(opened.restrictedSessionBirth);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
@@ -3350,6 +3354,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   it.each([
     { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'chosen Role', triggerSelection: [beforeAction], teamPick: undefined, roleId: 'reviewer' },
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
     { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost', tellsOnce: true },
@@ -3357,6 +3362,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick, ...row }) => {
     const unfinishedUpgrade = selection === 'unfinished Account upgrade';
     const refusedSignIn = 'refusedSignIn' in row ? row.refusedSignIn : undefined;
+    const startRole = 'roleId' in row ? { roleId: row.roleId } : {};
     const requesterMachineNotices = 'tellsOnce' in row ? new Map<string, { value: string; version: number }>() : undefined;
     const stderr = requesterMachineNotices ? vi.spyOn(process.stderr, 'write').mockReturnValue(true) : undefined;
     onTestFinished(() => stderr?.mockRestore());
@@ -3390,7 +3396,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(refusedSignIn ? { refusedOtherComputerSignIn: refusedSignIn } : {}),
       ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
-      encryptedBirth: { installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
+      encryptedBirth: { ...startRole, installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
         observeBirth: birth => {
           if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({
             t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
@@ -3412,7 +3418,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
+      ...startRole, ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
         teamCredentialBindings } : {}) };
     const credentials: StoredCredentials = { token: token(),
       encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' };

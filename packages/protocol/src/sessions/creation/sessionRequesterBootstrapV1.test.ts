@@ -1329,11 +1329,20 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealManagedControllerActionCodecV1(input)).toThrow('installation_xwing_recipient_required');
 
     const sealed = bootstrap.sealManagedControllerActionCodecV1({ ...input, installationXWing: { publicKey: recipient.publicKey, kem } });
-    // This start brings no sign-in, so the person's Roles don't go to that computer either.
+    // This start brings no sign-in, so of the person's Roles only the one it starts with goes to that computer.
     const sealValues = (startValues: Parameters<typeof bootstrap.sealManagedControllerActionCodecV1>[0]['startValues']) =>
       bootstrap.sealManagedControllerActionCodecV1({ ...input, startValues, installationXWing: { publicKey: recipient.publicKey, kem } });
     expect(sealValues({})).toBeDefined();
-    expect(() => sealValues({ roles: { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } })).toThrow();
+    const own = (roleId: string) => ({ roleId, role: { name: roleId, instructions: [], runsAs: { kind: 'session' as const },
+      workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } });
+    const change = (roleId: string) => ({ status: 'ready' as const, overrides: { [roleId]: { roleId, workspaceWrites: 'allow' as const } } });
+    const leftOut = { roleId: 'other', name: 'Other', reason: 'library_document' as const };
+    expect(sealValues({ roles: { changes: change('scout'), own: { status: 'ready', entries: [own('scout')] }, leftOut: [] } })).toBeDefined();
+    for (const second of [
+      { changes: change('scout'), own: { status: 'ready' as const, entries: [own('scout'), own('other')] }, leftOut: [] },
+      { changes: change('other'), own: { status: 'ready' as const, entries: [own('scout')] }, leftOut: [] },
+      { changes: change('scout'), own: { status: 'ready' as const, entries: [] }, leftOut: [leftOut] },
+    ]) expect(() => sealValues({ roles: second })).toThrow();
     const open = (authorization: typeof sealed, installationXWing?: { recipient: typeof recipient; kem: typeof kem }) =>
       bootstrap.openManagedControllerActionCodecV1({ authorization, machineId: 'machine', installationId: 'installation',
         serverIdentityId: 'home', installationPrivateKey: installation.secretKey, includeInvocation: true,

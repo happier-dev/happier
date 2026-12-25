@@ -72,4 +72,17 @@ describe("a guest's Roles for one start on another person's computer", () => {
     // A built-in Workflow names built-in Roles only on the other computer, so a changed one always goes along.
     expect(readRequesterRoleOverridesV1(roles)).toEqual(changes);
   });
+
+  it('brings only the Role a Session starts with, and no other change', () => {
+    const helper = { roleId: 'guest-scout', instructionsOverride: inline('My scout rules') };
+    const person = { overrides: { status: 'ready' as const, overrides: { ...changes.overrides, 'guest-scout': helper } },
+      inventory: inventory([entry('guest-scout', role('Scout')), entry('guided', role('Guided', { instructions: [reference] })), entry('other', role('Other'))]) };
+    const scout = projectRequesterRolesV1({ ...person, roleIds: 'guest-scout' });
+    expect(readRequesterRoleSourcesV1(scout).entries.map(({ roleId }) => roleId)).toEqual(['guest-scout']);
+    expect(readRequesterRoleOverridesV1(scout)).toEqual({ status: 'ready', overrides: { 'guest-scout': helper } });
+    expect(scout.leftOut).toEqual([]);
+    const guided = projectRequesterRolesV1({ ...person, roleIds: 'guided' });
+    expect(guided).toEqual({ changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] },
+      leftOut: [{ roleId: 'guided', name: 'Guided', reason: 'library_document' }] });
+  });
 });
