@@ -142,7 +142,9 @@ it.each([
     const root = createRoot(host);
     const noop = () => {};
     const Chrome = fOrigin ? FToolbarChrome : React.Fragment;
-    const render = (label?: string) => <View style={{ width: fOrigin ? 1330 : 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
+    // The Machine chip's row is measured where nothing is left to give: the status is down to its count. The row's own
+    // controls got narrower since (865bb143615 among others), so at 1330 px a readable piece of the sentence stands there again.
+    const render = (label?: string) => <View style={{ width: fOrigin ? 1270 : 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
         <Chrome><CollectionToolbar testID="toolbar" slots={{
             title: <Select label="Page" presentation="segmented" value={tasks ? 'tasks' : 'prs'} onChange={noop}
                 options={[{ value: 'tasks', label: 'Tasks' }, { value: 'prs', label: 'PRs & Issues' }]} />,
@@ -214,6 +216,8 @@ const groups = {
     axis: [{ key: 'first', title: 'First section' }, { key: 'second', title: 'Second section' }],
 };
 const keyOf = (item: Entry) => item.key;
+/** Where a row's leading column starts, read from the title that follows it. */
+const rowTextEdge = (title: { left: number }) => title.left - HAPPIER_PAGE_METRICS.rowLeadingColumnPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx;
 const neighborSection = <ItemGroup title="Neighbor section"><Item title="Neighbor item"
     icon={<View testID="neighbor-mark" style={{ width: 18, height: 18 }} />} /></ItemGroup>;
 function ToolbarCollection({ presentation, withAge = true, minListWidth = 300 }: { presentation: 'list' | 'table'; withAge?: boolean; minListWidth?: number }) {
@@ -290,12 +294,15 @@ it.each([
         const width = presentation === 'table' ? 1440 : 680;
         await act(async () => root.render(<View style={{ width, height: 800 }}><ToolbarCollection presentation={presentation} withAge={withAge} /></View>));
         expect(host.querySelector('[data-testid="a:peek"]')).toBeNull();
-        const options = { viewport: { width, height: 900 }, texts: ['6d'], settle: (replay: () => void) => act(replay) };
+        const options = { viewport: { width, height: 900 }, texts: ['6d', 'First item'], settle: (replay: () => void) => act(replay) };
         const layout = await measureWebLayout(host, options);
         const age = layout.textRects('6d')[0]!;
         if (presentation === 'list') {
-            expect(age.right).toBeCloseTo(layout.rect('toolbar').right, 0);
-            expect(layout.rect('mark:a').left).toBeCloseTo(layout.rect('toolbar').left, 0);
+            // Boxes (the toolbar, the row's fill) stand on the column's edge; what is read stands one text inset inside it
+            // at both ends (0ea8de3a3e7, ca12a267705).
+            const toolbar = layout.rect('toolbar');
+            expect(age.right).toBeCloseTo(toolbar.right - HAPPIER_PAGE_METRICS.headingOpticalInsetPx, 0);
+            expect(rowTextEdge(layout.textRects('First item')[0]!)).toBeCloseTo(toolbar.left + HAPPIER_PAGE_METRICS.headingOpticalInsetPx, 0);
         }
         const trigger = host.querySelector<HTMLElement>('[aria-label="Entry actions"]')!;
         trigger.dataset.testid = 'rail-overflow';
@@ -313,7 +320,8 @@ it.each([
         expect(hidden(trigger)).toBe(false);
         expect(hidden(value)).toBe(true);
         const hovered = await measureWebLayout(host, options);
-        expect(hovered.rect('rail-overflow').right).toBeCloseTo(age.right, 0);
+        // In a list the ⋯ is a control of the toolbar's kind: its box ends on the toolbar's edge, under the toolbar's last button.
+        expect(hovered.rect('rail-overflow').right).toBeCloseTo(presentation === 'list' ? hovered.rect('toolbar').right : age.right, 0);
         expect(hovered.textRects('6d')[0]?.right).toBeCloseTo(age.right, 0);
         await act(async () => {
             row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
@@ -359,31 +367,31 @@ function PluginsList() {
         testID="plugins-page" />;
 }
 
+// Flat sections are what a person sees unless they choose cards in Appearance (7858c72c2db, b9eeba09463).
 it.each([
-    [1440, 'Core page', PageList], [390, 'Core page', PageList],
-    [1440, 'Plugins page', PluginsList], [390, 'Plugins page', PluginsList],
-] as const)('aligns page-list headings and row marks with their page anatomy at %i px through %s', async (width, _surfaceName, Surface) => {
+    [1440, 'flat', 'Core page', PageList], [1440, 'sheet', 'Core page', PageList], [390, 'flat', 'Core page', PageList],
+    [1440, 'flat', 'Plugins page', PluginsList], [1440, 'sheet', 'Plugins page', PluginsList], [390, 'flat', 'Plugins page', PluginsList],
+] as const)('aligns page-list headings and row marks with their page anatomy at %i px in %s sections through %s', async (width, sections, _surfaceName, Surface) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-        await act(async () => root.render(<View style={{ width }}><Surface /></View>));
-        const headings = ['Collection page', 'First section', 'Second section', 'Neighbor section'];
-        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: headings, settle: (replay) => act(replay) });
-        const edge = layout.textRects('Neighbor section')[0]!.left;
-        for (const heading of headings) {
-            expect.soft(Math.abs(layout.textRects(heading)[0]!.left - edge), heading).toBeLessThanOrEqual(1);
-        }
-        for (const item of items) {
+        await act(async () => root.render(<View style={{ width }}>
+            <ItemGroupDefaultSurfaceProvider value={sections}><Surface /></ItemGroupDefaultSurfaceProvider>
+        </View>));
+        const groupHeadings = ['First section', 'Second section'];
+        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Collection page', 'Neighbor section', ...groupHeadings], settle: (replay) => act(replay) });
+        const left = (heading: string) => layout.textRects(heading)[0]!.left;
+        const pageEdge = left('Neighbor section');
+        expect.soft(Math.abs(left('Collection page') - pageEdge), 'Collection page').toBeLessThanOrEqual(1);
+        for (const [index, item] of items.entries()) {
+            const heading = groupHeadings[index]!;
             const mark = layout.rect(`mark:${item.key}`);
-            if (width === 390) {
-                // Phone browse rows lie on the page text edge (owner 2026-11-15, 4b3117307f46),
-                // with their glyph centred in the shared leading column; configuration rows keep their sheet inset.
-                const leadingColumnCenter = edge + HAPPIER_PAGE_METRICS.rowLeadingColumnPx / 2;
-                expect.soft(Math.abs(mark.left + mark.width / 2 - leadingColumnCenter), item.title).toBeLessThanOrEqual(1);
-            } else {
-                expect.soft(Math.abs(mark.left - layout.rect('neighbor-mark').left), item.title).toBeLessThanOrEqual(1);
-            }
+            // A group's title stands on its own rows (191eb869252). Laid out flat, both are on the page's text edge; a card
+            // insets them together, as it does the neighbouring section's rows.
+            expect.soft(Math.abs(mark.left + mark.width / 2 - HAPPIER_PAGE_METRICS.rowLeadingColumnPx / 2 - left(heading)), item.title).toBeLessThanOrEqual(1);
+            expect.soft(Math.abs(mark.left - layout.rect('neighbor-mark').left), item.title).toBeLessThanOrEqual(1);
+            if (sections === 'flat') expect.soft(Math.abs(left(heading) - pageEdge), heading).toBeLessThanOrEqual(1);
         }
     } finally {
         await act(async () => root.unmount());
@@ -391,7 +399,7 @@ it.each([
     }
 });
 
-it.each([1440, 390])('keeps the Artifacts list sheet on the page edge at %i px', async (width) => {
+it.each([1440, 390])('stands the Artifacts list on the text edge of its title at %i px', async (width) => {
     const { ArtifactsBrowser } = await import('@/components/artifacts/ArtifactsBrowserScreen');
     const initialState = getStorage().getState();
     const artifact: DecryptedArtifact = {
@@ -407,12 +415,14 @@ it.each([1440, 390])('keeps the Artifacts list sheet on the page edge at %i px',
             collectionDisplayPreferencesV1: { ...initialState.settings.collectionDisplayPreferencesV1,
                 artifact: { ...initialState.settings.collectionDisplayPreferencesV1.artifact, presentation: 'list' } } } });
         await act(async () => root.render(<InjectedAuthProvider credentials={null}><View style={{ width }}><AppPaneProvider>
-            <ArtifactsBrowser artifacts={[artifact]} loaded loadFailed={false} onRetry={() => {}} usage={null} />
+            <ItemGroupDefaultSurfaceProvider value="flat">
+                <ArtifactsBrowser artifacts={[artifact]} loaded loadFailed={false} onRetry={() => {}} usage={null} />
+            </ItemGroupDefaultSurfaceProvider>
         </AppPaneProvider></View></InjectedAuthProvider>));
         const title = t('artifacts.title');
-        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: [title], settle: (replay) => act(replay) });
-        // A row's border is one hairline before its mark, which shares the header's page edge.
-        expect(Math.abs(layout.rect('artifacts:row:layout-note').left + 1 - layout.textRects(title)[0]!.left)).toBeLessThanOrEqual(1);
+        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: [title, 'Layout note'], settle: (replay) => act(replay) });
+        // The row's fill reaches past the text; its content shares the header's text edge (8bdbcaed361, b9eeba09463).
+        expect(Math.abs(rowTextEdge(layout.textRects('Layout note')[0]!) - layout.textRects(title)[0]!.left)).toBeLessThanOrEqual(1);
     } finally {
         await act(async () => root.unmount());
         host.remove();
@@ -420,33 +430,33 @@ it.each([1440, 390])('keeps the Artifacts list sheet on the page edge at %i px',
     }
 });
 
-it.each([1440, 390])('keeps a nested Managed size table on its enclosing page-sheet edge at %i px', async (width) => {
+it.each([1440, 390])('keeps a nested Managed size table on its enclosing card at %i px', async (width) => {
     const { ManagedSizeTable } = await import('@/components/settings/machines/managed/ManagedChoiceSections');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-        await act(async () => root.render(<View style={{ width }}><ItemList>
+        await act(async () => root.render(<View style={{ width }}><ItemGroupDefaultSurfaceProvider value="sheet"><ItemList>
             <ItemGroup title="Size choices"><ManagedSizeTable
                 sizes={[{ id: 'small', name: 'Small', cpu: '2 cores', memory: '4 GB', disk: '40 GB', spec: '2 cores · 4 GB' }]}
                 value="small" onChange={() => {}} testID="managed-layout" />
             </ItemGroup>
-        </ItemList></View>));
+        </ItemList></ItemGroupDefaultSurfaceProvider></View>));
         const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Size choices'], settle: replay => act(replay) });
-        const stage = layout.rect('managed-layout:stage');
-        expect(Math.abs(stage.left - layout.textRects('Size choices')[0]!.left)).toBeLessThanOrEqual(1);
+        // The section's title stands one text inset inside the card's edge (8bdbcaed361); the table fills the card.
+        const cardLeft = layout.textRects('Size choices')[0]!.left - HAPPIER_PAGE_METRICS.headingOpticalInsetPx;
+        expect(Math.abs(layout.rect('managed-layout:stage').left - cardLeft)).toBeLessThanOrEqual(1);
     } finally {
         await act(async () => root.unmount());
         host.remove();
     }
 });
 
-it('stands a flat section\'s table, resting as a list on a phone, on the section\'s text edge', async () => {
+it.each([1440, 390])('stands a flat section\'s table on the section\'s text edge at %i px, a list on a phone', async (width) => {
     const { ManagedSizeTable } = await import('@/components/settings/machines/managed/ManagedChoiceSections');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
-    const width = 390;
     try {
         await act(async () => root.render(<View style={{ width }}><ItemGroupDefaultSurfaceProvider value="flat"><ItemList>
             <ItemGroup title="Size choices"><ManagedSizeTable
@@ -454,9 +464,9 @@ it('stands a flat section\'s table, resting as a list on a phone, on the section
                 value="small" onChange={() => {}} testID="flat-sizes" />
             </ItemGroup>
         </ItemList></ItemGroupDefaultSurfaceProvider></View>));
-        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Size choices', 'Small'], settle: replay => act(replay) });
-        const mark = layout.textRects('Small')[0]!.left - HAPPIER_PAGE_METRICS.rowLeadingColumnPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx;
-        expect(Math.abs(mark - layout.textRects('Size choices')[0]!.left)).toBeLessThanOrEqual(1);
+        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Size choices', 'Size', 'Small'], settle: replay => act(replay) });
+        const content = width === 390 ? rowTextEdge(layout.textRects('Small')[0]!) : layout.textRects('Size')[0]!.left;
+        expect(Math.abs(content - layout.textRects('Size choices')[0]!.left)).toBeLessThanOrEqual(1);
     } finally {
         await act(async () => root.unmount());
         host.remove();
