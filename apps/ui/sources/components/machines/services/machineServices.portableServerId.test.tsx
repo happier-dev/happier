@@ -238,7 +238,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
     });
     answerStrictDaemonAction('machines.services.watch', (envelope) => {
       receivedWatchInputs.push(envelope.input);
-      return { ok: true, result: { kind: 'applied', revision: 'rev-2' } };
+      return { ok: true, result: { kind: 'selection', outcomes: [{ candidateId, result: { kind: 'applied', revision: 'rev-2' } }] } };
     });
 
     const { useMachineServiceWatch } = await import('./useMachineServiceWatch');
@@ -261,8 +261,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
       expect(receivedWatchInputs).toEqual([{
         serverId: HOME_IDENTITY_ID,
         machineId: MACHINE_ID,
-        candidateId,
-        expectedRevision: 'rev-1',
+        selection: [{ candidateId, expectedRevision: 'rev-1' }],
         lifecyclePurpose: 'development',
       }]);
     } finally {

@@ -84,6 +84,8 @@ it('selects and persists an Account default without a Machine while the executio
     const onSelect = vi.fn();
     const execution = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey} declarationContext={{ kind: 'account' }}
         nativeModels={[]} providerGroups={groups} providerProjectionAuthoritative selected={null} onSelect={onSelect} />);
+    // Models that can't be used here are folded into their own closed section.
+    await execution.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
     expect(execution.findByTestId(optionId)?.props.accessibilityState?.disabled).toBe(true);
     await execution.pressByTestIdAsync(optionId);
     expect(onSelect).not.toHaveBeenCalled();
