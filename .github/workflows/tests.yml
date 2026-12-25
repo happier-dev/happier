@@ -2291,6 +2291,12 @@ jobs:
           pnpm --dir apps/server run test:prepare
           pnpm --dir apps/server run generate:providers
 
+      - name: Build the native programs of the computers in the tests
+        # A composed test runs a real computer, which changes a synced file through its native helper.
+        run: >-
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
+          -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
+
       - name: Run unit tests
         # One process for all unit files lost its hosted machine after an hour.
         run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts --shard=${{ matrix.part }}/4 $(printf -- '--exclude %s ' $BUILT_SERVER_TESTS)
