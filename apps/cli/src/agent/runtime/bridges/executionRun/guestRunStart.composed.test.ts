@@ -46,7 +46,7 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
     fixture.nativeOpen.mockImplementation(native.open);
     let requests = 0;
     const start = async (actionId: 'review.start' | 'subagents.delegate.start', input: Readonly<{
-      accountId?: string; reportedOwner?: string; }> = {}) => {
+      accountId?: string; reportedOwner?: string; ownCommand?: boolean; asOwner?: boolean; }> = {}) => {
       const requestId = `guest-run-${++requests}`;
       const accountId = input.accountId ?? guest.accountId;
       const custodianAccountId = input.reportedOwner ?? computerOwnerAccountId;
@@ -61,8 +61,11 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
         credentials: { token: fixture.credentials.token }, purpose: { kind: 'machine_rpc', method, params },
         installationPublicKey: Buffer.from(publicKey, 'base64url'), randomBytes: nacl.randomBytes });
       return await fixture.rpc.handleRequest({ method: `${sessionId}:${method}`, params, traceId: requestId,
-        requestId: `rpc_1111111${requests}-1111-4111-8111-111111111111`, callerAuthority: 'present_user', callerInputAuthorization,
-        authorization: resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId, { admittedAgentStart: true })!,
+        requestId: `rpc_1111111${requests}-1111-4111-8111-111111111111`, callerAuthority: 'present_user',
+        // A command such as `happier session run start` is not signed: the Home's word for the Session's owner carries it.
+        ...(input.ownCommand ? {} : { callerInputAuthorization }),
+        authorization: input.asOwner === false ? { kind: 'session.write', sessionId }
+          : resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId, { admittedAgentStart: true })!,
         machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId: guest.machineId, installationId,
           role: 'use', encryptionMode: 'plain' },
       }, undefined, 'authenticated_home_socket').catch((error: unknown) => ({ thrown: String(error) }));
@@ -70,6 +73,10 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
     const started = { runId: expect.any(String) };
     expect(await start('review.start')).toMatchObject(started);
     expect(await start('subagents.delegate.start')).toMatchObject(started);
+    expect(await start('subagents.delegate.start', { ownCommand: true })).toMatchObject(started);
+    // Somebody who only takes part in the guest's Session starts nothing on this computer.
+    expect(await start('subagents.delegate.start', { ownCommand: true, asOwner: false, accountId: 'participant' }))
+      .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     // The Home names another owner than the one this computer is installed for.
     expect(await start('review.start', { reportedOwner: 'somebody-else' })).toMatchObject({ effectAttempted: false,
       failureCause: { errorCode: 'target_not_local' } });

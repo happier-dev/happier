@@ -382,6 +382,10 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
                 && !(typedActionId !== 'session.spawn_new' && context.callerInputAuthorization?.requesterAccountExecutor
                     && await context.callerInputAuthorization.requesterAccountProjection?.isCurrent())
+                // The Session's owner starts a Run in their own Session, whose host is signed in as
+                // that owner. The Home's word for it is the whole proof: a command isn't signed.
+                && !(typedActionId === 'execution.run.start' && context.authorization?.kind === 'session.write'
+                    && context.authorization.authority === 'sessionOwner')
                 // A protected runner keeps its signed requester's verified root instead of
                 // that Account's credentials. The Run start reconciles it with the admission.
                 && !(typedActionId === 'execution.run.start' && (await import('@/daemon/agentIsolation/verifiedExternalActionRequester'))
