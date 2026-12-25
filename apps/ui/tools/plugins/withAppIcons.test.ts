@@ -1,5 +1,5 @@
 import { getConfig } from '@expo/config';
-import { compileModsAsync, withPlugins, XML } from '@expo/config-plugins';
+import { AndroidConfig, compileModsAsync, withPlugins } from '@expo/config-plugins';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,15 +39,16 @@ it('registers the Expo SDK 55 app icons without making the launcher a second App
         const { exp } = getConfig(uiRoot, { skipSDKVersionRequirement: true });
         const plugins = (exp.plugins ?? []).filter(entry => entry === pluginPath);
         expect(plugins).toEqual([pluginPath]);
-        await compileModsAsync(withPlugins(exp, [[join(uiRoot, pluginPath)]]), {
+        await compileModsAsync(withPlugins(exp, [join(uiRoot, pluginPath)]), {
             projectRoot: root,
             platforms: ['android', 'ios'],
         });
 
-        const manifest = await XML.parseXMLAsync(await readFile(manifestPath, 'utf8'));
-        const application = manifest.manifest.application[0];
+        const manifest = await AndroidConfig.Manifest.readAndroidManifestAsync(manifestPath);
+        const application = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
         const aliases = application['activity-alias'];
-        expect(aliases.map((entry: { $: Record<string, string> }) => entry.$['android:name'])).toEqual([
+        if (!aliases) throw new Error('Expected the generated launcher aliases');
+        expect(aliases.map(entry => entry.$?.['android:name'])).toEqual([
             '.MainActivityDefault', '.MainActivityNight', '.MainActivityPaper', '.MainActivityGold',
             '.MainActivityAurora', '.MainActivitySunrise', '.MainActivityBlueprint', '.MainActivityPixel',
         ]);
@@ -57,7 +58,8 @@ it('registers the Expo SDK 55 app icons without making the launcher a second App
                 category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
             }]);
         }
-        expect(application.activity[0]['intent-filter'][0].data[0].$['android:scheme']).toBe('https');
+        const activity = AndroidConfig.Manifest.getMainActivityOrThrow(manifest);
+        expect(activity['intent-filter']?.[0]?.data?.[0]?.$['android:scheme']).toBe('https');
 
         const buildSettings = await readFile(pbxproj, 'utf8');
         const alternates = [...buildSettings.matchAll(/ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = \(([^)]+)\);/g)];

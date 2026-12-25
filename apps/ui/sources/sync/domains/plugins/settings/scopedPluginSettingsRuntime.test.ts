@@ -4,7 +4,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
-import { applyAccountSettingsSavedSecretMutation, qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { act } from 'react-test-renderer';
@@ -207,9 +207,11 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
 
             const target = { pluginId: 'acme.settings', localId: 'token' };
             const current = storage.getState();
-            current.applySettings({ ...current.settings, pluginSecretBindingsV1: {
-                [qualifyPluginAccountSecretBindingKey(target)]: { ...target, custody: 'account', savedSecretId: 'saved-secret' },
-            } }, settingsVersion + 2);
+            const boundSettings = settingsParse(applyAccountSettingsSavedSecretMutation(current.settings, {
+                kind: 'bindPluginSecret', target, secretId: formatSharedSavedSecretRefV1('saved-secret'),
+                expectedSecretId: null, expectedSecretUpdatedAt: null,
+            }).settings);
+            current.applySettings(boundSettings, settingsVersion + 2);
             expect(onInvalidated).toHaveBeenCalledTimes(1);
 
             const bound = storage.getState();
