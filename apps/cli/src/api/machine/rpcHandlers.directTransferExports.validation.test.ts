@@ -58,7 +58,8 @@ describe('direct transfer export request validation', () => {
         expect(response).toMatchObject({ success: false, code, failureCause });
         const prepare = createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: 'target',
             credentials: { token: 'test-token', encryption: null }, getTargetPhaseContext: () => ({ signal: new AbortController().signal }) }, {
-            callWorkspaceSeedExport: async () => response, callMachineRpc: async () => null,
+            // Without a signed request the copy is asked for with the Account's own sign-in.
+            callWorkspaceSeedExport: async () => null, callMachineRpc: async () => response,
         });
         const prepared = prepare({ operationId: 'seed', sourceMachineId: 'target', sourceWorkspaceRefId: 'source',
             contentPolicy: { v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [], policyDigest: computeWorkspaceSyncPolicyDigest({ v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }) } });
