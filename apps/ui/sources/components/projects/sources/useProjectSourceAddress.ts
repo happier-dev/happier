@@ -4,9 +4,10 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { readProjectSourceAddressMachines } from './projectSourceAddressMachines';
 import { isRepositoryAddressCandidate } from './projectSourceAddress';
 import { createAdvancedDebounce } from '@/utils/timing/debounce';
-import { resolveProjectSourceAddress, type ProjectSourceAddressRefusal, type ProjectSourceAddressResolution } from './resolveProjectSourceAddress';
+import { presentProjectSourceAddressRefusal, resolveProjectSourceAddress, type ProjectSourceAddressRefusal, type ProjectSourceAddressResolution } from './resolveProjectSourceAddress';
 import { useProjectSourceActionExecute } from './useProjectSources';
-import { useMachineListStatusForServer } from '@/sync/store/hooks';
+import { useMachineListStatusForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 /**
@@ -71,4 +72,14 @@ export function useProjectSourceAddress(
         void resolve(state.resolution.address, state.resolution.preferredMachineId);
     }, [inventoryStatus, lifetime, resolve, scope, state.resolution]);
     return { ...state, resolve, resolveAsTyped, withdrawRefusal };
+}
+
+/** The refusal in words for a place without the refusal row; a failed check names the Machine that was asked. */
+export function useProjectSourceAddressRefusalText(
+    serverId: string,
+    address: Readonly<{ resolution: ProjectSourceAddressResolution; refusal: ProjectSourceAddressRefusal | null }>,
+): string | null {
+    const machine = useServerScopedMachineLabel(serverId, address.resolution.kind === 'unavailable' ? address.resolution.machineId : null);
+    return address.refusal && presentProjectSourceAddressRefusal(address.resolution, address.refusal,
+        () => machine ?? getMachineSentenceName(null));
 }

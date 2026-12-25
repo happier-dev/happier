@@ -1,11 +1,14 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileMetadataSelectionV1 } from '@happier-dev/protocol/account/publicProfileIntents';
 
 import { renderScreen } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { PublicProfileDetailsPanel } from './PublicProfileDetailsPanel';
 
 function Harness(
@@ -72,5 +75,17 @@ describe('PublicProfileDetailsPanel', () => {
     const items = ['bio', 'links'].map((field) => t(`publicIdentity.publicData.fields.${field as 'bio'}`)).join(', ');
     expect(screen.getTextContent()).toContain(t('publicIdentity.details.notSharedMany', { items }));
     expect(screen.getTextContent()).not.toContain(t('publicIdentity.details.notShared', { item: t('publicIdentity.publicData.fields.bio') }));
+  });
+
+  it('names the computer that could not check a repository address', async () => {
+    storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'reader', accountId: 'owner',
+      machine: { active: true, activeAt: Date.now() } })], true, { sourceServerId: 'server' });
+    storage.getState().markMachineListSettled('server');
+    const screen = await renderScreen(<Harness onChange={() => {}} />);
+    const field = () => screen.findByTestId('public-profile-details-repository')!;
+    await act(async () => { field().props.onChangeText('https://git.example.test/acme/app'); });
+    await act(async () => { screen.findByTestId('public-profile-details-repository-add')!.props.onPress(); });
+    const machine = getMachineDisplayName(storage.getState().machineListByServerId.server![0]!);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressCheckFailed', { machine })));
   });
 });

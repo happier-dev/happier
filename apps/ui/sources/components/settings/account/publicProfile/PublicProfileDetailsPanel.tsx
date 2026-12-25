@@ -8,7 +8,7 @@ import {
 import type { PublicProfileMetadataSelectionV1 } from '@happier-dev/protocol/account/publicProfileIntents';
 import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
 
-import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
+import { useProjectSourceAddress, useProjectSourceAddressRefusalText } from '@/components/projects/sources/useProjectSourceAddress';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -133,10 +133,11 @@ export function PublicProfileDetailsPanel(
   const resolving =
     repository.resolution.kind === 'resolving' ||
     repository.resolution.kind === 'waiting_for_machines';
+  const refusalText = useProjectSourceAddressRefusalText(props.scope.serverId, repository);
   const refusal = privateRefusal
     ? t('publicIdentity.details.repositoryPrivate')
-    : repository.refusal && repository.refusal !== 'projects.sources.loading'
-      ? t(repository.refusal)
+    : repository.refusal !== 'projects.sources.loading'
+      ? refusalText
       : null;
 
   return (

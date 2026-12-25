@@ -26,7 +26,7 @@ import { useProjectSources } from '@/components/projects/sources/useProjectSourc
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
+import { useProjectSourceAddress, useProjectSourceAddressRefusalText } from '@/components/projects/sources/useProjectSourceAddress';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { cloudCodePickerSections } from './cloudCodePickerModel';
 
@@ -81,11 +81,12 @@ function CloudCodeAddressEntry(props: Readonly<{ scope: ServerAccountScope; onRe
         source, branch: source.repository.defaultBranch ?? null,
     }), [props]);
     const resolution = useProjectSourceAddress(props.scope, onResolved);
+    const refusal = useProjectSourceAddressRefusalText(props.scope.serverId, resolution);
     return <View style={styles.branch}><TextInput accessibilityLabel={t('projects.sources.address')}
         value={address} onChangeText={value => { setAddress(value); resolution.resolveAsTyped(value); resolution.withdrawRefusal(); }}
         onSubmitEditing={() => { void resolution.resolve(address); }}
         placeholder={t('projects.sources.address')} style={styles.branchInput} returnKeyType="go" />
-        {resolution.refusal ? <Text>{t(resolution.refusal)}</Text> : null}</View>;
+        {refusal ? <Text>{refusal}</Text> : null}</View>;
 }
 
 function ScopedCloudCodeSelectionContent(props: PickerRenderProps & Readonly<{ activeScope: ServerAccountScope; profileMatchesTarget: boolean }>) {
