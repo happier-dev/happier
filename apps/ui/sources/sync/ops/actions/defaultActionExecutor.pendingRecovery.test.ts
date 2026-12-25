@@ -303,7 +303,7 @@ describe('registered UI Pending recovery Action delivery', () => {
             const actions = createDefaultActionExecutor();
             const executor: Pick<typeof actions, 'execute'> = { execute: async (actionId, input, context) => {
                 const result = await actions.execute(actionId, input, forAgent ? { ...context, approvedActionReplay: {
-                    artifactId: 'agent-ask', origin: { surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session' } } } } : context);
+                    artifactId: 'agent-ask', origin: { surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session', turnDepth: 0, starterDepth: 0 } } } } : context);
                 results.push(result);
                 return result;
             } };
