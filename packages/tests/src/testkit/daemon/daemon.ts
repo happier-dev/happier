@@ -381,6 +381,8 @@ function inspectProcess(pid: number): ProcessInspectionResult {
     if (res.status !== 0) return { ok: false, reason: 'inspect_failed' };
     const command = String(res.stdout || '').trim();
     if (!command) return { ok: false, reason: 'inspect_failed' };
+    // It has ended; only its parent has not collected it yet.
+    if (command.endsWith('<defunct>')) return { ok: false, reason: 'not_found' };
     return {
       ok: true,
       command,

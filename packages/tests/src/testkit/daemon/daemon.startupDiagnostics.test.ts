@@ -2,9 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+
 import { describe, expect, it } from 'vitest';
 
-import { startTestDaemon, waitForDaemonState } from './daemon';
+import { startTestDaemon, stopDaemonFromHomeDir, waitForDaemonState } from './daemon';
 import { runLoggedCommand } from '../process/spawnProcess';
 
 describe('startTestDaemon startup diagnostics', () => {
@@ -109,4 +112,19 @@ describe('startTestDaemon startup diagnostics', () => {
     expect(error.message).not.toContain('private-unquoted-control-token');
     expect(error.message.length).toBeLessThan(12_000);
   });
+});
+
+it.skipIf(process.platform === 'win32')('stops a daemon that has ended but was not collected by its parent yet', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-ended-'));
+  // The shell's child ends at once; the shell became `sleep`, which never collects it.
+  const parent = spawn('sh', ['-c', 'true & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const [output] = await once(parent.stdout, 'data') as [Buffer];
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await writeFile(join(homeDir, 'daemon.state.json'), JSON.stringify({ pid: Number(String(output).trim()), httpPort: 1 }));
+    await expect(stopDaemonFromHomeDir(homeDir)).resolves.toBeUndefined();
+  } finally {
+    parent.kill();
+    await rm(homeDir, { recursive: true, force: true });
+  }
 });

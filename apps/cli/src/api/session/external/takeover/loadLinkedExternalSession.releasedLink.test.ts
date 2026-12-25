@@ -33,6 +33,7 @@ function serveReleasedLink(providerId: string, configDir = '/tmp/claude-config')
   const row = {
     ...createSessionNotificationContextFixture('sess-released-link'),
     encryptionMode: 'plain' as const,
+    agentStateVersion: 0,
     metadata: JSON.stringify({
       tag: 'direct:v1:a3fd4ef11a46d804abaa002f0924c489a34d7de59b85397c8bc337afacbd4c8e',
       path: '/repo',
