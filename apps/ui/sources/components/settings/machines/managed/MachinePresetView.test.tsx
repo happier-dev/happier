@@ -4444,6 +4444,9 @@ describe('reachable preset detail', () => {
     const teamPreset = {
       ...preset,
       owner: { kind: 'team', teamId: 'team-1' },
+      // The manager's own provider account: nobody else can read its name.
+      launch: { ...preset.launch, credentials: [{ purpose: { consumer: preset.launch.provider, purpose: 'cloud-api' },
+        account: { service: preset.launch.provider, accountId: 'managers-account' } }] },
       teamAcquireDelegated: false,
     } as const;
     let storedPreset = createPlainManagedMachinePresetFixture(teamPreset);
@@ -4537,6 +4540,7 @@ describe('reachable preset detail', () => {
       screen.findRowByTitle(t('machinePresets.memberCreateRow'))?.props
         .subtitle,
     ).toBe(t('machinePresets.memberCreateManagersOnly', { team: 'Platform' }));
+    expect(screen.getTextContent()).toContain(t('machinePresets.memberCreateHelp', { controller: t('managedMachines.receipt.managingComputer') }));
     await screen.unmount();
   });
 

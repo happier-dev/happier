@@ -492,7 +492,9 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         : presentation.title ?? presentation.kindTitle ?? t('common.machine');
     // Where member-made machines are billed: a local VM runs on the controller and bills no one; a cloud one
     // bills the account the preset names, or the provider account its controller holds.
-    const credentialAccount = credentialTargets.length === 1 ? credentialAccounts.presentationsByKey[credentialTargets[0]!.key]?.primaryLabel : undefined;
+    const credentialPresentation = credentialTargets.length === 1 ? credentialAccounts.presentationsByKey[credentialTargets[0]!.key] : undefined;
+    // A member can't read the manager's accounts, so for them the sentence names none.
+    const credentialAccount = credentialPresentation?.targetMissing ? undefined : credentialPresentation?.primaryLabel;
     // Managed from names the controller once, above; here it is the managing computer.
     const managingComputer = t('managedMachines.receipt.managingComputer');
     const memberCreateHelp = receipt.cost?.kind === 'local'
