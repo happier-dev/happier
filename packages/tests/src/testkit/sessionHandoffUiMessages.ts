@@ -9,7 +9,7 @@ export async function postPlainUiTextMessage(params: Readonly<{
     text: string;
     localId: string;
 }>): Promise<void> {
-    const response = await fetchJson<{ didWrite?: boolean }>(`${params.baseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/messages`, {
+    const response = await fetchJson<{ didWrite?: boolean }>(`${params.baseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${params.token}`,
@@ -17,6 +17,7 @@ export async function postPlainUiTextMessage(params: Readonly<{
         },
         body: JSON.stringify({
             localId: params.localId,
+            requestedAction: { v: 1, kind: 'enqueue' },
             content: {
                 t: 'plain',
                 v: {

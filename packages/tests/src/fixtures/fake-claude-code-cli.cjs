@@ -414,7 +414,7 @@ function appendLocalStdinTurn(promptText, turn) {
     turn,
     userTextLength: promptText.length,
     userTextSha256: sha256Text(promptText),
-    userTextPreview: promptText.slice(0, 800),
+    userTextPreview: promptText.slice(0, 8000),
   });
 }
 
@@ -796,7 +796,7 @@ async function runSdkStreamUntilEof() {
       hasUserText: Boolean(promptText),
       userTextLength: typeof promptText === 'string' ? promptText.length : null,
       userTextSha256: typeof promptText === 'string' ? sha256Text(promptText) : null,
-      userTextPreview: typeof promptText === 'string' ? promptText.slice(0, 800) : null,
+      userTextPreview: typeof promptText === 'string' ? promptText.slice(0, 8000) : null,
     });
     if (!promptText) continue;
 
@@ -1462,7 +1462,7 @@ if (isSdkStreamJson) {
         turn: localStdinTurn,
         userTextLength: promptText.length,
         userTextSha256: sha256Text(promptText),
-        userTextPreview: promptText.slice(0, 800),
+        userTextPreview: promptText.slice(0, 8000),
       });
       return;
     }
@@ -1475,7 +1475,7 @@ if (isSdkStreamJson) {
         turn: localStdinTurn,
         userTextLength: promptText.length,
         userTextSha256: sha256Text(promptText),
-        userTextPreview: promptText.slice(0, 800),
+        userTextPreview: promptText.slice(0, 8000),
       });
       return;
     }

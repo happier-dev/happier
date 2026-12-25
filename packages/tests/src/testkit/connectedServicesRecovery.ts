@@ -150,10 +150,24 @@ function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   });
 }
 
+/** The Server changes a group's runtime state only for a caller that names the revision it read. */
+export async function readAuthGroupRuntimeStateRevision(groupUrl: string, token: string): Promise<number> {
+  const response = await fetchJson<{ group?: { runtimeStateRevision?: unknown } }>(groupUrl, {
+    headers: { Authorization: `Bearer ${token}` },
+    timeoutMs: 20_000,
+  });
+  const revision = response.data?.group?.runtimeStateRevision;
+  if (response.status !== 200 || typeof revision !== 'number') {
+    throw new Error(`Failed to read the auth group runtime state revision (status=${response.status})`);
+  }
+  return revision;
+}
+
 function writeProxyResponse(res: ServerResponse, response: Response, body: Buffer): void {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => {
-    if (key.toLowerCase() === 'transfer-encoding') return;
+    // fetch has already decoded the body, so its encoding and length no longer describe these bytes.
+    if (['transfer-encoding', 'content-encoding', 'content-length'].includes(key.toLowerCase())) return;
     res.setHeader(key, value);
   });
   res.end(body);
@@ -454,8 +468,10 @@ export async function patchConnectedServiceAuthGroupMemberExhaustion(params: Rea
   memberProfileId: string;
   quotaExhaustedUntilMs: number | null;
 }>): Promise<UnknownRecord> {
+  const groupUrl = `${params.fixture.serverBaseUrl}/v3/connect/${params.serviceId}/groups/${params.groupId}`;
+  const expectedRuntimeStateRevision = await readAuthGroupRuntimeStateRevision(groupUrl, params.fixture.auth.token);
   const response = await fetchJson<{ group?: unknown }>(
-    `${params.fixture.serverBaseUrl}/v3/connect/${params.serviceId}/groups/${params.groupId}/runtime-state`,
+    `${groupUrl}/runtime-state`,
     {
       method: 'PATCH',
       headers: {
@@ -464,6 +480,7 @@ export async function patchConnectedServiceAuthGroupMemberExhaustion(params: Rea
       },
       body: JSON.stringify({
         expectedGeneration: params.expectedGeneration,
+        expectedRuntimeStateRevision,
         state: {
           status: params.quotaExhaustedUntilMs === null ? 'ready' : 'exhausted',
           ...(params.quotaExhaustedUntilMs === null ? {} : { lastSwitchReason: 'usage_limit' }),

@@ -16,6 +16,7 @@ import {
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
+import { readAuthGroupRuntimeStateRevision } from '../../src/testkit/connectedServicesRecovery';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -197,8 +198,10 @@ async function patchConnectedServiceAuthGroupRuntimeState(params: Readonly<{
   memberProfileId: string;
   quotaExhaustedUntilMs: number | null;
 }>): Promise<UnknownRecord> {
+  const groupUrl = `${params.baseUrl}/v3/connect/${params.serviceId}/groups/${params.groupId}`;
+  const expectedRuntimeStateRevision = await readAuthGroupRuntimeStateRevision(groupUrl, params.token);
   const response = await fetchJson<{ group?: unknown }>(
-    `${params.baseUrl}/v3/connect/${params.serviceId}/groups/${params.groupId}/runtime-state`,
+    `${groupUrl}/runtime-state`,
     {
       method: 'PATCH',
       headers: {
@@ -207,6 +210,7 @@ async function patchConnectedServiceAuthGroupRuntimeState(params: Readonly<{
       },
       body: JSON.stringify({
         expectedGeneration: params.expectedGeneration,
+        expectedRuntimeStateRevision,
         state: {
           status: params.quotaExhaustedUntilMs === null ? 'ready' : 'exhausted',
           ...(params.quotaExhaustedUntilMs === null ? {} : { lastSwitchReason: 'usage_limit' }),
