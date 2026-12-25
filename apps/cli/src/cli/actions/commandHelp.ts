@@ -73,6 +73,8 @@ export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOption
       { label: `${ACTION_CLI_REQUEST_ID_FLAG} <id>`, description: 'Request correlation identifier; do not reuse after a daemon restart to mean "the same request"' },
       { label: `${ACTION_CLI_SERVER_ID_FLAG} <serverId>`, description: 'Use credentials and endpoint for an exact saved Home' },
       { label: `${ACTION_CLI_MACHINE_ID_FLAG} <machineId>`, description: 'Route this invocation to an exact machine' },
+      ...(options.fields.some(field => field.flag === '--session-id') ? []
+        : [{ label: '--session-id <sessionId>', description: 'Act in this Session' }]),
       ...buildProjectTargetOptionRows(ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS),
       { label: '--yes', description: 'Approve requested Action confirmations without prompting' },
       ...(options.supportsWait ? [{ label: '--wait', description: 'Require settlement: exits 0 success, 1 failed/cancelled, 2 unexpected, 3 approval held, 4 Machine offline, 5 uncertain. Never resubmits.' }] : []),

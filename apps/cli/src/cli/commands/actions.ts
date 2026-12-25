@@ -65,6 +65,12 @@ function usesSeparateSessionTarget(spec: ActionSpec): boolean {
     || spec.originalExecution?.sessionReceiver === 'linked_source_machine';
 }
 
+/** `--session-id` belongs to the Action when it has that field; otherwise it names the Session to act in. */
+function readsSessionTargetFlag(compiled: InvokeCompiledFields): boolean {
+  return (compiled.kind === 'local' && usesSeparateSessionTarget(compiled.spec))
+    || !describeActionCliCommandFlags({ fields: compiled.fields, positionals: [] }).valueFlags.includes(ACTION_CLI_SESSION_TARGET_FLAG);
+}
+
 /** CLI-owned transport flags; they never become Action input. */
 const INVOKE_TRANSPORT_VALUE_FLAGS = [
   ACTION_CLI_MACHINE_ID_FLAG,
@@ -136,7 +142,7 @@ export function resolveInvokeActionInput(
   const flags = describeActionCliCommandFlags(target);
   const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
   const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
-  const sessionTargetFlags = compiled.kind === 'local' && usesSeparateSessionTarget(compiled.spec) ? [ACTION_CLI_SESSION_TARGET_FLAG] : [];
+  const sessionTargetFlags = readsSessionTargetFlag(compiled) ? [ACTION_CLI_SESSION_TARGET_FLAG] : [];
   const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...sessionTargetFlags];
   const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags });
   const tokens = stripped.slice(1);
@@ -543,6 +549,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
   let invocation: Readonly<{ actionId: SignedRootActionId; input: unknown; requestId: string }>;
+  let sessionTargetFlag = localInvocation !== null && readsSessionTargetFlag(localInvocation.invokeFields);
   if (contributed) {
     const discoveryContext = { ...context, actionRequestId: requestId };
     const discovery = await executeAction(
@@ -599,6 +606,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         execute: (actionId, readInput) => executeAction(actionId, readInput, { ...context, actionRequestId: randomUUID() }),
       });
     }
+    sessionTargetFlag = readsSessionTargetFlag(compiled);
     invocation = {
       actionId: 'action.invoke',
       input: { action: contributed, input },
@@ -631,9 +639,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   let defaultSessionId: string | null = null;
   let hadSessionTargetCandidate = false;
-  if (executorOptions && !contributed && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
-    const candidateSessionId = separateSessionTarget ? readFlagValue(argvBeforeOptionTerminator(args), ACTION_CLI_SESSION_TARGET_FLAG)
-      : (resolvedInput as Readonly<Record<string, unknown>>).sessionId;
+  if (executorOptions && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
+    const namedSessionId = sessionTargetFlag ? readFlagValue(argvBeforeOptionTerminator(args), ACTION_CLI_SESSION_TARGET_FLAG) : null;
+    // A contributed Action's own fields stay opaque to the host.
+    const candidateSessionId = namedSessionId ?? (separateSessionTarget || contributed ? null
+      : (resolvedInput as Readonly<Record<string, unknown>>).sessionId);
     if (typeof candidateSessionId === 'string') {
       hadSessionTargetCandidate = true;
       const resolvedExecutor = await ensureExecutor();
@@ -646,7 +656,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         });
       }
       defaultSessionId = resolved.sessionId;
-      if (!separateSessionTarget) resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
+      if (namedSessionId === null) resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
     }
   }
   const invocationOptions = {
