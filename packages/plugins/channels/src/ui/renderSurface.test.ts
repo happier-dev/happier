@@ -9337,7 +9337,7 @@ describe('Channels connection lifecycle actions', () => {
           ...('atProvider' in app ? { webhookAtProvider: 'mayRemain' } : {}) };
       }
       if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3, publicUrl: 'https://home.example/own',
-        routing: 'routing' in app ? app.routing : 'accountEndpoint' };
+        routing: ('routing' in app && app.routing) || 'accountEndpoint' };
       if (action === 'plugin.webhook.endpoint.revoke') return revoke();
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
@@ -9692,6 +9692,9 @@ describe('Channels connection lifecycle actions', () => {
 describe('Channels offline Account-local binding policy', () => {
   const machineRecoveryReason = 'Connect the selected machine to continue.';
   const offlineMachinePresentation = {
+    renderMarkdown: () => null,
+    renderCodeBlock: () => null,
+    renderPopover: () => null,
     renderIcon: () => null,
     readMachineResourceRecovery: () => ({ description: machineRecoveryReason }),
   } satisfies PluginUiPresentationHost;

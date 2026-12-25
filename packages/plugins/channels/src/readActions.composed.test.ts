@@ -36,7 +36,7 @@ async function readerKit() {
     throw new Error('Unexpected Collection');
   } } } as unknown as PluginServices['storage'];
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: { storage,
-    logger: { debug() {}, info() {}, warn() {}, error() {} } } });
+    logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } } });
   return { kit, state, deliveries };
 }
 

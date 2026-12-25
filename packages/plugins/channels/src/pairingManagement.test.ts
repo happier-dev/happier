@@ -11,7 +11,7 @@ import { compareCanonicalConversationResolutionCandidatesV1, ConversationPairing
 import { describe, expect, it, vi } from 'vitest';
 
 import { computePluginWebhookPairingCodeDigestV1 } from '@happier-dev/plugin-sdk/webhooks';
-import { projectConversationConnectionManagementRow } from './accountLocalBindingPolicy.js';
+import { projectConversationConnectionManagementRow, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import { classifyConversationCommand } from './commands.js';
 import {
   deriveConversationCheckpointRowId,
@@ -604,8 +604,8 @@ describe('Channels pairing management writer', () => {
       webhookEndpointId: 'whe_pairing_test',
       webhookSourceInstanceId: 'source-1',
     });
-    expect(projectConversationConnectionManagementRow(row)).toMatchObject({ privateChatPairing: 'required' });
-    expect(projectConversationConnectionManagementRow(connectionRow())).toMatchObject({ privateChatPairing: 'available' });
+    expect(projectConversationConnectionManagementRow(row as ChannelStateRow)).toMatchObject({ privateChatPairing: 'required' });
+    expect(projectConversationConnectionManagementRow(connectionRow() as ChannelStateRow)).toMatchObject({ privateChatPairing: 'available' });
     const collection = createCollection([row]);
     const context = pairingManagementContext({
       collection,

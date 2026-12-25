@@ -423,8 +423,9 @@ describe('portable Account PR Watch Action', () => {
         const { state, kit, invoke } = await configuredFixFixture();
         try {
             const read = async () => {
-                const result = await invoke({ kind: 'get', sessionId: 'session-a' });
-                return 'bindings' in result ? result.bindings.find(binding => binding.bindingId === 'pr-1')?.watch.visitorText : result;
+                const result = await invoke({ kind: 'get', sessionId: 'session-a' }) as unknown as
+                    { bindings: readonly { bindingId: string; watch: { visitorText?: 'run' | 'ask' } }[] };
+                return result.bindings.find(binding => binding.bindingId === 'pr-1')?.watch.visitorText;
             };
             const configure = async (visitorText?: 'run' | 'ask') => {
                 const row = await state.get('pr-1');
