@@ -1774,6 +1774,23 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—Bing—');
   });
 
+  it('offers Search Console where its chart would be empty', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, gscProperty: null, gscConnectedAccountId: null };
+    const executeAction = async (call: { action: unknown }) =>
+      (call.action as { localId?: string }).localId === SEO_ACTION_IDS.gscReport
+        ? json({ ...REPORT, daily: [], pages: [], latestFinalDate: null }) : boundary.executeAction(call);
+    const openConnectedAccounts = vi.fn(async () => ({ kind: 'dismissed' as const }));
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />,
+      { ...boundary, executeAction, openConnectedAccounts });
+    await settle(mounted, 'Positions and clicks from Google appear once Search Console is connected.');
+    expect(mounted.text()).toContain('Positions and clicks from Google appear once Search Console is connected.');
+    expect(mounted.byTestId('seo-search-card')).toBeNull();
+    expect(mounted.byTestId('seo-site-health')).not.toBeNull();
+    await mounted.pressByName('Connect');
+    await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledOnce());
+  });
+
   it.each(['gsc', 'bing'] as const)('shows a measured %s zero alongside the disconnected provider', async (source) => {
     const boundary = handlers(false, []);
     const site = {

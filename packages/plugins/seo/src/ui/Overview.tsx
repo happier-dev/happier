@@ -42,6 +42,7 @@ import type {
 } from './model.js';
 import { pagePath } from './model.js';
 import { SeoStateText, SeverityDot } from './parts.js';
+import { sourceSetup } from './sources.js';
 
 export type SeoDevice = 'all' | 'desktop' | 'mobile';
 export type SeoOverviewHistory =
@@ -76,6 +77,8 @@ export type SeoOverviewProps = Readonly<{
   device: SeoDevice;
   onDeviceChange: (device: SeoDevice) => void;
   searchFiltersEnabled?: boolean;
+  /** Set while Search Console isn't connected: with no retained days the page offers it in place of an empty chart. */
+  onConnectSearch?: (() => void) | undefined;
   country: string | null;
   onCountryChange: (country: string | null) => void;
   countries: readonly Readonly<{ value: string; label: string }>[];
@@ -807,8 +810,19 @@ export function SeoOverview(props: SeoOverviewProps) {
             : text('plugins.seo.ui.crawlHistoryWillBeAvailableWhen', 'Crawl history will be available when {machine} reconnects.', { machine: offlineMachine })}
         />
       ) : null}
-      <FilterBar {...props} />
-      <SearchCard {...props} />
+      {history.kind === 'ready' && history.days.length === 0 && props.onConnectSearch ? (
+        <EmptyState
+          size="pane"
+          layout="line"
+          title={sourceSetup(text).gsc.line}
+          action={<Button title={sourceSetup(text).gsc.action} variant="secondary" size="small" onPress={props.onConnectSearch} />}
+        />
+      ) : (
+        <>
+          <FilterBar {...props} />
+          <SearchCard {...props} />
+        </>
+      )}
       {history.kind === 'ready' ? (
         <Row gap="large" align="flex-start" wrap>
           <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>

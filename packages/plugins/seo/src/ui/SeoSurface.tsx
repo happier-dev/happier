@@ -624,6 +624,7 @@ export function SeoSiteSurface(
           device={device}
           onDeviceChange={setDevice}
           searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
+          onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
           country={country}
           onCountryChange={setCountry}
           countries={[]}
