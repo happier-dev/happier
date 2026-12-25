@@ -16100,6 +16100,7 @@ const pt: ProviderCollectionCopy = {
         endpointsDescription: 'Deixe vazio para usar os endereços fornecidos pelo fornecedor.',
         overridesDescription: 'Para onde vão os pedidos. Altere o endereço para todas as máquinas ou só para esta.',
         endpointNotSet: "Não definido. Só os agentes que usam este endpoint precisam dele.",
+        savedKeyUsedAtAddress: "A chave guardada será usada neste endereço.",
         endpointsRequiredDescription: "Os endereços do seu gateway. Cada agente usa só o endpoint que fala.",
         headersTitle: "Cabeçalhos do pedido",
         headersMachineTitle: "Cabeçalhos do pedido nesta máquina",

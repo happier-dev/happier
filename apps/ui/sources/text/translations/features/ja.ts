@@ -16059,6 +16059,7 @@ const ja: ProviderCollectionCopy = {
         endpointsDescription: '空欄にするとプロバイダーが提供するアドレスを使用します。',
         overridesDescription: 'リクエストの送信先です。すべてのマシン、またはこのマシンだけのアドレスを変更できます。',
         endpointNotSet: "未設定です。このエンドポイントを使うエージェントだけが必要とします。",
+        savedKeyUsedAtAddress: "保存済みのキーはこのアドレスで使われます。",
         endpointsRequiredDescription: "ゲートウェイのアドレスです。各エージェントは対応するエンドポイントだけを使います。",
         headersTitle: "リクエストヘッダー",
         headersMachineTitle: "このマシンのリクエストヘッダー",

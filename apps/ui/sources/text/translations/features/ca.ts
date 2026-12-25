@@ -16106,6 +16106,7 @@ const ca: ProviderCollectionCopy = {
         endpointsDescription: 'Deixa-ho buit per fer servir les adreces que proporciona el proveïdor.',
         overridesDescription: 'On van les sol·licituds. Canvia l’adreça per a totes les màquines o només per a aquesta.',
         endpointNotSet: "Sense definir. Només el necessiten els agents que fan servir aquest endpoint.",
+        savedKeyUsedAtAddress: "La clau desada s’utilitzarà en aquesta adreça.",
         endpointsRequiredDescription: "Les adreces del teu gateway. Cada agent només fa servir l’endpoint que parla.",
         headersTitle: "Capçaleres de la sol·licitud",
         headersMachineTitle: "Capçaleres de la sol·licitud en aquesta màquina",

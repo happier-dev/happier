@@ -16139,6 +16139,7 @@ const pl: ProviderCollectionCopy = {
         endpointsDescription: 'Pozostaw puste, aby użyć adresów podanych przez dostawcę.',
         overridesDescription: 'Dokąd trafiają żądania. Zmień adres dla wszystkich maszyn lub tylko dla tej.',
         endpointNotSet: "Nie ustawiono. Potrzebny tylko agentom, które używają tego punktu końcowego.",
+        savedKeyUsedAtAddress: "Zapisany klucz będzie używany pod tym adresem.",
         endpointsRequiredDescription: "Adresy twojej bramy. Każdy agent używa tylko punktu końcowego, który obsługuje.",
         headersTitle: "Nagłówki żądania",
         headersMachineTitle: "Nagłówki żądania na tej maszynie",

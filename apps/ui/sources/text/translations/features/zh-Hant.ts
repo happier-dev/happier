@@ -16019,6 +16019,7 @@ const zhHant: ProviderCollectionCopy = {
         endpointsDescription: '留空則使用供應商提供的位址。',
         overridesDescription: '請求的去向。可以為所有機器或僅為此機器變更位址。',
         endpointNotSet: "未設定。只有使用此端點的代理需要它。",
+        savedKeyUsedAtAddress: "已儲存的金鑰將用於此位址。",
         endpointsRequiredDescription: "你的閘道位址。每個代理只使用它支援的端點。",
         headersTitle: "請求標頭",
         headersMachineTitle: "此機器上的請求標頭",

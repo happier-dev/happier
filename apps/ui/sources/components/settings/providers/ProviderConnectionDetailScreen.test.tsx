@@ -408,7 +408,7 @@ describe('ProviderConnectionDetailScreen', () => {
         });
         await account.restore({ serverIdentityId: 'srv_provider_detail', machines, waivedActions: [
             'providers.connections.update', 'providers.connections.enabled.set', 'providers.connections.delete',
-            'providers.connections.duplicate', 'providers.connections.endpoint.set', 'providers.connections.start_local',
+            'providers.connections.duplicate', 'providers.connections.start_local',
             'providers.connections.secrets.bind', 'providers.probe', 'providers.usage.refresh',
         ] });
         await account.selectMachine(account.serverId, 'machine-a');
@@ -4011,8 +4011,13 @@ describe('ProviderConnectionDetailScreen', () => {
         const field = () => screen.findAllByTestId(fieldId).find((node) => typeof node.props.onChangeText === 'function');
         expect(field()).toBeDefined();
         await act(async () => { field()?.props.onChangeText('https://edited.example/v1'); });
-        await act(async () => { field()?.props.onSubmitEditing(); });
+        // Leaving the field keeps the typed address; only its button or Enter saves it.
+        await act(async () => { field()?.props.onBlur?.(); });
+        expect(stored.writes).toBe(0);
+        await screen.pressByTestIdAsync(`${fieldId}.save`);
         await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        // What they saved is their yes: no question on top.
+        expect(confirm).not.toHaveBeenCalled();
         expect(stored.writes).toBe(1);
         expect(stored.catalog.connections[0]).toMatchObject({ revision: 4,
             endpointOverrides: [{ endpointTemplateId: endpointId, baseUrl: 'https://edited.example/v1' }],

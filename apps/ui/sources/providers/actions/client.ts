@@ -25,7 +25,7 @@ export { providerErrorFromRpcFailure } from '@/providers/rpc/client';
 
 type IncumbentClient = typeof import('@/providers/rpc/client');
 type InvocationScope = Readonly<{ serverId: string | null; accountId?: string; signal?: AbortSignal; onDispatched?: () => void }>;
-export type ProviderActionApprovalOptions = Pick<UiActionOperation, 'confirmed'> & Pick<ActionExecutorContext, 'interactivePresentation'> & Readonly<{
+export type ProviderActionApprovalOptions = Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'> & Pick<ActionExecutorContext, 'interactivePresentation'> & Readonly<{
     scope: ServerAccountScope;
     signal: AbortSignal;
     onApprovalPending: (registration: ActionApprovalRegistration) => void;
@@ -61,6 +61,7 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
         const result = await (approvalOptions?.confirmed ? executor.executeConfirmed : executor.execute)(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             ...(approvalOptions?.interactivePresentation ? { interactivePresentation: approvalOptions.interactivePresentation } : {}),
+            ...(approvalOptions?.presentUserConfirmation ? { presentUserConfirmation: approvalOptions.presentUserConfirmation } : {}),
             ...(scope.serverId || approvalOptions?.scope.serverId ? { serverId: scope.serverId ?? approvalOptions?.scope.serverId } : {}),
             ...(scope.accountId || approvalOptions?.scope.accountId ? { expectedAccountId: scope.accountId ?? approvalOptions?.scope.accountId } : {}),
             ...(signal ? { signal } : {}),

@@ -71,7 +71,7 @@ export function useProviderActionClient(serverId: string | null | readonly (stri
     const methods = React.useMemo(() => {
         function bind<Input extends Readonly<{ serverId: string | null }>, Output>(
             method: (input: Input, approval?: client.ProviderActionApprovalOptions) => Promise<Output>,
-        ): (input: Input, options?: Pick<client.ProviderActionApprovalOptions, 'confirmed' | 'interactivePresentation'> & Readonly<{ signal?: AbortSignal; retainInvocationSignal?: AbortSignal;
+        ): (input: Input, options?: Pick<client.ProviderActionApprovalOptions, 'confirmed' | 'presentUserConfirmation' | 'interactivePresentation'> & Readonly<{ signal?: AbortSignal; retainInvocationSignal?: AbortSignal;
             onApprovalPending?: (registration: ActionApprovalRegistration) => void }>) => Promise<Output> {
             return async (input, options) => {
                 const targetServerId = input.serverId ?? (requestedServerIds.length === 1 ? requestedServerIds[0] : null);
@@ -96,6 +96,7 @@ export function useProviderActionClient(serverId: string | null | readonly (stri
                 try {
                     return await method(input, {
                         ...(options?.confirmed ? { confirmed: options.confirmed } : {}),
+                        ...(options?.presentUserConfirmation ? { presentUserConfirmation: options.presentUserConfirmation } : {}),
                         ...(options?.interactivePresentation ? { interactivePresentation: options.interactivePresentation } : {}),
                         scope: binding.scope,
                         signal,

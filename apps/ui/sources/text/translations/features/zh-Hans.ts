@@ -15999,6 +15999,7 @@ const zhHans: ProviderCollectionCopy = {
         endpointsDescription: '留空则使用提供商提供的地址。',
         overridesDescription: '请求的去向。可以为所有机器或仅为此机器更改地址。',
         endpointNotSet: "未设置。只有使用此端点的智能体需要它。",
+        savedKeyUsedAtAddress: "已保存的密钥将用于此地址。",
         endpointsRequiredDescription: "你的网关地址。每个智能体只使用它支持的端点。",
         headersTitle: "请求标头",
         headersMachineTitle: "此机器上的请求标头",

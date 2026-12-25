@@ -68,6 +68,29 @@ describe('ProviderCompatibilitySection', () => {
         />);
         expect(screen.findAllByType(FieldValueItem).map(field => field.props.value)).toEqual(['', '']);
     });
+    it('says that the saved key is used at the typed address, only where a key is saved', async () => {
+        const { ProviderEndpointOverridesSection } = await import('./ProviderConnectionDetailSections');
+        const endpoint = DaemonProviderConnectionEndpointViewV1Schema.parse({
+            endpointTemplateId: 'messages', protocol: 'anthropic', baseUrl: 'https://gateway.example/v1', defaultBaseUrl: 'https://gateway.example/v1',
+            effectiveSource: 'template',
+        });
+        const onSetOverride = vi.fn(async () => true);
+        for (const keySaved of [true, false]) {
+            const screen = await renderScreen(<ProviderEndpointOverridesSection
+                endpoints={[endpoint]} machineSelected keySaved={keySaved} onSetOverride={onSetOverride} onSetHeaders={() => {}}
+                localizeText={(value) => String(value)}
+            />);
+            for (const scope of ['account', 'machine'] as const) {
+                const fieldId = `provider-connection-endpoint.messages.${scope}`;
+                await act(async () => { screen.findByTestId(fieldId)!.props.onChangeText('https://next.example/v1'); });
+                expect(screen.getTextContent().includes('settingsProvidersCollection.savedKeyUsedAtAddress')).toBe(keySaved);
+                await screen.pressByTestIdAsync(`${fieldId}.save`);
+                expect(onSetOverride).toHaveBeenLastCalledWith({ endpointTemplateId: 'messages', currentUrl: 'https://next.example/v1', scope });
+            }
+            await screen.unmount();
+        }
+        expect(onSetOverride).toHaveBeenCalledTimes(4);
+    });
     it('edits an endpoint\'s public headers at the chosen layer and resets that layer to what it inherits', async () => {
         const { ProviderEndpointOverridesSection } = await import('./ProviderConnectionDetailSections');
         const endpoint = DaemonProviderConnectionEndpointViewV1Schema.parse({

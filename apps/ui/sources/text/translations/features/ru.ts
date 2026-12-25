@@ -16149,6 +16149,7 @@ const ru: ProviderCollectionCopy = {
         endpointsDescription: 'Оставьте пустым, чтобы использовать адреса провайдера.',
         overridesDescription: 'Куда уходят запросы. Измените адрес для всех машин или только для этой.',
         endpointNotSet: "Не задан. Нужен только агентам, которые используют этот адрес.",
+        savedKeyUsedAtAddress: "Сохранённый ключ будет использоваться по этому адресу.",
         endpointsRequiredDescription: "Адреса вашего шлюза. Каждый агент использует только свой протокол.",
         headersTitle: "Заголовки запроса",
         headersMachineTitle: "Заголовки запроса на этой машине",

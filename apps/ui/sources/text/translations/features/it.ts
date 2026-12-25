@@ -16114,6 +16114,7 @@ const it: ProviderCollectionCopy = {
         endpointsDescription: 'Lascia vuoto per usare gli indirizzi forniti dal provider.',
         overridesDescription: 'Dove vanno le richieste. Cambia l’indirizzo per tutte le macchine o solo per questa.',
         endpointNotSet: "Non impostato. Serve solo agli agenti che usano questo endpoint.",
+        savedKeyUsedAtAddress: "La chiave salvata verrà usata a questo indirizzo.",
         endpointsRequiredDescription: "Gli indirizzi del tuo gateway. Ogni agente usa solo l’endpoint che parla.",
         headersTitle: "Intestazioni della richiesta",
         headersMachineTitle: "Intestazioni della richiesta su questa macchina",

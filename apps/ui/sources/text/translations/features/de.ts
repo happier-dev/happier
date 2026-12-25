@@ -16124,6 +16124,7 @@ const de: ProviderCollectionCopy = {
         endpointsDescription: 'Leer lassen, um die Adressen des Providers zu verwenden.',
         overridesDescription: 'Wohin Anfragen gehen. Ändere die Adresse für alle Geräte oder nur für dieses.',
         endpointNotSet: "Nicht festgelegt. Nur Agenten, die diesen Endpunkt nutzen, brauchen ihn.",
+        savedKeyUsedAtAddress: "Der gespeicherte Schlüssel wird an dieser Adresse verwendet.",
         endpointsRequiredDescription: "Die Adressen deines Gateways. Jeder Agent nutzt nur den Endpunkt, den er spricht.",
         headersTitle: "Anfrage-Header",
         headersMachineTitle: "Anfrage-Header auf diesem Gerät",

@@ -16137,6 +16137,7 @@ const fr: ProviderCollectionCopy = {
         endpointsDescription: 'Laisse vide pour utiliser les adresses fournies par le provider.',
         overridesDescription: 'Où vont les requêtes. Change l’adresse pour toutes les machines, ou seulement pour celle-ci.',
         endpointNotSet: "Non défini. Seuls les agents qui utilisent ce point d’accès en ont besoin.",
+        savedKeyUsedAtAddress: "La clé enregistrée sera utilisée à cette adresse.",
         endpointsRequiredDescription: "Les adresses de ta passerelle. Chaque agent n’utilise que le point d’accès qu’il parle.",
         headersTitle: "En-têtes de requête",
         headersMachineTitle: "En-têtes de requête sur cette machine",

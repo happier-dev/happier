@@ -6,12 +6,14 @@ import {
     type HappierFieldValueKind,
     HappierFieldStepper,
     type HappierFieldStepperBounds,
+    HappierFormActions,
 } from '@happier-dev/plugin-ui/presentation';
-import type { TextStyle } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { View, type TextStyle } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from './fieldBox';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -40,6 +42,11 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
      * Asynchronous saves return their acceptance; `value` supplies the acknowledged saved text.
      */
     onCommit: HappierFieldValueDraftInput['onCommit'];
+    /**
+     * A value whose save has a consequence worth reading first (where a saved key is used): only Enter or the Save
+     * button beneath the row saves it, never leaving the field. Both appear, with the note, while the draft is unsaved.
+     */
+    saveButton?: Readonly<{ note?: string }>;
     /** Called with each draft as the field keeps it (e.g. to clear a refusal the user is correcting). */
     onDraftChange?: (draft: string) => void;
     /** `integer` and `decimal` keep the draft to digits and return an empty draft to the saved value. */
@@ -66,6 +73,11 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     autoFocus?: boolean;
 }>;
 
+const stylesheet = StyleSheet.create((theme) => ({
+    save: { gap: theme.space.s8 },
+    saveNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+}));
+
 /** The compact stepper's value: the field's text step, centred, wide enough for a short count. */
 const compactValueStyle: TextStyle = {
     ...Typography.default(),
@@ -91,6 +103,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         stepper,
         compactStepper,
         onCommit,
+        saveButton,
         onDraftChange,
         kind = 'text',
         signed = false,
@@ -110,14 +123,26 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     } = props;
     // The draft, its filtering and the commit rule are the shared owner's (a plugin page field
     // typed in place commits through the same one).
-    const field = useHappierFieldValueDraft({ value, committedValue, onCommit, onDraftChange, kind, signed, allowEmpty, stepper });
+    const [saving, setSaving] = React.useState(false);
+    const save = (draft: string) => {
+        const answer = onCommit(draft);
+        if (saveButton && answer instanceof Promise) {
+            setSaving(true);
+            const settled = () => setSaving(false);
+            void answer.then(settled, settled);
+        }
+        return answer;
+    };
+    const field = useHappierFieldValueDraft({ value, committedValue, onCommit: save, onDraftChange, kind, signed, allowEmpty, stepper });
+    const unsaved = saveButton !== undefined && field.draft !== (committedValue ?? value);
     const { theme } = useUnistyles();
 
     const title = typeof itemProps.title === 'string' ? itemProps.title : undefined;
     // The subtitle sits beside the field, so it is attached for a screen reader focused on the field.
     const description = typeof itemProps.subtitle === 'string' ? itemProps.subtitle : undefined;
     const input = (
-        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={error || description}
+        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={error || (unsaved && saveButton?.note) || description}
+            commitOnBlur={!saveButton}
             placeholder={placeholder} kind={kind} signed={signed} monospace={monospace} secureTextEntry={secureTextEntry}
             autoCapitalize={autoCapitalize} autoComplete={autoComplete} accessibilityLabel={fieldAccessibilityLabel}
             disabled={itemProps.disabled === true} invalid={Boolean(error)} autoFocus={autoFocus}
@@ -147,7 +172,16 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             {...itemProps}
             showChevron={false}
             // The refusal sits beneath the whole row, so the field keeps its place and the row grows below it.
-            bottomElement={error ? <FieldErrorText testID={fieldTestID ? `${fieldTestID}.error` : undefined}>{error}</FieldErrorText> : undefined}
+            bottomElement={error || unsaved ? <View style={stylesheet.save}>
+                {error ? <FieldErrorText testID={fieldTestID ? `${fieldTestID}.error` : undefined}>{error}</FieldErrorText> : null}
+                {unsaved && saveButton?.note ? <Text style={stylesheet.saveNote}>{saveButton.note}</Text> : null}
+                {unsaved ? <HappierFormActions>
+                    <RoundButton testID={fieldTestID ? `${fieldTestID}.save` : undefined} size="small" title={t('common.save')}
+                        accessibilityLabel={`${t('common.save')}: ${title ?? ''}`} loading={saving} onPress={field.commit} />
+                    <RoundButton testID={fieldTestID ? `${fieldTestID}.cancel` : undefined} size="small" display="secondary" title={t('common.cancel')}
+                        accessibilityLabel={`${t('common.cancel')}: ${title ?? ''}`} disabled={saving} onPress={field.cancel} />
+                </HappierFormActions> : null}
+            </View> : undefined}
             bottomElementInset="text"
             // A compact count is a short value: it stays beside its label on a phone too.
             accessoryLayout={compact ? 'inline' : accessoryLayout}
@@ -165,6 +199,8 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
 
 type FieldValueInputViewProps = Readonly<{
     field: ReturnType<typeof useHappierFieldValueDraft>;
+    /** `false` leaves saving to Enter and the row's Save button. */
+    commitOnBlur?: boolean;
     inputTestID?: string;
     /** The field's label, for its accessible name when no `accessibilityLabel` is given. */
     title?: string;
@@ -208,7 +244,7 @@ function FieldValueInputView(props: FieldValueInputViewProps) {
             error={props.error}
             invalid={props.invalid}
             autoFocus={props.autoFocus}
-            onBlur={field.commit}
+            onBlur={props.commitOnBlur === false ? undefined : field.commit}
             onSubmitEditing={field.commit}
             onKeyPress={event => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
             style={props.style}

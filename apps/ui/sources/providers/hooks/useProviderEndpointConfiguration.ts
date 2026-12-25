@@ -18,16 +18,18 @@ export function useProviderEndpointConfiguration(input: Readonly<{
     onChange: () => void;
 }>) {
     const run = input.mutation.run;
-    const patch = React.useCallback(async (change: ProviderEndpointConfigurationPatch, options?: Parameters<typeof run>[2]): Promise<boolean> => {
+    const patch = React.useCallback(async (change: ProviderEndpointConfigurationPatch): Promise<boolean> => {
         if (!input.connection || change.scope === 'machine' && !input.machineId) return false;
         input.onChange();
+        // The person typed this in their own settings: that is their yes. An Ask they set themselves still asks.
         const result = await run({
             action: 'setEndpointOverride',
             connectionId: input.connection.connectionId,
             expectedRevision: input.connection.revision,
             ...(input.machineId ? { machineId: input.machineId } : {}),
             ...change,
-        }, `endpoint:${change.scope}:${change.endpointTemplateId}`, options);
+        }, `endpoint:${change.scope}:${change.endpointTemplateId}`,
+        { presentUserConfirmation: { actionId: 'providers.connections.endpoint.set' } });
         if (result?.status !== 'success') return false;
         if (result.action !== 'setEndpointOverride') return true;
         // Saving an address here is the person's yes: the connection stays on where it was on. The Account's own edit does that itself.

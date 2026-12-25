@@ -230,6 +230,7 @@ export const en = {
         endpointsDescription: 'Leave empty to use the addresses the provider supplies.',
         overridesDescription: 'Where requests go. Change the address for every machine, or only for this one.',
         endpointNotSet: "Not set. Only agents that use this endpoint need it.",
+        savedKeyUsedAtAddress: "The saved key will be used at this address.",
         endpointsRequiredDescription: "The addresses from your gateway. Each agent uses only the endpoint it speaks.",
         headersTitle: "Request headers",
         headersMachineTitle: "Request headers on this machine",

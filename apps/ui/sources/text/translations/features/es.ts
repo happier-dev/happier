@@ -16001,6 +16001,7 @@ const es: ProviderCollectionCopy = {
         endpointsDescription: 'Déjalo vacío para usar las direcciones que proporciona el proveedor.',
         overridesDescription: 'Adónde van las solicitudes. Cambia la dirección para todas las máquinas o solo para esta.',
         endpointNotSet: "Sin definir. Solo lo necesitan los agentes que usan este endpoint.",
+        savedKeyUsedAtAddress: "La clave guardada se usará en esta dirección.",
         endpointsRequiredDescription: "Las direcciones de tu gateway. Cada agente usa solo el endpoint que habla.",
         headersTitle: "Cabeceras de la solicitud",
         headersMachineTitle: "Cabeceras de la solicitud en esta máquina",

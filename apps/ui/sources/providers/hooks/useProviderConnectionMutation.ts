@@ -142,7 +142,7 @@ export function useProviderConnectionMutation(input: Readonly<{
     const run = React.useCallback((
         request: Parameters<typeof MutateProviderConnection>[0]['request'],
         key = `${request.action}:${request.connectionId}`,
-        options?: Pick<UiActionOperation, 'confirmed'>,
+        options?: Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'>,
     ): Promise<ProviderConnectionMutationResult> => {
         const scope = boundScope;
         let parsedRequest: typeof request;

@@ -226,6 +226,47 @@ describe('FieldValueItem', () => {
         expect(onCommit).toHaveBeenCalledWith('codex');
     });
 
+    it('with a Save button saves by that button or Enter, never when focus leaves, and says what the new value means', async () => {
+        const { FieldValueItem } = await import('./FieldValueItem');
+        const onCommit = vi.fn();
+        let answer!: (accepted: boolean) => void;
+        const Host = () => {
+            const [value, setValue] = React.useState('https://old.example');
+            return <FieldValueItem title="Address" value={value} fieldTestID="field" saveButton={{ note: 'The saved key is used there.' }}
+                onCommit={next => { onCommit(next); return new Promise<boolean>(resolve => {
+                    answer = accepted => { if (accepted) setValue(next); resolve(accepted); };
+                }); }} />;
+        };
+        const screen = await renderScreen(<Host />);
+        const save = () => screen.findByTestId('field.save');
+        // At rest there is nothing to save and nothing to say.
+        expect(save()).toBeNull();
+        expect(screen.getTextContent()).not.toContain('The saved key is used there.');
+
+        await act(async () => { field(screen).props.onChangeText('https://new.example'); });
+        await act(async () => { field(screen).props.onBlur?.(); });
+        expect(onCommit).not.toHaveBeenCalled();
+        expect(field(screen).props.value).toBe('https://new.example');
+        expect(screen.getTextContent()).toContain('The saved key is used there.');
+
+        // A refused save keeps the typed address and its button for another try.
+        await screen.pressByTestIdAsync('field.save');
+        expect(onCommit.mock.calls).toEqual([['https://new.example']]);
+        await act(async () => { answer(false); });
+        expect(field(screen).props.value).toBe('https://new.example');
+        await act(async () => { field(screen).props.onSubmitEditing(); });
+        expect(onCommit).toHaveBeenCalledTimes(2);
+        await act(async () => { answer(true); });
+        expect(field(screen).props.value).toBe('https://new.example');
+        expect(save()).toBeNull();
+
+        await act(async () => { field(screen).props.onChangeText('https://third.example'); });
+        await screen.pressByTestIdAsync('field.cancel');
+        expect(field(screen).props.value).toBe('https://new.example');
+        expect(onCommit).toHaveBeenCalledTimes(2);
+        expect(save()).toBeNull();
+    });
+
     it('does not commit an unchanged value', async () => {
         const onCommit = vi.fn();
         const screen = await renderField({ value: 'claude', onCommit });

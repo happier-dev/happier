@@ -141,12 +141,15 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
     endpoints: readonly Endpoint[];
     /** A computer is chosen, so its own address can be read and changed. */
     machineSelected: boolean;
+    /** A key is saved for this connection, so it is used at whatever address is set here. */
+    keySaved?: boolean;
+    /** Answers whether the address was saved; a refused one stays in its field. */
     onSetOverride: (input: Readonly<{
         endpointTemplateId: string;
         currentUrl: string;
         scope: 'account' | 'machine';
         reset?: boolean;
-    }>) => void;
+    }>) => Promise<boolean>;
     /** A header-only change at one layer; it never carries (or pins) an address. */
     onSetHeaders: (input: Readonly<{
         endpointTemplateId: string;
@@ -157,6 +160,7 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
     localizeText: (value: unknown) => string;
 }>): React.ReactElement | null {
     if (props.endpoints.length === 0) return null;
+    const saveAddress = { note: props.keySaved ? t('settingsProvidersCollection.savedKeyUsedAtAddress') : undefined };
     // Each endpoint is its own sheet: an agent uses only the endpoint it speaks, so an unset one
     // blocks only those agents and never reads as the connection's state. The header editor is the public
     // plugin-ui one, so the sheets sit in core's plugin presentation scope.
@@ -168,6 +172,7 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
                     ?? endpoint.defaultBaseUrl
                     ?? (endpoint.effectiveSource !== 'machineOverride' ? endpoint.baseUrl : null);
                 const machineBaseUrl = endpoint.machineOverrideBaseUrl;
+                const machineAddress = machineBaseUrl ?? accountBaseUrl ?? endpoint.baseUrl ?? '';
                 const hints = endpoint.publicHeaderHints
                     ? Object.fromEntries(Object.entries(endpoint.publicHeaderHints).map(([name, hint]) => [name, props.localizeText(hint)]))
                     : undefined;
@@ -186,7 +191,9 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
                         value={accountBaseUrl ?? ''}
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         monospace
-                        onCommit={(baseUrl) => props.onSetOverride({
+                        saveButton={saveAddress}
+                        // An emptied field returns to the address in use; Reset below is what takes one away.
+                        onCommit={(baseUrl) => baseUrl === '' ? accountBaseUrl ?? '' : props.onSetOverride({
                             endpointTemplateId: endpoint.endpointTemplateId,
                             currentUrl: baseUrl,
                             scope: 'account',
@@ -231,10 +238,11 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
                         title={t('settingsProviders.detail.endpointMachine')}
                         accessibilityLabel={`${label}, ${t('settingsProviders.detail.endpointMachine')}`}
                         subtitle={machineBaseUrl === null ? t('settingsProviders.detail.endpointMachineDescription') : undefined}
-                        value={machineBaseUrl ?? accountBaseUrl ?? endpoint.baseUrl ?? ''}
+                        value={machineAddress}
                         placeholder={t('settingsProviders.authoring.baseUrlPlaceholder')}
                         monospace
-                        onCommit={(baseUrl) => props.onSetOverride({
+                        saveButton={saveAddress}
+                        onCommit={(baseUrl) => baseUrl === '' ? machineAddress : props.onSetOverride({
                             endpointTemplateId: endpoint.endpointTemplateId,
                             currentUrl: baseUrl,
                             scope: 'machine',

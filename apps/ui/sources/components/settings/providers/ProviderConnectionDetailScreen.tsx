@@ -8,6 +8,7 @@ import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
+import { hasSavedProviderConnectionKeyV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { readSavedSecretSlotBindingIdAtScopeV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -540,19 +541,15 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const endpointConfiguration = useProviderEndpointConfiguration({
         connection, machineId, mutation, onChange: invalidateProbe,
     });
-    const setEndpointOverride = React.useCallback(async (input: Readonly<{
+    const setEndpointOverride = React.useCallback((input: Readonly<{
         endpointTemplateId: string;
         currentUrl: string;
         scope: 'account' | 'machine';
         reset?: boolean;
-    }>) => {
-        const baseUrl = input.reset ? null : input.currentUrl.trim();
-        if (baseUrl === '') return;
-        await endpointConfiguration.patch({
-            scope: input.scope,
-            endpointTemplateId: input.endpointTemplateId, baseUrl,
-        });
-    }, [endpointConfiguration.patch]);
+    }>) => endpointConfiguration.patch({
+        scope: input.scope,
+        endpointTemplateId: input.endpointTemplateId, baseUrl: input.reset ? null : input.currentUrl,
+    }), [endpointConfiguration.patch]);
 
     const startLocal = React.useCallback(async () => {
         if (!machineId || !connection?.contributionKey || !localInstallation?.managedStartAvailable) return;
@@ -1888,7 +1885,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     {!gateway || advancedNeedsAttention ? <ProviderEndpointOverridesSection
                         endpoints={endpointConfiguration.endpoints}
                         machineSelected={machineId !== null}
-                        onSetOverride={(input) => { void setEndpointOverride(input); }}
+                        keySaved={connection !== null && hasSavedProviderConnectionKeyV1(connection)}
+                        onSetOverride={setEndpointOverride}
                         onSetHeaders={(input) => { void endpointConfiguration.patch(input); }}
                         localizeText={(value) => localizePluginText(contributionAuthorPluginId, value)}
                     /> : null}
