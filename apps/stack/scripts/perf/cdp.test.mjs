@@ -112,6 +112,8 @@ test('capture composes CDP events and retains original or visibly unproven attri
   }
   const rendererDelayMs = 15827;
   let rendererClockRequests = 0, navigations = 0;
+  // The App draws its frame at once and its Sessions and messages only later.
+  let contentHeldMs = 0, contentAt = 0;
   const asyncDepthCommands = [];
   let traceCategories;
   const map = 'data:application/json;base64,' + Buffer.from(JSON.stringify({ version: 3, sources: ['src/Owner.ts'], names: ['realOwner'], mappings: 'AAAAA' })).toString('base64');
@@ -168,12 +170,15 @@ test('capture composes CDP events and retains original or visibly unproven attri
           : message.params.expression === 'location.href' ? 'http://app.test/'
           : message.params.expression === 'document.visibilityState' ? 'visible'
           : message.params.expression.includes('app-rail') ? true
+          : /session-list-item-|transcript-item-/.test(message.params.expression) ? Date.now() >= contentAt
+          : message.params.expression.includes('session-composer-input') ? true
           : message.params.expression.includes("performance.mark('happier-perf:") ? { epochMs: epoch + (message.params.expression.includes('happier-perf:end') ? 100 : 0), startTime: message.params.expression.includes('happier-perf:end') ? 10100 : 10000, timeOrigin: epoch - 10000 }
           : message.params.expression.includes('.collect()') ? { commits: 2, renders: 3, components: {}, timeOrigin: epoch - 10000,
             longTasks: [{ atMs: 9900, durationMs: 60 }, { atMs: 10020, durationMs: 60 }, { atMs: 10101, durationMs: 60 }],
             renderers: [{ version: '19' }], telemetryAvailable: true,
             diagnostics: { scopedRpcSetupAvailable: true, timeOrigin: epoch - 10000, supportedEntryTypes: ['measure', 'long-animation-frame'], loafs: [], reactMeasures: [{name:'\u200bOwner',startTime:10000,duration:2,track:'Components ⚛'}], storeNotifications: [{atMs:epoch,changedKeys:['machines']}], socketEvents: [] },
             telemetry: { events: [{ name: 'sync.store.storage.notify', count: 2 }] } } : undefined } };
+        if (message.method === 'Page.navigate') contentAt = Date.now() + contentHeldMs;
         if (message.method === 'Page.navigate') reportHttpResponses(send, Date.now() / 1000, 10, `failed-${++navigations}`);
         if (message.method === 'Network.getResponseBody') result = { body: '{}', base64Encoded: false };
         if (message.method === 'Profiler.start') {
@@ -338,6 +343,22 @@ test('capture composes CDP events and retains original or visibly unproven attri
       assert.equal(revisit.routeBytes['GET /v1/account/cached'].bodyWire, undefined);
       assert.equal(revisit.routeBytes['HEAD /v1/account/head'].bodyWire, 0);
       assert.equal(revisit.routeBytes['GET /v1/account/empty'].bodyWire, 0);
+    });
+    await t.test('times the first usable Session and the first message apart from the frame', async () => {
+      contentHeldMs = 700;
+      try {
+        const { flows } = await runLive({
+          cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
+          session: 'fixture', flows: 'cold,revisit,sessionReload', 'quiet-ms': 0,
+        });
+        for (const [flow, first] of [['cold', 'firstSessionMs'], ['revisit', 'firstSessionMs'], ['sessionReload', 'firstRowMs']]) {
+          assert.equal(flows[flow].status, 'ok', flow);
+          assert.ok(flows[flow].readyMs < 700, flow);
+          assert.ok(flows[flow][first] >= 700, flow);
+        }
+      } finally {
+        contentHeldMs = 0;
+      }
     });
     await t.test('mounted census keeps late 304 distinct from a failed request across windows', async () => {
       const cdp = await createCdpConnection(`ws://127.0.0.1:${server.address().port}/page`);

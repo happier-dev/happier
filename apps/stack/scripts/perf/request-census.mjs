@@ -514,6 +514,8 @@ const SHORT_PROMPT = 'Reply with the single word: ok';
 const LONG_PROMPT = 'Write the integers from 1 to 400 separated by single spaces, nothing else.';
 // The fake Claude's long-stream prompt: `lsl <rounds> <deltas> <deltaMs>` streams that many text deltas, so bytes per delta are known.
 const STREAM_PROMPT = 'lsl 1 200 30';
+// A Session row a person can press: drawn, in view and not covered.
+const FIRST_SESSION = `[...document.querySelectorAll('[data-testid^="session-list-item-"]')].some(e => { const r = e.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return r.width > 0 && r.height > 0 && !!top && e.contains(top); })`;
 const FIRST_ROW = `[...document.querySelectorAll('[data-testid^="transcript-item-"]')].some(e => e.getClientRects().length > 0)`;
 
 async function attach(cdpEndpoint, pageId, { attribution = false, serverOrigin } = {}) {
@@ -980,11 +982,15 @@ async function runAttached(options, cdp) {
     rec.setPhase('settle');
     return { quiet: await rec.quiet(quietMs, maxMs, options) };
   };
+  const bootMs = Number(options['boot-ms'] ?? 600000);
+  // The frame can stand long before the Sessions: with a Session fixture, the first usable row is timed on the same clock.
   const load = async () => {
+    const t0 = Date.now();
     await cdp.send('Page.navigate', { url: appUrl });
-    const readyMs = await waitFor(cdp, visible('app-rail'), Number(options['boot-ms'] ?? 600000));
-    if (readyMs === null) throw new Error('app shell did not render');
-    return { readyMs, ...(await settle()) };
+    if (await waitFor(cdp, visible('app-rail'), bootMs) === null) throw new Error('app shell did not render');
+    const readyMs = Date.now() - t0;
+    const rowMs = options.session ? await waitFor(cdp, FIRST_SESSION, maxMs) : null;
+    return { readyMs, ...(options.session ? { firstSessionMs: rowMs === null ? null : Date.now() - t0 } : {}), ...(await settle()) };
   };
   const turnEnd = async maxTurnMs => {
     const started = await waitFor(cdp, visible('agent-input-abort'), 30000);
@@ -1001,7 +1007,7 @@ async function runAttached(options, cdp) {
   };
   // The React probe must be installed before the renderer starts. A named
   // in-app flow needs an authenticated Home load outside its measured window.
-  if (selected.length > definitions.length && !selected.includes('cold') && !selected.includes('revisit')) await prepare(load);
+  if (selected.length > definitions.length && !['cold', 'revisit', 'sessionReload'].some(flow => selected.includes(flow))) await prepare(load);
   await measure('cold', async () => {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     await cdp.send('Network.clearBrowserCache');
@@ -1037,6 +1043,16 @@ async function runAttached(options, cdp) {
   };
   if (options['session-short']) await measure('sessionShort', () => openSession(options['session-short']));
   if (options.session) {
+    // The browser reloads with this Session open: up to the first message a person can read.
+    await measure('sessionReload', async () => {
+      const t0 = Date.now(), url = new URL(appUrl);
+      url.pathname = `${url.pathname.replace(/\/$/, '')}/session/${options.session}`;
+      await cdp.send('Page.navigate', { url: url.href });
+      if (await waitFor(cdp, visible('session-composer-input'), bootMs) === null) throw new Error('composer did not render');
+      const readyMs = Date.now() - t0;
+      const rowMs = await waitFor(cdp, FIRST_ROW, 180000);
+      return { readyMs, firstRowMs: rowMs === null ? null : Date.now() - t0, ...(await settle()) };
+    });
     await measure('session', () => openSession(options.session));
     if (!selected.includes('session') && (selected.includes('scrollBack') || selected.includes('switch'))) {
       await prepare(() => openSession(options.session));

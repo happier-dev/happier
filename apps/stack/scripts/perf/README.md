@@ -854,7 +854,7 @@ It also installs this directory's PERF probe (`browser-probe.js`, counts mode)
 on every document, so each flow records React `commits` and `renders` (budgeted
 totals), long-task `blockedMs` and the most-rendered components; `--attribution`
 adds the probe's update roots. The probe counts from the next document load, so
-in-app flows need a load flow (`cold`/`revisit`) after attaching.
+in-app flows need a load flow (`cold`/`revisit`/`sessionReload`) after attaching.
 
 Run a single named flow in a signed-in disposable browser and save its
 request rows as JSON with the same command that prints the tables:
@@ -960,14 +960,16 @@ is counted), `workflows`, `workflow` (`--workflow=<id>`), `workflowRun`
 (`--workflow-run=<runId>`), `machine`, `machineProcesses` and `machineServices`
 (`--machine=<machineId>`; each opens its named tab, because the page otherwise
 reopens the tab the browser last used), `machineUpdates`, `machineActivity`,
-`machineAdd`, `sessionShort` (`--session-short=<id>`) and `stream`
+`machineAdd`, `sessionShort` (`--session-short=<id>`), `sessionReload` (the browser
+reloads with `--session` open) and `stream`
 (sends the fake Claude's `lsl 1 200 30` long-stream prompt, or `--stream-prompt`,
 so bytes per streamed delta are known; `firstTextMs` is send → first streamed
 text). `--throttle=3gslow|3g|4g|slow4g` applies WebPageTest connectivity
 profiles, or Chrome DevTools' "Slow 4G", through Chrome network emulation (HTTP
 and WebSocket); `readyMs` is the time to the flow's readiness element (app
-shell, or the Session composer) and `firstRowMs` the time to the first visible
-transcript row. The bytes table also gives the largest received frame and how
+shell, or the Session composer), `firstSessionMs` (`cold` and `revisit` with
+`--session`) the time to the first Session row a person can press, and
+`firstRowMs` the time to the first visible transcript row. The bytes table also gives the largest received frame and how
 many reach 1 KiB.
 `--shapes` adds per-route and per-socket-type byte weights of each JSON field
 path (names and sizes only, id-like map keys folded to `:id`) to find fields

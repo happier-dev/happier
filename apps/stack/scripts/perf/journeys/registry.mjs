@@ -253,6 +253,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'session-short-cold-open', ...phases('navigationStartMs', 'sessionContentPaintedMs') } },
   session: { core: true, browser: { operation: 'session', option: 'session', capturesAde: true },
     ade: { metric: 'session-long-cold-open', ...phases('navigationStartMs', 'sessionContentPaintedMs') } },
+  sessionReload: { browser: { operation: 'sessionReload', option: 'session' } },
   scrollBack: { browser: { operation: 'scrollBack', option: 'session' } },
   transcriptScrollOlder: { browser: { definition: true, fixtureOverride: true } },
   transcriptFindOlder: { browser: { definition: true, fixtureOverride: true } },
