@@ -10,6 +10,7 @@ import {
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -263,6 +264,21 @@ describe('admitted read-root requester reads', () => {
                 'usage.recap.compose Artifact GET must be refused').toBeNull();
             expect(await mintAndVerify(recapCompose, 'GET', '/v1/account/public-profile'),
                 'usage.recap.compose owner profile GET must be refused').toBeNull();
+
+            // An Agent reads a Review with the same declared request as the App, its sealed record or header included.
+            const reviewId = 'review-1';
+            for (const include of [{}, { includeContentArtifact: true }, { includeHeaderArtifact: true }] as const) {
+                const input = { reviewId, ...include };
+                const request = bindHomeDomainActionHttpRequestV1('review.get', input);
+                const query = Object.fromEntries(new URL(request.path, 'http://home').searchParams);
+                const reviewGet = { actionId: 'review.get', input, credential: terminalToken, withSessionOrigin: true };
+                expect(await mintAndVerify(reviewGet, 'POST', request.path, request.body, { ...query, ...request.body as object }),
+                    `review.get ${JSON.stringify(include)}`).not.toBeNull();
+                expect(await mintAndVerify(reviewGet, 'POST', `${request.path.split('?')[0]}?extra=true`, request.body,
+                    { extra: 'true', ...request.body as object }), 'an undeclared query is refused').toBeNull();
+                expect(await mintAndVerify(reviewGet, 'POST', '/v1/reviews/list', { limit: 1 }, { limit: 1 }),
+                    'review.get reads one Review, never the list').toBeNull();
+            }
 
             const directoryInput = { v: 1, teamId: 'team-1', limit: 25 };
             const directorySources = { actionId: 'teams.directory.sources.list', input: directoryInput,

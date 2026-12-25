@@ -45,7 +45,7 @@ import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/disc
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
-import { homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, isTeamGroupUpdateActionIdV1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -4177,6 +4177,15 @@ function isAccountActionHttpOperation(actionId: string,
         ? (proof.routeInput === undefined ? proof.body ?? {} : proof.routeInput)
         : proof.routeInput ?? proof.body;
     if (input === null) return false;
+    if (actionId === 'review.get') {
+        // Its sealed record and header are asked for in the query, so a flag arrives here as text. The Action's own binder
+        // writes the request to compare with; the Review route still decides what this requester may read.
+        const review = getActionSpec(actionId).inputSchema.safeParse(Object.fromEntries(Object.entries(input)
+            .map(([name, value]) => [name, value === 'true' ? true : value])));
+        if (!review.success) return false;
+        const request = bindHomeDomainActionHttpRequestV1(actionId, review.data);
+        return request.path === proof.path && sameManagedInput(request.body, proof.body);
+    }
     // GET binding omits the existing domain version marker from its query.
     // Restore only that marker; all values/defaults still pass the Action schema.
     // Discussion content has already been sealed by the installed host. The
