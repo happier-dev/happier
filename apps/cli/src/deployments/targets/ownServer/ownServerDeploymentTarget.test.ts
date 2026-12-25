@@ -805,7 +805,7 @@ describe('own-server target at the Action host boundary', () => {
                 return { status: readAccessRevoked ? 403 : 200, data: { ok: !readAccessRevoked } };
             }
             if (new URL(url).pathname === '/v1/artifacts/read') {
-                return artifactReadResponse(input, id => stored.get(id) ?? null);
+                return artifactReadResponse(input, id => { const row = stored.get(id); return row ? { ...row, id } : null; });
             }
             if (url.endsWith('/list') || url.endsWith('/read')) return projectAccountRowsReadHttpResponse(rows, url, input);
             const mutation = readCarrierMutation(input);
@@ -887,7 +887,7 @@ describe('own-server target at the Action host boundary', () => {
                 expect(input.docker.engineId).toBe(input.render.engineId);
                 if (scenario === 'private_publication_failed_attempt' || scenario === 'private_publication_matching_restore' || scenario === 'private_publication_forward_withdrawal' || scenario === 'runtime_stage') {
                     const bindings = privateServicePublicationBindings({ environmentId: input.environment.environment.id,
-                        exports: input.environment.content.ownServer?.serviceExports ?? [], services: input.render.review.services,
+                        exports: input.environment.content?.ownServer?.serviceExports ?? [], services: input.render.review.services,
                         privateNetworks: [{ provider: { kind: 'builtin', id: 'tailscale' },
                             networkIdentity: scenario === 'runtime_stage' ? 'application' : 'shop-net', displayName: null,
                             dnsName: null, magicDnsEnabled: false, addresses: ['100.81.1.12'], state: 'ready',
@@ -1223,7 +1223,7 @@ describe('own-server target at the Action host boundary', () => {
                                 retainedSshEndpoints: [], privateWorkloadBindings: nativeWorkloads });
                             if (planned.status !== 'ready') throw new Error(planned.reason);
                             nativeRules = planned.steps[1].rules;
-                            nativeWorkloads = planned.steps[1]!.exposures.length ? [structuredClone(privateWorkloadBindings)] : [];
+                            nativeWorkloads = planned.steps[1].exposures?.length ? [structuredClone(privateWorkloadBindings)] : [];
                         },
                     }),
                 });
@@ -1317,6 +1317,7 @@ describe('own-server target at the Action host boundary', () => {
                         requestKey: id, acceptedExecution: { v: 1, controller: placed, builder: placed } };
                     next.content = { ...next.content, sourceIntent: input.definition, buildMachineId: placed.machineId,
                         machines: [placed.machineId], images: [input.candidate] };
+                    if (request.actionId !== 'deployments.deploy') throw new Error('Expected the Deploy request');
                     const childRequest: OwnServerDeploymentRequest = { ...request, input: { ...request.input,
                         environmentId: selected.environment.id, targetLinkId: link.id, expectedRevision: selected.environment.revision,
                         expectedTargetLinkRevision: link.revision, requestKey: id, contentArtifactId: next.deployment.contentArtifactId },
@@ -2812,6 +2813,7 @@ describe('own-server target at the Action host boundary', () => {
                                     environment.environment.protection = created.protection;
                                     environment.environment.revision = 1;
                                     environment.environment.runtimeTargetLinkId = environment.targetLinks[0]!.targetLink.id;
+                                    if (!created.controllerMachineId) throw new Error('Expected the created environment to name its controller');
                                     environment.environment.controllerMachineId = created.controllerMachineId;
                                     environment.environment.buildMachineId = created.buildMachineId;
                                     if (!created.preview) throw new Error('Expected the saved preview relationship');
@@ -3438,7 +3440,7 @@ describe('own-server target at the Action host boundary', () => {
                                 }
                                 const prepared = await (async () => {
                                     try {
-                                        return await deps.prepareDeploymentAction!({ actionId: action.actionId, input: authored, context: prepareContext });
+                                        return await deps.prepareDeploymentAction!({ actionId: 'deployments.deploy', input: authored, context: prepareContext });
                                     } finally { await admittedDeploy?.dispose(); }
                                 })();
                                 if ('errorCode' in prepared) throw new Error(JSON.stringify({ prepared,
