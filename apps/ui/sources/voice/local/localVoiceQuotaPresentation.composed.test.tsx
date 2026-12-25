@@ -16,15 +16,20 @@ import {
 const locks = installWebLockManagerMock();
 const restoreLoader = await warmLocalVoiceEngineHarnessGraph();
 afterAll(() => { restoreLoader(); locks.restore(); });
-const [{ useVoiceAttemptControl }, { VoiceStatusLine }, { VoiceCompactTranscript }, { t }] = await Promise.all([
+const [{ useVoiceAttemptControl }, { VoiceStatusLine }, { VoiceCompactTranscript }, { VoiceGlance }, { useVoiceSurfaceModel }, { t }] = await Promise.all([
     import('@/components/voice/attempt/useVoiceAttemptControl'),
     import('@/components/voice/presence/VoiceStatusLine'),
-    import('@/components/voice/presence/VoiceCompactTranscript'), import('@/text'),
+    import('@/components/voice/presence/VoiceCompactTranscript'), import('@/components/voice/presence/VoiceGlance'),
+    import('@/components/voice/surface/useVoiceSurfaceModel'), import('@/text'),
 ]);
 
 function CompactVoiceStatus() {
     const voice = useVoiceAttemptControl({ kind: 'global' });
     return <><VoiceStatusLine voice={voice} size="pill" /><VoiceCompactTranscript voice={voice} /></>;
+}
+
+function VoiceCard() {
+    return <VoiceGlance model={useVoiceSurfaceModel({ variant: 'sidebar' })} presentation="sheet" />;
 }
 
 const retryAtMs = Date.UTC(2026, 10, 14, 15);
@@ -101,9 +106,13 @@ describe('quota presentation from the local Agent controller', () => {
             const screen = await renderScreen(<CompactVoiceStatus />);
             expect(screen.findByTestId('voice-status-line')?.findAll(node =>
                 node.props.children === t('session.usageLimitRecovery.banner.title')).length).toBeGreaterThan(0);
-            expect(screen.findByTestId('voice-compact-transcript')?.props.children).toBe(
-                notice ? `${t('session.usageLimitRecovery.banner.title')} ${notice}`
-                    : t('session.usageLimitRecovery.banner.title'));
+            // The bar keeps to the short word; its card, one tap away, says when the limit resets.
+            expect(screen.findByTestId('voice-compact-transcript')).toBeNull();
+            if (notice) expect(screen.getTextContent()).not.toContain(notice);
+            await screen.unmount();
+            const card = await renderScreen(<VoiceCard />);
+            expect(card.getTextContent()).toContain(notice ? `${t('session.usageLimitRecovery.banner.title')} ${notice}`
+                : t('session.usageLimitRecovery.banner.title'));
         } finally {
             unsubscribe();
             await lifecycle.stop();
