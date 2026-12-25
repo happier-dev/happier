@@ -255,17 +255,22 @@ needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
 # Prints how much room this worker has when it can take a run now: a place, enough memory, 20 GB of disk. The worker with
 # the highest number gets the run. It is the free memory in GB, or four times the disk above those 20 GB if that is less:
-# a run takes up to 3 GB of disk where it takes 12 GB of memory.
+# a run takes up to 3 GB of disk where it takes 12 GB of memory. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size places
-  [ "$(uname)" = Linux ] && [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
-  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || return
+  [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
+  [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
+  command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
+  disk=$(( $(free_disk_mb "$HOME") / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
+  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
+  mkdir -p "$HOME/.happier-stack/run/places" || return
   for place in $(seq "${3:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
-      room=$(( ($(free_disk_mb "$HOME") / 1000 - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
+      room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
       echo "$room"; return
     fi
   done
+  echo "all ${3:-$(default_places "$2")} places for $2 runs are taken"
 }
 
 # The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
@@ -443,12 +448,12 @@ run_there() {
       while IFS=$'\t' read -r one host ssh_config places path auto; do
         [ "$auto" = true ] || continue
         (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
-          2>/dev/null | sed -n "s/^\([0-9][0-9]*\)\$/\1 $one/p" >"$own/free.$one") &
+          2>/dev/null >"$own/probe.$one") &
       done <"$own/workers"
       wait
-      name=$(cat "$own"/free.* | sort -rn | awk 'NR == 1 { print $2 }')
+      name=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed -n '1s/^probe\.\(.*\):.*/\1/p')
       if [ -z "$name" ]; then
-        [ -n "${said-}" ] || say 'every worker is full; waiting'
+        [ -n "${said-}" ] || { say 'every worker is full; waiting'; for one in "$own"/probe.*; do say "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done; }
         said=1; sleep 10; continue
       fi
     fi

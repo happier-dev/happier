@@ -361,6 +361,29 @@ test('of several workers that fit, the one with the most room for runs is taken,
   assert.equal(order(['d', 'c']), 'd');
 });
 
+test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, launcher: command, worker, env } = checkout(t);
+  for (const [name, bytes] of [['disk', 17_400_000], ['taken', 500_000_000]]) {
+    mkdirSync(join(base, name));
+    writeFileSync(join(base, name, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${bytes} 0% /\n`, { mode: 0o755 });
+  }
+  const pnpm = dirname(execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim());
+  const target = (name, folder) => ({ name, ssh: name, places: 1, remotePath: [folder, join(base, 'worker-bin'), pnpm, dirname(process.execPath)] });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['full', 'taken', 'gone'] },
+    targets: [target('full', join(base, 'disk')), target('taken', join(base, 'taken')), target('gone', join(base, 'taken'))] }));
+  writeFileSync(join(base, 'bin/ssh'), readFileSync(join(base, 'bin/ssh'), 'utf8').replace('shift; export', '[ "$1" != gone ] || exit 255\nshift; export'));
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', [join(worker, '.happier-stack/run/places/large-1'), 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const waiting = spawn(command, ['--worker', '--', 'true'], { cwd: repo, env });
+  t.after(() => waiting.kill());
+  let said = '';
+  for await (const chunk of waiting.stderr) { said += chunk; if (/taken: .*\n/.test(said)) break; }
+  assert.match(said, /full: 17 GB of disk free, needs 20\n/);
+  assert.match(said, /gone: no answer\n/);
+  assert.match(said, /taken: all 1 places for large runs are taken\n/);
+});
+
 test('the module cache keeps what was read last, also when that was not the first time', { skip }, async t => {
   const { run, repo } = checkout(t);
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
